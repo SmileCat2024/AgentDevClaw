@@ -48,6 +48,7 @@ function makeContainer() {
   return {
     _rows: [],
     rebuildCount: 0,
+    listeners: {},
     set innerHTML(html) {
       const chunks = String(html).split(/(?=<div class="message-row)/)
         .filter(chunk => chunk.startsWith('<div class="message-row'));
@@ -75,8 +76,8 @@ function makeContainer() {
     },
     getElementsByTagName: () => [],
     // app-ui / chat-viewport 在装载期给容器注册 scroll / wheel 监听
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, listener) { this.listeners[type] = listener; },
+    removeEventListener(type) { delete this.listeners[type]; },
     scrollTop: 0,
     style: {},
     dataset: {},
@@ -120,7 +121,12 @@ async function withSignatureCase(fn) {
       // 过程显隐按钮的同步由 input-helpers 的桥键提供（生产经 p4-entry 装载）；
       // 本文件的观察面是渲染签名与行数，按钮同步按 no-op 桩提供。
       updateChatProcessToggle: () => {},
-      marked: { Renderer: class { constructor() {} }, setOptions() {}, parse: (value) => String(value ?? '') },
+      marked: {
+        Renderer: class { constructor() {} },
+        Parser: class { parse(tokens) { return tokens.map((token) => token.raw || '').join(''); } },
+        lexer: (value) => [{ raw: String(value ?? '') }],
+        setOptions() {}, parse: (value) => String(value ?? ''),
+      },
       createPollCoordinatorHost: () => ({
         run: () => Promise.resolve(),
         fastInterval: () => 2000,
@@ -140,6 +146,26 @@ async function withSignatureCase(fn) {
 function setMessages(sandbox, messages) {
   sandbox.currentMessages = messages;
 }
+
+test('external Markdown links retain browser navigation after chat click delegation is installed', async () => {
+  await withSignatureCase(({ renderer, container }) => {
+    renderer.render([]); // production render installs the delegated click listener
+    const externalLink = {
+      closest(selector) {
+        return selector === 'a[target="_blank"][rel~=\"noopener\"]' ? this : null;
+      },
+    };
+    const event = {
+      target: externalLink,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+    };
+
+    container.listeners.click(event);
+
+    assert.equal(event.defaultPrevented, false, 'external links must keep the browser default navigation');
+  });
+});
 
 test('first user append after a hidden system-only welcome retains the system prefix', async () => {
   await withSignatureCase(({ renderer, surface, sandbox, container }) => {

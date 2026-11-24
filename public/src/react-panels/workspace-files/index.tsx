@@ -713,10 +713,16 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   sceneContextSource: SceneContextSource;
 }) {
   const [panelContext, setPanelContext] = useState<PanelContext>(initialPanelContext);
+  const navigateRef = useRef<(request: { target: { path: string }; params?: { line?: number } }) => void>(() => {});
   const contextRef = useRef(panelContext);
   const activeIdentityRef = useRef<Identity>(readIdentity(panelContext.identity));
   contextRef.current = panelContext;
   // 只用到状态 setter 与 ref，订阅一次即可；订阅前已到达的上下文由事件源补投。
+  useEffect(() => {
+    const unsubscribe = sceneContextSource.subscribeNavigation((request) => navigateRef.current(request));
+    return unsubscribe;
+  }, [sceneContextSource]);
+
   useEffect(() => {
     const applySceneContext = (next: PanelContext) => {
       const previous = contextRef.current;
@@ -975,23 +981,26 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     return identityEquals(readIdentity(current.identity ?? null), identity);
   };
 
-  const openFile = async (entry: Entry) => {
+  const openFile = async (entry: Entry, line?: number) => {
     if (!entry.supported || !identity.agentId || !identity.sessionId) return;
-    const existing = panes.find(pane => pane.tabs.includes(entry.path));
+    const normalizedPath = entry.path.replace(/\\/g, '/');
+    const existing = panes.find(pane => pane.tabs.includes(normalizedPath));
     if (existing) {
-      setPanes(current => current.map(pane => pane.id === existing.id ? { ...pane, active: entry.path } : pane));
+      setPanes(current => current.map(pane => pane.id === existing.id ? { ...pane, active: normalizedPath } : pane));
       setActivePaneId(existing.id);
+      if (line) requestAnimationFrame(() => document.querySelector('.wf-code')?.scrollTo({ top: Math.max(0, (line - 1) * 20) }));
       return;
     }
     const target = panes.find(pane => pane.id === activePaneId) || panes[0];
     setPanes(current => current.map(pane => pane.id === target.id
-      ? { ...pane, tabs: [...pane.tabs, entry.path], active: entry.path } : pane));
+      ? { ...pane, tabs: [...pane.tabs, normalizedPath], active: normalizedPath } : pane));
     setActivePaneId(target.id);
-    setFiles(current => ({ ...current, [entry.path]: { path: entry.path, name: entry.name, preview: { state: 'loading' } } }));
+    setFiles(current => ({ ...current, [normalizedPath]: { path: normalizedPath, name: entry.name, preview: { state: 'loading' } } }));
     try {
+      const requestPath = normalizedPath;
       const response = await fetch('/protoclaw/workspace-files/read', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...identity, path: entry.path }),
+        body: JSON.stringify({ ...identity, path: requestPath }),
       });
       const body = await response.json();
       if (!response.ok) throw new Error(previewErrorMessage(String(body.error || `HTTP ${response.status}`)));
@@ -1000,24 +1009,31 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       if (body.kind === 'image') {
         preview = { state: 'image', dataUrl: String(body.dataUrl || ''), mimeType: String(body.mimeType || '') };
       } else if (body.kind === 'office-pdf') {
-        preview = { state: 'office-pdf', url: officePdfUrl(identity, entry.path), mimeType: 'application/pdf' };
+        preview = { state: 'office-pdf', url: officePdfUrl(identity, normalizedPath), mimeType: 'application/pdf' };
       } else if (body.kind === 'pdf' || body.kind === 'video' || body.kind === 'audio'
         || body.kind === 'docx' || body.kind === 'xlsx') {
-        preview = { state: body.kind, url: rawFileUrl(identity, entry.path), mimeType: String(body.mimeType || '') };
+        preview = { state: body.kind, url: rawFileUrl(identity, normalizedPath), mimeType: String(body.mimeType || '') };
       } else {
         preview = { state: 'text', content: String(body.content ?? '') };
       }
       setFiles(current => {
-        const tab = current[entry.path];
+        const tab = current[normalizedPath];
         if (!tab) return current;
-        return { ...current, [entry.path]: { ...tab, preview } };
+        return { ...current, [normalizedPath]: { ...tab, preview } };
       });
     } catch (error) {
       if (!identityGuarded()) return;
-      setFiles(current => current[entry.path]
-        ? { ...current, [entry.path]: { ...current[entry.path], preview: { state: 'error', message: error instanceof Error ? error.message : String(error) } } }
+      setFiles(current => current[normalizedPath]
+        ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview: { state: 'error', message: error instanceof Error ? error.message : String(error) } } }
         : current);
     }
+  };
+
+  navigateRef.current = (request) => {
+    const path = request.target.path.replace(/\\/g, '/');
+    const line = request.params?.line;
+    const treeEntry: Entry = { name: path.split('/').pop() || path, path, kind: 'file', supported: true };
+    void openFile(treeEntry, line);
   };
 
   const activateTab = (paneId: number, tabId: string) => {

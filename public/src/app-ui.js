@@ -1736,6 +1736,8 @@ let _filesPanelMountId = 0;
 const _filesPanelMounts = new WeakMap();
 registerFeaturePanel('files', {
   when: { agentIds: ['programming-helper'], surfaces: ['chat'] },
+  opens: ['file'],
+  onNavigate(host, request) { _filesPanelMounts.get(host)?.navigate(request); },
   title: () => '文件',
   label: { zh: '文件', en: 'Files' },
   description: { zh: '浏览当前会话工作目录', en: 'Browse the current session directory' },
@@ -1765,6 +1767,7 @@ registerFeaturePanel('files', {
         sceneContext = nextContext;
         host.dispatchEvent(new CustomEvent('claw:files-scene-context', { detail: sceneContext }));
       },
+      navigate: (request) => { if (active) host.dispatchEvent(new CustomEvent('claw:files-navigate', { detail: request })); },
       unmount: () => {
         active = false;
         unmountReact?.();

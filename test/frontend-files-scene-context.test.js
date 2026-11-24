@@ -69,6 +69,20 @@ test('取消订阅后不再送达', () => {
   assert.deepEqual(received, []);
 });
 
+test('异步订阅前的导航请求按序补投，listener 立即生效后不重复投递', () => {
+  const host = new EventTarget();
+  const source = createSceneContextSource(host);
+  const send = detail => host.dispatchEvent(new CustomEvent('claw:files-navigate', { detail }));
+  const first = { target: { path: 'one.ts' } };
+  const second = { target: { path: 'two.ts' } };
+  send(first);
+  send(second);
+  const received = [];
+  source.subscribeNavigation(request => received.push(request));
+  send({ target: { path: 'three.ts' } });
+  assert.deepEqual(received, [first, second, { target: { path: 'three.ts' } }]);
+});
+
 test('监听只挂在容器上，卸载后容器上不留监听', () => {
   const host = new EventTarget();
   const source = createSceneContextSource(host);

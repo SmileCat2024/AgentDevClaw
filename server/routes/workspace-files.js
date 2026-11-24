@@ -72,6 +72,25 @@ function normalizeRelativePath(value) {
   return normalized === '.' ? '' : normalized.replace(/\/$/, '');
 }
 
+async function resolveAbsoluteFile(value, fsApi = fs) {
+  if (typeof value !== 'string' || value.includes('\\0') || !path.isAbsolute(value)) return { error: 'invalid_path' };
+  const normalized = value.replace(/\\/g, '/');
+  if (normalized.startsWith('//') || normalized.startsWith('/?/') || normalized.startsWith('/./')
+      || (process.platform === 'win32' && !/^[A-Za-z]:\//.test(normalized))) return { error: 'invalid_path' };
+  const absolutePath = path.resolve(value);
+  const parsed = path.parse(absolutePath);
+  let cursor = parsed.root;
+  for (const part of absolutePath.slice(parsed.root.length).split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+    let stat;
+    try { stat = await fsApi.lstat(cursor); } catch (error) {
+      return { error: error.code === 'ENOENT' ? 'not_found' : 'read_failed' };
+    }
+    if (stat.isSymbolicLink()) return { error: 'symlink_not_allowed' };
+  }
+  return { absolutePath, relativePath: absolutePath };
+}
+
 async function resolveInside(root, relativePath) {
   const safeRelative = normalizeRelativePath(relativePath);
   if (safeRelative === null) return { error: 'invalid_path' };
@@ -153,14 +172,17 @@ function decodeTextContent(bytes) {
 export function createWorkspaceFileService({
   requireAgentLight, fsApi = fs, resolveRoot, officeConverter = sharedOfficeConverter,
 } = {}) {
-  async function withTarget(body, res, action) {
+  async function withTarget(body, res, action, { allowAbsolute = false } = {}) {
     const agentId = cleanSessionText(body?.agentId);
     const sessionId = cleanSessionText(body?.sessionId);
     const scope = resolveRoot
       ? await resolveRoot(agentId, sessionId)
       : await resolveSessionRoot(agentId, sessionId, requireAgentLight);
     if (scope.error) return sendError(res, scope.error);
-    const target = await resolveInside(scope.root, body?.path || '');
+    const requestedPath = body?.path || '';
+    const target = allowAbsolute && path.isAbsolute(requestedPath)
+      ? await resolveAbsoluteFile(requestedPath, fsApi)
+      : await resolveInside(scope.root, requestedPath);
     if (target.error) return sendError(res, target.error);
     return action(scope.root, target);
   }
@@ -265,7 +287,7 @@ export function createWorkspaceFileService({
         } catch {
           sendError(res, 'read_failed');
         }
-      });
+      }, { allowAbsolute: true });
     },
     async officePdf(body, res) {
       // doc / ppt / pptx 的本机转换端点：转换结果以 PDF 字节直出，交给面板
@@ -295,7 +317,7 @@ export function createWorkspaceFileService({
               : 'office_convert_failed';
           sendError(res, code);
         }
-      });
+      }, { allowAbsolute: true });
     },
     async raw(body, res) {
       // pdf / video / audio 的同源字节流端点：iframe 与 <video>/<audio> 的 src
@@ -327,7 +349,7 @@ export function createWorkspaceFileService({
         } catch {
           sendError(res, 'read_failed');
         }
-      });
+      }, { allowAbsolute: true });
     },
   };
 }

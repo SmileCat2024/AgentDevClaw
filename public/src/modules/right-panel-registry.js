@@ -8,6 +8,8 @@ window.ClawPanels = {
   register: (id, panel) => window.ClawHost.panels.register(id, panel),
   get: (id) => window.ClawHost.panels.get(id),
   getAll: () => window.ClawHost.panels.getAll(),
+  getOpenHandler: (type) => window.ClawHost.panels.getAll().find((panel) => panel.opens?.includes(type)),
+
   getAvailable: (context) => window.ClawHost.panels.getAvailable(context),
   has: (id) => window.ClawHost.panels.has(id),
 };

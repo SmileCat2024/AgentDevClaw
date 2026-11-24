@@ -119,6 +119,45 @@ function registerTracedPanels(c, calls, ids) {
   }
 }
 
+test('opens 按类型唯一认领，claimant 必须容器挂载并实现导航，stub 替换也受冲突检查', async () => {
+  await withPanelHost(async ({ c }) => {
+    const claimant = { mountBody() {}, onNavigate() {} };
+    c.window.ClawPanels.register('file-owner', { ...claimant, opens: ['file'], title: 'File', render: () => '' });
+    assert.equal(c.window.ClawPanels.getOpenHandler('file').id, 'file-owner');
+    assert.throws(() => c.window.ClawPanels.register('second-owner', {
+      ...claimant, opens: ['file'], title: 'Other', render: () => '',
+    }), /already claimed/);
+    assert.throws(() => c.window.ClawPanels.register('incomplete', {
+      opens: ['image'], title: 'Image', render: () => '',
+    }), /mountBody and onNavigate/);
+    c.window.ClawHost.panels.declare('lazy-owner', { opens: ['image'] }, { pluginId: 'lazy', url: '/lazy.js' });
+    await assert.rejects(c.window.ClawHost.activatePlugin('lazy', {
+      id: 'lazy', panels: { 'lazy-owner': { ...claimant, opens: ['file'], title: 'Lazy', render: () => '' } },
+    }), /already claimed/);
+  });
+});
+
+test('openPanelRequest 按类型打开并只投递一次到容器，且给出可区分的失败结果', async () => {
+  await withPanelHost(async ({ c, mod }) => {
+    const calls = [];
+    const panel = { mountBody(host) { assert.strictEqual(host, c.document.getElementById('feature-panel-body')); },
+      onNavigate(receivedNode, request) { calls.push({ receivedNode, request }); } };
+    c.window.ClawPanels.register('file-target', { ...panel, opens: ['file'], when: { agentIds: ['programming-helper'], surfaces: ['chat'] }, scenes: { selectForNavigation: (request) => request.identity.agentId === 'programming-helper' }, title: 'Files' });
+    const request = { type: 'file', identity: { agentId: 'programming-helper', sessionId: 'session-current' }, target: { path: 'src/main.js' } };
+    assert.deepEqual(await mod.openPanelRequest({ ...request, target: null }), { ok: false, reason: 'invalid_request' });
+    assert.deepEqual(await mod.openPanelRequest({ ...request, type: 'missing' }), { ok: false, reason: 'no_panel' });
+    c.window.ClawPanels.register('unavailable-file', { opens: ['other-file'], ...panel, when: { agentIds: ['different'], surfaces: ['chat'] }, title: 'Unavailable' });
+    assert.deepEqual(await mod.openPanelRequest({ ...request, type: 'other-file' }), { ok: false, reason: 'panel_unavailable' });
+    assert.deepEqual(await mod.openPanelRequest({ ...request, params: { line: 0 } }), { ok: false, reason: 'invalid_request' });
+    assert.deepEqual(await mod.openPanelRequest({ ...request, identity: { agentId: 'elsewhere', sessionId: 'other' } }), { ok: false, reason: 'no_scene' });
+    assert.deepEqual(await mod.openPanelRequest(request), { ok: true, panelId: 'file-target' });
+    mod.toggleFeaturePanel('file-target');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].receivedNode, '容器引用应传给面板导航回调');
+    assert.strictEqual(calls[0].request, request);
+  });
+});
+
 test('toggle 打开面板时经注册表调用 onOpen，关闭时调用 onClose', async () => {
   await withPanelHost(async ({ c, mod }) => {
     const calls = [];

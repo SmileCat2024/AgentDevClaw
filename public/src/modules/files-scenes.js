@@ -193,4 +193,24 @@ function activateDefault() {
   return true;
 }
 
-export const filesSceneCapability = { overlayContext, renderStrip, activateDefault };
+/** 按请求会话选择已固定现场；仅当前视图会话可落到默认页签。 */
+function selectForNavigation(request) {
+  const { agentId, sessionId } = request.identity;
+  const threadId = getThreadForSession(agentId, sessionId)?.threadId || '';
+  const pinned = [...pinnedScenes.values()].find((scene) => scene.agentId === agentId
+    && (threadId ? scene.threadId === threadId : !scene.threadId && scene.sessionId === sessionId));
+  if (pinned) {
+    selectedSceneKey = pinned.key;
+    if (activeFeaturePanel === PANEL_ID) renderFeaturePanel();
+    return true;
+  }
+  const current = currentIdentity();
+  if (current.agentId === agentId && current.sessionId === sessionId) {
+    selectedSceneKey = '';
+    if (activeFeaturePanel === PANEL_ID) renderFeaturePanel();
+    return true;
+  }
+  return false;
+}
+
+export const filesSceneCapability = { overlayContext, renderStrip, activateDefault, selectForNavigation };

@@ -52,6 +52,7 @@
  * 分发器动作（data-action 命名空间 chat.*，注册见文件尾部）。
  */
 import { renderMarkdown, escapeHtml, enhanceMarkdownTables, enhanceMathInElement } from './markdown-utils.js';
+import { openPanelRequest } from './debug-panel-host.js';
 import {
   parseToolResult, renderJsonHighlight, applyTemplate,
   getToolDisplayName, getToolRenderTemplate, clearTruncatedHighlightData,
@@ -225,7 +226,7 @@ function getAssistantErrorMeta(msg) {
 // 是凭证恢复失败的终态（ADR-0028），内嵌"重新配置凭证"直达设置面板。
 function renderAssistantErrorBlock(msg) {
   const meta = getAssistantErrorMeta(msg);
-  if (!meta) return `<div class="markdown-body">${renderMarkdown(msg.content)}</div>`;
+  if (!meta) return `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
   const facts = [];
   if (meta.category) facts.push(meta.category);
   if (meta.statusCode) facts.push('HTTP ' + meta.statusCode);
@@ -358,9 +359,9 @@ function renderMessage(msg, index) {
          style = 'text-align: left !important;';
          rowClass += ' long-content';
        }
-       contentHtml = `<div class="message-content markdown-body" id="${msgId}" style="${style}">${renderMarkdown(msg.content)}</div>`;
+       contentHtml = `<div class="message-content markdown-body" id="${msgId}" style="${style}">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
     } else {
-      contentHtml = `<div class="message-content markdown-body" id="${msgId}">${renderMarkdown(msg.content)}</div>`;
+      contentHtml = `<div class="message-content markdown-body" id="${msgId}">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
     }
 
     if (role === 'system') {
@@ -425,7 +426,7 @@ function renderMessage(msg, index) {
     } else if (getAssistantErrorMeta(msg)) {
       innerContent += renderAssistantErrorBlock(msg);
     } else {
-      innerContent += `<div class="markdown-body">${renderMarkdown(msg.content)}</div>`;
+      innerContent += `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
     }
 
     if (msg.toolCalls && msg.toolCalls.length > 0) {
@@ -1152,6 +1153,28 @@ function restoreUserCollapseState(root) {
 }
 
 function render(messages) {
+  const contentRoot = document.getElementById('chat-container');
+  if (contentRoot && contentRoot.dataset.fileLinksBound !== 'true') {
+    contentRoot.dataset.fileLinksBound = 'true';
+    contentRoot.addEventListener('click', (event) => {
+      const link = event.target?.closest?.('a[data-file-link="true"]');
+      if (link) {
+        event.preventDefault();
+        const view = window.getCurrentSessionViewIdentity?.();
+        if (!view?.agentId || !view?.sessionId) return;
+        const line = Number(link.dataset.fileLine);
+        void openPanelRequest({
+          type: 'file',
+          identity: { agentId: view.agentId, sessionId: view.sessionId },
+          target: { path: link.dataset.filePath || '' },
+          params: Number.isInteger(line) && line > 0 ? { line } : undefined,
+        });
+        return;
+      }
+      // 外链已由 renderMarkdown 标记为安全的新窗口链接，保留浏览器默认导航。
+      // 不要 preventDefault：那会让 target=_blank 的链接点击完全无效。
+    });
+  }
   clearTruncatedHighlightData();
   if (messages.length === 0 || shouldShowChatWelcome(messages)) {
     setLastRenderedChatSig('');
@@ -1193,9 +1216,9 @@ function render(messages) {
            style = 'text-align: left !important;';
            rowClass += ' long-content';
          }
-         contentHtml = `<div class="message-content markdown-body" id="${msgId}" style="${style}">${renderMarkdown(msg.content)}</div>`;
+         contentHtml = `<div class="message-content markdown-body" id="${msgId}" style="${style}">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
       } else {
-        contentHtml = `<div class="message-content markdown-body" id="${msgId}">${renderMarkdown(msg.content)}</div>`;
+        contentHtml = `<div class="message-content markdown-body" id="${msgId}">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
       }
       
       if (role === 'system') {
@@ -1266,7 +1289,7 @@ function render(messages) {
       } else if (getAssistantErrorMeta(msg)) {
         innerContent += renderAssistantErrorBlock(msg);
       } else {
-        innerContent += `<div class="markdown-body">${renderMarkdown(msg.content)}</div>`;
+        innerContent += `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
       }
 
       if (msg.toolCalls && msg.toolCalls.length > 0) {

@@ -14,13 +14,28 @@ export type PanelContext = {
 export type SceneContextSource = {
   /** 订阅现场上下文；订阅前已到达过上下文时，先补投最新一份。返回取消订阅函数。 */
   subscribe: (listener: (next: PanelContext) => void) => () => void;
+  /** 订阅打开请求；订阅前到达的请求按序保留，返回取消订阅函数。 */
+  subscribeNavigation: (listener: (request: NavigationRequest) => void) => () => void;
   /** 卸载时摘除容器上的监听。 */
   dispose: () => void;
 };
 
+export type NavigationRequest = { target: { path: string }; params?: { line?: number } };
+
 export function createSceneContextSource(host: EventTarget): SceneContextSource {
   let latest: PanelContext | null = null;
   let listener: ((next: PanelContext) => void) | null = null;
+  const pendingNavigations: NavigationRequest[] = [];
+  let navigationListener: ((request: NavigationRequest) => void) | null = null;
+  const onNavigate = (event: Event) => {
+    const request = (event as CustomEvent<NavigationRequest>).detail;
+    if (!request) return;
+    if (navigationListener) navigationListener(request);
+    else {
+      pendingNavigations.push(request);
+      if (pendingNavigations.length > 32) pendingNavigations.shift();
+    }
+  };
   const onSceneContext = (event: Event) => {
     const next = (event as CustomEvent<PanelContext>).detail;
     if (!next) return;
@@ -28,15 +43,23 @@ export function createSceneContextSource(host: EventTarget): SceneContextSource 
     listener?.(next);
   };
   host.addEventListener('claw:files-scene-context', onSceneContext);
+  host.addEventListener('claw:files-navigate', onNavigate);
   return {
     subscribe(nextListener) {
       listener = nextListener;
       if (latest) nextListener(latest);
       return () => { listener = null; };
     },
+    subscribeNavigation(nextListener) {
+      navigationListener = nextListener;
+      for (const pending of pendingNavigations.splice(0)) nextListener(pending);
+      return () => { navigationListener = null; };
+    },
     dispose() {
       listener = null;
+      navigationListener = null;
       host.removeEventListener('claw:files-scene-context', onSceneContext);
+      host.removeEventListener('claw:files-navigate', onNavigate);
     },
   };
 }

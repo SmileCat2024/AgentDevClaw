@@ -537,6 +537,75 @@ function notifyPanelLifecycle(panelId, hookName) {
   }
 }
 
+export async function openPanelRequest(request) {
+  const fail = (reason) => ({ ok: false, reason });
+  if (!request || typeof request !== 'object' || typeof request.type !== 'string' || !request.type.trim()
+      || !request.identity || typeof request.identity.agentId !== 'string' || !request.identity.agentId.trim()
+      || typeof request.identity.sessionId !== 'string' || !request.identity.sessionId.trim()
+      || !request.target || typeof request.target.path !== 'string' || !request.target.path.trim()
+      || (request.params?.line != null && (!Number.isInteger(request.params.line) || request.params.line < 1))) {
+    return fail('invalid_request');
+  }
+  const panel = window.ClawPanels.getOpenHandler(request.type);
+  if (!panel) return fail('no_panel');
+  const agentId = window.getCurrentHostAgentRecord?.()?.id || window.focusedAgentId;
+  const available = window.ClawPanels.getAvailable({ agentId, surface: 'chat' }).some((item) => item.id === panel.id);
+  if (!available || panel.stub) return fail('panel_unavailable');
+  const scene = panel.scenes?.selectForNavigation;
+  if (scene) {
+    try { if (scene(request) !== true) return fail('no_scene'); }
+    catch (error) { console.error(`[panel:${panel.id}] selectForNavigation failed`, error); return fail('panel_error'); }
+  }
+  if (pendingPanelRequest) {
+    pendingPanelRequest.resolve(fail('superseded'));
+    pendingPanelRequest = null;
+  }
+  const expectedContext = panel.scenes ? pluginPanelContext(panel.id) : null;
+  const expectedInstanceKey = expectedContext?.instanceKey || '';
+  const version = ++pendingPanelRequestVersion;
+  const promise = new Promise((resolve) => {
+    pendingPanelRequest = { version, request, panelId: panel.id, expectedInstanceKey, resolve };
+  });
+  if (activeFeaturePanel !== panel.id) toggleFeaturePanel(panel.id);
+  else renderFeaturePanel();
+  runAfterPanelOpenFrame(() => {
+    const pending = pendingPanelRequest;
+    if (pending?.version !== version) return;
+    const mounted = mountedContainer;
+    const currentPanel = window.ClawPanels.get(pending.panelId);
+    if (pending.panelId !== panel.id || activeFeaturePanel !== panel.id) {
+      pendingPanelRequest = null;
+      pending.resolve(fail('superseded'));
+      return;
+    }
+    if (!mounted || mounted.id !== panel.id || mounted.node?.isConnected === false) {
+      pendingPanelRequest = null;
+      pending.resolve(fail('panel_error'));
+      return;
+    }
+    if (!currentPanel || currentPanel.stub) {
+      pendingPanelRequest = null;
+      pending.resolve(fail('panel_unavailable'));
+      return;
+    }
+    if ((mounted.instanceKey || '') !== pending.expectedInstanceKey) {
+      pendingPanelRequest = null;
+      pending.resolve(fail('superseded'));
+      return;
+    }
+    if (pendingPanelRequest !== pending) return;
+    let result;
+    try { currentPanel.onNavigate(mounted.node, pending.request); result = { ok: true, panelId: currentPanel.id }; }
+    catch (error) { console.error(`[panel:${currentPanel.id}] onNavigate failed`, error); result = fail('panel_error'); }
+    pendingPanelRequest = null;
+    pending.resolve(result);
+  });
+  return promise;
+}
+
+let pendingPanelRequest = null;
+let pendingPanelRequestVersion = 0;
+
 export function toggleFeaturePanel(panelId) {
   // 捕获滚动锚点：panel 开/关是一次重大宽度突变，需要在布局应用后
   // 恢复阅读位置（跟随模式锁底 / 非跟随锚定到正在读的行）。
@@ -723,11 +792,12 @@ if (window.ClawHost && typeof window.ClawHost.onPluginLoadSettled === 'function'
 // classic 相（加载期顶层）对本域零读写。
 // 注销条件：app-ui / rail-customize / 悬置域迁移后改 import；
 // i18n-environment-state / todo-plan / debug-preflight / git 面板的窗口取用改 import。
-const bridged = { renderFeaturePanel, toggleFeaturePanel, syncRailButtons, syncPanelBodyHtmlCache };
+const bridged = { renderFeaturePanel, toggleFeaturePanel, syncRailButtons, syncPanelBodyHtmlCache, openPanelRequest };
 window.KernelState.defineKey('debug-panel-host', 'renderFeaturePanel', renderFeaturePanel);
 window.KernelState.defineKey('debug-panel-host', 'toggleFeaturePanel', toggleFeaturePanel);
 window.KernelState.defineKey('debug-panel-host', 'syncRailButtons', syncRailButtons);
 window.KernelState.defineKey('debug-panel-host', 'syncPanelBodyHtmlCache', syncPanelBodyHtmlCache);
+window.KernelState.defineKey('debug-panel-host', 'openPanelRequest', openPanelRequest);
 window.KernelState.claim('debug-panel-host', {
   get: (key) => bridged[key],
   set: (key, value) => { bridged[key] = value; },

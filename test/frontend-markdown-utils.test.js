@@ -65,6 +65,23 @@ describe('Markdown rendering', () => {
   it('renders normal text through the real parser', async () => withMarkdown(({ renderMarkdown }) => {
     assert.equal(renderMarkdown('hello world'), '<p>hello world</p>\n');
   }));
+  it('routes file links only when enabled, normalizes local file URLs and opens external links safely', async () => withMarkdown(({ renderMarkdown }) => {
+    const source = '[relative](./src/main.js:12) [absolute](file:///D:/repo/main.js#L8) [web](https://example.com)';
+    const defaultHtml = renderMarkdown(source);
+    assert.match(defaultHtml, /href="\.\/src\/main\.js:12"/);
+    assert.match(defaultHtml, /href="https:\/\/example\.com"(?! target=)/);
+    const html = renderMarkdown(source, { fileLinks: true });
+    assert.match(html, /data-file-path="src\/main\.js" data-file-line="12"/);
+    assert.match(html, /data-file-path="D:\/repo\/main\.js" data-file-line="8"/);
+    assert.match(html, /href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer"/);
+    assert.doesNotMatch(html, /data-file-link="true"[^>]*>web/);
+    const remoteFile = renderMarkdown('[remote](file://server/share/a.txt)', { fileLinks: true });
+    assert.doesNotMatch(remoteFile, /data-file-link="true"/);
+    assert.match(renderMarkdown('[anchor](#section)', { fileLinks: true }), /href="#section"/);
+    assert.match(renderMarkdown('[javascript](javascript:alert%281%29)', { fileLinks: true }), /href="javascript:alert/);
+    assert.doesNotMatch(renderMarkdown('[javascript](javascript:alert%281%29)', { fileLinks: true }), /data-file-link="true"/);
+    assert.match(renderMarkdown('[windows](D:/repo/main.js:9)', { fileLinks: true }), /data-file-path="D:\/repo\/main\.js" data-file-line="9"/);
+  }));
   it('replaces math placeholders with safe fallback markup without KaTeX', async () => withMarkdown(({ renderMarkdown }) => {
     const html = renderMarkdown('$$<unsafe>$$ mid $$b$$');
     assert.ok(html.includes('math-render-fallback'));

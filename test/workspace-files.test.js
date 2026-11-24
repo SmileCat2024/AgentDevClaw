@@ -52,8 +52,11 @@ function fakeConverter({ available = true, pdf = Buffer.from('%PDF-1.4 fake') } 
 function response() {
   return {
     statusCode: 200,
+    headers: {},
     status(code) { this.statusCode = code; return this; },
     json(value) { this.body = value; return this; },
+    setHeader(name, value) { this.headers[name] = value; return this; },
+    end(value) { this.body = value; return this; }
   };
 }
 
@@ -257,12 +260,46 @@ test('office-pdf reports a missing engine instead of hanging the panel', async t
   assert.equal(res.body.error, 'office_engine_unavailable');
 });
 
-test('rejects traversal, absolute paths and symlinks leaving the workspace', async t => {
+test('rejects traversal while allowing local absolute files only through read-capable endpoints', async t => {
   const { root, service } = await fixture(t);
-  for (const candidate of ['../outside.txt', path.join(root, 'src', 'main.js')]) {
-    const res = response();
-    await service.read({ agentId: 'programming-helper', sessionId: 'session-1', path: candidate }, res);
-    assert.equal(res.statusCode, 400);
+  const traversal = response();
+  await service.read({ agentId: 'programming-helper', sessionId: 'session-1', path: '../outside.txt' }, traversal);
+  assert.equal(traversal.statusCode, 400);
+  assert.equal(traversal.body.error, 'invalid_path');
+  const externalDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-absolute-files-'));
+  t.after(() => fs.rm(externalDirectory, { recursive: true, force: true }));
+  const absolutePath = path.join(externalDirectory, 'outside.txt');
+  await fs.writeFile(absolutePath, 'outside workspace');
+  const absoluteRead = response();
+  await service.read({ agentId: 'programming-helper', sessionId: 'session-1', path: absolutePath }, absoluteRead);
+  assert.equal(absoluteRead.statusCode, 200);
+  assert.equal(absoluteRead.body.path, absolutePath);
+  assert.equal(absoluteRead.body.kind, 'text');
+  assert.equal(absoluteRead.body.content, 'outside workspace');
+  const mediaPath = path.join(externalDirectory, 'outside.pdf');
+  const mediaBytes = Buffer.from('%PDF outside');
+  await fs.writeFile(mediaPath, mediaBytes);
+  const rawAbsolute = response();
+  await service.raw({ agentId: 'programming-helper', sessionId: 'session-1', path: mediaPath }, rawAbsolute);
+  assert.deepEqual(rawAbsolute.body, mediaBytes);
+  assert.equal(rawAbsolute.headers['Content-Type'], 'application/pdf');
+  const officePath = path.join(externalDirectory, 'outside.doc');
+  await fs.writeFile(officePath, Buffer.from('office document'));
+  const converter = fakeConverter();
+  const officeService = createWorkspaceFileService({ resolveRoot: async () => ({ root }), officeConverter: converter });
+  const absoluteOffice = response();
+  await officeService.officePdf({ agentId: 'programming-helper', sessionId: 'session-1', path: officePath }, absoluteOffice);
+  assert.equal(absoluteOffice.body.toString(), '%PDF-1.4 fake');
+  assert.equal(converter.calls[0].absolutePath, officePath);
+  const absoluteList = response();
+  await service.list({ agentId: 'programming-helper', sessionId: 'session-1', path: absolutePath }, absoluteList);
+  assert.equal(absoluteList.statusCode, 400);
+  assert.equal(absoluteList.body.error, 'invalid_path');
+  for (const rejectedPath of ['\\\\server\\share\\secret.txt', '\\\\?\\C:\\secret.txt', '\\\\.\\COM1']) {
+    const rejected = response();
+    await service.read({ agentId: 'programming-helper', sessionId: 'session-1', path: rejectedPath }, rejected);
+    assert.equal(rejected.statusCode, 400, rejectedPath);
+    assert.equal(rejected.body.error, 'invalid_path', rejectedPath);
   }
   const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-outside-'));
   t.after(() => fs.rm(outside, { recursive: true, force: true }));

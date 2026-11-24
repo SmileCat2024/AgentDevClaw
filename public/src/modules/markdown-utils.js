@@ -20,6 +20,28 @@ function escapeHtml(text) {
 
 // ── marked renderer：全库唯一配置（代码块动作条 / 行内代码配色 / 数学与指南标签放行）──
 const renderer = new marked.Renderer();
+function renderMarkdownLink(href, title, label, options = {}) {
+  const url = String(href || '');
+  const titleAttr = title ? ' title=\"' + escapeHtml(title) + '\"' : '';
+  if (options.fileLinks === true && isExternalMarkdownLink(url)) {
+    return '<a href=\"' + escapeHtml(url) + '\"' + titleAttr + ' target=\"_blank\" rel=\"noopener noreferrer\">' + label + '</a>';
+  }
+  if (options.fileLinks === true && isMarkdownFileLink(url)) {
+    const parsed = splitFileLink(url);
+    if (parsed.path) {
+      return '<a href=\"#\" data-file-link=\"true\" data-file-path=\"' + escapeHtml(parsed.path) + '\"'
+        + (parsed.line ? ' data-file-line=\"' + parsed.line + '\"' : '') + '>' + label + '</a>';
+    }
+  }
+  return '<a href=\"' + escapeHtml(url) + '\"' + titleAttr + '>' + label + '</a>';
+}
+
+renderer.link = function(link) {
+  const label = Array.isArray(link?.tokens) && this.parser
+    ? this.parser.parseInline(link.tokens)
+    : escapeHtml(link?.text || '');
+  return renderMarkdownLink(link?.href, link?.title, label, this.options || {});
+};
 renderer.codespan = function(code) {
   const text = typeof code === 'string'
     ? code
@@ -282,7 +304,50 @@ export function replaceMarkdownBlock(text, blockIndex, newRaw) {
   return joinMarkdownBlocks(blocks);
 }
 
-export function renderMarkdown(text) {
+function decodeHtmlEntities(value) {
+  const textarea = document.createElement('textarea');
+  textarea.innerHTML = value;
+  return textarea.value;
+}
+
+function isExternalMarkdownLink(href) {
+  const value = href.toLowerCase();
+  return value.startsWith('http:') || value.startsWith('https:') || value.startsWith('mailto:')
+    || value.startsWith('tel:') || value.startsWith('//');
+}
+
+function isMarkdownFileLink(href) {
+  const value = href.toLowerCase();
+  if (isExternalMarkdownLink(href) || value.startsWith('data:') || value.startsWith('javascript:')) return false;
+  if (/^[A-Za-z]:[\\/]/.test(href)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !value.startsWith('file://')) return false;
+  const cleanPath = href.split(/[?#]/, 1)[0];
+  return value.startsWith('file://') || /[.][^/]+$/.test(cleanPath);
+}
+
+function splitFileLink(href) {
+  let target = href;
+  if (target.toLowerCase().startsWith('file://')) {
+    try {
+      const url = new URL(target);
+      if (url.hostname && url.hostname !== 'localhost') return { path: '', line: undefined };
+      target = decodeURIComponent(url.pathname);
+      if (/^\/[A-Za-z]:\//.test(target)) target = target.slice(1);
+      if (url.hash) target += url.hash;
+    } catch {}
+  }
+  const fragmentLine = target.match(/#L(\d+)$/i)?.[1];
+  const withoutFragment = target.replace(/#L\d+$/i, '');
+  const clean = withoutFragment.split(/[?#]/, 1)[0];
+  const match = clean.match(/^(.*):(\d+)(?::\d+)?$/);
+  const rawPath = match?.[1] || clean;
+  return {
+    path: rawPath.replaceAll('\\', '/').replace(/^\.\//, ''),
+    line: fragmentLine ? Number(fragmentLine) : (match?.[2] ? Number(match[2]) : undefined),
+  };
+}
+
+export function renderMarkdown(text, options = {}) {
   // Renderer hooks are attached by the classic first-paint bootstrap. This is
   // the same renderer instance; the module provides the remaining pipeline.
   // frontmatter 必须在 marked 之前摘出：否则开头 `---` 被当成分隔线、
@@ -290,7 +355,20 @@ export function renderMarkdown(text) {
   const frontmatter = splitMarkdownFrontmatter(text);
   const source = frontmatter ? frontmatter.body : text;
   const { markdown, blocks } = extractDisplayMathBlocks(source);
-  let html = marked.parse(markdown);
+  let html;
+  if (options.fileLinks === true) {
+    const fileRenderer = new marked.Renderer();
+    Object.assign(fileRenderer, renderer);
+    fileRenderer.link = function(link) {
+      const label = Array.isArray(link?.tokens) && this.parser
+        ? this.parser.parseInline(link.tokens)
+        : escapeHtml(link?.text || '');
+      return renderMarkdownLink(link?.href, link?.title, label, options);
+    };
+    html = new marked.Parser({ renderer: fileRenderer }).parse(marked.lexer(markdown));
+  } else {
+    html = marked.parse(markdown);
+  }
   blocks.forEach(({ token, latex }) => {
     const rendered = `<div class="katex-display-block">${renderDisplayMathLatex(latex)}</div>`;
     const tagPattern = new RegExp(`<claw-display-math\\s+data-token="${token}"><\\/claw-display-math>`, 'g');
