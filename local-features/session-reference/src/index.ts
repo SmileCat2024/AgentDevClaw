@@ -1394,7 +1394,7 @@ class SessionReferenceFeatureInner implements AgentFeature {
         name: 'session_search',
         parallelizable: true,
         render: { call: 'session-search', result: 'session-search' },
-        description: '搜索历史对话内容，跨工作空间按线程聚合，按域分流：搜对话正文（用户/助手消息）或搜工具调用（工具名+参数、工具结果）。空格分隔多词 AND。接续重放副本不重复命中（前代索引已可搜）。结果带原始消息来源地址（agentId/sessionId/T轮次/消息号），可用 session_read_turn 回读全文。',
+        description: '搜索历史对话内容，自动排除当前对话（含同一线程的其他代），跨工作空间按线程聚合，按域分流：搜对话正文（用户/助手消息）或搜工具调用（工具名+参数、工具结果）。空格分隔多词 AND。接续重放副本不重复命中（前代索引已可搜）。结果带原始消息来源地址（agentId/sessionId/T轮次/消息号），可用 session_read_turn 回读全文。',
         parameters: {
           type: 'object',
           properties: {
@@ -1416,6 +1416,12 @@ class SessionReferenceFeatureInner implements AgentFeature {
           if (!domain) return { error: 'domain is required (conversation|tooling)' };
           try {
             const params = new URLSearchParams({ q: query, domain });
+            // 排除当前对话，避免把正在生成的上下文再次作为搜索证据注入模型。
+            // 服务端会将会话身份提升到所属线程后过滤整条对话（含旧代）。
+            if (this.agentId && this.sessionId) {
+              params.set('excludeAgentId', this.agentId);
+              params.set('excludeSessionId', this.sessionId);
+            }
             const agentFilter = normalizeAgentIdFilter(args?.agentId);
             if (agentFilter) params.set('agentId', agentFilter);
             if (args?.scope === 'main' || args?.scope === 'archived') params.set('scope', args.scope);

@@ -40,7 +40,7 @@ function messageText(message) {
 function fileSizeOf(session) { return Number(session.fileSize) || 0; }
 function queryTerms(query) { return [...new Set(clean(query).toLocaleLowerCase().split(' ').map((term) => term.trim()).filter(Boolean))]; }
 
-export function searchThreadConversations(records, query, { domain = 'conversation', limit = MAX_RESULTS, offset = 0, scope = 'all', from, to } = {}) {
+export function searchThreadConversations(records, query, { domain = 'conversation', limit = MAX_RESULTS, offset = 0, scope = 'all', from, to, excludeThreadId, excludeSession } = {}) {
   const parseDateBound = (value, endOfDay = false) => {
     if (typeof value !== 'string' || !value.trim()) return null;
     const raw = value.trim();
@@ -60,6 +60,8 @@ export function searchThreadConversations(records, query, { domain = 'conversati
   const roleSet = new Set(DOMAIN_ROLES[domain] || DOMAIN_ROLES.conversation);
   const groupByKey = new Map();
   for (const record of records) {
+    if (excludeThreadId && clean(record.threadId) === excludeThreadId) continue;
+    if (excludeSession && excludeSession.agentId === clean(record.agentId) && excludeSession.sessionId === clean(record.sessionId)) continue;
     const recordTime = Date.parse(String(record.updatedAt || ''));
     if (fromTime !== null && (!Number.isFinite(recordTime) || recordTime < fromTime)) continue;
     if (toTime !== null && (!Number.isFinite(recordTime) || recordTime > toTime)) continue;
@@ -210,7 +212,7 @@ async function buildThreadConversationIndex(options, charBudgets, { agentId, ind
   for (const session of sessions) {
     const sessionId = safeId(session.id);
     if (!sessionId) continue;
-    const thread = threadBySession.get(sessionId) || {};
+    const thread = threadBySession.get(`${agentId}/${sessionId}`) || {};
     const mtime = Number(session.fileMtimeMs) || 0;
     const fileSize = fileSizeOf(session);
     const cached = previous?.[sessionId];
@@ -287,9 +289,11 @@ async function buildThreadConversationIndex(options, charBudgets, { agentId, ind
 export function buildThreadSessionLookup(threadIndexEntries) {
   const bySession = new Map();
   for (const thread of Array.isArray(threadIndexEntries) ? threadIndexEntries : []) {
+    const threadId = clean(thread.threadId);
+    const agentId = clean(thread.agentId);
     for (const sessionId of Array.isArray(thread.sessionIds) ? thread.sessionIds : []) {
       const id = clean(sessionId);
-      if (id && !bySession.has(id)) bySession.set(id, { threadId: clean(thread.threadId), title: clean(thread.title) });
+      if (id) bySession.set(`${agentId}/${id}`, { threadId, title: clean(thread.title) });
     }
   }
   return bySession;
@@ -313,6 +317,11 @@ export function setupThreadConversationSearchRoute(app, { discoverAgents, readSe
       const targets = agentsFilter ? allAgents.filter((agent) => agentsFilter.includes(agent.id)) : allAgents;
       const threadsIndex = await readJson(path.join(threadsRoot, 'index.json')).catch(() => ({ threads: [] }));
       const threadBySession = buildThreadSessionLookup(threadsIndex.threads);
+      const excludeAgentId = typeof req.query.excludeAgentId === 'string' ? clean(req.query.excludeAgentId) : '';
+      const excludeSessionId = typeof req.query.excludeSessionId === 'string' ? clean(req.query.excludeSessionId) : '';
+      const excludedThreadId = excludeAgentId && excludeSessionId
+        ? threadBySession.get(`${excludeAgentId}/${excludeSessionId}`)?.threadId
+        : '';
       const indexed = await Promise.all(targets.map(async (agent) => {
         const index = await readSessionIndex(agent.id);
         const { records, coverage } = await ensureThreadConversationIndex({
@@ -330,6 +339,8 @@ export function setupThreadConversationSearchRoute(app, { discoverAgents, readSe
         scope: req.query.scope === 'main' || req.query.scope === 'archived' ? req.query.scope : 'all',
         from: typeof req.query.from === 'string' ? req.query.from : undefined,
         to: typeof req.query.to === 'string' ? req.query.to : undefined,
+        excludeThreadId: excludedThreadId || undefined,
+        excludeSession: excludeAgentId && excludeSessionId ? { agentId: excludeAgentId, sessionId: excludeSessionId } : undefined,
         limit: Number(req.query.limit) || MAX_RESULTS,
         offset: Number(req.query.offset) || 0,
       });

@@ -87,7 +87,7 @@ test('incremental index reuses unchanged sessions and rebuilds on size or mtime 
     const options = {
       agentId: 'a', getAgentSessionDir: () => root,
       getSessionFilePath: () => { readCount++; return sessionPath; },
-      sessions: [session], threadBySession: new Map([['s1', { threadId: 'wt-1', title: 'thread' }]]),
+      sessions: [session], threadBySession: new Map([['a/s1', { threadId: 'wt-1', title: 'thread' }]]),
     };
     const first = await ensureThreadConversationIndex(options);
     assert.equal(readCount, 1);
@@ -220,8 +220,24 @@ test('index guardrail drops tool result rows, then tool-call rows, then skips th
 });
 
 test('thread lookup is built from thread index session membership', () => {
-  const lookup = buildThreadSessionLookup([{ threadId: 'wt-1', title: 'x', sessionIds: ['s1', 's2'] }]);
-  assert.deepEqual(lookup.get('s2'), { threadId: 'wt-1', title: 'x' });
+  const lookup = buildThreadSessionLookup([{ agentId: 'a', threadId: 'wt-1', title: 'x', sessionIds: ['s1', 's2'] }]);
+  assert.deepEqual(lookup.get('a/s2'), { threadId: 'wt-1', title: 'x' });
+});
+
+test('search excludes the current thread and current standalone session', () => {
+  const records = [
+    { agentId: 'a', sessionId: 'current', threadId: 'wt-current', updatedAt: '2026-11-23', messages: [{ role: 'user', text: 'shared needle' }] },
+    { agentId: 'a', sessionId: 'prior', threadId: 'wt-current', updatedAt: '2026-11-22', messages: [{ role: 'user', text: 'shared needle from prior generation' }] },
+    { agentId: 'b', sessionId: 'other', threadId: 'wt-other', updatedAt: '2026-11-21', messages: [{ role: 'user', text: 'shared needle elsewhere' }] },
+  ];
+  const threadFiltered = searchThreadConversations(records, 'shared needle', { excludeThreadId: 'wt-current' });
+  assert.equal(threadFiltered.total, 1);
+  assert.equal(threadFiltered.results[0].threadId, 'wt-other');
+  const sessionFiltered = searchThreadConversations([
+    { ...records[0], threadId: '', sessionId: 'standalone' }, records[2],
+  ], 'shared needle', { excludeSession: { agentId: 'a', sessionId: 'standalone' } });
+  assert.equal(sessionFiltered.total, 1);
+  assert.equal(sessionFiltered.results[0].threadId, 'wt-other');
 });
 
 test('an open reader on the index file degrades persist instead of failing the whole build', async () => {
@@ -304,7 +320,10 @@ test('search route requires domain, honors agentId filter, and returns grouped m
     await fs.writeFile(path.join(sessionsRoot, 'b', 's2.json'), JSON.stringify({ runtime: { context: { messages: [
       { role: 'user', turn: 1, content: 'handoff issue from other agent' },
     ], enrichedMessages: [{ timestamp: 10 }] } } }));
-    await fs.writeFile(path.join(threadsRoot, 'threads', 'index.json'), JSON.stringify({ threads: [] }));
+    await fs.writeFile(path.join(threadsRoot, 'index.json'), JSON.stringify({ threads: [
+      { agentId: 'a', threadId: 'wt-current', title: 'current', sessionIds: ['s1'] },
+      { agentId: 'b', threadId: 'wt-other', title: 'other', sessionIds: ['s2'] },
+    ] }));
     const routes = new Map();
     setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, {
       discoverAgents: async () => [{ id: 'a' }, { id: 'b' }],
@@ -337,6 +356,12 @@ test('search route requires domain, honors agentId filter, and returns grouped m
     // 无 agentId → 全空间。
     const all = await call({ q: 'handoff issue', domain: 'conversation' });
     assert.equal(all.body.total, 2);
+    const excludingCurrentThread = await call({
+      q: 'handoff issue', domain: 'conversation', excludeAgentId: 'a', excludeSessionId: 's1',
+    });
+    assert.equal(excludingCurrentThread.nextError, undefined);
+    assert.equal(excludingCurrentThread.body.total, 1);
+    assert.equal(excludingCurrentThread.body.results[0].threadId, 'wt-other');
     // 多值（宽容通道）：a,b 并集 = 全空间（两空间各有命中）。
     // split 语义退化为整串精确匹配时此断言会失败（'a,b' 匹配不到任何空间 → 0）。
     const multi = await call({ q: 'handoff issue', domain: 'conversation', agentId: 'a,b' });

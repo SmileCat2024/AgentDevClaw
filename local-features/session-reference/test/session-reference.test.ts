@@ -552,13 +552,18 @@ describe('read tools transport and paging', () => {
       return { ok: true, status: 200, json: async () => ({ results: [], indexCoverage: [] }) } as any;
     }) as any;
     try {
-      await (tools.get('session_search')!.execute as any)({ query: 'k', domain: 'conversation', agentId: 'ph' });
+      const feature = new SessionReferenceFeature({ agentId: 'ph', sessionId: 'self-session', serverOrigin: 'http://server.test' });
+      const ownTools = new Map(feature.getTools().map((tool) => [tool.name, tool]));
+      await (ownTools.get('session_search')!.execute as any)({ query: 'k', domain: 'conversation', agentId: 'ph' });
       assert.equal(urls.length, 1);
       assert.match(urls[0], /search_conversations\?[^]*agentId=ph/);
+      assert.match(urls[0], /excludeAgentId=ph/);
+      assert.match(urls[0], /excludeSessionId=self-session/);
       // 数组形态同样走归一化宽容通道（与 session_list 同一 normalizeAgentIdFilter）
-      await (tools.get('session_search')!.execute as any)({ query: 'k', domain: 'conversation', agentId: ['ph', 'coder'] });
+      await (ownTools.get('session_search')!.execute as any)({ query: 'k', domain: 'conversation', agentId: ['ph', 'coder'] });
       assert.equal(urls.length, 2);
       assert.match(urls[1], /agentId=ph%2Ccoder/);
+      assert.match(urls[1], /excludeSessionId=self-session/);
     } finally {
       globalThis.fetch = realFetch;
     }
