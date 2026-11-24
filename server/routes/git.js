@@ -889,7 +889,8 @@ export function setupGitRoutes(app, express) {
       // 可指定分支/引用查看其历史（图形区分支选择器）；默认当前分支 HEAD
       const branch = String(req.body?.branch || '').trim();
       const branchArgs = branch ? [branch, '--'] : [];
-      const format = '%H%x1f%P%x1f%an%x1f%ar%x1f%D%x1f%s';
+      // NUL 作为提交记录分隔符；额外终止符确保末尾提交正文没有换行时仍可完整解析。
+      const format = '%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%ar%x1f%D%x1f%s%x1f%b%x00%x00';
       let text;
       try {
         // --topo-order：保证父提交恒在子提交之后输出（lane 算法的前提，
@@ -906,21 +907,25 @@ export function setupGitRoutes(app, express) {
         throw error;
       }
       const commits = [];
-      // format 输出按行分隔；%s subject 恒为单行，字段用 \x1f 分隔
-      for (const raw of text.split('\n')) {
-        if (!raw.trim()) continue;
-        const [hash, parents, author, relTime, refs, subject] = raw.split('\x1f');
+      // 每条记录以 NUL 分隔；字段用 \x1f 分隔，body 可含换行，不参与记录拆分。
+      for (const raw of text.split(NULL).filter((entry) => entry.trim())) {
+        const [rawHash, parents, author, authorEmail, authorDate, commitDate, relTime, refs, subject, body] = raw.split('\x1f');
+        const hash = String(rawHash || '').trim();
         if (!hash) continue;
         commits.push({
           hash: hash.slice(0, 12),
           fullHash: hash,
           // parents 与 hash 统一截断 12 位：lane 算法靠哈希等值匹配定位行号，
           // 长度不一致会导致所有边匹配失败、图形全乱
-          parents: (parents || '').split(' ').map((s) => s.trim().slice(0, 12)).filter(Boolean),
+          parents: (parents || '').trim().split(' ').map((s) => s.trim().slice(0, 12)).filter(Boolean),
           author: author || '',
+          authorEmail: authorEmail || '',
+          authorDate: authorDate || '',
+          commitDate: commitDate || '',
           relTime: relTime || '',
           refs: parseRefs(refs || ''),
           subject: subject || '',
+          body: String(body || '').trim(),
         });
       }
       // 未推送提交（@{upstream}..HEAD）：供前端画「传出的更改」分组与虚线节点。
@@ -957,9 +962,20 @@ export function setupGitRoutes(app, express) {
       }
       // --stat=300：放宽默认 80 列宽度，长路径/改名路径（old => new 展开
       // 后很长）不再被 "..." 截断；面板行有 title tooltip，完整路径才有意义
-      const text = await runGit(['show', '--stat=300', '--pretty=format:', '--no-color', ref], root);
-      // --stat 行形如：path | 12 ++++++----（计数列为改动总行数，+/- 图符
-      // 按个数还原增删）；二进制：path | Bin [123 -> 456 bytes]（无行计数）
+      const [text, numstatText] = await Promise.all([
+        runGit(['show', '--stat=300', '--pretty=format:', '--no-color', ref], root),
+        runGit(['diff-tree', '--root', '--no-commit-id', '--numstat', '-r', '-M', ref], root),
+      ]);
+      // --stat 用于路径清单；--numstat 提供准确增删数，二进制文件返回 -/-。
+      const numstatByPath = new Map();
+      for (const line of numstatText.split('\n')) {
+        const match = line.match(/^(\d+|-)\t(\d+|-)\t(.+)$/);
+        if (!match) continue;
+        numstatByPath.set(match[3], {
+          added: match[1] === '-' ? 0 : Number(match[1]),
+          removed: match[2] === '-' ? 0 : Number(match[2]),
+        });
+      }
       const files = [];
       for (const line of text.split('\n')) {
         const m = line.match(/^(.+?)\s*\|\s*(?:(\d+)\s*([+-]*)|Bin(?:\s+\d+\s*->\s*\d+\s*bytes)?)\s*$/);
@@ -967,9 +983,10 @@ export function setupGitRoutes(app, express) {
         const name = m[1].trim();
         if (!name || name.startsWith('/')) continue;
         // 二进制行无 +/- 图符：以 0/0 计入（前端对 0 值不渲染数字，仅列名）
+        const counts = numstatByPath.get(name);
         const isBinary = m[2] === undefined;
-        const added = isBinary ? 0 : (m[3].match(/\+/g) || []).length;
-        const removed = isBinary ? 0 : (m[3].match(/-/g) || []).length;
+        const added = counts ? counts.added : isBinary ? 0 : (m[3].match(/\+/g) || []).length;
+        const removed = counts ? counts.removed : isBinary ? 0 : (m[3].match(/-/g) || []).length;
         files.push({ path: name, added, removed });
       }
       res.json({ ok: true, hash: ref, files });

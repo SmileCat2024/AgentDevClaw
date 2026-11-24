@@ -749,6 +749,128 @@
     return '<span class="git-ref is-local">' + esc(name) + '</span>';
   }
 
+  // VS Code scmHistory 在历史项上显示延迟 hover；Claw 的自有浮层将完整哈希、
+  // 作者、时间、说明和引用放在行右侧，避免原生 title 只能展示纯文本且会截断。
+  let commitHoverTimer = null;
+  let commitHoverCloseTimer = null;
+  let commitHover = null;
+  let activeCommitHoverRow = null;
+  function closeCommitHover() {
+    if (commitHoverTimer) { clearTimeout(commitHoverTimer); commitHoverTimer = null; }
+    if (commitHoverCloseTimer) { clearTimeout(commitHoverCloseTimer); commitHoverCloseTimer = null; }
+    if (commitHover) { commitHover.remove(); commitHover = null; }
+    if (activeCommitHoverRow) {
+      activeCommitHoverRow.removeAttribute?.('aria-describedby');
+      activeCommitHoverRow = null;
+    }
+  }
+  function scheduleCommitHoverClose() {
+    if (commitHoverCloseTimer) clearTimeout(commitHoverCloseTimer);
+    commitHoverCloseTimer = setTimeout(() => {
+      commitHoverCloseTimer = null;
+      closeCommitHover();
+    }, 350);
+  }
+  function showCommitHover(row, immediate) {
+    closeCommitHover();
+    const hash = row?.dataset?.gpCommit || '';
+    const commit = state.graph.find((item) => item.hash === hash);
+    if (!commit || typeof document === 'undefined' || !document.body) return;
+    const show = () => {
+      if (!row.isConnected) return;
+      const refs = (commit.refs || []).map(refLabel).join('');
+      const popup = document.createElement('div');
+      popup.className = 'git-commit-hover';
+      popup.id = 'git-commit-hover';
+      row.setAttribute('aria-describedby', popup.id);
+      activeCommitHoverRow = row;
+      popup.setAttribute('role', 'group');
+      popup.setAttribute('aria-label', zh('提交详情', 'Commit details'));
+      const keepHoverOpen = () => {
+        if (commitHoverCloseTimer) { clearTimeout(commitHoverCloseTimer); commitHoverCloseTimer = null; }
+      };
+      popup.addEventListener('pointerenter', keepHoverOpen);
+      popup.addEventListener('pointerleave', scheduleCommitHoverClose);
+      popup.addEventListener('focusin', keepHoverOpen);
+      popup.addEventListener('focusout', scheduleCommitHoverClose);
+      popup.addEventListener('click', async (event) => {
+        const button = event.target.closest?.('[data-gp-copy-hash]');
+        if (!button) return;
+        const status = popup.querySelector('.git-commit-hover-copy-status');
+        try {
+          const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null;
+          if (!clipboard?.writeText) throw new Error('Clipboard API unavailable');
+          await clipboard.writeText(button.dataset.gpCopyHash || '');
+          button.classList.add('copied');
+          if (status) status.textContent = zh('已复制提交号', 'Commit hash copied');
+          button.focus?.();
+          setTimeout(() => button.classList.remove('copied'), 1200);
+        } catch (_) {
+          if (status) status.textContent = zh('复制失败，请检查剪贴板权限', 'Copy failed; check clipboard permission');
+        }
+      });
+      const copyLabel = zh('复制提交号', 'Copy commit hash');
+      popup.innerHTML = [
+        '<div class="git-commit-hover-subject">' + esc(commit.subject) + '</div>',
+        (commit.body ? '<div class="git-commit-hover-body">' + esc(commit.body) + '</div>' : ''),
+        '<div class="git-commit-hover-stats">' + esc(zh('正在读取变更统计…', 'Loading change statistics…')) + '</div>',
+        '<div class="git-commit-hover-meta">' + esc(commit.author)
+          + (commit.authorEmail ? ' <' + esc(commit.authorEmail) + '>' : '')
+          + (commit.relTime ? ' · ' + esc(commit.relTime) : '')
+          + (commit.authorDate ? '<br>' + esc(new Date(commit.authorDate).toLocaleString()) : '') + '</div>',
+        '<div class="git-commit-hover-hash-row"><code class="git-commit-hover-hash">' + esc(commit.fullHash || commit.hash) + '</code>'
+          + '<button type="button" class="message-icon-action is-icon-copy git-commit-copy" data-gp-copy-hash="' + esc(commit.fullHash || commit.hash) + '" aria-label="' + esc(copyLabel) + '" title="' + esc(copyLabel) + '"></button></div>',
+        (refs ? '<div class="git-commit-hover-refs">' + refs + '</div>' : ''),
+        '<div class="git-commit-hover-copy-status" aria-live="polite"></div>',
+      ].join('');
+      document.body.appendChild(popup);
+      const statsRequest = state.commitFiles[commit.hash]
+        ? Promise.resolve(state.commitFiles[commit.hash])
+        : api('commit_files', { dir: activeDir(), hash: commit.hash })
+          .then((data) => {
+            state.commitFiles[commit.hash] = Array.isArray(data.files) ? data.files : [];
+            return state.commitFiles[commit.hash];
+          });
+      statsRequest.then((files) => {
+        if (commitHover !== popup) return;
+        const additions = files.reduce((sum, file) => sum + Number(file.added || 0), 0);
+        const deletions = files.reduce((sum, file) => sum + Number(file.removed || 0), 0);
+        const stats = popup.querySelector('.git-commit-hover-stats');
+        if (stats) stats.innerHTML = [
+          '<span class="git-commit-hover-file-count">' + files.length + ' ' + esc(zh('个文件变更', 'files changed')) + '</span>',
+          (additions ? '<span class="git-num is-add">+' + additions + ' ' + esc(zh('新增', 'insertions')) + '</span>' : ''),
+          (deletions ? '<span class="git-num is-del">-' + deletions + ' ' + esc(zh('删除', 'deletions')) + '</span>' : ''),
+        ].filter(Boolean).join(' ');
+      }).catch(() => {
+        if (commitHover === popup) {
+          const stats = popup.querySelector('.git-commit-hover-stats');
+          if (stats) stats.textContent = zh('变更统计不可用', 'Change statistics unavailable');
+        }
+      });
+      const rect = row.getBoundingClientRect();
+      const width = popup.offsetWidth || 320;
+      const height = Math.min(popup.offsetHeight || 100, Math.max(0, window.innerHeight - 16));
+      popup.style.maxHeight = Math.max(0, window.innerHeight - 16) + 'px';
+      let left = rect.right + 2;
+      if (left + width > window.innerWidth - 8) left = Math.max(8, rect.left - width - 2);
+      const top = Math.max(8, Math.min(rect.top, window.innerHeight - height - 8));
+      popup.style.left = left + 'px';
+      popup.style.top = top + 'px';
+      commitHover = popup;
+    };
+    if (immediate) show();
+    else commitHoverTimer = setTimeout(() => { commitHoverTimer = null; show(); }, 450);
+  }
+  function onCommitHoverIn(e) {
+    const row = e.target.closest?.('[data-gp-commit]');
+    if (!row || (e.relatedTarget && row.contains(e.relatedTarget))) return;
+    showCommitHover(row, e.type === 'focusin');
+  }
+  function onCommitHoverOut(e) {
+    const row = e.target.closest?.('[data-gp-commit]');
+    if (row && !row.contains(e.relatedTarget)) scheduleCommitHoverClose();
+  }
+
   async function ensureCommitFiles(hash) {
     if (state.commitFiles[hash]) return;
     try {
@@ -921,7 +1043,7 @@
         ? renderCommitFiles(c.hash, rowW)
         : '';
       return [
-        '<div class="git-history-row' + (isHead ? ' is-head' : '') + (state.expandedCommit === c.hash ? ' is-expanded' : '') + '" style="--git-row-w:' + rowW + 'px" data-gp-commit="' + esc(c.hash) + '" title="' + esc(c.author + ' · ' + c.relTime) + '">',
+        '<div class="git-history-row' + (isHead ? ' is-head' : '') + (state.expandedCommit === c.hash ? ' is-expanded' : '') + '" style="--git-row-w:' + rowW + 'px" data-gp-commit="' + esc(c.hash) + '" role="button" tabindex="0" aria-label="' + esc(c.subject + ', ' + c.author + ', ' + (c.fullHash || c.hash)) + '">',
         '<span class="git-history-text">',
         '<span class="git-history-subject">' + esc(c.subject) + '</span>',
         refs,
@@ -1480,6 +1602,14 @@
     if (typeof syncPanelBodyHtmlCache === 'function') syncPanelBodyHtmlCache();
   }
 
+  function onCommitRowKeydown(e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const row = e.target.closest?.('[data-gp-commit]');
+    if (!row || e.target.closest?.('[data-gp-copy-hash]')) return;
+    e.preventDefault();
+    toggleCommit(row.dataset.gpCommit || '');
+  }
+
   function onPanelBodyClick(e) {
     // 分区头折叠（自管状态，不经原生 details）
     const subHead = e.target.closest('.git-sub-head');
@@ -1574,12 +1704,23 @@
     featurePanelBody.addEventListener('mousedown', onSplitterDown);
     featurePanelBody.addEventListener('scroll', onGraphScroll, true);
     featurePanelBody.addEventListener('click', onPanelBodyClick);
+    featurePanelBody.addEventListener('keydown', onCommitRowKeydown);
+    featurePanelBody.addEventListener('pointerover', onCommitHoverIn);
+    featurePanelBody.addEventListener('pointerout', onCommitHoverOut);
+    featurePanelBody.addEventListener('focusin', onCommitHoverIn);
+    featurePanelBody.addEventListener('focusout', onCommitHoverOut);
     document.body.addEventListener('click', onBranchMenuClick);
     document.body.addEventListener('click', onRepoMenuClick);
     host.effect(() => {
       featurePanelBody.removeEventListener('mousedown', onSplitterDown);
       featurePanelBody.removeEventListener('scroll', onGraphScroll, true);
       featurePanelBody.removeEventListener('click', onPanelBodyClick);
+      featurePanelBody.removeEventListener('keydown', onCommitRowKeydown);
+      featurePanelBody.removeEventListener('pointerover', onCommitHoverIn);
+      featurePanelBody.removeEventListener('pointerout', onCommitHoverOut);
+      featurePanelBody.removeEventListener('focusin', onCommitHoverIn);
+      featurePanelBody.removeEventListener('focusout', onCommitHoverOut);
+      closeCommitHover();
       document.body.removeEventListener('click', onBranchMenuClick);
       document.body.removeEventListener('click', onRepoMenuClick);
     });

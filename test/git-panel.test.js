@@ -275,10 +275,10 @@ describe('git graph / commit_files', () => {
     try {
       await fs.writeFile(path.join(dir, 'a.txt'), 'v1');
       git('add -A');
-      git('commit -q -m first');
+      git('commit -q -m first -m "first commit body"');
       await fs.writeFile(path.join(dir, 'a.txt'), 'v2');
       git('add -A');
-      git('commit -q -m second');
+      git('commit -q -m second -m "Second commit details" -m "Closes #42"');
       git('tag v1.0');
 
       const { code, data } = await api('/protoclaw/git/graph', { dir, limit: 10 });
@@ -286,7 +286,13 @@ describe('git graph / commit_files', () => {
       assert.equal(data.commits.length, 2);
       const [head, first] = data.commits;
       assert.equal(head.subject, 'second');
+      assert.equal(head.body, 'Second commit details\n\nCloses #42');
+      assert.match(head.authorEmail, /@/);
+      assert.match(head.authorDate, /^\d{4}-\d{2}-\d{2}T/);
+      assert.match(head.commitDate, /^\d{4}-\d{2}-\d{2}T/);
       assert.equal(first.subject, 'first');
+      assert.equal(first.body, 'first commit body');
+      assert.match(head.fullHash, /^[0-9a-f]{40}$/);
       assert.equal(head.parents.length, 1);
       assert.equal(head.parents[0].slice(0, 7), first.hash.slice(0, 7));
       // HEAD -> master 装饰 + tag

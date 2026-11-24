@@ -10,6 +10,7 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createFrontendSandbox } from './helpers/frontend-vm.js';
 import { loadEsmPluginInSandbox } from './helpers/load-esm-plugin.js';
 import { loadModuleOnce } from './helpers/esm-module-loader.js';
@@ -34,14 +35,30 @@ const okStatus = (dir) => ({
   ok: true, isRepo: true, root: dir,
   status: { current: 'main', files: [], ahead: 1, behind: 0, tracking: 'origin/main' },
 });
-const okGraph = { ok: true, commits: [{ hash: 'a1b2c3d4e5f6', parents: [], author: 'x', relDate: '1d', subject: 'init' }], aheadHashes: [] };
+const okGraph = {
+  ok: true,
+  commits: [{
+    hash: 'a1b2c3d4e5f6',
+    fullHash: 'a1b2c3d4e5f6789012345678901234567890abcd',
+    parents: [],
+    author: 'x',
+    authorEmail: 'dev@example.com',
+    authorDate: '2026-05-01T12:00:00+00:00',
+    relTime: '1 day ago',
+    subject: 'init',
+    body: 'Detailed commit explanation',
+    refs: [{ type: 'head', name: 'main' }],
+  }],
+  aheadHashes: [],
+};
 const okBranches = { ok: true, locals: [], remotes: [], current: 'main' };
 const record = { workspace_sessions: { sessions: [{ id: 'sess-1', openDirectory: '/repo' }] } };
 
-async function makeSandbox({ fetchImpl, agentRecord = record } = {}) {
+async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) {
   const timers = new Set();
   const bodyListeners = {};
   const docBodyListeners = {};
+  const appendedBodyNodes = [];
   let autoTickFn = null;
   const trackedSetTimeout = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
   const trackedSetInterval = (fn, ms) => { autoTickFn = fn; const t = setInterval(fn, ms); timers.add(t); return t; };
@@ -56,11 +73,32 @@ async function makeSandbox({ fetchImpl, agentRecord = record } = {}) {
     getElementById: () => null,
     querySelector: () => null,
     querySelectorAll: () => [],
-    createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, appendChild() {}, remove() {}, addEventListener() {}, innerHTML: '' }),
+    createElement: (tag) => ({
+      tagName: tag,
+      style: {},
+      dataset: {},
+      listeners: {},
+      classList: { add() {}, remove() {} },
+      setAttribute(name, value) { this[name] = value; },
+      appendChild() {},
+      remove() { this.isConnected = false; },
+      addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+      querySelector(selector) {
+        if (selector === '.git-commit-hover-copy-status') return this.copyStatus || (this.copyStatus = { textContent: '' });
+        if (selector === '.git-commit-hover-stats') return this.stats || (this.stats = { textContent: '', innerHTML: '' });
+        return null;
+      },
+      innerHTML: '',
+      offsetWidth: 320,
+      offsetHeight: 90,
+      isConnected: true,
+      getBoundingClientRect() { return { top: 30, left: 20, right: 220, bottom: 56 }; },
+    }),
     addEventListener() {},
     removeEventListener() {},
     body: {
       addEventListener(type, fn) { (docBodyListeners[type] = docBodyListeners[type] || []).push(fn); },
+      appendChild(node) { appendedBodyNodes.push(node); },
       removeEventListener() {},
     },
   };
@@ -68,6 +106,7 @@ async function makeSandbox({ fetchImpl, agentRecord = record } = {}) {
   const ctx = createFrontendSandbox({
     fetch: fetchImpl,
     AbortController,
+    navigator: { clipboard },
     requestAnimationFrame: (fn) => fn(),
     setTimeout: trackedSetTimeout,
     clearTimeout: trackedClear,
@@ -83,6 +122,7 @@ async function makeSandbox({ fetchImpl, agentRecord = record } = {}) {
     renderFeaturePanel: () => { ctx.__dom = ctx.__gitPanel.render(); },
   });
   ctx.__disposeTimers = () => { for (const t of timers) trackedClear(t); timers.clear(); };
+  ctx.__appendedBodyNodes = appendedBodyNodes;
   ctx.__autoTick = () => { if (autoTickFn) autoTickFn(); };
   ctx.__fireBody = (type, event) => (bodyListeners[type] || []).forEach((fn) => fn(event));
   ctx.__fireDocBody = (type, event) => (docBodyListeners[type] || []).forEach((fn) => fn(event));
@@ -103,6 +143,65 @@ const goodFetch = () => async (url) => {
 const tick = () => new Promise((r) => setTimeout(r, 40));
 
 describe('git-panel 刷新链路稳定性', () => {
+  it('提交历史悬浮卡可移入且复制完整提交号', async () => {
+    let copied = '';
+    const ctx = await makeSandbox({
+      fetchImpl: async (url) => {
+        if (url.endsWith('/commit_files')) {
+          return { ok: true, json: async () => ({ ok: true, files: [{ path: 'a.js', added: 3, removed: 2 }] }) };
+        }
+        return goodFetch()(url);
+      },
+      clipboard: { writeText: async (value) => { copied = value; } },
+    });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const html = ctx.__gitPanel.render();
+      assert.match(html, /data-gp-commit="a1b2c3d4e5f6"[^>]*role="button"[^>]*tabindex="0"/, '提交行作为按钮可通过键盘聚焦');
+      assert.ok(html.includes('aria-label="init, x, a1b2c3d4e5f6789012345678901234567890abcd"'), '辅助标签包含说明、作者和完整提交哈希');
+
+      let hoverRow = {
+        isConnected: true,
+        dataset: { gpCommit: 'a1b2c3d4e5f6' },
+        attributes: {},
+        setAttribute(name, value) { this.attributes[name] = value; },
+        removeAttribute(name) { delete this.attributes[name]; },
+        getBoundingClientRect: () => ({ top: 30, left: 20, right: 220, bottom: 56 }),
+      };
+      ctx.__fireBody('focusin', { type: 'focusin', target: { closest: () => hoverRow } });
+      const popup = ctx.__appendedBodyNodes.find((node) => node.className === 'git-commit-hover');
+      assert.ok(popup, '键盘聚焦提交行会创建悬浮信息卡');
+      assert.ok(popup.innerHTML.includes('a1b2c3d4e5f6789012345678901234567890abcd'), '卡片显示完整提交哈希');
+      assert.ok(popup.innerHTML.includes('x') && popup.innerHTML.includes('1 day ago'), '卡片显示作者与相对时间');
+      assert.ok(popup.innerHTML.includes('init'), '卡片显示提交标题');
+      assert.ok(popup.innerHTML.includes('Detailed commit explanation'), '卡片显示完整提交说明正文');
+      assert.ok(popup.innerHTML.includes('dev@example.com'), '卡片显示作者邮箱');
+      assert.ok(popup.innerHTML.includes('main'), '卡片显示提交引用标签');
+      assert.match(popup.innerHTML, /class="message-icon-action is-icon-copy git-commit-copy"/, '复制操作复用项目既有图标按钮样式');
+      const css = await readFile(new URL('../public/styles/layout.css', import.meta.url), 'utf8');
+      assert.match(css, /\.git-commit-hover \.git-commit-copy\s*\{[^}]*opacity:\s*1/s, '悬浮卡显式覆盖消息复制按钮默认隐藏状态');
+      assert.match(css, /\.git-commit-hover-body\s*\{[^}]*max-height:\s*min\(180px,\s*30vh\)[^}]*overflow-y:\s*auto/s, '长提交正文限制高度并在正文区域滚动');
+      assert.match(css, /\.git-commit-hover\s*\{[^}]*max-height:\s*calc\(100vh - 16px\)[^}]*overflow-y:\s*auto/s, '完整卡片高度限制在视口内');
+      assert.match(css, /\.git-commit-hover \.git-commit-copy:hover,\s*\.git-commit-hover \.git-commit-copy:focus-visible\s*\{\s*outline:\s*none/s, '悬浮卡复制图标不显示紫色焦点框');
+      assert.ok(popup.innerHTML.includes('aria-label="复制提交号"'), '复制图标具有可访问名称');
+      assert.equal(popup.style.left, '222px', '悬浮卡紧邻提交行右侧，保持指针可移入');
+      popup.listeners.pointerenter[0]();
+      hoverRow.contains = (target) => target === popup;
+      ctx.__fireBody('pointerout', { type: 'pointerout', target: { closest: () => hoverRow }, relatedTarget: popup });
+      assert.equal(popup.isConnected, true, '指针从提交行移入浮层过程中不会关闭');
+      popup.listeners.click[0]({ target: { closest: () => ({ dataset: { gpCopyHash: 'a1b2c3d4e5f6789012345678901234567890abcd' }, classList: { add() {}, remove() {} }, focus() {} }) } });
+      await tick();
+      assert.equal(copied, 'a1b2c3d4e5f6789012345678901234567890abcd', '复制操作写入完整提交哈希');
+      assert.equal(popup.copyStatus.textContent, '已复制提交号', '复制成功状态对用户可见');
+      assert.match(popup.stats.innerHTML, /1 个文件变更/);
+      assert.match(popup.stats.innerHTML, /git-num is-add[^>]*>\+3 新增</, '新增行数使用既有新增颜色样式');
+      assert.match(popup.stats.innerHTML, /git-num is-del[^>]*>-2 删除</, '删除行数使用既有删除颜色样式');
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
   it('目录暂态丢失时保留已加载面板，不清空', async () => {
     const ctx = await makeSandbox({ fetchImpl: goodFetch() });
     try {
