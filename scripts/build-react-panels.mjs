@@ -74,7 +74,9 @@ for (const entry of entries) {
       name: 'panel-css-text',
       setup(buildApi) {
         buildApi.onLoad({ filter: /\.css$/ }, async args => {
-          const css = await readFile(args.path, 'utf8');
+          // 按 LF 内嵌：仓库内以 LF 存储，但 autocrlf 检出后工作区是 CRLF，原样内嵌会让
+          // 同一份源码在不同检出方式下产出不同的产物字节（CSS 字符串不经过 esbuild 的换行归一）。
+          const css = (await readFile(args.path, 'utf8')).replace(/\r\n/g, '\n');
           return { contents: `export default ${JSON.stringify(css)};`, loader: 'js' };
         });
       },

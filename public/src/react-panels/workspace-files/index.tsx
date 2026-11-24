@@ -13,6 +13,8 @@
 //   切回原会话即恢复（面板关闭重开也恢复，上限 8 个会话，LRU 淘汰）。
 // - 无任何轮询：会话身份经 claw:session-view-changed 事件感知；目录在
 //   面板打开与每次展开目录时读取（展开即取最新，无需手动刷新按钮）。
+// - 现场上下文（固定状态、现场键、身份）由宿主在挂载容器上分发 claw:files-scene-context，
+//   监听绑在同一个容器上（scene-context.ts），不挂 window。
 // - 文件按类型渲染（对齐 DSH DocumentPreview 支持矩阵）：markdown 走全局
 //   renderMarkdown 管线；代码用全局 hljs 高亮 + 行号槽；图片走服务端 base64
 //   dataUrl；csv/tsv 表格化；html/htm 以沙箱 iframe（禁脚本）渲染源码；
@@ -33,6 +35,8 @@ import type {
 import { createRoot } from 'react-dom/client';
 import cssText from './style.css';
 import { FileTypeIcon, FolderCloseIcon, FolderOpenIcon, ZoomInIcon, ZoomOutIcon } from './icons.tsx';
+import { createSceneContextSource } from './scene-context.ts';
+import type { Identity, PanelContext, SceneContextSource } from './scene-context.ts';
 import type { ReactNode } from 'react';
 
 type Entry = { name: string; path: string; kind: 'directory' | 'file'; supported?: boolean; size?: number };
@@ -45,12 +49,6 @@ type Preview =
   | { state: 'pdf' | 'video' | 'audio'; url: string; mimeType: string }
   | { state: 'office-pdf'; url: string; mimeType: string };
 type FileTab = { path: string; name: string; preview: Preview };
-type Identity = { agentId: string; sessionId: string };
-type PanelContext = {
-  identity?: Identity;
-  instanceKey?: string;
-  pinned?: boolean;
-};
 type Pane = { id: number; tabs: string[]; active: string }; // 页签 id：'tree' 或文件路径
 // center = 双 pane 时的落区形态：整个对方 pane 高亮，语义是移动页签而非再拆分。
 type SplitDirection = 'horizontal' | 'vertical'; // horizontal = 左右分栏，vertical = 上下分栏
@@ -710,15 +708,17 @@ function insertTabAt(tabs: string[], tabId: string, targetId: string, after: boo
 const DRAG_ARM_DELAY = 180;
 const DRAG_INTENT_DISTANCE = 24;
 
-function WorkspaceFiles({ panelContext: initialPanelContext = {} }: { panelContext?: PanelContext }) {
+function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSource }: {
+  panelContext?: PanelContext;
+  sceneContextSource: SceneContextSource;
+}) {
   const [panelContext, setPanelContext] = useState<PanelContext>(initialPanelContext);
   const contextRef = useRef(panelContext);
   const activeIdentityRef = useRef<Identity>(readIdentity(panelContext.identity));
   contextRef.current = panelContext;
+  // 只用到状态 setter 与 ref，订阅一次即可；订阅前已到达的上下文由事件源补投。
   useEffect(() => {
-    const onSceneContext = (event: Event) => {
-      const next = (event as CustomEvent<PanelContext>).detail;
-      if (!next) return;
+    const applySceneContext = (next: PanelContext) => {
       const previous = contextRef.current;
       const sceneChanged = previous.instanceKey !== next.instanceKey;
       const nextIdentity = readIdentity(next.identity);
@@ -743,9 +743,8 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {} }: { panelConte
         }
       }
     };
-    window.addEventListener('claw:files-scene-context', onSceneContext);
-    return () => window.removeEventListener('claw:files-scene-context', onSceneContext);
-  }, []);
+    return sceneContextSource.subscribe(applySceneContext);
+  }, [sceneContextSource]);
   const [identity, setIdentity] = useState<Identity>(() => readIdentity(panelContext.identity));
   activeIdentityRef.current = identity;
   const followsCurrentSession = !panelContext.pinned;
@@ -1526,6 +1525,10 @@ export function mount(host: HTMLElement, panelContext: PanelContext = {}) {
     document.head.append(style);
   }
   const root = createRoot(host);
-  root.render(<WorkspaceFiles panelContext={panelContext} />);
-  return () => root.unmount();
+  const sceneContextSource = createSceneContextSource(host);
+  root.render(<WorkspaceFiles panelContext={panelContext} sceneContextSource={sceneContextSource} />);
+  return () => {
+    sceneContextSource.dispose();
+    root.unmount();
+  };
 }

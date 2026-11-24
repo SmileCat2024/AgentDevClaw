@@ -1,0 +1,42 @@
+// 现场上下文来源：宿主层（app-ui.js 的 files 面板）在 mountBody 交给面板的容器上分发
+// claw:files-scene-context，事件不冒泡。监听必须绑在同一个容器对象上——挂在 window 上
+// 收不到；多实例并存时 window 级监听还会收到别的实例的事件。
+// 监听在 React 渲染之前同步注册：事件先于组件订阅到达时先暂存最新一份，订阅时补投，不丢更新。
+
+export type Identity = { agentId: string; sessionId: string };
+
+export type PanelContext = {
+  identity?: Identity;
+  instanceKey?: string;
+  pinned?: boolean;
+};
+
+export type SceneContextSource = {
+  /** 订阅现场上下文；订阅前已到达过上下文时，先补投最新一份。返回取消订阅函数。 */
+  subscribe: (listener: (next: PanelContext) => void) => () => void;
+  /** 卸载时摘除容器上的监听。 */
+  dispose: () => void;
+};
+
+export function createSceneContextSource(host: EventTarget): SceneContextSource {
+  let latest: PanelContext | null = null;
+  let listener: ((next: PanelContext) => void) | null = null;
+  const onSceneContext = (event: Event) => {
+    const next = (event as CustomEvent<PanelContext>).detail;
+    if (!next) return;
+    latest = next;
+    listener?.(next);
+  };
+  host.addEventListener('claw:files-scene-context', onSceneContext);
+  return {
+    subscribe(nextListener) {
+      listener = nextListener;
+      if (latest) nextListener(latest);
+      return () => { listener = null; };
+    },
+    dispose() {
+      listener = null;
+      host.removeEventListener('claw:files-scene-context', onSceneContext);
+    },
+  };
+}

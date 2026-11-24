@@ -38839,6 +38839,32 @@ function FolderCloseIcon({ size = 16, className }) {
   ] });
 }
 
+// public/src/react-panels/workspace-files/scene-context.ts
+function createSceneContextSource(host) {
+  let latest = null;
+  let listener = null;
+  const onSceneContext = (event) => {
+    const next = event.detail;
+    if (!next) return;
+    latest = next;
+    listener?.(next);
+  };
+  host.addEventListener("claw:files-scene-context", onSceneContext);
+  return {
+    subscribe(nextListener) {
+      listener = nextListener;
+      if (latest) nextListener(latest);
+      return () => {
+        listener = null;
+      };
+    },
+    dispose() {
+      listener = null;
+      host.removeEventListener("claw:files-scene-context", onSceneContext);
+    }
+  };
+}
+
 // public/src/react-panels/workspace-files/index.tsx
 import { jsx as jsx2, jsxs as jsxs2 } from "/src/react-panels-dist/shared/react-jsx-runtime.js?v=^19.3.1";
 var TREE_TAB = "tree";
@@ -39431,15 +39457,13 @@ function insertTabAt(tabs, tabId, targetId, after) {
 }
 var DRAG_ARM_DELAY = 180;
 var DRAG_INTENT_DISTANCE = 24;
-function WorkspaceFiles({ panelContext: initialPanelContext = {} }) {
+function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSource }) {
   const [panelContext, setPanelContext] = useState(initialPanelContext);
   const contextRef = useRef(panelContext);
   const activeIdentityRef = useRef(readIdentity(panelContext.identity));
   contextRef.current = panelContext;
   useEffect(() => {
-    const onSceneContext = (event) => {
-      const next = event.detail;
-      if (!next) return;
+    const applySceneContext = (next) => {
       const previous = contextRef.current;
       const sceneChanged = previous.instanceKey !== next.instanceKey;
       const nextIdentity = readIdentity(next.identity);
@@ -39475,9 +39499,8 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {} }) {
         }
       }
     };
-    window.addEventListener("claw:files-scene-context", onSceneContext);
-    return () => window.removeEventListener("claw:files-scene-context", onSceneContext);
-  }, []);
+    return sceneContextSource.subscribe(applySceneContext);
+  }, [sceneContextSource]);
   const [identity, setIdentity] = useState(() => readIdentity(panelContext.identity));
   activeIdentityRef.current = identity;
   const followsCurrentSession = !panelContext.pinned;
@@ -40172,8 +40195,12 @@ function mount(host, panelContext = {}) {
     document.head.append(style);
   }
   const root = createRoot(host);
-  root.render(/* @__PURE__ */ jsx2(WorkspaceFiles, { panelContext }));
-  return () => root.unmount();
+  const sceneContextSource = createSceneContextSource(host);
+  root.render(/* @__PURE__ */ jsx2(WorkspaceFiles, { panelContext, sceneContextSource }));
+  return () => {
+    sceneContextSource.dispose();
+    root.unmount();
+  };
 }
 export {
   mount
