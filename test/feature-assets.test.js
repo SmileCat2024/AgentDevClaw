@@ -288,6 +288,43 @@ describe('composePanelDeclarations', async () => {
     assert.equal(mountedPanel.pluginId, 'mounted-panel');
   });
 
+  it('清单声明的 isolation / react 随面板声明下发，未声明与非法值回落缺省（ADR-0056 §2 §4）', async () => {
+    // 外部包把这两个字段写在 manifest ui.panels[]；下发的 meta 是前端唯一能读到的清单内容
+    const made = makePluginTgz({
+      packageName: 'isolation-plugin',
+      version: '1.0.0',
+      manifest: uiManifest([
+        { id: 'isolated-panel', entry: 'index.js', scope: 'assembly', isolation: 'shadow', react: 'shared' },
+        { id: 'plain-panel', entry: 'index.js', scope: 'assembly' },
+        { id: 'bogus-panel', entry: 'index.js', scope: 'assembly', isolation: 'weird', react: 'vendor' },
+      ]),
+    });
+    const assetsRoot = join(root, 'assets');
+    await extractClientAssets(
+      { archivePath: made.archivePath, packageName: 'isolation-plugin', version: '1.0.0', archiveDigest: made.digest },
+      { expectClient: true, assetsRoot },
+    );
+    const table = makeLayerTable({
+      'programming-helper': { 'isolation-plugin': { $mount: { package: 'isolation-plugin', version: '1.0.0' } } },
+    });
+
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      resolvers: table,
+      assetsRoot,
+    });
+
+    assert.deepEqual(warnings, []);
+    const meta = new Map(declarations.map((d) => [d.panelId, d.meta]));
+    assert.equal(meta.get('isolated-panel').isolation, 'shadow');
+    assert.equal(meta.get('isolated-panel').react, 'shared');
+    // 两个字段始终下发（含缺省值）：前端按 meta 覆盖已注册的面板，缺字段不会把 shadow 改回 legacy
+    assert.equal(meta.get('plain-panel').isolation, 'legacy');
+    assert.equal(meta.get('plain-panel').react, 'bundled');
+    assert.equal(meta.get('bogus-panel').isolation, 'legacy');
+    assert.equal(meta.get('bogus-panel').react, 'bundled');
+  });
+
   it('默认装配源（global 层 $mount）→ 面板可见范围 = opt-in 身份集合（ADR-0046 2026-11-19 修订）', async () => {
     const fixture = makePluginTgz({
       packageName: 'global-mounted-plugin',

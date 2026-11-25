@@ -1,7 +1,7 @@
 # ADR-0056: 面板插件的依赖共享与隔离契约——React 实例身份、样式边界与 SDK 分层
 
 日期：2026-11-24
-状态：Proposed（契约已决策；宿主侧改动待实施，SDK 主体等第一个外部面板插件出现后从真实需求抽取）
+状态：Proposed（契约已决策；宿主侧改动待实施——2026-11-24 已先行落地第 2、4 步，范围见 §4 与实施步骤；SDK 主体等第一个外部面板插件出现后从真实需求抽取）
 关联：[ADR-0044](0044-frontend-panel-plugins-and-effect-ownership.md)（面板插件协议第四维度；本篇修订其不做清单"宿主不提供构建链"一条，
 "不做插件间 provide/inject"不改判）、[ADR-0045](0045-external-plugin-package-and-workspace-assembly.md)（单 tgz 三面与资产 URL）、
 [ADR-0046](0046-plugin-management-product-system.md)（面板协议 minor 冻结承诺：本篇新增字段均缺省兼容）、
@@ -106,8 +106,24 @@ ui.panels[].isolation: 'legacy' | 'shadow'   // 缺省 'legacy'
 行为不变——这是选 opt-in 而非一刀切的决定性理由：一刀切会让所有向 `document.head` 注入样式的存量
 面板整面板裸掉。
 
-声明 `shadow` 的面板，宿主在调用 `mountBody` 前对容器 `attachShadow({ mode: 'open' })`，传给面板的
-`bodyEl` 是 shadow root。宿主自有容器样式（`.feature-panel-body` 等）在 shadow host 外层，不受影响。
+声明 `shadow` 的面板，宿主在调用 `mountBody` 前准备好 shadow root，传给面板的 `bodyEl` 就是这个
+shadow root。宿主自有容器样式（`.feature-panel-body` 等）在 shadow host 外层，不受影响。
+
+shadow host 用哪个元素（2026-11-24 实施时明确）：无现场形态的容器面板（外部插件面板的常态）由宿主在
+`.feature-panel-body` 内新建一个包装元素作 shadow host，随面板卸载一并移除。`.feature-panel-body` 由
+全部面板共用，而 shadow root 挂上后无法单独摘除——挂在共用容器上，之后渲染进该容器的所有面板内容
+都不可见。现场实例面板（ADR-0057）每次挂载本来就有独占的容器节点，其 shadow 化尚未实施，届时以
+该节点为 shadow host。
+
+清单声明与实现模块的合流点：清单里的 `react` / `isolation` 随面板声明下发，成为懒面板占位的 meta；
+实现模块注册并替换占位时沿用占位上的值。任一处声明即生效。
+
+呈现声明在替换占位时同样合流。侧栏按钮的文字与图标、自定义排序、面板标题与界面过滤读的都是替换后的
+面板对象，所以实现模块只提供行为时不必在模块里再写一遍声明：
+
+- `label` / `icon` / `order` / `description` 以清单为准——运行期的声明更新也是写回这里。
+- `title` 只在模块没有自带时沿用清单的：模块的 `title` 可以是随状态变化的函数。
+- `when` 逐字段取值：模块声明的字段优先，没声明的沿用清单。
 
 三条配套规则：
 
@@ -215,6 +231,8 @@ external 构建配置、`host.injectStyle`、打包 CLI 的裸说明符校验。
 3. `action-dispatcher` 改 `composedPath` 分发（§4）。验证：shadow 内外 `data-action` 点击均正确分发。
 4. `debug-panel-host` 对 `isolation: 'shadow'` 面板 `attachShadow`，`bodyEl` 传 shadow root（§4）。
    验证：声明 shadow 的测试面板拿到 `ShadowRoot`；`legacy` 面板行为不变。
+   （2026-11-24 已实施，限无现场形态的容器面板；第 2 步的声明字段同时打通了下发与合流；呈现声明的合流
+   也已完成，见 §4。）
 5. workspace-files 迁 shadow（§4 §7）：样式注入改 shadow root、搬页签样式、自带 highlight.js。
    验证：渲染、主题切换、页签拖拽、事件分发、scenes 暂存与接回均正常。
 6. 导入阶段裸说明符扫描 + `requirements` 校验（§6）。验证：含裸 `import 'xlsx'` 的构造 tgz 被拒并

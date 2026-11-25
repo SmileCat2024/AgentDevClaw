@@ -89,10 +89,9 @@ export function createDomHarness() {
       }
     }
 
+    // 与 insertBefore 同一套移动语义：节点已有父元素时先从原处摘除。
     appendChild(child) {
-      child.parentNode = this;
-      this.children.push(child);
-      return child;
+      return this.insertBefore(child, null);
     }
 
     insertBefore(child, reference) {
@@ -150,6 +149,16 @@ export function createDomHarness() {
       return null;
     }
 
+    matches(selector) {
+      // 逗号分隔的选择器列表：裸标签名按 tagName 比对，其余走 matchesSelector
+      // 支持的简单选择器（类 / id / data 属性）。
+      return selector.split(',').some((part) => {
+        const simple = part.trim();
+        if (/^[\w-]+$/.test(simple)) return this.tagName === simple.toUpperCase();
+        return matchesSelector(this, simple);
+      });
+    }
+
     getBoundingClientRect() {
       const index = this.parentNode ? this.parentNode.children.indexOf(this) : 0;
       const height = 40;
@@ -162,6 +171,13 @@ export function createDomHarness() {
       const listeners = this.listeners.get(type) || [];
       listeners.push(listener);
       this.listeners.set(type, listeners);
+    }
+
+    removeEventListener(type, listener) {
+      const listeners = this.listeners.get(type);
+      if (!listeners) return;
+      const index = listeners.lastIndexOf(listener);
+      if (index >= 0) listeners.splice(index, 1);
     }
 
     setAttribute(name, value) {

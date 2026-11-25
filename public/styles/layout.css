@@ -9203,6 +9203,105 @@ body[data-theme="light"] .slash-menu {
   background: var(--hover-bg);
 }
 
+/* 全局浮动插件组件（ClawHost.floats）
+   面板里的节点被拉出后由宿主持有：浮在输入条（1000）之上、弹窗（9100）
+   之下，所以切换右栏不影响它，设置类弹窗仍能盖住它。外壳沿用玻璃三件套
+   （同 .call-elapsed-capsule）；动作钮走 .feature-detail-close 配方，悬停
+   或聚焦时出现，不占内容排版。拖动时右栏区域高亮为放回落点。 */
+.claw-float {
+  position: fixed;
+  z-index: 1100;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.2);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.2);
+  box-shadow: 0 12px 32px var(--shadow-strong);
+  color: var(--text-primary);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
 
+.claw-float.is-dragging {
+  cursor: grabbing;
+}
 
+.claw-float__body {
+  min-width: 0;
+  border-radius: 15px;
+  overflow: hidden;
+}
 
+.claw-float__actions {
+  position: absolute;
+  top: -14px;
+  right: -14px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+
+.claw-float:hover .claw-float__actions,
+.claw-float:focus-within .claw-float__actions,
+.claw-float.is-dragging .claw-float__actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.claw-float__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.claw-float-return-zone {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1090;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.claw-float-return-zone::before {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border: 1px dashed var(--glass-border);
+  border-radius: 16px;
+  background: var(--hover-bg);
+  opacity: 0.6;
+}
+
+.claw-float-return-zone.is-visible {
+  display: flex;
+}
+
+.claw-float-return-zone.is-active::before {
+  border-color: var(--accent-text);
+  background: var(--accent-bg);
+  opacity: 1;
+}
+
+.claw-float-return-zone__label {
+  position: relative;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.3);
+  box-shadow: inset 0 0 0 1px var(--glass-border);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}

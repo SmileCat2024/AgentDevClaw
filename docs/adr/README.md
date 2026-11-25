@@ -69,6 +69,7 @@
 - [0051 前端 ESM 绞杀者迁移](0051-frontend-esm-strangler-migration.md) — classic-script 全局共享模式渐进拆解为原生 ESM：绞杀者模式 + window 访问器兼容桥、内核域先行、不引入构建器（实施中）
 - [0056 面板插件的依赖共享与隔离契约](0056-panel-plugin-dependency-sharing-and-isolation-contract.md) — 依赖两分类（工具类可选共享 / 单例类 shared|bundled 二选一）、React 实例挂载校验、shadow 隔离 opt-in + 组件自带样式 + 主题变量穿透、共享 React 入口按 major 冻结、裸说明符导入拒绝、SDK 三层推进（Proposed）
 - [0057 面板打开请求协议](0057-panel-open-request-protocol.md) — 发送方经宿主单一入口按类型投递打开请求：类型认领（`opens`）、请求形状（type / identity / target / params）、`onNavigate` 投递保证与多现场选择钩子；附带决定文件读取接口先接受本地绝对路径、权限模型后补（Accepted）
+- [0058 浮动插件组件](0058-floating-plugin-components.md) — 面板里的节点交给宿主 `host.floats` 后由页面级浮层持有：按住拖动、位置记忆、拖回右栏或按钮放回（同一节点回原位）、刷新后经 `restore` 重建、插件卸载按 owner 收回；节点自带样式（Accepted）
 
 ## 工程治理
 

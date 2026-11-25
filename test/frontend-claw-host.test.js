@@ -327,6 +327,64 @@ describe('ClawHost 卸载契约', () => {
     assert.equal(host.isPluginLoaded('demo'), false, '声明退场应卸载实现模块（loaded 残留会让重装卡在「加载中」）');
   });
 
+  it('懒面板被实现替换时沿用清单声明的 isolation / react（ADR-0056）', async () => {
+    // 外部包把 react / isolation 写在 manifest（经声明成为 stub 的 meta），实现模块可以不重复声明
+    const host = makeHost();
+    host.panels.declare('isolated', { title: '隔离', isolation: 'shadow', react: 'shared' }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    host.panels.declare('plain', { title: '普通' }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    assert.equal(host.panels.get('isolated').isolation, 'shadow', '占位带上清单声明');
+
+    await host.activatePlugin('demo', {
+      id: 'demo', mount() {}, unmount() {},
+      panels: {
+        isolated: { title: '隔离', mountBody() {} },
+        plain: { title: '普通', mountBody() {} },
+      },
+    });
+
+    assert.equal(host.panels.get('isolated').stub, undefined, '实现已接管占位');
+    assert.equal(host.panels.get('isolated').isolation, 'shadow', '实现模块未重复声明时沿用清单');
+    assert.equal(host.panels.get('isolated').react, 'shared');
+    assert.equal(host.panels.get('plain').isolation, 'legacy');
+    assert.equal(host.panels.get('plain').react, 'bundled');
+  });
+
+  it('懒面板被实现替换时沿用清单里的呈现声明与适用范围', async () => {
+    // 外部包在 manifest 里声明按钮文字、图标、排序与适用范围。实现模块只提供行为时，
+    // 替换后的面板必须仍带着这些声明：按钮的文字与图标、自定义排序、界面过滤读的都是它。
+    const host = makeHost();
+    const label = { zh: '撸猫', en: 'Pet' };
+    // 与 feature-ui-registry 的 toHostMeta 一致：清单的 label 在声明时已转成 title 函数
+    const title = () => '撸猫';
+    host.panels.declare('pet', {
+      label, title, icon: '<i></i>', order: 95, when: { agentIds: ['demo-agent'], surfaces: ['chat'] },
+    }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    host.panels.declare('plain', { title: '清单标题' }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+
+    await host.activatePlugin('demo', {
+      id: 'demo', mount() {}, unmount() {},
+      panels: {
+        pet: { mountBody() {} },
+        plain: { title: '模块标题', when: { surfaces: ['home'] }, mountBody() {} },
+      },
+    });
+
+    const pet = host.panels.get('pet');
+    assert.equal(pet.stub, undefined, '实现已接管占位');
+    assert.equal(pet.label, label, '按钮文字沿用清单');
+    assert.equal(pet.icon, '<i></i>', '按钮图标沿用清单');
+    assert.equal(pet.order, 95, '排序标记沿用清单：丢了会被自定义排序隐藏');
+    assert.equal(pet.title, title, '面板标题沿用清单');
+    const list = (value) => (value == null ? null : Array.from(value));
+    assert.deepEqual(list(pet.when.agentIds), ['demo-agent'], '适用范围沿用清单');
+    assert.deepEqual(list(pet.when.surfaces), ['chat'], '面板不会出现在清单排除的界面上');
+
+    const plain = host.panels.get('plain');
+    assert.equal(plain.title, '模块标题', '模块自带标题时不被清单覆盖');
+    assert.deepEqual(list(plain.when.surfaces), ['home'], '模块声明的适用范围优先');
+    assert.equal(plain.when.agentIds, null, '清单没声明的范围保持不限');
+  });
+
   it('多面板共用插件：卸其一不卸模块，全部声明退场才卸', async () => {
     const host = makeHost();
     host.panels.declare('p1', { title: 'P1' }, { pluginId: 'demo', url: '/plugins/demo/index.js' });

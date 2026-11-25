@@ -170,11 +170,40 @@
       if (!panelStubs.has(key)) throw new Error(`Panel "${key}" has no lazy declaration`);
     }
     const when = panel.when || {};
+    const opens = panel.opens == null ? [] : [...new Set((Array.isArray(panel.opens) ? panel.opens : [panel.opens]).map(String))];
+    if (opens.length && (typeof panel.mountBody !== 'function' || typeof panel.onNavigate !== 'function')) {
+      throw new TypeError('Panel opens declaration requires mountBody and onNavigate');
+    }
+    for (const type of opens) {
+      const claimant = Array.from(panels.values()).find((candidate) => candidate.id !== key && candidate.opens?.includes(type));
+      if (claimant) throw new Error(`Panel open type ${type} is already claimed by ${claimant.id}`);
+    }
+    // 懒声明替换是清单声明与实现模块的合流处（ADR-0056 §2 §4）：外部包把声明写在
+    // manifest，模块未重复声明时沿用 stub 上的值。
+    const stub = existing?.stub ? existing : null;
+    const declared = {};
+    if (stub) {
+      // label / icon / order / description 以清单为准：运行期的声明更新同样写回这里。
+      for (const field of ['label', 'icon', 'order', 'description']) {
+        if (stub[field] != null) declared[field] = stub[field];
+      }
+      // title 可以是模块自带的、随状态变化的函数：模块没有时才沿用清单的。
+      if (panel.title == null && stub.title != null) declared.title = stub.title;
+    }
+    const stubWhen = stub?.when || {};
     panels.set(key, {
       ...panel,
+      ...declared,
       id: key,
+      react: panel.react === 'shared' || stub?.react === 'shared' ? 'shared' : 'bundled',
+      isolation: panel.isolation === 'shadow' || stub?.isolation === 'shadow' ? 'shadow' : 'legacy',
+      opens,
       owner: owner || null,
-      when: { agentIds: normalizeValues(when.agentIds), surfaces: normalizeValues(when.surfaces) },
+      // when 逐字段合流：模块声明的字段优先，没声明的沿用清单。
+      when: {
+        agentIds: normalizeValues(when.agentIds ?? stubWhen.agentIds),
+        surfaces: normalizeValues(when.surfaces ?? stubWhen.surfaces),
+      },
     });
     return panels.get(key);
   }
@@ -196,12 +225,16 @@
     const stub = {
       ...(meta || {}),
       id: key,
+      react: meta?.react === 'shared' ? 'shared' : 'bundled',
+      isolation: meta?.isolation === 'shadow' ? 'shadow' : 'legacy',
       owner: null,
       stub: { pluginId: String(loader.pluginId), url: loader.url },
       when: { agentIds: normalizeValues(when.agentIds), surfaces: normalizeValues(when.surfaces) },
     };
     panelStubs.set(key, { meta: stub, pluginId: stub.stub.pluginId, url: stub.stub.url });
     panels.set(key, stub);
+    // 该插件有记住的浮动组件：不等面板被打开就装载实现，让它登记时的 restore 把组件放回页面。
+    if (rememberedFloatIdsOf(stub.stub.pluginId).length) ensurePlugin(stub.stub.pluginId, stub.stub.url);
     return stub;
   }
 
@@ -336,6 +369,538 @@
     return keys.length;
   }
 
+  // ── 全局浮动插件组件 ──────────────────────────────────────────────
+  // 插件把面板里的一个节点交给宿主，宿主把它移进页面级浮层：按住拖动移动、
+  // 记住位置，放回时移回原来的位置。节点始终是同一个实例（React 面板交出
+  // 自己的根容器同样适用），拖出、放回都不丢状态。浮层由宿主持有而非当前
+  // 面板，切换右栏不影响它。位置存 localStorage，刷新后插件重新注册时经
+  // restore 重建；插件卸载与 mount 失败回滚按 owner 收回。
+  // 节点要自带样式：面板 Shadow DOM 里的 <style> 不会跟着节点走。
+  // 拖动：在浮层上按下只是记下起点，原地松开是一次点击；指针移动超过阈值才
+  // 进入拖动，那时才把指针捕获到外壳上。按下到进入拖动之间，指针事件由挂在
+  // 文档层的临时监听跟踪，指针快速划出浮层也不会丢掉这次拖动。
+  const floatingComponents = new Map(); // id -> { owner, label, panel, restore, onReturn, onDetach, onFloat, onSettle, onLanguageChange }
+  const floatingInstances = new Map();  // id -> { key, component, node, home, anchor, placeholder, drag, shell, body }
+  const FLOAT_STATE_KEY = 'claw-plugin-floating:v2';
+  // 动作钮悬在外壳右上角外侧：给视口留出这段距离，按钮才不会被裁掉。
+  const FLOAT_ACTION_INSET = 14;
+  // 按下后指针至少移动这么远才算拖动。
+  const FLOAT_DRAG_THRESHOLD = 4;
+  // 按在这些元素上不触发拖动，控件照常响应。
+  const FLOAT_INTERACTIVE = 'button, input, textarea, select, a, label, summary, [contenteditable]:not([contenteditable="false"]), [data-floats-static]';
+  const FLOAT_ICON_RETURN = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/><path d="M7 12h5m0 0-2-2m2 2-2 2"/></svg>';
+  const FLOAT_ICON_CLOSE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+  // 占位元素会落进面板的 Shadow DOM，页面样式表够不着，样式只能内联；
+  // 颜色只用 token：自定义属性能跨 Shadow 边界继承，双主题随之成立。
+  const FLOAT_PLACEHOLDER_CSS = '.claw-float-placeholder{display:flex;align-items:center;justify-content:center;gap:8px;min-height:56px;padding:8px 12px;border:1px dashed var(--glass-border);border-radius:12px;color:var(--text-secondary);font-size:12px;line-height:1.5;font-family:inherit;box-sizing:border-box}.claw-float-placeholder__return{font-family:inherit;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--hover-bg);border:0;border-radius:999px;padding:4px 11px;cursor:pointer}';
+  let floatReturnZone = null;
+  let floatReturnZoneLabel = null;
+
+  function floatText(zh, en) {
+    return (typeof currentLanguage === 'string' ? currentLanguage : 'zh') === 'zh' ? zh : en;
+  }
+
+  function readFloatingState() {
+    try {
+      const parsed = JSON.parse(window.localStorage?.getItem(FLOAT_STATE_KEY) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch { return {}; }
+  }
+
+  function writeFloatingState(state) {
+    try { window.localStorage?.setItem(FLOAT_STATE_KEY, JSON.stringify(state)); }
+    catch (err) { console.warn('[claw-host] 浮动组件状态保存失败：', err); }
+  }
+
+  function forgetFloatingState(id) {
+    const state = readFloatingState();
+    if (!(id in state)) return;
+    delete state[id];
+    writeFloatingState(state);
+  }
+
+  /** 某插件名下记住的浮动组件 id（状态条目带 owner）。 */
+  function rememberedFloatIdsOf(owner) {
+    return Object.entries(readFloatingState())
+      .filter(([, item]) => item && typeof item === 'object' && item.owner === owner)
+      .map(([id]) => id);
+  }
+
+  /** 插件登记完毕后调用：清掉它名下已不再登记的浮动组件记忆，免得每次加载都为它们提前装载。 */
+  function pruneRememberedFloats(owner) {
+    for (const id of rememberedFloatIdsOf(owner)) {
+      if (!floatingComponents.has(id)) forgetFloatingState(id);
+    }
+  }
+
+  function persistFloatingPosition(id) {
+    const instance = floatingInstances.get(id);
+    if (!instance) return;
+    const left = Number.parseFloat(instance.shell.style.left);
+    const top = Number.parseFloat(instance.shell.style.top);
+    if (!Number.isFinite(left) || !Number.isFinite(top)) return;
+    const state = readFloatingState();
+    state[id] = { left, top, owner: instance.component.owner || null };
+    writeFloatingState(state);
+  }
+
+  function floatLabelOf(component, key) {
+    const label = typeof component.label === 'function' ? component.label() : component.label;
+    return String(label || key);
+  }
+
+  function createFloatAction(icon) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'feature-detail-close claw-float__action';
+    button.innerHTML = icon;
+    return button;
+  }
+
+  /**
+   * 外壳上宿主自己的文案：无障碍名称与两个动作钮的提示。创建时写一遍，
+   * 界面语言切换后由 refreshFloatingTexts 按新语言重写。
+   */
+  function applyFloatShellTexts(instance) {
+    const label = floatLabelOf(instance.component, instance.key);
+    const separator = floatText('：', ': ');
+    instance.shell.setAttribute('aria-label', label);
+    for (const [button, text] of [
+      [instance.returnButton, floatText('放回面板', 'Return to panel')],
+      [instance.closeButton, floatText('收起', 'Dismiss')],
+    ]) {
+      button.title = text;
+      button.setAttribute('aria-label', `${text}${separator}${label}`);
+    }
+  }
+
+  function createFloatShell(key, component) {
+    const shell = document.createElement('section');
+    shell.className = 'claw-float';
+    shell.dataset.float = key;
+    shell.setAttribute('role', 'region');
+    const actions = document.createElement('div');
+    actions.className = 'claw-float__actions';
+    const returnButton = createFloatAction(FLOAT_ICON_RETURN);
+    const closeButton = createFloatAction(FLOAT_ICON_CLOSE);
+    const bodyHost = document.createElement('div');
+    bodyHost.className = 'claw-float__body';
+    actions.appendChild(returnButton);
+    actions.appendChild(closeButton);
+    shell.appendChild(actions);
+    shell.appendChild(bodyHost);
+    return { key, component, shell, returnButton, closeButton, bodyHost, body: mountFloatBody(bodyHost) };
+  }
+
+  function mountFloatBody(bodyHost) {
+    // 没有 Shadow DOM 时退化为普通子树，功能不缺，只是没有样式隔离。
+    if (typeof bodyHost.attachShadow !== 'function') return bodyHost;
+    return bodyHost.attachShadow({ mode: 'open' });
+  }
+
+  /** 面板原位的占位文案；创建时写一遍，界面语言切换后由 refreshFloatingTexts 重写。 */
+  function applyFloatPlaceholderTexts(instance) {
+    const label = floatLabelOf(instance.component, instance.key);
+    instance.placeholderText.textContent = floatText(`「${label}」已在页面上`, `${label} is floating on the page`);
+    instance.placeholderButton.textContent = floatText('放回', 'Return');
+  }
+
+  function createFloatPlaceholder(key) {
+    const placeholder = document.createElement('div');
+    placeholder.className = 'claw-float-placeholder';
+    placeholder.dataset.floatPlaceholder = key;
+    const style = document.createElement('style');
+    style.textContent = FLOAT_PLACEHOLDER_CSS;
+    const text = document.createElement('span');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'claw-float-placeholder__return';
+    button.addEventListener('click', () => returnFloating(key));
+    placeholder.appendChild(style);
+    placeholder.appendChild(text);
+    placeholder.appendChild(button);
+    return { element: placeholder, text, button };
+  }
+
+  function floatSize(shell) {
+    const rect = shell.getBoundingClientRect();
+    return { width: rect.width || shell.offsetWidth || 0, height: rect.height || shell.offsetHeight || 0 };
+  }
+
+  function clampFloatPosition(instance, left, top) {
+    const { width, height } = floatSize(instance.shell);
+    return {
+      left: Math.max(0, Math.min(window.innerWidth - width - FLOAT_ACTION_INSET, left)),
+      top: Math.max(FLOAT_ACTION_INSET, Math.min(window.innerHeight - height, top)),
+    };
+  }
+
+  function placeFloat(instance, left, top) {
+    instance.shell.style.left = `${Math.round(left)}px`;
+    instance.shell.style.top = `${Math.round(top)}px`;
+  }
+
+  function defaultFloatPosition(shell) {
+    // 默认落在主内容列的右上角：不压底部输入条，也不钻进右栏。
+    const anchor = document.getElementById('chat-container');
+    const rect = anchor && typeof anchor.getBoundingClientRect === 'function' ? anchor.getBoundingClientRect() : null;
+    const { width } = floatSize(shell);
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
+      return { left: window.innerWidth - width - 16, top: FLOAT_ACTION_INSET };
+    }
+    return { left: rect.right - width - 16, top: rect.top + 16 };
+  }
+
+  function ensureFloatReturnZone() {
+    if (floatReturnZone) return floatReturnZone;
+    const zone = document.createElement('div');
+    zone.className = 'claw-float-return-zone';
+    zone.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span');
+    label.className = 'claw-float-return-zone__label';
+    label.textContent = floatText('松手放回面板', 'Drop here to return to the panel');
+    zone.appendChild(label);
+    document.body.appendChild(zone);
+    floatReturnZone = zone;
+    floatReturnZoneLabel = label;
+    return zone;
+  }
+
+  function showFloatReturnZone() {
+    const zone = ensureFloatReturnZone();
+    // 右栏展开时整块面板都算落点，收起时只是右侧一条。
+    const workspace = document.querySelector('.right-workspace');
+    const rect = workspace && typeof workspace.getBoundingClientRect === 'function' ? workspace.getBoundingClientRect() : null;
+    const stripLeft = window.innerWidth - Math.min(260, window.innerWidth * 0.4);
+    const left = rect && rect.width > 0 ? Math.min(rect.left, stripLeft) : stripLeft;
+    zone.style.left = `${Math.max(0, Math.round(left))}px`;
+    zone.classList.add('is-visible');
+    return zone;
+  }
+
+  function hideFloatReturnZone() {
+    floatReturnZone?.classList.remove('is-visible', 'is-active');
+  }
+
+  function isFloatOverReturnZone(instance) {
+    if (!floatReturnZone) return false;
+    const rect = instance.shell.getBoundingClientRect();
+    const zone = floatReturnZone.getBoundingClientRect();
+    return rect.left + rect.width / 2 >= zone.left;
+  }
+
+  function isInteractivePress(event, shell) {
+    // 事件从浮层内容区的 Shadow DOM 冒出来时 target 被重定向成外壳，只有
+    // composedPath 能看到真实按下点。
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    const end = path.indexOf(shell);
+    for (let index = 0; index <= end; index += 1) {
+      const node = path[index];
+      if (node && typeof node.matches === 'function' && node.matches(FLOAT_INTERACTIVE)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 按下时记下抓取点，并把这次按压期间的指针事件接到文档层：指针快速划出浮层，
+   * 这次按压也不会跟丢。此时不接管指针，浮层里的内容照常收到按下之后的移动与
+   * 松开。engaged 为 true 时直接进入拖动（从面板里拉出时指针早已在拖动中）。
+   */
+  function pressFloat(instance, event, { engaged = false } = {}) {
+    if (!event || !event.buttons) return false;
+    // 上一次按压的松开没有送达（例如按住时切走了窗口）：以这次新的按下为准。
+    if (instance.drag) endFloatDrag(instance, { released: false });
+    const rect = instance.shell.getBoundingClientRect();
+    const drag = {
+      pointerId: event.pointerId,
+      // 抓取点：按下的位置相对浮层左上角的偏移，拖动期间保持不变。
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+      startX: event.clientX,
+      startY: event.clientY,
+      engaged: false,
+      returnZoneArmed: false,
+    };
+    const onEnd = (endEvent) => {
+      if (endEvent.pointerId === drag.pointerId) {
+        // pointercancel 是浏览器/系统取消这次指针流，不是用户主动松手；结束拖动，
+        // 但不得把浮层当前所在位置解释成用户选择了放回区域。
+        endFloatDrag(instance, { released: endEvent.type === 'pointerup' });
+      }
+    };
+    drag.listeners = [
+      ['pointermove', (moveEvent) => dragFloat(instance, moveEvent)],
+      ['pointerup', onEnd],
+      ['pointercancel', onEnd],
+    ];
+    for (const [type, listener] of drag.listeners) document.addEventListener(type, listener, true);
+    instance.drag = drag;
+    if (engaged) engageFloatDrag(instance);
+    return true;
+  }
+
+  function engageFloatDrag(instance) {
+    const drag = instance.drag;
+    drag.engaged = true;
+    // 捕获到外壳上：指针移出浮层、移出窗口，事件仍送到外壳。
+    try { instance.shell.setPointerCapture(drag.pointerId); }
+    catch { /* 捕获不了也不影响：文档层的监听照样跟得到这次拖动。 */ }
+    instance.shell.classList.add('is-dragging');
+    showFloatReturnZone();
+  }
+
+  function dragFloat(instance, event) {
+    const drag = instance.drag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!drag.engaged) {
+      // 还没移动够一段距离：不算拖动，浮层不动。
+      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < FLOAT_DRAG_THRESHOLD) return;
+      engageFloatDrag(instance);
+    }
+    const placed = clampFloatPosition(instance, event.clientX - drag.offsetX, event.clientY - drag.offsetY);
+    placeFloat(instance, placed.left, placed.top);
+    const overReturnZone = isFloatOverReturnZone(instance);
+    // 面板自己可能就在放回区域里（撸猫面板位于右栏）：浮出时若直接松手，
+    // 不能把初始位置误认为用户执行了“拖回”。必须先离开放回区，再重新拖入。
+    if (!overReturnZone) drag.returnZoneArmed = true;
+    if (floatReturnZone) floatReturnZone.classList.toggle('is-active', overReturnZone && drag.returnZoneArmed);
+  }
+
+  /**
+   * 这次按压结束：用户松手、被系统取消，或浮层被收回。released 为 false 表示不是
+   * 用户松手而是浮层被收回：不保存位置，也不触发放回。
+   */
+  function endFloatDrag(instance, { released = true } = {}) {
+    const drag = instance.drag;
+    if (!drag) return;
+    instance.drag = null;
+    for (const [type, listener] of drag.listeners) document.removeEventListener(type, listener, true);
+    if (!drag.engaged) return;
+    instance.shell.classList.remove('is-dragging');
+    // Read the drop target before hiding it: display:none collapses its rect to zero,
+    // which otherwise makes every released float appear to overlap the return zone.
+    const shouldReturn = released && drag.returnZoneArmed && isFloatOverReturnZone(instance);
+    hideFloatReturnZone();
+    if (!released) return;
+    persistFloatingPosition(instance.key);
+    if (shouldReturn) returnFloating(instance.key);
+  }
+
+  function attachFloatDrag(instance) {
+    const { shell } = instance;
+    const onPointerDown = (event) => {
+      if (event.button !== 0 || isInteractivePress(event, shell)) return;
+      // 取消按下的默认行为（选中文本、拖动图片等）；click 照常派发。
+      event.preventDefault?.();
+      pressFloat(instance, event);
+    };
+    const onResize = () => {
+      const placed = clampFloatPosition(instance, Number.parseFloat(shell.style.left) || 0, Number.parseFloat(shell.style.top) || 0);
+      placeFloat(instance, placed.left, placed.top);
+    };
+    const onReturn = () => returnFloating(instance.key);
+    const onClose = () => closeFloating(instance.key);
+    instance.returnButton.addEventListener('click', onReturn);
+    instance.closeButton.addEventListener('click', onClose);
+    shell.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('resize', onResize, { passive: true });
+    instance.dispose = () => {
+      instance.returnButton.removeEventListener('click', onReturn);
+      instance.closeButton.removeEventListener('click', onClose);
+      shell.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('resize', onResize);
+      endFloatDrag(instance, { released: false });
+      shell.remove();
+    };
+  }
+
+  function settleFloatNode(instance) {
+    // 节点回到原位返回 true（同一实例，状态不丢）；原位已不在页面上时丢弃节点。
+    const { node, home, anchor } = instance;
+    if (instance.placeholder) instance.placeholder.remove();
+    instance.placeholder = null;
+    if (!home || !home.isConnected) {
+      node.remove();
+      return false;
+    }
+    home.insertBefore(node, anchor && anchor.parentNode === home ? anchor : null);
+    return true;
+  }
+
+  function runFloatCallback(component, name, node) {
+    if (typeof component[name] !== 'function') return;
+    try { component[name](node); }
+    catch (err) { console.error(`[claw-host] 浮动组件 ${name} 回调失败：`, component.owner, err); }
+  }
+
+  /** 放回时打开浮层所属的面板：组件登记时用 panel 指定面板 id，没指定时与组件 id 相同。 */
+  function openPanelForFloat(key, component) {
+    if (typeof component.onReturn === 'function') {
+      runFloatCallback(component, 'onReturn');
+      return;
+    }
+    const panelId = String(component.panel || key).trim();
+    const button = document.querySelector(`.rail-button[data-panel="${panelId}"]`);
+    if (button && window.activeFeaturePanel !== panelId) button.click();
+  }
+
+  function openFloating(id, node, options = {}) {
+    const key = String(id || '').trim();
+    const component = floatingComponents.get(key);
+    if (!component || !node) return false;
+    const current = floatingInstances.get(key);
+    // 一个浮动组件同一时刻只持有一个节点。
+    if (current) {
+      if (current.node === node) return true;
+      dismissFloating(key);
+    }
+    const home = node.parentNode || null;
+    const anchor = node.nextSibling || null;
+    let created;
+    try { created = createFloatShell(key, component); }
+    catch (err) {
+      console.error('[claw-host] 浮动组件外壳创建失败：', key, err);
+      return false;
+    }
+    // 拉出前节点在屏幕上的矩形：浮层据此落在节点原来的位置上。
+    const before = options.before || null;
+    const instance = { key, component, node, home, anchor, placeholder: null, drag: null, ...created };
+    floatingInstances.set(key, instance);
+    applyFloatShellTexts(instance);
+    document.body.appendChild(instance.shell);
+    instance.body.appendChild(node);
+    if (home && home.isConnected) {
+      const placeholder = createFloatPlaceholder(key);
+      instance.placeholder = placeholder.element;
+      instance.placeholderText = placeholder.text;
+      instance.placeholderButton = placeholder.button;
+      applyFloatPlaceholderTexts(instance);
+      home.insertBefore(instance.placeholder, anchor && anchor.parentNode === home ? anchor : null);
+    }
+    // 先通知插件节点已浮出，再量尺寸：插件常在这一步把节点换成紧凑外观。
+    runFloatCallback(component, 'onFloat', node);
+    const saved = readFloatingState()[key] || {};
+    let left = Number.isFinite(options.left) ? options.left : saved.left;
+    let top = Number.isFinite(options.top) ? options.top : saved.top;
+    if (before) {
+      left = before.left - (instance.bodyHost.getBoundingClientRect().left - instance.shell.getBoundingClientRect().left);
+      top = before.top - (instance.bodyHost.getBoundingClientRect().top - instance.shell.getBoundingClientRect().top);
+      const after = options.grab ? node.getBoundingClientRect() : null;
+      if (after && before.width > 0 && before.height > 0 && after.width > 0 && after.height > 0) {
+        // 有指针按着（从面板里拉出）：抓取点留在节点上的同一相对位置。节点浮出后
+        // 缩成紧凑外观时，缩小的是抓取点四周，指针仍在手里抓的那个点上。
+        left += (before.width - after.width) * ((options.grab.clientX - before.left) / before.width);
+        top += (before.height - after.height) * ((options.grab.clientY - before.top) / before.height);
+      }
+    }
+    if (!Number.isFinite(left) || !Number.isFinite(top)) {
+      ({ left, top } = defaultFloatPosition(instance.shell));
+    }
+    const placed = clampFloatPosition(instance, left, top);
+    placeFloat(instance, placed.left, placed.top);
+    persistFloatingPosition(key);
+    attachFloatDrag(instance);
+    return true;
+  }
+
+  function tearOffFloating(id, node, event) {
+    const key = String(id || '').trim();
+    const existing = floatingInstances.get(key);
+    // 已在页面上：后续拖动由外壳接管，这里不再重复接管指针。
+    if (existing && existing.node === node) return true;
+    const rect = node && typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
+    // 传入的指针仍按着才由浮层接上这次拖动；没有按键时只是浮出，停在原处。
+    const pressed = Boolean(event && event.buttons);
+    if (!openFloating(key, node, rect ? { before: rect, grab: pressed ? event : null } : {})) return false;
+    if (pressed) pressFloat(floatingInstances.get(key), event, { engaged: true });
+    return true;
+  }
+
+  function dismissFloating(id, { reopen = false, notify = true } = {}) {
+    const key = String(id || '').trim();
+    const instance = floatingInstances.get(key);
+    if (!instance) return false;
+    floatingInstances.delete(key);
+    instance.dispose?.();
+    const returned = settleFloatNode(instance);
+    forgetFloatingState(key);
+    // 插件卸载时不再回调：插件自身已在收尾。
+    if (!notify) return true;
+    if (returned) runFloatCallback(instance.component, 'onSettle', instance.node);
+    else runFloatCallback(instance.component, 'onDetach', instance.node);
+    if (reopen) openPanelForFloat(key, instance.component);
+    return true;
+  }
+
+  function returnFloating(id) {
+    return dismissFloating(id, { reopen: true });
+  }
+
+  function closeFloating(id) {
+    return dismissFloating(id);
+  }
+
+  function restoreFloating(key, component) {
+    const saved = readFloatingState()[key];
+    if (!saved) return;
+    if (typeof component.restore !== 'function') {
+      // 重建不了就丢弃：免得每次加载都白试一轮。
+      forgetFloatingState(key);
+      return;
+    }
+    Promise.resolve()
+      .then(() => (floatingComponents.get(key) === component && !floatingInstances.has(key) ? component.restore() : null))
+      .then((node) => {
+        if (node && floatingComponents.get(key) === component && !floatingInstances.has(key)) {
+          openFloating(key, node, { left: saved.left, top: saved.top });
+        }
+      })
+      .catch((err) => { console.error('[claw-host] 浮动组件恢复失败：', key, err); });
+  }
+
+  function registerFloating(id, spec, owner) {
+    const key = String(id || '').trim();
+    if (!key) throw new TypeError('floating component id is required');
+    const label = spec && spec.label;
+    if (typeof label !== 'string' && typeof label !== 'function') {
+      throw new TypeError(`floating component "${key}" needs a label`);
+    }
+    if (floatingComponents.has(key)) throw new Error(`floating component "${key}" is already registered`);
+    const component = { ...spec, owner: owner || null };
+    floatingComponents.set(key, component);
+    restoreFloating(key, component);
+    return () => {
+      if (floatingComponents.get(key) !== component) return;
+      closeFloating(key);
+      floatingComponents.delete(key);
+    };
+  }
+
+  function unregisterFloatingOf(owner) {
+    const keys = [...floatingComponents].filter(([, item]) => item.owner === owner).map(([key]) => key);
+    for (const key of keys) {
+      dismissFloating(key, { notify: false });
+      floatingComponents.delete(key);
+    }
+    return keys.length;
+  }
+
+  /**
+   * 界面语言切换后调用（i18n-environment-state 的 applyLanguage）：浮层外壳、面板
+   * 占位与落点提示里宿主自己的文案按新语言重写。浮层里节点内的文案由插件负责：
+   * 登记了 onLanguageChange 的组件收到通知，参数是它的节点。
+   */
+  function refreshFloatingTexts() {
+    for (const instance of floatingInstances.values()) {
+      applyFloatShellTexts(instance);
+      if (instance.placeholder) applyFloatPlaceholderTexts(instance);
+      runFloatCallback(instance.component, 'onLanguageChange', instance.node);
+    }
+    if (floatReturnZoneLabel) {
+      floatReturnZoneLabel.textContent = floatText('松手放回面板', 'Drop here to return to the panel');
+    }
+  }
+
   // ── effect 撤销面 ─────────────────────────────────────────────────
   // 插件在 mount 里把超出注册面的副作用清理（定时器、事件源、observer）登记
   // 进来；卸载与激活失败回滚时宿主统一执行。注册面兜底由此升级为对任意
@@ -409,6 +974,10 @@
         ...api.slots,
         mount: (slotId, signature, render, explicit) => api.slots.mount(slotId, signature, render, explicit ?? owner),
       },
+      floats: {
+        ...api.floats,
+        register: (id, spec, explicit) => api.floats.register(id, spec, explicit ?? owner),
+      },
       effect: (disposer) => registerEffect(owner, disposer),
     };
   }
@@ -439,10 +1008,13 @@
         unregisterActionsOf(owner);
         unregisterPanelsOf(owner);
         unregisterSlotsOf(owner);
+        unregisterFloatingOf(owner);
         await runEffectsOf(owner);
         throw err;
       }
     }
+    // 只在成功激活后清理：激活失败时保留记忆，下次加载照常重试恢复。
+    pruneRememberedFloats(owner);
     loaded.set(key, { module: mod, owner, url });
     return mod;
   }
@@ -538,6 +1110,7 @@
     unregisterActionsOf(entry.owner);
     unregisterPanelsOf(entry.owner);
     unregisterSlotsOf(entry.owner);
+    unregisterFloatingOf(entry.owner);
     await runEffectsOf(entry.owner);
     loaded.delete(key);
     // 卸载后允许渲染路径重新拉起（懒面板 stub 恢复后再点开走 ensurePlugin）。
@@ -583,6 +1156,18 @@
       has: (id) => panels.has(String(id)),
     },
     slots: { mount: mountSlot, clear: clearSlot },
+    floats: {
+      register: registerFloating,
+      tearOff: tearOffFloating,
+      open: openFloating,
+      returnToPanel: returnFloating,
+      close: closeFloating,
+      getAll: () => [...floatingComponents.keys()],
+      isOpen: (id) => floatingInstances.has(String(id || '').trim()),
+      unregisterOwner: unregisterFloatingOf,
+    },
+    // 界面语言切换后重写浮层外壳、占位与落点提示的文案（i18n-environment-state 调用）。
+    refreshFloatingTexts,
     // 面板偏好（ADR-0046 决策 3）：按 panelId 命名空间的服务端 KV，随工作空间走。
     // 面板作者经 host.panelPrefs(panelId) 拿 { get, set }；存储与多空间隔离由宿主
     // 负责（api：/api/feature-ui/panel-prefs，与呈现配置同一份工作空间文件）。

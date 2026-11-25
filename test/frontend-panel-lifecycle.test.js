@@ -439,6 +439,86 @@ test('容器面板关闭：unmountBody 被调用，body 收回回空态', async 
   });
 });
 
+test('容器面板卸载只移除面板自己的节点，共用的 feature-panel-body 留在文档里', async () => {
+  await withPanelHost(async ({ c, mod, panelBody, document }) => {
+    const parent = panelBody.parentNode;
+    const log = [];
+    registerContainerPanels(c, log);
+    mod.toggleFeaturePanel('island');
+    mod.toggleFeaturePanel('plain');
+    assert.equal(document.getElementById('feature-panel-body'), panelBody,
+      '切换面板后共用容器必须仍是文档里的同一个节点');
+    assert.equal(panelBody.parentNode, parent);
+    mod.toggleFeaturePanel('island');
+    mod.toggleFeaturePanel('island');
+    assert.equal(document.getElementById('feature-panel-body'), panelBody,
+      '关闭容器面板不得把共用容器从文档摘除');
+    assert.equal(panelBody.parentNode, parent);
+    // 使用者看到的结果：关闭容器面板后，下一个面板的内容仍渲染进这个在文档里的容器
+    mod.toggleFeaturePanel('plain');
+    assert.match(panelBody.innerHTML, /data-plain/);
+    assert.equal(document.getElementById('feature-panel-body'), panelBody);
+  });
+});
+
+// ── shadow 隔离面板（ADR-0056 §4）──────────────────────────────────
+// 钉什么：声明 isolation: 'shadow' 的容器面板，mountBody 收到的 bodyEl 是 shadow
+// root；shadow host 是面板独占的包装元素——共用的 feature-panel-body 不挂 shadow
+// root（挂上摘不掉，之后所有面板的内容都不可见）；卸载调用 unmountBody，包装元素
+// 随容器清空一并移除，容器可被后续面板正常接管。
+
+// 夹具元素没有 attachShadow，补最小实现。浏览器里任何元素都支持它，所以预先创建的
+// 面板容器也要补：否则「shadow root 挂错元素」的缺陷会以异常而非断言失败暴露。
+function enableAttachShadow(document, ...existingElements) {
+  const createElement = document.createElement;
+  const supportShadow = (element) => {
+    element.attachShadow = () => {
+      element.shadowRoot = createElement('shadow-root');
+      return element.shadowRoot;
+    };
+    return element;
+  };
+  document.createElement = (tagName) => supportShadow(createElement(tagName));
+  for (const element of existingElements) supportShadow(element);
+}
+
+test('shadow 隔离面板拿到的 bodyEl 是 shadow root，卸载后共用容器与后续面板不受影响', async () => {
+  await withPanelHost(async ({ c, mod, panelBody, document }) => {
+    enableAttachShadow(document, panelBody);
+    const mounts = [];
+    let unmounts = 0;
+    c.window.ClawPanels.register('shadowed', {
+      when: { surfaces: ['chat'] },
+      title: () => '隔离面板',
+      isolation: 'shadow',
+      mountBody(bodyEl) {
+        mounts.push(bodyEl);
+        bodyEl.appendChild(document.createElement('style'));
+      },
+      unmountBody() { unmounts += 1; },
+    });
+    mod.toggleFeaturePanel('shadowed');
+    assert.equal(mounts.length, 1);
+    const shadowHost = panelBody.children.find((child) => child.shadowRoot === mounts[0]);
+    assert.ok(shadowHost, 'mountBody 的 bodyEl 是 shadow root，其宿主元素位于面板容器内（内容才会显示在面板里）');
+    assert.equal(panelBody.shadowRoot, undefined, '共用的面板容器不得挂 shadow root');
+    mod.renderFeaturePanel();
+    assert.equal(mounts.length, 1, '重渲染不得重复挂载');
+    mod.toggleFeaturePanel('shadowed');
+    assert.equal(unmounts, 1);
+    assert.equal(panelBody.children.includes(shadowHost), false, '卸载后 shadow host 不得留在共用容器里');
+    // 关闭后共用容器可被后续面板正常接管
+    c.window.ClawPanels.register('after-shadow', {
+      when: { surfaces: ['chat'] },
+      title: () => '后续面板',
+      render: () => '<div data-after-shadow></div>',
+    });
+    mod.toggleFeaturePanel('after-shadow');
+    assert.equal(panelBody.innerHTML,
+      '<div class="feature-panel-content"><div data-after-shadow></div></div>');
+  });
+});
+
 test('unmountBody 抛错不阻断容器收回与后续面板状态', async () => {
   await withPanelHost(async ({ c, mod, panelBody, panel }) => {
     const log = [];

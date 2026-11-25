@@ -48,6 +48,17 @@ export async function buildUserMountPlan({ mounts, agentId, catalogRoots }) {
       allowLatest: false,
       agentId,
     });
+    // manifest v3 插件的三面（Feature / UI / server）可以任意组合。
+    // 纯 UI 或纯数据面插件仍通过 $mount 参与面板/数据面装配事实，但没有
+    // Node Feature class 可供 runtime import；不能把 npm package root 当作
+    // Feature 入口，否则像只有 client/index.js 的 UI 包会在 runtime 启动时
+    // 以 MODULE_NOT_FOUND 退出。
+    const declaresRuntimeFeature = Boolean(archive.entry)
+      || (Array.isArray(archive.manifestFeatures) && archive.manifestFeatures.length > 0);
+    const declaresNonRuntimeFacet = archive.manifestSchemaVersion === 3
+      && Boolean(archive.manifestUi || archive.manifestServer);
+    if (!declaresRuntimeFeature && declaresNonRuntimeFacet) continue;
+
     // 多 feature 包（ADR-0046 2026-11-19 第三批）：一个 $mount 声明展开为多个
     // 运行时 feature，彼此独立实例、独立配置键（= 声明 name）；装卸仍以包为单位。
     if (Array.isArray(archive.manifestFeatures) && archive.manifestFeatures.length > 0) {
@@ -121,6 +132,10 @@ export async function mountUserConfiguredFeatures(agent, mounts, {
   if (!agentId) throw new Error('mountUserConfiguredFeatures requires agentId.');
 
   const { plan, catalog } = await buildUserMountPlan({ mounts, agentId, catalogRoots });
+  // 纯 UI / server 插件只由各自的宿主面装配，不需要为当前 Agent 创建
+  // Node Feature 依赖环境。
+  if (plan.features.length === 0) return [];
+
   const projections = new Map();
   for (const feature of plan.features) {
     if (!projections.has(feature.archivePath)) {

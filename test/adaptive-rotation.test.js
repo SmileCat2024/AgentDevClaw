@@ -189,6 +189,8 @@ describe('adaptive rotation dispatch (三档复用既有产物路径)', () => {
     assert.equal(calls.trimWithSummary.length, 0);
     assert.equal(calls.summarized.length, 1);
     assert.equal(calls.summarized[0].agentRelativeDir, 'prebuilt-agents/official/coder');
+    assert.equal(calls.summarized[0].includeRecentUserInput, undefined,
+      'adaptive may choose the summary transform, but it must not opt into the summary-only raw-input appendix');
   });
 
   it('empty context (ratio 0) degrades to the trim tier instead of throwing', async () => {

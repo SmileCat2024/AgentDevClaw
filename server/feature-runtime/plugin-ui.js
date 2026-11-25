@@ -50,6 +50,8 @@ function normalizePanelDeclaration(raw, packageName, version) {
   const description = raw.description && typeof raw.description === 'object' && !Array.isArray(raw.description) ? raw.description : null;
   const icon = typeof raw.icon === 'string' ? raw.icon : '';
   const order = typeof raw.order === 'number' && Number.isFinite(raw.order) ? raw.order : null;
+  const react = raw.react === 'shared' ? 'shared' : 'bundled';
+  const isolation = raw.isolation === 'shadow' ? 'shadow' : 'legacy';
   const surfaces = Array.isArray(raw.when?.surfaces)
     ? raw.when.surfaces.filter((item) => typeof item === 'string' && item.trim() !== '').map((item) => item.trim())
     : null;
@@ -63,6 +65,8 @@ function normalizePanelDeclaration(raw, packageName, version) {
       ...(description ? { description } : {}),
       ...(icon ? { icon } : {}),
       ...(order !== null ? { order } : {}),
+      react,
+      isolation,
       ...(surfaces ? { surfaces } : {}),
     },
   };
@@ -232,6 +236,9 @@ export async function composePanelDeclarations({ catalogRoots, resolvers, assets
           ...(panel.description ? { description: panel.description } : {}),
           ...(panel.icon ? { icon: panel.icon } : {}),
           ...(panel.order !== null && panel.order !== undefined ? { order: panel.order } : {}),
+          // 始终下发（含缺省值）：前端按 meta 覆盖已注册面板，缺字段不会把 shadow 改回 legacy
+          react: panel.react,
+          isolation: panel.isolation,
           when,
         },
       });

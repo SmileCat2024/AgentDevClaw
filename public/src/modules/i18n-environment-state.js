@@ -114,6 +114,9 @@ export function applyLanguage() {
   renderThemeToggle();
   window.renderAgentList();
   window.renderFeaturePanel();
+  // 浮在页面上的插件组件不属于任何面板，上面的重渲染够不着它：让宿主重写它们
+  // 外壳上的文案，并通知各插件重绘自己节点里的文字。
+  if (typeof window.ClawHost?.refreshFloatingTexts === 'function') window.ClawHost.refreshFloatingTexts();
 
   const currentAgentTitle = document.getElementById('current-agent-name');
   if (typeof window.updateCurrentAgentChrome === 'function') {

@@ -173,7 +173,7 @@ function unmountContainerPanel(reason) {
         console.error(`[panel:${mounted.id}] unmountBody failed (${reason})`, err);
       }
     }
-    mounted.node?.remove();
+    mounted.cleanupNode?.remove();
   }
   featurePanelBody.innerHTML = '';
   delete featurePanelBody.dataset.panel;
@@ -265,11 +265,31 @@ function pluginPanelContext(panelId) {
 
 function mountContainerPanel(panel, panelId, context) {
   if (!context.instanceKey) {
-    mountedContainer = { id: panelId, settingsKey: context.settingsKey, unmount: panel.unmountBody || null };
+    // ADR-0056 §4：shadow 隔离面板拿到的 bodyEl 是 shadow root。shadow root 只能随宿主
+    // 元素一起消失，而 featurePanelBody 由全部面板共用——挂上去之后其余面板写进来的
+    // 普通子节点全部不可见。所以 shadow 面板各占一个包装元素作 shadow host，卸载时随
+    // 下面的 innerHTML 清空一并移除；宿主自有容器样式（.feature-panel-body）留在外层。
+    // 记录结构与 legacy 一致（不带 node）：包装元素的生命周期完全跟随共用容器。
+    let bodyEl = featurePanelBody;
+    let shadowHost = null;
+    if (panel.isolation === 'shadow') {
+      shadowHost = document.createElement('div');
+      shadowHost.className = 'feature-panel-shadow-host';
+      featurePanelBody.appendChild(shadowHost);
+      bodyEl = shadowHost.attachShadow({ mode: 'open' });
+    }
+    mountedContainer = {
+      id: panelId,
+      node: bodyEl,
+      ...(shadowHost ? { cleanupNode: shadowHost } : {}),
+      settingsKey: context.settingsKey,
+      unmount: panel.unmountBody || null,
+    };
     try {
-      panel.mountBody(featurePanelBody, context);
+      panel.mountBody(bodyEl, context);
     } catch (err) {
       console.error(`[panel:${panelId}] mountBody failed`, err);
+      shadowHost?.remove();
       mountedContainer = null; // 挂载失败视作未挂载，防幽灵 unmount
     }
     featurePanel.classList.add('body-ready');
