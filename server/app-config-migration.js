@@ -1,7 +1,11 @@
 import path from 'path';
 import { constants as fsConstants, promises as fs } from 'fs';
 
-const LEGACY_CONFIG_FILES = [
+/**
+ * 旧位置的配置清单。导出供 scripts/isolated-claw-core.mjs 复用：隔离实例启动前据此检查
+ * 仓库根下有没有会被拷入的配置，避免渠道账号与模型凭证被静默带进隔离数据目录。
+ */
+export const LEGACY_CONFIG_FILES = [
   ['config/default.json', 'default.json'],
   ['config/presets.json', 'presets.json'],
   ['.agentdev/qqbot.config.json', 'qqbot.config.json'],
