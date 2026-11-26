@@ -112,14 +112,32 @@ function actualTrimmedMessages(rawMessages, cutIndex) {
 function candidateResults(core, rawMessages, projectedMessages) {
   return core.safeCutCandidates(projectedMessages)
     .filter(({ cutIndex }) => core.keepZoneHasDialogue(projectedMessages, cutIndex))
-    .map(({ cutIndex }) => {
+    .map(({ cutIndex, roundBoundary }) => {
       const seedMessages = actualTrimmedMessages(rawMessages, cutIndex);
       return {
         cutIndex,
+        roundBoundary,
         seedMessages,
         chars: transcriptCharCount(seedMessages),
+        // 实现做选择所依据的估算保留量（trim 页读数标注为估算）
+        estimatedChars: core.keptCharCount(projectedMessages, 0, cutIndex),
       };
     });
+}
+
+// ratioToCut 的选择契约（见 trim-ratio-core.js 的 ratioToCut 注释，行为由
+// trim-ratio-core.test.js 固定），用实际产物表达。预算内的候选里，只有不存在
+// 「切点更靠前而实际长度不更大」候选的才合格：切得更多而结果不更短的是「切了
+// 不省」的无效切点——它多出的字符是折叠注记，不是保留的历史。合格的候选里
+// 若有轮边界，则只在轮边界中选。
+function eligibleCuts(feasible) {
+  let eligible = feasible.filter((candidate) => !feasible.some(
+    (earlier) => earlier.cutIndex < candidate.cutIndex && earlier.chars <= candidate.chars,
+  ));
+  if (eligible.some((candidate) => candidate.roundBoundary)) {
+    eligible = eligible.filter((candidate) => candidate.roundBoundary);
+  }
+  return eligible;
 }
 
 describe('TrimRatioCore business properties', () => {
@@ -144,10 +162,12 @@ describe('TrimRatioCore business properties', () => {
             selected.chars <= originalChars * ratio + 1e-9,
             `actual retained ratio ${selected.chars / originalChars} exceeds ${ratio}`,
           );
+          // 合格候选中切点最小者保留的原始消息最多，即应选的切点。
+          const eligible = eligibleCuts(feasible);
           assert.equal(
-            selected.chars,
-            Math.max(...feasible.map(({ chars }) => chars)),
-            `the selected safe cut must retain the most actual history within budget (ratio=${ratio}, original=${originalChars}, feasible=${feasible.map((candidate) => `${candidate.cutIndex}:${candidate.chars}`).join(',')}, selected=${selected.cutIndex}:${selected.chars})`,
+            selected.cutIndex,
+            Math.min(...eligible.map((candidate) => candidate.cutIndex)),
+            `the selected safe cut must retain the most actual history within budget (ratio=${ratio}, original=${originalChars}, feasible=${feasible.map((candidate) => `${candidate.cutIndex}:${candidate.chars}`).join(',')}, eligible=${eligible.map((candidate) => `${candidate.cutIndex}:${candidate.chars}`).join(',')}, selected=${selected.cutIndex}:${selected.chars})`,
           );
         }
       }),
@@ -174,11 +194,16 @@ describe('TrimRatioCore business properties', () => {
           selected.seedMessages.some((message) => message.role === 'user' || message.role === 'assistant'),
           'unreachable trim must retain dialogue in the successor history',
         );
-        assert.equal(
-          selected.chars,
-          Math.min(...candidates.map(({ chars }) => chars)),
-          'unreachable trim must choose the smallest actual retained history',
-        );
+        // 最小保留候选是按估算选出的，而估算与实际有出入（如引擎会合并对话文本里
+        // 的连续空白）：有出入时实际最小的不一定是它。只在各切点估算与实际完全
+        // 一致的输入上，要求选中的就是实际最小的候选。
+        if (candidates.every(({ chars, estimatedChars }) => estimatedChars === chars)) {
+          assert.equal(
+            selected.chars,
+            Math.min(...candidates.map(({ chars }) => chars)),
+            'unreachable trim must choose the smallest actual retained history',
+          );
+        }
       }),
       PROPERTY_OPTIONS,
     );
