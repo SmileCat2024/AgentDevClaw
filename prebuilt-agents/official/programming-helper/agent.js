@@ -417,10 +417,13 @@ export const staticFeatureManifest = [
   },
   {
     // 会话内容分级读取（发现 → trim 概览 → 某轮全量）：话题接续的读取面，
-    // 纯视图不落盘，agentId 可选参数支持跨 agent 会话参考。
+    // 纯视图不落盘，agentId 可选参数支持跨 agent 会话参考。sessionId 驱动
+    // session_myself 与 session_search 的自身排除，必须取宿主逐会话注入的身份：
+    // 共用进程里进程环境变量只属于首个会话。
     name: 'session-reference',
     create: ({ runtimeIdentity }) => new SessionReferenceFeature({
       agentId: runtimeIdentity.agentId,
+      sessionId: runtimeIdentity.sessionId,
       serverOrigin: runtimeIdentity.serverOrigin,
     }),
   },

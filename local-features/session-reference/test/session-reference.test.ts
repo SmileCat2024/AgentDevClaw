@@ -638,19 +638,16 @@ describe('session_myself', () => {
     } finally { globalThis.fetch = realFetch; }
   });
 
-  it('errors readably without sessionId, and falls back to the runtime env', async () => {
+  it('errors readably without sessionId; the process env is not a session identity source', async () => {
     const prev = process.env.PROTOCLAW_PREBUILT_SESSION_ID;
-    delete process.env.PROTOCLAW_PREBUILT_SESSION_ID;
+    // 共用进程里该环境变量只属于进程启动时的首个会话：后加入的会话若回落到它，
+    // session_myself 会报出一个真实存在、却属于别的对话的寻址，而且不报错。
+    process.env.PROTOCLAW_PREBUILT_SESSION_ID = 'session-first-of-process';
     try {
       const bare = new SessionReferenceFeature({ serverOrigin: 'http://server.test' });
       const missing = await (bare.getTools().find((t) => t.name === 'session_myself')!.execute as any)({});
       assert.match(missing.error, /身份不可得/);
-
-      // env fallback 与 agentId 同款链：runtime 注入的 env 在构造缺省时兜底
-      process.env.PROTOCLAW_PREBUILT_SESSION_ID = 'session-env';
-      const fromEnv = new SessionReferenceFeature({ serverOrigin: 'http://server.test' });
-      const got = await (fromEnv.getTools().find((t) => t.name === 'session_myself')!.execute as any)({});
-      assert.equal(got.sessionId, 'session-env');
+      assert.equal(missing.sessionId, undefined);
     } finally {
       if (prev !== undefined) process.env.PROTOCLAW_PREBUILT_SESSION_ID = prev;
       else delete process.env.PROTOCLAW_PREBUILT_SESSION_ID;

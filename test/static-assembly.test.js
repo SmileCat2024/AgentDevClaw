@@ -60,6 +60,34 @@ describe('静态装配清单：真实装配与清单一致', () => {
     assert.ok(!coderNames.has('generative-ui-surface'), 'coder 不得挂 generative-ui-surface');
     assert.ok(mainNames.has('opencode-basic') && coderNames.has('opencode-basic'), '两身份都应保有基础读写');
   });
+
+  it('session-reference 的会话身份取宿主注入，不取进程环境变量（编程小助手、coder）', async () => {
+    // 共用进程（shared-by-project）里 PROTOCLAW_PREBUILT_SESSION_ID 只属于进程启动时的
+    // 首个会话，之后经 add-session 加入的会话若回落到它，session_myself 与
+    // session_search 的自身排除就认到别的对话上，且不报错。
+    const prev = process.env.PROTOCLAW_PREBUILT_SESSION_ID;
+    process.env.PROTOCLAW_PREBUILT_SESSION_ID = 'session-first-of-process';
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: true, status: 200, json: async () => ({ title: '后加入的会话', messages: [] }),
+    });
+    try {
+      for (const [label, AgentClass] of [
+        ['编程小助手', mainModule.default],
+        ['coder', coderModule.default],
+      ]) {
+        const agent = new AgentClass({ llm: { modelName: 'static-assembly-test' }, runtime: { sessionId: 'session-joined' } });
+        const feature = agent.features.get('session-reference');
+        const tool = feature.getTools().find((item) => item.name === 'session_myself');
+        const result = await tool.execute({});
+        assert.equal(result?.sessionId, 'session-joined', `${label}: session_myself 应报宿主注入的会话号`);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      if (prev !== undefined) process.env.PROTOCLAW_PREBUILT_SESSION_ID = prev;
+      else delete process.env.PROTOCLAW_PREBUILT_SESSION_ID;
+    }
+  });
 });
 
 describe('mountStaticFeatureManifest fail-fast', () => {

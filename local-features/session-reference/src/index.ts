@@ -842,8 +842,10 @@ class SessionReferenceFeatureInner implements AgentFeature {
       || process.env.PROTOCLAW_PREBUILT_AGENT_ID
       || 'programming-helper';
     // sessionId 无默认值：身份不可得时 session_myself 给出可读错误，而不是伪造寻址。
-    this.sessionId = cleanText(config.sessionId)
-      || cleanText(process.env.PROTOCLAW_PREBUILT_SESSION_ID);
+    // 不回落进程环境变量 PROTOCLAW_PREBUILT_SESSION_ID——共用进程（shared-by-project）
+    // 里它只属于进程启动时的首个会话，后加入的会话回落过去会认到别的对话上，且因
+    // 那是真实会话而不报错。会话身份只能由宿主逐会话注入（装配层 runtimeIdentity）。
+    this.sessionId = cleanText(config.sessionId);
     this.serverOrigin = cleanText(config.serverOrigin)
       || process.env.PROTOCLAW_SERVER_ORIGIN
       || 'http://127.0.0.1:14200';
