@@ -217,11 +217,14 @@ export function createSummaryHandlers(ctx) {
     }
   }
 
-  async function rollbackToCallAndSave(callIndex, { draftInput } = {}) {
+  // 只做状态回退与落盘。回退后放进输入框的原文由页面自己保管（预填归
+  // 页面）：宿主不保存它，也不经下一次输入请求回传——线程对话里该请求只被
+  // 撤销、永不被应答，经它回传的原文会在每次空闲时被重新送回输入框。
+  async function rollbackToCallAndSave(callIndex) {
     const agent = ctx.agent;
     if (typeof agent?.rollbackToCall !== 'function') {
       console.warn('[ProtoClaw Runtime] 当前 Agent 不支持 rollbackToCall');
-      return { ok: false, draftInput: '' };
+      return { ok: false };
     }
 
     // Diagnostic: log checkpoint state before attempting rollback
@@ -233,24 +236,20 @@ export function createSummaryHandlers(ctx) {
     const userTurns = msgs.filter(m => m.role === 'user').map(m => m.turn);
     console.log(`[ProtoClaw Runtime] rollbackToCallAndSave 诊断: callIndex=${callIndex} _callIndex=${agentCallIndex} checkpoints=[${cpIndices.join(',')}] userTurns=[${userTurns.join(',')}] msgs=${msgs.length}`);
 
-    let result;
     try {
-      result = await agent.rollbackToCall(callIndex);
+      await agent.rollbackToCall(callIndex);
       console.log(`[ProtoClaw Runtime] rollbackToCall 成功: callIndex=${callIndex}`);
     } catch (error) {
       console.error(`[ProtoClaw Runtime] rollbackToCall 失败: callIndex=${callIndex} checkpoints=[${cpIndices.join(',')}] — ${error.message}`);
       throw error;
     }
-    const nextDraftInput = typeof draftInput === 'string'
-      ? draftInput
-      : (typeof result?.draftInput === 'string' ? result.draftInput : '');
 
     if (ctx.sessionId) {
       await agent.saveSession(ctx.sessionId, ctx.sessionStore);
       console.log(`[ProtoClaw Runtime] 已回滚到 call ${callIndex}`);
     }
 
-    return { ok: true, draftInput: nextDraftInput };
+    return { ok: true };
   }
 
   /**
@@ -325,7 +324,7 @@ export function createSummaryHandlers(ctx) {
       });
 
       // 2. Roll back via the exact same helper used by "回退到此轮".
-      const rollback = await rollbackToCallAndSave(callIndex, { draftInput: '' });
+      const rollback = await rollbackToCallAndSave(callIndex);
       if (!rollback.ok) {
         return;
       }
@@ -370,7 +369,7 @@ export function createSummaryHandlers(ctx) {
     }
   }
 
-  async function handleInputResponse(userInput, response) {
+  async function handleInputResponse(response) {
     if (!response) {
       return { kind: 'continue' };
     }
@@ -417,14 +416,7 @@ export function createSummaryHandlers(ctx) {
         return { kind: 'continue' };
       }
 
-      const result = await rollbackToCallAndSave(callIndex, {
-        draftInput: typeof response.payload?.draftInput === 'string'
-          ? response.payload.draftInput
-          : undefined,
-      });
-      if (result.ok && typeof userInput.setNextDraftInput === 'function') {
-        userInput.setNextDraftInput(result.draftInput);
-      }
+      await rollbackToCallAndSave(callIndex);
       return { kind: 'continue' };
     }
 

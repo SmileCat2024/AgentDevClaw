@@ -552,6 +552,8 @@ runtime optimistic cache 至少应同时保存：
 
 ### `initialValue` 的优先级
 
+> 2026-11-26 现状：本节的 request textarea 已随 requests 模式退役（[ADR-0035](../adr/0035-input-channel-decoupling.md)），常驻 composer 不消费输入请求上的 `initialValue`。回退后的预填由页面自己写入（`input-composer.js` 的 `prefillSessionInputDraft`），遵循的正是下面的优先级：会话草稿或输入框现值非空时不写，并校验输入框仍绑定目标会话。以下保留为任何「异步把默认值写进输入框」场景的通用规则。
+
 request textarea 可能在 `setTimeout` 中写入后端 `initialValue`。优先级必须是：
 
 ```text

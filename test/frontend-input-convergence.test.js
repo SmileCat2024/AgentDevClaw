@@ -81,6 +81,9 @@ function findAllDeep(root, predicate, out = []) {
 function createMiniElement(tagName, doc) {
   const classes = new Set();
   const attributes = new Map();
+  // 元素级监听按类型登记：卡片模板里的动作按钮（回退对话框等）经
+  // addEventListener 接线，用例通过 dispatch(type) 触发真实处理器。
+  const listeners = new Map();
   const dataset = new Proxy({}, {
     set(target, key, value) {
       target[key] = value;
@@ -138,8 +141,18 @@ function createMiniElement(tagName, doc) {
     setAttribute(name, value) { attributes.set(name, String(value)); },
     getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; },
     removeAttribute(name) { attributes.delete(name); },
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, handler) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(handler);
+    },
+    removeEventListener(type, handler) {
+      if (!listeners.has(type)) return;
+      listeners.set(type, listeners.get(type).filter((fn) => fn !== handler));
+    },
+    /** 触发本元素上已登记的某类监听（不传事件对象），等全部处理器结束。 */
+    dispatch(type) {
+      return Promise.all((listeners.get(type) || []).map((handler) => handler()));
+    },
     appendChild(child) {
       if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = this;
@@ -1616,7 +1629,7 @@ describe('manual poke protocol is retired (ticket 037)', () => {
 // ── 回归：普通文本 lease 变化不再翻转或重建输入面（ADR-0035） ───────────
 
 describe('ordinary text lease updates leave the persistent composer untouched', () => {
-  it('arrival and clearing preserve the same composer node and deliver rollback draft feedback', () => {
+  it('arrival and clearing preserve the same composer node and deliver the carried action error', () => {
     const ctx = createConvergenceSandbox();
     ctx.run(`_sessionInputCache = {};
       var autoResizeCalls = 0;
@@ -1633,10 +1646,10 @@ describe('ordinary text lease updates leave the persistent composer untouched', 
     ctx.run(`applySessionViewPatch({ inputRequests: [{ requestId: 'text-lease', placeholder: '请输入', initialValue: 'rollback draft', actions: [{ id: 'rollback_to_call', data: { lastActionError: 'checkpoint missing' } }] }] })`);
     assert.equal(composerMode(ctx), 'persistent');
     assert.equal(ctx.run(composerQuery(ctx)), composer, 'lease arrival keeps the existing composer node');
-    assert.equal(ctx.run("document.getElementById('input-persistent').value"), 'rollback draft',
-      'lease initialValue restores the rollback draft in the ordinary composer');
-    assert.equal(ctx.run("_sessionInputCache['session-a']"), 'rollback draft',
-      'restored draft is also retained by the per-session cache');
+    assert.equal(ctx.run("document.getElementById('input-persistent').value"), '',
+      'lease initialValue has no consumer on this page: the rollback prefill is page-owned');
+    assert.equal(ctx.run("typeof _sessionInputCache['session-a']"), 'undefined',
+      'nothing is written into the session draft slot on behalf of a lease');
     assert.equal(ctx.run('leaseToasts.length'), 1, 'carried action failure is surfaced when the lease arrives');
     assert.equal(ctx.run('leaseToasts[0].description'), 'checkpoint missing');
 
@@ -1648,9 +1661,77 @@ describe('ordinary text lease updates leave the persistent composer untouched', 
       _cacheSessionInput(document.getElementById('input-persistent'));
       applySessionViewPatch({ inputRequests: [{ requestId: 'next-lease', initialValue: 'older rollback draft' }] });`);
     assert.equal(ctx.run("document.getElementById('input-persistent').value"), 'user draft',
-      'a later rollback draft never overwrites text the user has already entered');
+      'a lease carrying text never touches what the user has entered');
     assert.equal(ctx.run("_sessionInputCache['session-a']"), 'user draft',
       'the session cache retains the user draft as well');
+  });
+
+  it('the page-written rollback prefill appears once and never returns with later leases', async () => {
+    // 用户报告的缺陷：回退后被回退消息的原文反复出现在输入框——删掉、改发
+    // 别的话都没用。成因是原文由运行时保管并随每一个新输入请求回传。
+    const ctx = createConvergenceSandbox();
+    const composer = () => ctx.run("document.getElementById('input-persistent')");
+    const draftSlot = () => ctx.run("typeof _sessionInputCache['session-a'] === 'string' ? _sessionInputCache['session-a'] : undefined");
+    ctx.run(`renderInputRequests([]);
+      currentMessages = [{ role: 'user', turn: 0, content: 'the message being rewound' }];
+      applySessionViewPatch({ inputRequests: [{ requestId: 'rb-lease',
+        actions: [{ id: 'rollback_to_call', data: { availableCallIndices: [0] } }] }] });
+      function _markAgentCallStartedForNotify() {} function renderAgentList() {}
+      function beginFollowLatestEntryWindow() {} function requestFollowLatest() {}`);
+    const requests = [];
+    ctx.fetch = async (url, init = {}) => {
+      requests.push({
+        url: String(url),
+        method: init.method || 'GET',
+        body: init.body ? JSON.parse(init.body) : null,
+      });
+      return { ok: true, status: 200, json: async () => ({ delivery: 'input' }) };
+    };
+    // 只观察对运行时的提交（POST /api/agents/…）；夹具里另有后台模块的读取请求。
+    const submissions = () => requests.filter((entry) => entry.method === 'POST'
+      && entry.url.startsWith('/api/agents/'));
+
+    // 「编辑此轮」→ 对话框 → 确认「回退」
+    ctx.run('window.requestRollbackEdit(0)');
+    const confirm = ctx.run(`document.getElementById('choice-input-container').children[0]
+      .querySelector('[data-mode="rollback"]')`);
+    await confirm.dispatch('click');
+
+    assert.deepEqual(submissions().map((entry) => entry.url), ['/api/agents/agent-1/input']);
+    assert.deepEqual(submissions()[0].body.response,
+      { kind: 'action', actionId: 'rollback_to_call', payload: { callIndex: 0 } },
+      'the rewound text is not handed to the runtime: the action carries the call index only');
+    assert.equal(composer().value, 'the message being rewound',
+      'the page writes the prefill into the composer');
+    assert.equal(draftSlot(), 'the message being rewound',
+      'the prefill is an ordinary draft in the slot the composer is bound to');
+
+    // 运行时随即回到空闲并宣告新的输入请求：预填必须原样留在输入框里等用户处理
+    ctx.run(`applySessionViewPatch({ inputRequests: [{ requestId: 'lease-after-rollback',
+      actions: [{ id: 'rollback_to_call', data: { availableCallIndices: [0] } }] }] })`);
+    assert.equal(composer().value, 'the message being rewound',
+      'the lease announced right after the rollback leaves the prefill in place');
+    assert.equal(draftSlot(), 'the message being rewound');
+
+    // 用户删掉预填、改发别的话
+    ctx.run(`const ta = document.getElementById('input-persistent');
+      ta.value = ''; _cacheSessionInput(ta);
+      ta.value = 'something else'; _cacheSessionInput(ta);`);
+    assert.equal(draftSlot(), 'something else');
+    await ctx.run('submitQueuedInput()');
+    assert.equal(composer().value, '', 'sending clears the composer');
+    assert.equal(draftSlot(), undefined, 'sending removes the draft');
+
+    // 对话结束后运行时重新空闲，一次又一次地宣告输入请求（旧实现每次都带回
+    // 同一份原文）。即使请求仍带着它，页面也没有理由再把它放进输入框。
+    for (const requestId of ['lease-2', 'lease-3']) {
+      ctx.run(`applySessionViewPatch({ inputRequests: [{ requestId: '${requestId}',
+        initialValue: 'the message being rewound',
+        actions: [{ id: 'rollback_to_call', data: { availableCallIndices: [0] } }] }] })`);
+      assert.equal(composer().value, '', `the discarded prefill does not return with ${requestId}`);
+      ctx.run('applySessionViewPatch({ inputRequests: [] })');
+    }
+    assert.equal(draftSlot(), undefined, 'no slot holds the discarded text');
   });
 });
 

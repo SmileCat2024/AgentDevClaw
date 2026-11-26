@@ -1466,7 +1466,7 @@ SessionLifecycle.prototype.runInputLoop = async function (userInput) {
     let handled;
     try {
       if (this.disposed || !this.inputLoopRunning) break;
-      const action = this.summaryHandlers.handleInputResponse(userInput, response);
+      const action = this.summaryHandlers.handleInputResponse(response);
       this._hostRequests.add(action);
       try { handled = await action; }
       finally { this._hostRequests.delete(action); }
@@ -1474,12 +1474,7 @@ SessionLifecycle.prototype.runInputLoop = async function (userInput) {
     } catch (error) {
       console.error('[ProtoClaw Runtime] 处理输入动作失败，已忽略本次请求:', error);
       console.error(error?.stack || error);
-      // 回退失败时恢复用户在回退对话框中编辑的草稿（成功路径由
-      // rollbackToCallAndSave 内部回填，失败路径走不到那里）。
-      if (response?.kind === 'action' && response?.actionId === 'rollback_to_call'
-        && typeof response?.payload?.draftInput === 'string') {
-        userInput.setNextDraftInput(response.payload.draftInput);
-      }
+      // 回退失败时输入框预填不需要宿主恢复：预填由页面自己写入（预填归页面）。
       // 失败原因记录后随下一次 lease actions 广播（getNextTurnActions 一次性
       // 携带，前端 toast 呈现）——只有 placeholder 时用户几乎不可见。
       this._lastActionError = String(error?.message || error).slice(0, 200);

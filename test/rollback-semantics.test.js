@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Agent, FileSessionStore } from '@agentdevjs/core';
@@ -48,12 +48,15 @@ function availableCallIndices(agent) {
 const transcript = agent => agent.getContext().getAll().map(m => `${m.role}(${m.turn ?? '?'})`).join(' ');
 const userContents = agent => agent.getContext().getAll().filter(m => m.role === 'user').map(m => m.content);
 
-async function clickRollback(handlers, callIndex, draftInput = 'edited') {
-  const userInput = { setNextDraftInput: v => { clickRollback.lastDraft = v; } };
-  return handlers.handleInputResponse(userInput, {
+/**
+ * 模拟页面提交的回退动作：与 rollback-dialog-runtime 发出的应答同形，只带
+ * 轮次号——被回退消息的原文由页面自己写回输入框，不交给运行时保管。
+ */
+function clickRollback(handlers, callIndex) {
+  return handlers.handleInputResponse({
     kind: 'action',
     actionId: 'rollback_to_call',
-    payload: { callIndex, draftInput },
+    payload: { callIndex },
   });
 }
 
@@ -76,11 +79,11 @@ test('rollback_to_call: 基线三轮回退中轮', async () => {
 
     assert.deepEqual(availableCallIndices(agent), [0, 1, 2]);
 
-    await clickRollback(handlers, 1);
+    const outcome = await clickRollback(handlers, 1);
 
     assert.deepEqual(userContents(agent), ['first'], `transcript=${transcript(agent)}`);
     assert.deepEqual(availableCallIndices(agent), [0], 'checkpoint 应过滤到 < 1');
-    assert.equal(clickRollback.lastDraft, 'edited');
+    assert.deepEqual(outcome, { kind: 'continue' }, '回退完成后回到空闲循环，不附带给界面的内容');
   });
 });
 
@@ -116,8 +119,20 @@ test('rollback_to_call: 首轮即失败（单消息轮）回退到空转录', as
     assert.equal(after.length, 1);
     assert.equal(after[0].role, 'system');
     assert.equal(availableCallIndices(agent).length, 0, '回退点清空，getNextTurnActions 应返回空');
-    assert.equal(clickRollback.lastDraft, 'edited');
   });
+});
+
+test('rollback_to_call: 宿主只做状态回退，不保管回退预填', () => {
+  // 被回退消息的原文由页面自己写回输入框（预填归页面）。宿主一旦经
+  // setNextDraftInput 保管并随输入请求回传，线程对话里该请求只被撤销、
+  // 永不被应答，原文会在每次空闲时被重新送回输入框（用户删掉也会复现）。
+  // 失败路径所在的 run-prebuilt-agent.js 里输入框功能对象仍在作用域内，
+  // 加回一次调用不需要改任何签名，所以按调用形态设防。
+  for (const file of ['scripts/run-prebuilt-agent.js', 'scripts/runtime-summary.js']) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+    assert.equal(/\.setNextDraftInput\s*\(/.test(source), false,
+      `${file} 不得调用 setNextDraftInput（回退预填归页面，宿主不保管）`);
+  }
 });
 
 test('rollback_to_call: 会话恢复往返（save → loadSession → rollback）', async () => {
@@ -133,7 +148,7 @@ test('rollback_to_call: 会话恢复往返（save → loadSession → rollback�
       'checkpoint 应随会话快照往返');
 
     const handlers = createSummaryHandlers(makeCtx(restored, 'roundtrip', store));
-    await assert.doesNotReject(() => clickRollback(handlers, 0, ''));
+    await assert.doesNotReject(() => clickRollback(handlers, 0));
     assert.deepEqual(userContents(restored), []);
   });
 });

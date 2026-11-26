@@ -32,13 +32,13 @@
 
 输入面九级优先级矩阵中第 7 级 `requests` 模式退役：composer 恒为 persistent 形态、恒经 `submitQueuedInput` 提交。空闲、排队、线程三态的**端点与协议仲裁**由 server 网关与 viewer 完成（前端不感知协议切换）；线程域的即时拦截判定（交接窗口改投 Thread Inbox 的即时暂存反馈）仍在前端 `submitQueuedInput` 内，server input-gateway 是兜底真相，两者不冲突。`submitInput` 的文本提交编排（`_submitInputInner`）随之退役。
 
-requests 渲染管道上挂着两条与"回答请求"无关的伴生反馈，随模式退役迁移到 persistent 渲染主干（前端内搬移，协议不动）：**输入动作失败提示**（rollback / compact 执行失败原因随下一次 lease actions 广播，`_notifyLeaseActionError` 原在 `renderRequestComposer` 内触发）改为 lease 到达即查；**草稿回填**（宿主 `setNextDraftInput` 经下一轮 lease `initialValue` 回传的 rollback 草稿，`user-input/index.ts` `initialValue: request.initialValue ?? nextDraftInput`）改为 persistent composer 按 requestId 去重回填，仅当前无草稿时写入，不覆盖用户已输入内容。
+requests 渲染管道上挂着两条与"回答请求"无关的伴生反馈，随模式退役迁移到 persistent 渲染主干（前端内搬移，协议不动）：**输入动作失败提示**（rollback / compact 执行失败原因随下一次 lease actions 广播，`_notifyLeaseActionError` 原在 `renderRequestComposer` 内触发）改为 lease 到达即查；**草稿回填**（宿主 `setNextDraftInput` 经下一轮 lease `initialValue` 回传的 rollback 草稿，`user-input/index.ts` `initialValue: request.initialValue ?? nextDraftInput`）改为 persistent composer 按 requestId 去重回填，仅当前无草稿时写入，不覆盖用户已输入内容。（草稿回填一项已被文末 2026-11-26 修订取代：预填归页面，不再经 lease 回传。）
 
 **协议层零新增**：viewer `submitUserTurn` 已内置三段式路由——choice lease 挂起时 409（`input_mode_conflict`）；文本 lease 挂起时自动转换为该 lease 的应答（`delivery: 'input'`，`createTextInputResponse` 保留 images / capabilityActivations / metadata / sourceRef 全字段）；无 lease 时入邮箱排队（`delivery: 'queued'`）。本决策只是把前端的通道选择从 `/input` 切到 `/user-turn`，对宿主 inputLoop 完全透明（它收到的应答形态不变）。
 
 ### 3. lease 协议保留，三个既有消费者不动
 
-- **宿主 `runInputLoop`**：零改动，照常在空闲时挂文本 lease。空闲发言经 `/user-turn` 由 viewer 回填给它，行为等价。这是**终态定性**：空闲常驻 lease 不是待治理的欠账——mailbox 路线会同时失去 actions 通道（rollback / compact）、`setNextDraftInput` 草稿回传与 `/exit` 会话关闭语义，属结构性不可替代；三段式路由落地后常驻 lease 对前端完全透明，不再产生外部复杂度。后续不再规划 inputLoop 退役。
+- **宿主 `runInputLoop`**：零改动，照常在空闲时挂文本 lease。空闲发言经 `/user-turn` 由 viewer 回填给它，行为等价。这是**终态定性**：空闲常驻 lease 不是待治理的欠账——mailbox 路线会同时失去 actions 通道（rollback / compact）、`setNextDraftInput` 草稿回传（已被文末 2026-11-26 修订移除）与 `/exit` 会话关闭语义，属结构性不可替代；三段式路由落地后常驻 lease 对前端完全透明，不再产生外部复杂度。后续不再规划 inputLoop 退役。
 - **choice 卡**（`choice-input.js` 独立渲染面）：不动。`UserInputFeature` 工具面只有 `ask_user_choice`，它已是"提问归属工具卡"的正确形态。
 - **rollback / compact 操作**：继续以 actions 挂在空闲 lease 上（`getNextTurnActions`），前端 `rollback-dialog` 经 `submitInputAction` 走 `/input` 回填。这是合法的请求应答语义（宿主请求用户决策），不迁移到独立 IPC。
 
@@ -87,3 +87,25 @@ choice lease 挂起期间提交 user-turn 会被 viewer 拒绝（409 `input_mode
 ## 代价与实施
 
 前端中型重构，以删除为主。分阶段实施计划见 [docs/plans/2026-10-29-input-channel-decoupling.md](../plans/2026-10-29-input-channel-decoupling.md)：① composer 端点统一与测试迁移（行为切换）；② requests 模式与翻转逻辑退役（删除）；③ 观察窗口后清理残骸。
+
+## 修订（2026-11-26）：回退预填归页面
+
+第 2 节把「草稿回填」列为 lease 的伴生反馈：宿主在回退后调用 `setNextDraftInput` 保管被回退消息的原文，经下一轮 lease 的 `initialValue` 回传，前端按 requestId 去重回填。这条回传路径在线程对话（[ADR-0032](0032-programming-helper-thread-driven.md)、[ADR-0047](0047-thread-succession-command-recovery-semantics.md)）里不成立，已造成缺陷——被回退消息的原文在输入框里反复出现，用户删掉、改发别的话之后仍会回来：
+
+- 线程对话里用户的发言作为线程指令另起一轮，不应答空闲 lease；每轮调用启动时宿主撤销当前 lease（`run-prebuilt-agent.js` 的 `SessionLifecycle.start` 挂的 `callStarted` 钩子）。
+- 框架 `UserInputFeature` 只在请求被正常应答时清空预填，请求被撤销时保留。原文因此随每一个新 lease 反复回传。
+- 前端只按 requestId 去重，而每个新 lease 的 requestId 都是新的。
+
+修订决策：
+
+- **回退预填归页面。** 预填是输入框的状态，输入框只存在于页面。页面提交回退时自己把原文写入常驻输入框当前绑定的草稿位（`input-composer.js` 的 `prefillSessionInputDraft`，不覆盖已有输入），不再把原文随回退动作交给宿主；宿主不再调用 `setNextDraftInput`，回退只做状态回退与落盘。预填因此是一份普通草稿：删除或发送后，没有第二个来源能把它送回。
+- 页面不再消费 lease 的 `initialValue`；按 requestId 去重的单值标记一并删除。
+- 第 3 节「终态定性」所列空闲 lease 的三项用途中，「`setNextDraftInput` 草稿回传」不再成立，剩 actions 通道（rollback / compact）与 `/exit` 会话关闭两项；「被否决的替代方案」里的同一论据同步减去这一项。本修订不改变第 3 节的结论。
+
+边界与已知影响：
+
+- 不改框架。`UserInputFeature.setNextDraftInput` 与 lease `initialValue` 协议保留。
+- 框架自带调试页（DebugHub Viewer，端口 2026）的输入卡从 lease `initialValue` 取预填文字。它面对的宿主由 Claw 托管，宿主停止调用后该页面回退不再预填。这一条按代码推断，未实测；该影响已接受。
+- 预填与未发送草稿同一生命周期：页内内存，不跨页面刷新。
+
+回归锁定：`test/frontend-input-convergence.test.js`（确认回退 → 请求体只含轮次号、原文写入草稿位 → 删除并发送 → 后续 lease 不再回填）、`test/frontend-rollback-runtime.test.js`（提交被拒绝时不预填）、`test/frontend-input-composer.test.js`（不覆盖已有输入、写入输入框绑定的槽位）、`test/rollback-semantics.test.js`（宿主不得调用 `setNextDraftInput`）。

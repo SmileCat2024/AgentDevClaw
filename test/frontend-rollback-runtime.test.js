@@ -227,9 +227,9 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
     inputContainer,
     choiceContainer,
     toasts: [],
-    calls: { interruptAgent: [], requests: [], surfaceNotices: 0 },
+    calls: { interruptAgent: [], requests: [], surfaceNotices: 0, prefill: [] },
     interruptPending: new Map(),
-    flags: { runtimeCalling: false, interruptResult: { ok: true } },
+    flags: { runtimeCalling: false, interruptResult: { ok: true }, submitOk: true },
     sessionKey: 'test-session',
   };
 
@@ -273,6 +273,9 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
       notifyInputSurfaceChanged: () => { state.calls.surfaceNotices += 1; },
       detachTransientInputContent: () => {},
       hidePersistentComposerCard: () => {},
+      // 回退预填的真实实现属 input-composer（本夹具不装载常驻输入框）：按
+      // 调用记录观察「原文由页面写入、写进哪个对话的草稿槽位」。
+      prefillSessionInputDraft: (text, key) => { state.calls.prefill.push({ text, key }); },
       runWithSuppressedChatViewportObservers: (fn) => fn(),
       _getSessionInputCacheKey: () => state.sessionKey,
       // 动作提交的 classic 汇点（生产分别定义于 app-main / chat-viewport /
@@ -288,7 +291,11 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
           try { body = JSON.parse(init.body); } catch { body = init.body; }
         }
         state.calls.requests.push({ url: String(url), method: init.method || 'GET', body });
-        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        return {
+          ok: state.flags.submitOk,
+          status: state.flags.submitOk ? 200 : 503,
+          json: async () => ({ ok: state.flags.submitOk }),
+        };
       },
     },
   };
@@ -500,7 +507,10 @@ describe('runtime-mode confirm path (interrupt then wait for the next lease)', (
         assert.equal(submit.input.kind, 'action');
         assert.equal(submit.input.actionId, 'rollback_to_call');
         assert.equal(submit.input.payload.callIndex, 0);
-        assert.equal(submit.input.payload.draftInput, 'draft me');
+        assert.equal(Object.keys(submit.input.payload).join(','), 'callIndex',
+          '运行时只收到轮次号：被回退消息的原文由页面自己写回输入框');
+        assert.deepEqual(state.calls.prefill, [{ text: 'draft me', key: 'test-session' }],
+          '打断后等到的 lease 同样成立：预填写入发起回退的那条对话的草稿槽位');
         assert.ok(state.toasts.some((t) => t.status === 'info' && t.title.includes('打断')),
           '打断动作对用户透明（info toast）');
       });
@@ -619,6 +629,44 @@ describe('runtime-mode confirm path (interrupt then wait for the next lease)', (
         '压缩上下文键写入 owner（桥键已注销，消费方直读活绑定）');
       assert.equal(c.read('JSON.stringify(currentInputRequests)'), '[]',
         '压缩动作乐观清空输入请求（patch 门写入）');
+    });
+  });
+});
+
+// ── 回退预填归页面 ──────────────────────────────────────────────────────
+// 被回退消息的原文由页面写回输入框，不交给运行时保管。曾经的做法是把它随
+// 回退动作发给运行时、由它经下一次输入请求回传：线程对话里该请求只被撤销、
+// 永不被应答，原文于是在每次空闲时被重新送回输入框（用户删掉也会复现）。
+
+describe('rollback prefill is owned by the page, not the runtime', () => {
+  it('submits only the call index and writes the prefill into the page draft slot', async () => {
+    await withRollbackCase({
+      messages: [{ role: 'user', turn: 0, content: 'draft me' }],
+      inputRequests: leaseWithIndices([0]),
+    }, async ({ openDialog, clickRollback, state }) => {
+      openDialog();
+      await clickRollback();
+
+      assert.deepEqual(submittedActions(state).map((entry) => entry.input.payload), [{ callIndex: 0 }],
+        '运行时不接收原文：回退动作只带轮次号');
+      assert.deepEqual(state.calls.prefill, [{ text: 'draft me', key: 'test-session' }],
+        '原文由页面写入当前对话的草稿槽位（键取输入框绑定的会话键）');
+    });
+  });
+
+  it('writes no prefill when the rollback response is rejected', async () => {
+    await withRollbackCase({
+      messages: [{ role: 'user', turn: 0, content: 'draft me' }],
+      inputRequests: leaseWithIndices([0]),
+    }, async ({ openDialog, clickRollback, state }) => {
+      state.flags.submitOk = false;
+      openDialog();
+      await clickRollback();
+
+      assert.equal(submittedActions(state).length, 1, '回退请求已发出');
+      assert.equal(state.calls.prefill.length, 0, '回退未被接受时输入框不出现预填');
+      assert.ok(state.toasts.some((t) => t.status === 'error' && t.title.includes('回退')),
+        '提交失败有用户可见反馈');
     });
   });
 });

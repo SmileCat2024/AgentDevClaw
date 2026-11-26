@@ -4,14 +4,12 @@
  * 域：`input-composer`。唯一可变键 `_sessionInputCache`（`{ cacheKey: text }`，
  * 按会话隔离的草稿缓存）。input-composer.js 本轮未整体转 ESM（首屏同步边界，
  * 见批次交付报告），草稿缓存的读写仍由它的 classic 函数承担，但状态唯一
- * owner 是本模块：defineKey 留在 input-composer.js 原声明位置（classic 相
- * 必须带真初值——首屏 `renderInputRequests` → `_applyLeaseInitialDraft` 会
- * 读它），ESM 相 claim 吸收现值。
+ * owner 是本模块：defineKey 留在 input-composer.js 原声明位置（注册语义见该
+ * 文件注册行注释），ESM 相 claim 吸收现值。
  *
  * 逐键消费证据（grep public/，排除定义方）：
  *   - `_sessionInputCache` ← persistent-input.js（提交成功按会话键删草稿）、
- *     input-render.js（lease 草稿回填判定）、voice-input.js（ASR 注入后回写）、
- *     input-helpers.js、app-chat-input.js（快记条）
+ *     voice-input.js（ASR 注入后回写）、input-helpers.js、app-chat-input.js（快记条）
  *   注销条件：上述 classic 消费方迁 ESM 后改 import。
  *
  * `_composerCard`（单例 DOM 引用）与 `_attachMenuEl`（附件菜单节点）零跨文件

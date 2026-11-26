@@ -47,7 +47,6 @@
  *   window.syncPersistentComposerSessionCard / detachTransientInputContent /
  *   window.hidePersistentComposerCard / insertTransientInputCard
  *   window.runWithSuppressedChatViewportObservers / notifyChatViewportMutation
- *   window._getSessionInputCacheKey / _sessionInputCache / _hasSessionInputDraft（桥键）
  *   window._voiceRecording / _voiceStopping / _voicePendingSend（桥键）/
  *     window.stopVoiceRecording / _cancelVoiceRecording / _shouldPreserveVoiceInputForRender /
  *     window._injectPendingVoiceResult
@@ -76,33 +75,8 @@ let lastRenderedInputMode = null;
 // 一次性携带；签名去重之外按 requestId 再去重，防止重复提示）。
 let _lastLeaseActionErrorToastedId = null;
 
-// 已回填过草稿的 lease（initialValue 一次性语义，读后即清）。
-let _lastLeaseDraftAppliedId = null;
-
-// rollback 草稿回填（ADR-0035 伴生反馈迁移）：宿主 setNextDraftInput 经下一
-// 轮 lease 的 initialValue 回传。按 requestId 去重；仅当前无草稿时写入缓存，
-// composer 在场且属当前会话时同步上屏，绝不覆盖用户已输入内容。
-function _applyLeaseInitialDraft(lease) {
-  if (!lease || typeof lease.initialValue !== 'string' || lease.initialValue.length === 0) return;
-  if (_lastLeaseDraftAppliedId === lease.requestId) return;
-  const cacheKey = window._getSessionInputCacheKey();
-  if (!cacheKey) return;
-  const ta = document.getElementById('input-persistent');
-  // choice/frozen/readonly/compacting 面没有可编辑的普通发言 composer；
-  // 不消费草稿，待 composer 恢复后由后续渲染声明再应用。
-  // hasDraft 判别名槽位（input-composer-api 桥键）：键迁移窗口内草稿可能仍
-  // 在别名槽位，只看主键会把用户草稿误判为不存在、让 lease 回填覆盖它。
-  const hasDraft = (typeof ta?.value === 'string' && ta.value.length > 0)
-    || window._hasSessionInputDraft(cacheKey);
-  if (!ta || ta.closest('[data-persistent-composer]')?.style.display === 'none') return;
-  _lastLeaseDraftAppliedId = lease.requestId;
-  if (hasDraft) return;
-  window._sessionInputCache[cacheKey] = lease.initialValue;
-  if (ta && (ta.dataset?.sessionKey || window._getSessionInputCacheKey()) === cacheKey) {
-    ta.value = lease.initialValue;
-    window.autoResize(ta); // 桥接期：定义于 input-actions（输入动作域收敛时改 import）
-  }
-}
+// 输入请求上的 initialValue 在本页面没有消费方：回退预填由页面自己写入
+// （rollback-dialog-runtime → prefillSessionInputDraft），宿主不再保管原文。
 
 // runtime 侧输入动作（回退/压缩）执行失败的一次性 toast：失败原因由下一
 // 次 lease 的 actions data 携带（run-prebuilt-agent.js getNextTurnActions
@@ -190,7 +164,6 @@ function renderInputRequests(requests = window.readCurrentSessionViewState().inp
   // 去重，幂等。回退对话框接管期间同样查收（rollback 失败提示不应因对话框
   // 在场而丢失）。
   _notifyLeaseActionError(inputLease);
-  _applyLeaseInitialDraft(inputLease);
   if (unchanged || rollbackDialogOpen) return;
 
   for (const child of Array.from(choiceContainer.children)) child.remove();

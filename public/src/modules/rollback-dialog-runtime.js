@@ -35,7 +35,7 @@
  *     （session-view-state）、`_getSessionInputCacheKey`（app-main）、
  *     `isRuntimeCalling`（runtime-status）、`interruptAgent`（persistent-input）、
  *     `notifyInputSurfaceChanged`（input-render）、`detachTransientInputContent` /
- *     `hidePersistentComposerCard`（input-composer）、
+ *     `hidePersistentComposerCard` / `prefillSessionInputDraft`（input-composer）、
  *     `runWithSuppressedChatViewportObservers`（app-ui）。
  *   - ClawToast 已是 ESM 模块（toast-notify）并直接 import。
  */
@@ -296,10 +296,21 @@ function showRollbackActionDialog(request, callIndex, msg) {
       : request;
     if (!lease) return;
     if (!isSessionViewTokenCurrent(viewToken)) return;
-    await submitInputAction(lease.requestId, 'rollback_to_call', {
+    // 预填归页面：被回退消息的原文由页面写回输入框草稿，不交给宿主保管
+    // （宿主曾经下一次输入请求回传；线程对话里该请求只被撤销、永不被应答，
+    // 原文因此在每次空闲时被重新送回）。提交被接受后才写入。绑定键在提交前
+    // 捕获（读取方式与 persistent-input 的提交路径同款）：await 期间切换会话
+    // 时，预填仍落在发起回退的那条对话的草稿槽位。
+    const draftText = typeof msg.content === 'string' ? msg.content : '';
+    const boundDraftKey = document.getElementById('input-persistent')?.dataset?.sessionKey
+      || window._getSessionInputCacheKey();
+    const accepted = await submitInputAction(lease.requestId, 'rollback_to_call', {
       callIndex,
-      draftInput: msg.content,
     }, boundRuntimeId, viewToken);
+    if (accepted && draftText) {
+      // 桥接期：定义于 input-composer（装载序约束见其文件末尾）。
+      window.prefillSessionInputDraft(draftText, boundDraftKey);
+    }
   });
 
   card.querySelector('[data-mode="compact"]').addEventListener('click', async () => {

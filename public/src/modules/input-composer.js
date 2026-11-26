@@ -17,6 +17,7 @@
  * 命名导出（跨文件消费方一律 import；桥键见文件末尾）：
  *   resolveInputSurfaceMode, readInputSurfaceModeState,
  *   _cacheSessionInput, _restoreSessionInputDraft, _hasSessionInputDraft,
+ *   prefillSessionInputDraft,
  *   _storeSessionInputDraft, _storeVisibleSessionInputDraft,
  *   ensurePersistentComposerCard, applyComposerMode, syncPersistentComposerSessionCard,
  *   hidePersistentComposerCard, showPersistentComposerCard, getPersistentComposerCard,
@@ -103,8 +104,8 @@ import {
 // ESM 迁移（P4 输入面批次）：`_sessionInputCache` 的 owner 仍是
 // p2-w2-3a-composer-state.js（上面的 import 使它先求值并 claim，故本注册走
 // 「认领后补注册」路径，初值直接落进 owner 状态；无双存储）。注册行保留在本
-// 文件原声明位置，服务尚未迁移的 classic 消费方（input-render 的 lease 草稿
-// 回填、voice-input 的 ASR 回写、app-chat-input / slash-menu 的草稿保存）。
+// 文件原声明位置，服务尚未迁移的 classic 消费方（voice-input 的 ASR 回写、
+// app-chat-input / slash-menu 的草稿保存）。
 // 注销条件：上述消费方全部改为 import 本模块 / owner 之后（注册行在本批清单内，
 // 届时可直接删）。
 window.KernelState.defineKey('input-composer', '_sessionInputCache', {}); // { cacheKey: text } — 每个会话 persistent 输入框内容缓存
@@ -176,9 +177,9 @@ export function _restoreSessionInputDraft(textarea, key = textarea?.dataset?.ses
 }
 
 /**
- * 会话草稿存在性判定（含别名槽位）：lease 伴生反馈（回退草稿回填）在覆盖
- * 用户草稿前必须先确认「当前会话已有输入」，该判定发生在键迁移之前的窗口
- * 时，草稿可能仍躺在别名槽位里——只看主键会把用户草稿误判为不存在。
+ * 会话草稿存在性判定（含别名槽位）：回退预填（prefillSessionInputDraft）在
+ * 覆盖用户草稿前必须先确认「当前会话已有输入」，该判定发生在键迁移之前的
+ * 窗口时，草稿可能仍躺在别名槽位里——只看主键会把用户草稿误判为不存在。
  */
 export function _hasSessionInputDraft(key = window._getSessionInputCacheKey()) {
   if (!key) return false;
@@ -186,6 +187,38 @@ export function _hasSessionInputDraft(key = window._getSessionInputCacheKey()) {
   const aliasKey = _resolveSessionDraftAliasKey(key);
   return !!aliasKey && aliasKey !== key
     && typeof sessionInputCache[aliasKey] === 'string' && sessionInputCache[aliasKey].length > 0;
+}
+
+/**
+ * 回退预填：把被回退消息的原文作为草稿放回常驻输入框。
+ *
+ * 预填归页面所有——宿主不保管、不经输入请求回传，所以它就是一份普通草稿：
+ * 用户删除或发送后即消失，没有第二个来源能把它再送回来。
+ *
+ * - 写入输入框**当前绑定**的会话键（与发送成功清草稿同键），而不是
+ *   `_getSessionInputCacheKey()` 的实时值：线程目标解析前后两把键不同，实时值
+ *   可能指向输入框并未绑定的槽位（写进去看不见、也删不掉）。
+ * - 仅当该会话当前没有草稿时写入（缓存槽位或输入框现值任一非空都算已有
+ *   草稿），绝不覆盖用户已输入内容。
+ * - `key` 只供调用方跨越 await、期间可能切换会话时传入（提交时刻捕获的
+ *   绑定键）：输入框已改绑别的会话时只写缓存槽位，不动别的会话的输入框。
+ *
+ * 返回是否写入。
+ */
+export function prefillSessionInputDraft(text, key) {
+  if (typeof text !== 'string' || text.length === 0) return false;
+  const ta = document.getElementById('input-persistent');
+  const boundKey = ta ? (ta.dataset?.sessionKey || window._getSessionInputCacheKey()) : null;
+  const cacheKey = key || boundKey;
+  if (!cacheKey) return false;
+  const ownsComposer = !!ta && boundKey === cacheKey;
+  if (_hasSessionInputDraft(cacheKey) || (ownsComposer && ta.value)) return false;
+  sessionInputCache[cacheKey] = text;
+  if (ownsComposer) {
+    ta.value = text;
+    autoResize(ta);
+  }
+  return true;
 }
 
 export function _storeSessionInputDraft(textarea) {
@@ -558,7 +591,7 @@ const BRIDGE_FUNCTIONS = {
   resolveInputSurfaceMode,
   readInputSurfaceModeState,
   _cacheSessionInput,
-  _hasSessionInputDraft,
+  prefillSessionInputDraft,
   _storeVisibleSessionInputDraft,
   syncPersistentComposerSessionCard,
   hidePersistentComposerCard,
@@ -570,18 +603,21 @@ const BRIDGE_FUNCTIONS = {
 //   resolveInputSurfaceMode          ← app-main（getInputSurfaceMode，裸调用）
 //   readInputSurfaceModeState        ← app-main（同上）
 //   _cacheSessionInput               ← app-chat-input / slash-menu / voice-input（window.）
-//   _hasSessionInputDraft            ← input-render（lease 草稿回填的 hasDraft 判定，window.）
+//   prefillSessionInputDraft         ← rollback-dialog-runtime（回退预填，window.）
 //   _storeVisibleSessionInputDraft   ← app-main（宿主 storeDraft）/ session-readonly-view
 //                                      （window.）/ thread-store（裸调用）/ workspace-actions（window.）
 //   syncPersistentComposerSessionCard← input-render（window.）
 //   hidePersistentComposerCard       ← input-render / rollback-dialog-runtime（window.）
 //   insertTransientInputCard         ← input-render（window.）
 //   detachTransientInputContent      ← input-render / rollback-dialog-runtime（window.）
-// 注销条件：以上消费方迁 ESM 并改为 import 之后。
+// 注销条件：以上消费方迁 ESM 并改为 import 之后。rollback-dialog-runtime 经
+// chat-renderer 早于本文件求值（kernel-entry 装载序），它取用的
+// prefillSessionInputDraft / hidePersistentComposerCard / detachTransientInputContent
+// 在装载序调整之前只能保持 window. 晚绑定。
 window.KernelState.defineKey('input-composer-api', 'resolveInputSurfaceMode', resolveInputSurfaceMode);
 window.KernelState.defineKey('input-composer-api', 'readInputSurfaceModeState', readInputSurfaceModeState);
 window.KernelState.defineKey('input-composer-api', '_cacheSessionInput', _cacheSessionInput);
-window.KernelState.defineKey('input-composer-api', '_hasSessionInputDraft', _hasSessionInputDraft);
+window.KernelState.defineKey('input-composer-api', 'prefillSessionInputDraft', prefillSessionInputDraft);
 window.KernelState.defineKey('input-composer-api', '_storeVisibleSessionInputDraft', _storeVisibleSessionInputDraft);
 window.KernelState.defineKey('input-composer-api', 'syncPersistentComposerSessionCard', syncPersistentComposerSessionCard);
 window.KernelState.defineKey('input-composer-api', 'hidePersistentComposerCard', hidePersistentComposerCard);

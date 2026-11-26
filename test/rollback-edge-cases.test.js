@@ -65,12 +65,15 @@ function availableCallIndices(agent) {
 
 const userContents = agent => agent.getContext().getAll().filter(m => m.role === 'user').map(m => m.content);
 
-async function clickRollback(handlers, callIndex, draftInput = 'edited') {
-  const userInput = { setNextDraftInput: v => { clickRollback.lastDraft = v; } };
-  return handlers.handleInputResponse(userInput, {
+/**
+ * 模拟页面提交的回退动作：与 rollback-dialog-runtime 发出的应答同形，只带
+ * 轮次号——被回退消息的原文由页面自己写回输入框，不交给运行时保管。
+ */
+function clickRollback(handlers, callIndex) {
+  return handlers.handleInputResponse({
     kind: 'action',
     actionId: 'rollback_to_call',
-    payload: { callIndex, draftInput },
+    payload: { callIndex },
   });
 }
 
@@ -111,7 +114,6 @@ test('rollback 边界: 用户刚说完、无任何输出即被打断 → 该轮�
 
     await assert.doesNotReject(() => clickRollback(handlers, 0));
     assert.deepEqual(userContents(agent), [], '回退后应清空该轮用户消息');
-    assert.equal(clickRollback.lastDraft, 'edited');
   });
 });
 
@@ -147,7 +149,7 @@ test('rollback 边界: 打断轮落盘重启（save → loadSession）后仍可�
       `重启后打断轮 checkpoint 缺失，indices=${JSON.stringify(availableCallIndices(restored))}`);
 
     const handlers = createSummaryHandlers(makeCtx(restored, 'restart-interrupt', store));
-    await assert.doesNotReject(() => clickRollback(handlers, 0, ''));
+    await assert.doesNotReject(() => clickRollback(handlers, 0));
     assert.deepEqual(userContents(restored), []);
   });
 });
@@ -168,7 +170,7 @@ test('rollback 边界: 报错轮落盘重启（save → loadSession）后仍可�
       `重启后报错轮 checkpoint 缺失，indices=${JSON.stringify(indices)}`);
 
     const handlers = createSummaryHandlers(makeCtx(restored, 'restart-error', store));
-    await assert.doesNotReject(() => clickRollback(handlers, 0, ''));
+    await assert.doesNotReject(() => clickRollback(handlers, 0));
     assert.deepEqual(userContents(restored), []);
   });
 });

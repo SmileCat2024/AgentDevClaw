@@ -1142,8 +1142,6 @@ describe('draft slot alias migration (thread-resolved key flip)', () => {
       mountThreadAwareKeyStub(c, state);
       const composer = await c.load('public/src/modules/input-composer.js');
       mountComposer(c);
-      // 桥键就位（input-render 的 lease 回填 hasDraft 判定经它取别名）
-      assert.equal(typeof c.window._hasSessionInputDraft, 'function');
 
       // 正向：主键 thread 编码空，session 别名槽位有草稿（键迁移前的窗口）
       c.read("_sessionInputCache['host:host-1|session:session-a'] = 'DRAFT'");
@@ -1155,6 +1153,98 @@ describe('draft slot alias migration (thread-resolved key flip)', () => {
       assert.equal(composer._hasSessionInputDraft('host:host-1|session:session-a'), true);
       // 无配对记忆的 session（会话 B）不误报
       assert.equal(composer._hasSessionInputDraft('host:host-1|session:session-b'), false);
+    });
+  });
+
+  // ── 回退预填 ───────────────────────────────────────────────────────────
+  // 回退后被回退消息的原文由页面作为普通草稿写入输入框；运行时不保管、不经
+  // 输入请求回传（否则线程对话里每个新请求都会把它重新送回）。以下钉住它
+  // 作为草稿的承诺。
+
+  it('prefillSessionInputDraft writes the rewound text into the composer as an ordinary draft', async () => {
+    await withInputEsmCase({}, async ({ c }) => {
+      const composer = await c.load('public/src/modules/input-composer.js');
+      const ta = mountComposer(c);
+      assert.equal(ta.value, '');
+
+      assert.equal(composer.prefillSessionInputDraft('the message being rewound'), true);
+      assert.equal(ta.value, 'the message being rewound', '预填出现在输入框');
+      assert.equal(c.read("_sessionInputCache['session-a']"), 'the message being rewound',
+        '与输入框绑定的草稿槽位是同一份：删除与发送都作用在它上面');
+    });
+  });
+
+  it('prefillSessionInputDraft never overwrites input the user already has', async () => {
+    await withInputEsmCase({}, async ({ c }) => {
+      const composer = await c.load('public/src/modules/input-composer.js');
+      const ta = mountComposer(c);
+
+      ta.value = 'user typing';
+      assert.equal(composer.prefillSessionInputDraft('rewound'), false);
+      assert.equal(ta.value, 'user typing');
+      assert.equal(c.read("typeof _sessionInputCache['session-a']"), 'undefined');
+
+      // 输入框为空，但本会话的草稿槽位里已有内容（尚未恢复上屏）：同样是用户的输入
+      ta.value = '';
+      c.read("_sessionInputCache['session-a'] = 'cached draft'");
+      assert.equal(composer.prefillSessionInputDraft('rewound'), false);
+      assert.equal(ta.value, '');
+      assert.equal(c.read("_sessionInputCache['session-a']"), 'cached draft');
+
+      // 没有可预填的文本时不产生草稿
+      c.read("delete _sessionInputCache['session-a']");
+      assert.equal(composer.prefillSessionInputDraft(''), false);
+      assert.equal(ta.value, '');
+      assert.equal(c.read("typeof _sessionInputCache['session-a']"), 'undefined');
+    });
+  });
+
+  it('prefillSessionInputDraft lands in the slot the composer is bound to while the thread key drifts', async () => {
+    await withInputEsmCase({}, async ({ c, state }) => {
+      state.threadId = 'wt-a';
+      mountThreadAwareKeyStub(c, state);
+      const composer = await c.load('public/src/modules/input-composer.js');
+      const ta = mountComposer(c);
+      assert.equal(ta.dataset.sessionKey, 'host:host-1|session:session-a');
+
+      // 线程目标已就位、输入面尚未重渲染：键函数已报 thread 编码，输入框仍
+      // 绑定 session 编码。预填必须落在输入框绑定的槽位——写进实时键指向的
+      // 槽位会得到一份看不见、删不掉、切换会话后才冒出来的草稿。
+      state.threadResolved = true;
+      assert.equal(c.window._getSessionInputCacheKey(), 'thread:wt-a');
+      assert.equal(composer.prefillSessionInputDraft('rewound text'), true);
+      assert.equal(ta.value, 'rewound text');
+      assert.equal(c.read("_sessionInputCache['host:host-1|session:session-a']"), 'rewound text');
+      assert.equal(c.read("typeof _sessionInputCache['thread:wt-a']"), 'undefined',
+        '不写进输入框并未绑定的槽位');
+
+      // 随后的键迁移把这份草稿带到 thread 主键，文本保持
+      c.read('readOnlyMode = true; renderInputRequests([])');
+      assert.equal(ta.dataset.sessionKey, 'thread:wt-a');
+      assert.equal(ta.value, 'rewound text');
+      assert.equal(c.read("_sessionInputCache['thread:wt-a']"), 'rewound text');
+      assert.equal(c.read("typeof _sessionInputCache['host:host-1|session:session-a']"), 'undefined');
+    });
+  });
+
+  it('prefillSessionInputDraft keeps the prefill with its own conversation after a session switch', async () => {
+    // 回退对话框在提交请求的 await 期间可能已切到别的会话：预填只写进发起
+    // 回退的那条对话的草稿槽位，不动另一个会话的输入框；切回后作为该会话
+    // 的普通草稿恢复。
+    await withInputEsmCase({}, async ({ c, state }) => {
+      const composer = await c.load('public/src/modules/input-composer.js');
+      mountComposer(c);
+
+      switchSession(c, state, 'session-b', 'agent-2');
+      const taB = c.read("document.getElementById('input-persistent')");
+      assert.equal(composer.prefillSessionInputDraft('rewound in A', 'session-a'), true);
+      assert.equal(taB.value, '', '会话 B 的输入框不出现会话 A 的预填');
+      assert.equal(c.read("typeof _sessionInputCache['session-b']"), 'undefined');
+      assert.equal(c.read("_sessionInputCache['session-a']"), 'rewound in A');
+
+      switchSession(c, state, 'session-a', 'agent-1');
+      const taA = c.read("document.getElementById('input-persistent')");
+      assert.equal(taA.value, 'rewound in A', '切回后预填作为该会话的草稿恢复');
     });
   });
 });

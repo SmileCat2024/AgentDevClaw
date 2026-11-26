@@ -223,10 +223,15 @@ function _notifyActionSubmitFailed(actionId) {
   });
 }
 
+/**
+ * 提交一次输入动作（对当前 lease 的按钮应答）。返回服务端是否接受了这次
+ * 应答：调用方据此决定后续动作是否成立（回退预填只在应答被接受后写入）。
+ * 提交失败时这里已 toast，调用方不必重复提示。
+ */
 export async function submitInputAction(requestId, actionId, payload = {}, boundRuntimeId = currentRuntimeAgentId, boundViewToken = null) {
   try {
     const targetRuntimeId = String(boundRuntimeId || '').trim();
-    if (!targetRuntimeId) return;
+    if (!targetRuntimeId) return false;
     const viewToken = boundViewToken || captureInputViewToken(targetRuntimeId);
     const res = await fetch(`/api/agents/${encodeURIComponent(targetRuntimeId)}/input`, {
       method: 'POST',
@@ -249,8 +254,8 @@ export async function submitInputAction(requestId, actionId, payload = {}, bound
         // 乐观清空即声明（工单 037）：渲染由 patch hook 同步触发，不等 poll。
         commitInputViewPatch(viewToken, { inputRequests: [] }, targetRuntimeId);
         clearInterruptSuppression(targetRuntimeId);
-        // rollback_to_call 只做本地回退 + 草稿回填 + 重弹输入框，不触发模型
-        // 调用；乐观 calling 会造成最长一个 poll 周期的假"处理中"。compact_
+        // rollback_to_call 只做本地回退（回退后的预填由页面自行写入），不触发
+        // 模型调用；乐观 calling 会造成最长一个 poll 周期的假"处理中"。compact_
         // from_call 走摘要 LLM，仍按调用处理。
         if (actionId !== 'rollback_to_call') {
           // 桥接期：定义域 desktop-notify（通知域收敛时改 import）；容器与 classic 同一 Map。
@@ -262,12 +267,15 @@ export async function submitInputAction(requestId, actionId, payload = {}, bound
         window.renderAgentList();
       }
       poll();
+      return true;
     } else {
       _notifyActionSubmitFailed(actionId);
+      return false;
     }
   } catch (e) {
     console.error('提交动作失败:', e);
     _notifyActionSubmitFailed(actionId);
+    return false;
   }
 }
 
