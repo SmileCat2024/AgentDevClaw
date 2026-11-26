@@ -233,6 +233,10 @@ const NEWLY_REACHABLE_ELEMENT_IDS = [
   // app-core 的 classic 顶层 const（chat-renderer 的容器）：必须在 app-core 装载前
   // 就存在，回显气泡才落到本用例断言的同一个节点上。
   'chat-container',
+  // chat-renderer → debug-panel-host（Markdown 文件链接「在面板中打开」的请求入口
+  // 经它 import）：面板宿主在模块求值期给面板 body 装 scroll 监听（顶部渐隐
+  // 遮罩），节点缺席即在求值期抛错，整张 ESM 图装载失败。
+  'feature-panel-body',
   // trim-page
   'trim-page', 'trim-page-list', 'trim-page-title', 'trim-page-submit',
   'trim-page-mode', 'trim-page-ratio-config', 'trim-page-manual-config',
@@ -473,7 +477,15 @@ function convergenceCaseOptions() {
         ClawToast: { show() {} },
         // vendor 面（index.html 的 marked UMD 先于 module 标签）：markdown-utils 在求值期
         // new Renderer() 并 setOptions；本文件不让消息真的走 markdown，parse 保持原样返回。
-        marked: { parse: (markdown) => String(markdown ?? ''), Renderer, setOptions() {} },
+        // chat-renderer 渲染消息固定传 fileLinks:true，renderMarkdown 在该分支改走
+        // lexer → Parser（不再调 parse）；Parser 同样保持原样返回，两条路径口径一致。
+        marked: {
+          parse: (markdown) => String(markdown ?? ''),
+          Renderer,
+          Parser: class { parse(tokens) { return tokens.map((token) => token.raw || '').join(''); } },
+          lexer: (markdown) => [{ raw: String(markdown ?? '') }],
+          setOptions() {},
+        },
         performance: { now: () => Date.now() },
         fetch: fetchBridge,
         currentLanguage: 'zh',

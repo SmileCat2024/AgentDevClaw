@@ -195,7 +195,15 @@ async function withHarness({ messages } = {}, fn) {
   const globals = {
     document: rig.document,
     // markdown-utils 求值期需要 vendor 的 marked（renderer 由它自建）。
-    marked: { Renderer: class { constructor() {} }, setOptions() {}, parse: (value) => String(value ?? '') },
+    // chat-renderer 渲染消息固定传 fileLinks:true，renderMarkdown 在该分支走
+    // lexer → Parser 而不是 parse；两者同样原样返回，与 parse 口径一致。
+    marked: {
+      Renderer: class { constructor() {} },
+      Parser: class { parse(tokens) { return tokens.map((token) => token.raw || '').join(''); } },
+      lexer: (value) => [{ raw: String(value ?? '') }],
+      setOptions() {},
+      parse: (value) => String(value ?? ''),
+    },
     // input-actions 已 import 真实 poll 模块（poll-coordinator-host）：按生产
     // 宿主 seam 提供最小面，本文件不驱动轮询、不再保留 window.poll 桩。
     createPollCoordinatorHost: () => ({

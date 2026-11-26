@@ -812,12 +812,14 @@ if (window.ClawHost && typeof window.ClawHost.onPluginLoadSettled === 'function'
 // classic 相（加载期顶层）对本域零读写。
 // 注销条件：app-ui / rail-customize / 悬置域迁移后改 import；
 // i18n-environment-state / todo-plan / debug-preflight / git 面板的窗口取用改 import。
-const bridged = { renderFeaturePanel, toggleFeaturePanel, syncRailButtons, syncPanelBodyHtmlCache, openPanelRequest };
+// openPanelRequest 不上桥：唯一调用方 chat-renderer 直接 import，没有经 window 取用的
+// 消费方。桥键新增须伴随 classic 消费方（桥债 ratchet，
+// test/kernel-bridge-debt-gate.test.js），出现时再随消费方登记。
+const bridged = { renderFeaturePanel, toggleFeaturePanel, syncRailButtons, syncPanelBodyHtmlCache };
 window.KernelState.defineKey('debug-panel-host', 'renderFeaturePanel', renderFeaturePanel);
 window.KernelState.defineKey('debug-panel-host', 'toggleFeaturePanel', toggleFeaturePanel);
 window.KernelState.defineKey('debug-panel-host', 'syncRailButtons', syncRailButtons);
 window.KernelState.defineKey('debug-panel-host', 'syncPanelBodyHtmlCache', syncPanelBodyHtmlCache);
-window.KernelState.defineKey('debug-panel-host', 'openPanelRequest', openPanelRequest);
 window.KernelState.claim('debug-panel-host', {
   get: (key) => bridged[key],
   set: (key, value) => { bridged[key] = value; },

@@ -256,8 +256,16 @@ async function withChatCase(fn) {
       shouldRenderWorkspaceSurface: () => false,
       updateFollowLatestButton: () => {},
       // vendor 侧 markdown 解析器（markdown-utils 在求值期按它构造 renderer；
-      // 本文件的断言只看编辑按钮，不需要完整标记渲染）
-      marked: { Renderer: class { constructor() {} }, setOptions() {}, parse: (markdown) => String(markdown ?? '') },
+      // 本文件的断言只看编辑按钮，不需要完整标记渲染）。chat-renderer 渲染消息
+      // 固定传 fileLinks:true，renderMarkdown 在该分支走 lexer → Parser 而不是
+      // parse；两者同样原样返回，与 parse 口径一致。
+      marked: {
+        Renderer: class { constructor() {} },
+        Parser: class { parse(tokens) { return tokens.map((token) => token.raw || '').join(''); } },
+        lexer: (markdown) => [{ raw: String(markdown ?? '') }],
+        setOptions() {},
+        parse: (markdown) => String(markdown ?? ''),
+      },
       hljs: { getLanguage: () => null, highlight: () => ({ value: '' }) },
       performance: { now: () => Date.now() },
       fetch: fetchStub,

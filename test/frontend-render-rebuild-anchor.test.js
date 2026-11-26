@@ -229,8 +229,12 @@ async function withRenderHarness({ domContextKey = null } = {}, fn) {
       MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
       ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
       updateChatProcessToggle: () => {},
+      // chat-renderer 渲染消息固定传 fileLinks:true，renderMarkdown 在该分支走
+      // lexer → Parser 而不是 parse；两者同样原样返回，与 parse 口径一致。
       marked: {
         Renderer: class { constructor() {} },
+        Parser: class { parse(tokens) { return tokens.map((token) => token.raw || '').join(''); } },
+        lexer: (value) => [{ raw: String(value ?? '') }],
         setOptions() {},
         parse: (value) => String(value ?? ''),
       },

@@ -1,7 +1,7 @@
 # ADR-0057: 面板打开请求协议——类型认领、请求形状与导航投递
 
 日期：2026-11-24
-状态：Accepted（协议与首个消费者已实施；本地绝对路径读取风险按 §7 接受，授权模型仍为后续事项）
+状态：Accepted（协议与首个消费者已实施；本地绝对路径读取风险按 §7 接受，授权模型仍为后续事项；2026-11-26 修订：`openPanelRequest` 不登记 KernelState 桥键，见 §1）
 关联：[ADR-0044](0044-frontend-panel-plugins-and-effect-ownership.md)（面板插件协议：本篇在其上新增可选字段
 `opens` 与 `onNavigate`，"不做插件间 provide/inject"不改判）、
 [ADR-0046](0046-plugin-management-product-system.md)（面板协议 minor 冻结：本篇新增字段均可选，缺省即现状）、
@@ -48,7 +48,10 @@ openPanelRequest(request) → Promise<
 
 - 预期内的失败一律以 `{ ok: false, reason }` 兑现，不抛异常。
 - 请求交给面板 `onNavigate` 的那一刻兑现，不等内容显示出来；文件读不出来由面板自己显示错误状态。
-- ES 模块直接 `import`；仍是 classic script 的调用方经既有的 KernelState 桥取用（该模块已有四个函数走这条桥）。
+- ES 模块直接 `import`。桥键登记（2026-11-26 修订）：`openPanelRequest` 不登记 KernelState 桥键——它没有
+  经 `window` 取用的消费方，桥键只随 classic script 消费方登记（桥债 ratchet，
+  [test/kernel-bridge-debt-gate.test.js](../../test/kernel-bridge-debt-gate.test.js)）；该模块其余四个函数仍走
+  这条桥。出现 classic script 调用方时，随消费方一并登记。
 - 第一版唯一的发送方是对话区 Markdown 文件链接的点击处理器。处理器以当前视图身份
   （`getCurrentSessionViewIdentity()`）作为请求里的会话：对话区显示的是当前视图会话的消息，消息节点上没有
   会话标识。将来若有界面展示非当前会话的消息，该界面的处理器必须自行提供消息所属会话。

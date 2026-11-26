@@ -187,6 +187,9 @@ function createRig() {
   const container = {
     clientHeight: VIEW_H,
     clientWidth: 1000,
+    // render() 入口给容器装文件链接的点击委托，先读写 dataset.fileLinksBound
+    // 做一次性绑定标记；真实元素的 dataset 恒存在，桩需同样提供。
+    dataset: {},
     _scrollTop: 0,
     _scrollWrites: [],
     _listeners: new Map(),
