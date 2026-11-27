@@ -66,6 +66,10 @@ export default {
 
 两层生命周期不混用：装载卸载（mount/unmount 与 host.effect）属于插件，打开关闭（onOpen/onClose 与 mountBody/unmountBody）属于面板。通道订阅一类随开关起停的资源挂在面板层，随装载销毁的资源挂在插件层。
 
+> **修订（ADR-0060，2026-11-26）**：两层之间加入实例层。装载卸载属于插件，不变；实例的寿命等于归属范围的寿命，
+> 打开、关闭、切换面板只是摆放变化，不销毁实例，`mountBody` / `unmountBody` 不再等于实例的生灭。已决策未实施，
+> 实施前现状不变。见 [ADR-0060](0060-ui-instance-lifecycle-and-state-ownership.md)。
+
 ### 5. rail 按钮与生命周期从注册表派生
 
 宿主提供按钮同步：rail 按 `ClawHost.panels` 全集 diff 生成与移除按钮，icon 与 order 来自注册元数据；`railButtons` 消费改为动态查询。`CUSTOMIZABLE_PANEL_ORDER` 平行清单删除，自定义弹窗的默认序从注册表派生，用户 localStorage 排序继续生效。`toggleFeaturePanel` 的 if 链删除，onOpen/onClose 统一经注册表调用；`window.GitPanel` 一类全局寻址随迁移消亡（bg 的 badge 经 agent-data-loader 的调用面一并收编）。
