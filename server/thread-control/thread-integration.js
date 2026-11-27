@@ -90,6 +90,110 @@ export async function buildSuccessionEvidence(board, threadId) {
 }
 
 /**
+ * CallOutcome.status → 分类器（框架 classifyRetiredCommands）认可的轮次事件
+ * type。'started' 不是 call 终态，不在映射内；未知值缺省 turn.completed——
+ * completed / cancelled / failed / continued 只描述轮次结果，不撤销输入已
+ * 进入旧会话上下文的事实。
+ */
+const CALLOUT_STATUS_TO_TURN_EVENT = Object.freeze({
+  completed: 'turn.completed',
+  failed: 'turn.failed',
+  cancelled: 'turn.cancelled',
+  continued: 'turn.continued',
+});
+
+/**
+ * 从退役会话已落盘快照提取本棒消费引用（ADR-0047 实施修订）。
+ *
+ * 本棒 = 退役会话自己的输入：runtime.context.messages[] 中 role === 'user'
+ * 且 inputReceipt.sessionId 等于退役会话 id 的 inputReceipt.commandId——
+ * 经 seed 继承的更早一棒消息（sessionId 不同）不算本棒消费。末轮结果
+ * lastCallOutcome 的 sourceRef / consumedSourceRefs 一并并入：它只覆盖
+ * 最后一轮，更早一轮的结束事件同样可能迟到，消息回执是唯一完整的证据。
+ * 只收非空字符串。
+ */
+export function extractRetiredSnapshotConsumedRefs(snapshot, retiredSessionId) {
+  const refs = new Set();
+  const addRef = (value) => {
+    if (typeof value === 'string' && value) refs.add(value);
+  };
+  const messages = Array.isArray(snapshot?.runtime?.context?.messages)
+    ? snapshot.runtime.context.messages
+    : [];
+  for (const message of messages) {
+    if (message?.role !== 'user') continue;
+    const receipt = message.inputReceipt;
+    if (receipt?.sessionId !== retiredSessionId) continue;
+    addRef(receipt.commandId);
+  }
+  const outcome = snapshot?.runtime?.lastCallOutcome;
+  if (outcome && typeof outcome === 'object') {
+    addRef(outcome.sourceRef);
+    if (Array.isArray(outcome.consumedSourceRefs)) {
+      for (const ref of outcome.consumedSourceRefs) addRef(ref);
+    }
+  }
+  return [...refs];
+}
+
+/**
+ * 换头证据补全（ADR-0047 实施修订）：把退役会话已落盘快照里的消费事实并入
+ * 看板证据。applySessionSuccession 与手动换头端点（POST /threads/:id/head）
+ * 共用本函数，证据口径同一。
+ *
+ * 背景：忙时追加的用户输入，其消费引用只随「轮次结束事件」进看板，而该事件
+ * 排在 runtime 串行上报链的末尾；上下文守卫在轮次结束时直接触发接续，换头
+ * 提交先于结束事件落看板——已进入上下文的指令被判 no_positive_reference，
+ * 指令原文作为未结清通知注入新 head 首轮。消费事实在换头前已确定并落盘
+ * （快照里该输入是带 inputReceipt 的用户消息，lastCallOutcome 也带引用），
+ * rotate 流程的持久化屏障（stopManagedAgent waitForPersistence）保证读取
+ * 时快照已落盘。
+ *
+ * 边界：
+ * - 仅当看板证据 integrity === 'ok' 且快照有引用时追加条目；missing /
+ *   corrupt 维持 ADR-0047 既定语义（结构性缺失统一转未结清，不以快照放行）。
+ * - loader 未装配、返回 null、读取抛错都原样返回看板证据，不影响换头。
+ * - 看板原始条目不被改写（追加生成新数组）。
+ */
+export async function augmentEvidenceWithRetiredSnapshot({ evidence, agentId, retiredSessionId, snapshotLoader }) {
+  if (!evidence || evidence.integrity !== 'ok' || typeof snapshotLoader !== 'function') {
+    return evidence;
+  }
+  let snapshot;
+  try {
+    snapshot = await snapshotLoader(agentId, retiredSessionId);
+  } catch (error) {
+    // 读取失败意味着本次换头退回「只看看板证据」——之后可能出现一条查不到
+    // 原因的未结清误判，必须留下诊断线索。行为不变：仍返回看板证据。
+    console.warn(`[thread-integration] retired session snapshot read failed, falling back to board-only evidence (agent=${agentId} session=${retiredSessionId}): ${error?.message || error}`);
+    return evidence;
+  }
+  if (!snapshot) return evidence;
+  const refs = extractRetiredSnapshotConsumedRefs(snapshot, retiredSessionId);
+  if (refs.length === 0) return evidence;
+  const outcome = snapshot?.runtime?.lastCallOutcome;
+  const sourceRef = typeof outcome?.sourceRef === 'string' && outcome.sourceRef
+    ? outcome.sourceRef
+    : null;
+  return {
+    ...evidence,
+    events: [...evidence.events, {
+      sessionId: retiredSessionId,
+      event: {
+        type: CALLOUT_STATUS_TO_TURN_EVENT[outcome?.status] || 'turn.completed',
+        // 审计标记：本条目由宿主从退役会话快照派生，不是看板原始上报
+        derivedFrom: 'session_snapshot',
+        ...(sourceRef ? { sourceRef } : {}),
+        // 分类器把 sourceRef 与 consumedSourceRefs 的并集当正引用；全部
+        // 提取引用（消息回执 commandId 为主）放 consumedSourceRefs，覆盖
+        // 更早轮次结束事件迟到的场景
+        consumedSourceRefs: refs,
+      },
+    }],
+  };
+}
+
+/**
  * 未决核对通知指令文本（ADR-0047 阶段 2b 强制发现）：自动接续时随 commit
  * 追加进 Inbox，新 head 首轮输入必然携带未决清单，不依赖模型主动查询。
  * 语气对齐框架 DEFAULT_SUCCESSION_INSTRUCTION（先核对现实再继续）。
@@ -124,6 +228,13 @@ export function createThreadIntegration({
   // 放行线程指令。经 setter 晚绑定（组合根 server.js 配置），本模块不
   // 依赖 runtime 管理，单例创建顺序不影响装配。
   let headIdentityAdopter = null;
+
+  // ADR-0047 实施修订：退役会话快照读取器（宿主组合根装配）。换头提交
+  // 早于轮次结束事件落看板时，快照里已落盘的消费事实是唯一完整证据。
+  // 经 setter 晚绑定（与 headIdentityAdopter 同模式），本模块不依赖会话
+  // 存储 IO，单例创建顺序不影响装配；未装配 / 返回 null / 抛错都不影响
+  // 换头（augmentEvidenceWithRetiredSnapshot 内收敛）。
+  let retiredSessionSnapshotLoader = null;
 
   /**
    * 向新 head runtime 推送线程身份（宿主组合根装配）。
@@ -186,6 +297,15 @@ export function createThreadIntegration({
      */
     setHeadIdentityAdopter(fn) {
       headIdentityAdopter = typeof fn === 'function' ? fn : null;
+    },
+
+    /**
+     * 装配退役会话快照读取器（组合根 server.js）：签名
+     * (agentId, sessionId) => Promise<快照对象|null>。applySessionSuccession
+     * 在换头提交前用它读取退役会话已落盘快照，把消费事实并入证据。
+     */
+    setRetiredSessionSnapshotLoader(fn) {
+      retiredSessionSnapshotLoader = typeof fn === 'function' ? fn : null;
     },
 
     async assertSessionStartable(agentId, sessionId) {
@@ -351,12 +471,21 @@ export function createThreadIntegration({
         // （阶段 2b 审查修正：事务外追加在 commit 后崩溃会因 head CAS
         // 拒绝重试而永不补建——通知与换头必须同生共死）。
         const evidence = await buildSuccessionEvidence(board, thread.threadId);
+        // ADR-0047 实施修订：退役会话已落盘快照里的消费事实并入证据——
+        // 换头提交早于轮次结束事件落看板时（runtime 串行上报链的时序窗口），
+        // 快照是已消费指令的唯一完整证据；仅 integrity==='ok' 时补全。
+        const fullEvidence = await augmentEvidenceWithRetiredSnapshot({
+          evidence,
+          agentId: normalizedAgentId,
+          retiredSessionId: from,
+          snapshotLoader: retiredSessionSnapshotLoader,
+        });
         const committed = await core.commitSessionSuccession({
           threadId: thread.threadId,
           fromSessionId: from,
           toSessionId: to,
           endKind: String(reason || 'manual').trim() || 'manual',
-          evidence,
+          evidence: fullEvidence,
           ...(seedContinuation !== false
             ? {
               composeNotice: (unresolved) => (Array.isArray(unresolved) && unresolved.length > 0

@@ -15,6 +15,7 @@ import {
   readHandoffPackage,
 } from './server/context-continuity/handoff-package.js';
 import { exportSummarizedHandoffPackage, writeSummarizedHandoffPackage } from './server/context-continuity/summarized-handoff.js';
+import { loadSessionSnapshot } from './server/context-continuity/inprocess-summary.js';
 import { ClawMCPServer } from './server/claw-mcp.js';
 import { registerMCPGatewayRoutes } from './server/mcp-gateway/routes.js';
 import { getGatewayManager } from './server/mcp-gateway/manager.js';
@@ -882,6 +883,14 @@ const adoptHeadIdentity = async (agentId, sessionId, { threadId, headGeneration 
 };
 threadIntegration.setHeadIdentityAdopter(adoptHeadIdentity);
 
+// ADR-0047 实施修订：换头证据补全的快照读取器——退役会话已落盘快照里的
+// 消费事实在换头提交前并入证据（rotate 的持久化屏障保证读取时已落盘），
+// 已进入上下文的忙时输入不再被误判未结清。loader 抛错 / 返回 null 时不
+// 影响换头（augmentEvidenceWithRetiredSnapshot 收敛）。loadSessionSnapshot
+// 读 getPrebuiltSessionFilePath 并解析，失败返回 null——换头入口复用同一
+// 读取器（setupThreadRoutes 注入），证据口径同一。
+threadIntegration.setRetiredSessionSnapshotLoader(loadSessionSnapshot);
+
 // C2 重启自动恢复：未完成事实判定（pending 指令 / 看板 running 残留）
 // → 拉起 +（后者）kind='resume' 空消息续跑。启动时挂接续收敛之后执行。
 const threadRestartResume = createThreadRestartResume({
@@ -922,6 +931,9 @@ setupThreadRoutes(app, express, {
   // 手动换头端点退役旧 head runtime（P1-5：旧 runtime 身份自洽，不停会在
   // 换头后继续 claim 其 Viewer 队列指令，事后执行已分类 unresolved 的项）
   stopManagedAgent,
+  // ADR-0047 实施修订：手动换头端点与 applySessionSuccession 共用同一
+  // 快照证据补全（augmentEvidenceWithRetiredSnapshot），证据口径同一。
+  retiredSessionSnapshotLoader: loadSessionSnapshot,
   rotationService: threadRotation,
   threadDelete,
   // head 会话 → 项目目录（PH 项目卡片 coder tab 的线程归属）；会话不存在时返回 null。
