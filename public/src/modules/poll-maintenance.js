@@ -1,7 +1,13 @@
 // Low-frequency reconciliation. Runtime views are token-guarded; the workspace
 // surface retains its existing no-runtime refresh and soft group update rules.
+import { collectOpenSessionIds } from './runtime-open-sessions.js';
+
 export function createPollMaintenance(host) {
   const revisions = new Map();
+  // 已打开会话集合签名（focused workspace 宿主）：打开/关闭对话只改 runtime
+  // 快照、不推进会话索引 revision，refreshWorkspace 的 sinceRevision/JSON 短路
+  // 会让首页列表的绿灯残留旧状态——签名变化时绕过短路强制重绘一次。
+  let lastOpenSessionsSig = '';
   async function fetchWorkspaceSessionsForPoll(agentId, agentRecord = null) {
     const known = revisions.get(agentId);
     const params = new URLSearchParams({ agentId });
@@ -78,6 +84,14 @@ export function createPollMaintenance(host) {
       await host.loadAgents();
     }
     await host.refreshCalls(host.agents());
+    const openRecord = (Array.isArray(host.agents()) ? host.agents() : []).find((agent) => agent?.id === host.focused());
+    const openSig = openRecord && host.isWorkspace(openRecord)
+      ? Array.from(collectOpenSessionIds(host.agents(), openRecord.id)).sort().join(',')
+      : '';
+    if (openSig !== lastOpenSessionsSig) {
+      lastOpenSessionsSig = openSig;
+      if (openRecord) host.renderWorkspace(openRecord, true);
+    }
     await refreshWorkspace();
   }
 

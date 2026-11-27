@@ -139,3 +139,142 @@ test('empty and invalid dates retain each public formatter fallback', () => {
   assert.equal(getTimeOfDayLabel(14, true), '下午');
   assert.equal(getTimeOfDayLabel(18, true), '晚上');
 });
+
+test('open-session rows show a live green indicator across list and search paths', async () => {
+  const agent = {
+    id: 'programming-helper',
+    workspace_sessions: { activeSessionId: 'session', sessions: [] },
+    workspace_state: { openDirectory: '', phProjects: [] },
+  };
+  await withP2EsmCase({
+    classic: (sandbox) => {
+      sandbox.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+      sandbox.marked = marked;
+      sandbox.currentLanguage = 'zh';
+      sandbox.phSearchQuery = '';
+      sandbox.savedPhTabState = {};
+      sandbox.run(`
+        window.__clawAuthReady = new Promise(() => {});
+        applyLanguage = () => {};
+        applyTheme = () => {};
+      `);
+      for (const file of CLASSIC_STACK) sandbox.loadSource(file);
+      prepareEsmModules(sandbox, APP_CORE_DOMAIN);
+      prepareEsmModules(sandbox, APP_MAIN_DOMAIN);
+      prepareSidebarDomain(sandbox);
+      sandbox.getCurrentAgentRecord = () => agent;
+      sandbox.renderCurrentMainView = () => {};
+      sandbox.alert = () => {};
+      sandbox.setTimeout = () => 0;
+      sandbox.clearTimeout = () => {};
+      sandbox.fetch = async () => ({ ok: false, status: 0, json: async () => ({}) });
+      sandbox.window.ClawFW = sandbox.window.ClawFW || {};
+      sandbox.window.ClawFW._modelPresets = [];
+    },
+  }, async (c) => {
+    const store = await c.load('public/src/modules/agent-store-state.js');
+    await c.load('public/src/modules/remote-connections.js');
+    const i18n = await c.load('public/src/modules/i18n-environment-state.js');
+    const list = await c.load('public/src/modules/session-list-render.js');
+
+    // 侧栏叶子口径：connected child runtime（归属本 APP）= 已打开。
+    // disconnected runtime 与无关 runtime 不算。
+    store.setAllAgents([
+      agent,
+      { id: 'rt-open', source: 'external', parent_id: 'programming-helper',
+        active_workspace_session_id: 'session-open', connected: true },
+      { id: 'rt-stale', source: 'external', parent_id: 'programming-helper',
+        active_workspace_session_id: 'session-stale', connected: false },
+    ]);
+
+    i18n.setCurrentLanguage('zh');
+    const nowIso = new Date().toISOString();
+    const eightDaysAgo = new Date(Date.now() - 8 * 86400000).toISOString();
+    const mkSession = (id, updatedAt) => ({ id, title: 'T', updatedAt, messageCount: 1 });
+
+    // 已打开：指示器带已打开标记与中文提示
+    const open = list.renderPhSessionItemHtml(agent, mkSession('session-open', nowIso));
+    assert.match(open, /session-open-live/, '已连接 runtime 的会话应渲染已打开标记');
+    assert.match(open, /title="会话已打开"/);
+
+    // 未打开（runtime 断连 / 不在集合）：不出现该标记
+    assert.doesNotMatch(list.renderPhSessionItemHtml(agent, mkSession('session-stale', nowIso)), /session-open-live/);
+    assert.doesNotMatch(list.renderPhSessionItemHtml(agent, mkSession('session-other', nowIso)), /session-open-live/);
+
+    // 6 天之外但已打开：仍渲染指示器（只有圆点、无短时间文字）
+    const oldOpen = list.renderPhSessionItemHtml(agent, mkSession('session-open', eightDaysAgo));
+    assert.match(oldOpen, /session-open-live/);
+    assert.match(oldOpen, /session-time-dot/);
+    assert.doesNotMatch(oldOpen, /session-time-label/);
+    assert.doesNotMatch(list.renderPhSessionItemHtml(agent, mkSession('session-other', eightDaysAgo)), /session-time-indicator/);
+
+    // 远程历史会话行不处理（保持现状）
+    const remote = list.renderPhSessionItemHtml(agent, { ...mkSession('session-open', nowIso), remoteHostNsId: 'remote-host' });
+    assert.doesNotMatch(remote, /session-open-live/);
+
+    // 搜索结果列表共用同一渲染函数，同样生效
+    const search = list.renderPhSessionItemHtml(agent, mkSession('session-open', nowIso), { type: 'main', extraClasses: 'ph-search-result-item' });
+    assert.match(search, /session-open-live/);
+
+    i18n.setCurrentLanguage('en');
+    const openEn = list.renderPhSessionItemHtml(agent, mkSession('session-open', nowIso));
+    assert.match(openEn, /title="Session open"/);
+  });
+});
+
+test('a session whose runtime is offline is not marked open even when the host mirror points at it', async () => {
+  // 返修工单 2 回归：宿主条目的 runtime_session_id 是在线子运行时 id 的镜像、
+  // 其 active_workspace_session_id（C，运行时已关）是「上次激活」指针——子条目
+  // 代表该 runtime 时绿灯只归子条目的真实在线会话（N），宿主指针 C 不亮灯。
+  const agent = {
+    id: 'programming-helper',
+    workspace_sessions: { activeSessionId: 'session', sessions: [] },
+    workspace_state: { openDirectory: '', phProjects: [] },
+  };
+  await withP2EsmCase({
+    classic: (sandbox) => {
+      sandbox.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+      sandbox.marked = marked;
+      sandbox.currentLanguage = 'zh';
+      sandbox.phSearchQuery = '';
+      sandbox.savedPhTabState = {};
+      sandbox.run(`
+        window.__clawAuthReady = new Promise(() => {});
+        applyLanguage = () => {};
+        applyTheme = () => {};
+      `);
+      for (const file of CLASSIC_STACK) sandbox.loadSource(file);
+      prepareEsmModules(sandbox, APP_CORE_DOMAIN);
+      prepareEsmModules(sandbox, APP_MAIN_DOMAIN);
+      prepareSidebarDomain(sandbox);
+      sandbox.getCurrentAgentRecord = () => agent;
+      sandbox.renderCurrentMainView = () => {};
+      sandbox.alert = () => {};
+      sandbox.setTimeout = () => 0;
+      sandbox.clearTimeout = () => {};
+      sandbox.fetch = async () => ({ ok: false, status: 0, json: async () => ({}) });
+      sandbox.window.ClawFW = sandbox.window.ClawFW || {};
+      sandbox.window.ClawFW._modelPresets = [];
+    },
+  }, async (c) => {
+    const store = await c.load('public/src/modules/agent-store-state.js');
+    await c.load('public/src/modules/remote-connections.js');
+    const i18n = await c.load('public/src/modules/i18n-environment-state.js');
+    const list = await c.load('public/src/modules/session-list-render.js');
+
+    store.setAllAgents([
+      agent,
+      { id: 'programming-helper', source: 'prebuilt', runtime_session_id: 'agent-1',
+        connected: true, active_workspace_session_id: 'C' },
+      { id: 'rt-child', source: 'child', parent_id: 'programming-helper',
+        runtime_session_id: 'agent-1', connected: true, active_workspace_session_id: 'N' },
+    ]);
+
+    i18n.setCurrentLanguage('zh');
+    const nowIso = new Date().toISOString();
+    // C（宿主指针、运行时已关）：不亮绿灯
+    assert.doesNotMatch(list.renderPhSessionItemHtml(agent, { id: 'C', title: 'C', updatedAt: nowIso, messageCount: 1 }), /session-open-live/);
+    // N（子条目真实在线会话）：亮绿灯
+    assert.match(list.renderPhSessionItemHtml(agent, { id: 'N', title: 'N', updatedAt: nowIso, messageCount: 1 }), /session-open-live/);
+  });
+});

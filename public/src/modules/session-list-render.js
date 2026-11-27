@@ -39,6 +39,8 @@
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { escapeHtml } from './markdown-utils.js';
 import { formatWorkspaceDate, getSessionShortTime, getSessionRecencyClass, getTimeGroupLabel } from './time-format-host.js';
+import { allAgents } from './agent-store-state.js';
+import { collectOpenSessionIds } from './runtime-open-sessions.js';
 import {
   getWorkspaceSessions,
   sortPhSessionsByMode,
@@ -496,11 +498,19 @@ function renderPhSessionItemHtml(agent, session, opts = {}) {
   const primaryBtn = '<button class="workspace-action" type="button" data-workspace-action="' + openAction + '" data-action="sessions.workspaceAction">' + escapeHtml(t('workspace_open_chat')) + '</button>';
   const moreBtn = '<button class="workspace-action secondary session-more-btn" type="button" data-action="sessions.ctxMenu" data-ctx-ns="' + escapeHtml(sessionNsId) + '" data-session-id="' + escapeHtml(session.id) + '" data-session-type="' + escapeHtml(sType) + '"><svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><circle cx="3" cy="7" r="1.3"/><circle cx="7" cy="7" r="1.3"/><circle cx="11" cy="7" r="1.3"/></svg></button>';
   const buttonsHtml = [primaryBtn, moreBtn].join('');
-  // Build compact time indicator for title-row left side (only within this week)
+  // Build compact time indicator for title-row left side (only within this week).
+  // 已打开会话（侧栏 connected runtime 同源口径）恒渲染指示器并亮绿灯：
+  // 更新时间在本周内时时间文字保持不变；6 天之外没有短时间文字，只显示圆点。
+  const isSessionOpenLive = !session.remoteHostNsId
+    && collectOpenSessionIds(allAgents, agent.id).has(String(session.id || ''));
   let shortTime = getSessionShortTime(session.updatedAt);
   let recencyCls = getSessionRecencyClass(session.updatedAt);
-  let indicatorHtml = shortTime
-    ? '<span class="session-time-indicator ' + recencyCls + '"><span class="session-time-dot"></span><span class="session-time-label">' + escapeHtml(shortTime) + '</span></span>'
+  let indicatorHtml = (shortTime || isSessionOpenLive)
+    ? '<span class="session-time-indicator ' + recencyCls + (isSessionOpenLive ? ' session-open-live' : '') + '"'
+      + (isSessionOpenLive ? ' title="' + escapeHtml(isZh ? '会话已打开' : 'Session open') + '"' : '')
+      + '><span class="session-time-dot"></span>'
+      + (shortTime ? '<span class="session-time-label">' + escapeHtml(shortTime) + '</span>' : '')
+      + '</span>'
     : '';
   // 会话记录可拖拽（引用源）：远程历史会话禁拖（引用寻址不到远程数据）
   const dragAttrs = (session.remoteHostNsId || opts.disableDrag)

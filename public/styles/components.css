@@ -2355,6 +2355,14 @@ body[data-theme="light"] .workspace-docset-row {
   background: #58a6ff;
 }
 
+/* 已打开会话（侧栏 connected runtime 同源口径）：行首指示器亮绿灯。
+   配方复用 .agent-session-pin-suspended（--success-color + 柔和光晕）；
+   排在 recency 变体之后，同特异性下后者覆盖蓝色。 */
+.session-time-indicator.session-open-live .session-time-dot {
+  background: var(--success-color);
+  box-shadow: 0 0 4px color-mix(in srgb, var(--success-color) 45%, transparent);
+}
+
 /* ── Session group headers ── */
 .ph-session-group-header {
   font-size: 12px;
@@ -3465,6 +3473,13 @@ body[data-theme="light"] .session-time-indicator.yesterday .session-time-dot,
 body[data-theme="light"] .session-time-indicator.day-before .session-time-dot,
 body[data-theme="light"] .session-time-indicator.this-week .session-time-dot {
   background: #0969da;
+}
+
+/* 浅色主题的已打开绿灯：需与上方蓝色覆盖同特异性（否则被其压过）；
+   --success-color 深浅共用同一变量，不单独改色 */
+body[data-theme="light"] .session-time-indicator.session-open-live .session-time-dot {
+  background: var(--success-color);
+  box-shadow: 0 0 4px color-mix(in srgb, var(--success-color) 45%, transparent);
 }
 
 @media (max-width: 900px) {
