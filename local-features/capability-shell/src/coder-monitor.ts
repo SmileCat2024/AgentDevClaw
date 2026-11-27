@@ -207,12 +207,10 @@ export class CoderMonitor {
           && target.nodes.get(w.owner)?.sessionId === event.sessionId);
         if (wait) target.nodes.set(ref, { state: 'pending', sessionId: event.sessionId });
       }
-      const refs = new Set(eventRefs.filter((ref) => target.nodes.has(ref)));
-      for (const wait of target.waits.values()) {
-        if (this.directlyWakes(event, wait) && target.nodes.get(wait.owner)?.sessionId === event.sessionId) {
-          refs.add(wait.owner);
-        }
-      }
+      // Only the round's own input identity advances. A wakeup round is its own
+      // execution node; the node that suspended keeps `suspended` until the
+      // whole chain settles (ADR-0019: a wakeup that is still waiting is not work).
+      const refs = eventRefs.filter((ref) => target.nodes.has(ref));
       if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
         target.replies.set(JSON.stringify([event.sessionId, event.item.turn]), { sessionId: event.sessionId, turn: event.item.turn, text: String(event.item.text || '') });
         continue;

@@ -70,30 +70,47 @@ describe('Coder execution observation (ADR-0031)', () => {
     assert.match(await monitor.observe(identity), /reason=completed/);
   });
 
-  it('settles a suspended dispatch when its direct background wakeup completes without an Inbox command', async (t) => {
+  // A background task notice wakes the Coder session through the ViewerWorker
+  // user-turn port. Each wakeup is its own round: turn.started carries the notice
+  // event as sourceRef, and no Thread Inbox command exists for it.
+  function round(ref: string, turn: number, text: string, extra: any = {}): any[] {
+    return [
+      { type: 'turn.started', source: 'shell', sourceRef: ref, turn },
+      { type: 'item.completed', item: { type: 'agent_message', text, turn } },
+      completed(ref, { source: 'shell', turn, ...extra }),
+    ];
+  }
+
+  it('follows direct background wakeups as their own rounds, including a progress round that keeps waiting', async (t) => {
     const waiting = { suspended: true, pendingWakeups: [{ source: 'shell', id: 'bg-1' }] };
-    let state = snapshot([completed('cmd-1', waiting)]);
-    const { monitor, access, notices } = harness(t, async () => state);
+    const dispatch = round('cmd-1', 0, 'waiting for the test run', waiting);
+    let events = dispatch;
+    const { monitor, access, notices } = harness(t, async () => snapshot(events));
     assert.match(await monitor.observe(identity), /^monitoring/);
     assert.equal(monitor.list()[0].status, 'suspended');
 
-    // The shell feature sends its terminal notice directly to the Coder session.
-    // This execution event has a sourceRef but no corresponding Thread Inbox command.
-    state = { ...snapshot([
-      { type: 'item.completed', item: { type: 'agent_message', text: 'background task still running', turn: 1 } },
-      completed('shell-evt-progress', { turn: 1, pendingWakeups: [{ source: 'shell', id: 'bg-1' }] }),
-    ]), cursor: 3 };
+    // A progress notice wakes the Coder, which keeps waiting for the same work.
+    events = [...dispatch, ...round('shell-evt-progress', 1, 'test still running', waiting)];
     assert.match(await monitor.observe(identity), /^monitoring/);
     assert.equal(monitor.list()[0].status, 'suspended');
 
-    state = { ...snapshot([
-      { type: 'item.completed', item: { type: 'agent_message', text: 'background task finished', turn: 2 } },
-      completed('shell-evt-terminal', { turn: 2 }),
-    ]), cursor: 5 };
+    events = [...events, ...round('shell-evt-terminal', 2, 'background task finished')];
     assert.match(await monitor.observe(identity), /reason=completed/);
     assert.equal(monitor.list()[0].status, 'completed');
+    assert.match(monitor.list()[0].summary, /background task finished/);
     assert.equal(access.pendingWakeups().length, 1); // terminal notice awaits delivery
     assert.equal(notices.length, 0);
+  });
+
+  it('associates a direct wakeup whose turn.started reaches the board before the suspended completion', async (t) => {
+    const waiting = { suspended: true, pendingWakeups: [{ source: 'shell', id: 'bg-1' }] };
+    const { monitor } = harness(t, async () => snapshot([
+      { type: 'turn.started', sourceRef: 'cmd-1', turn: 0 },
+      { type: 'turn.started', source: 'shell', sourceRef: 'shell-evt-wake', turn: 1 },
+      completed('cmd-1', { turn: 0, ...waiting }),
+      completed('shell-evt-wake', { source: 'shell', turn: 1 }),
+    ]));
+    assert.match(await monitor.observe(identity), /reason=completed/);
   });
 
   it('M8D-SUSPEND-REF follows progress wakeups; progress completion still waiting is not final', async (t) => {
