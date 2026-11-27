@@ -187,6 +187,16 @@ export function createDomHarness() {
       if (name === 'class') this.className = String(value);
     }
 
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attributes, name)
+        ? this.attributes[name]
+        : null;
+    }
+
+    removeAttribute(name) {
+      delete this.attributes[name];
+    }
+
     dispatch(type, event = {}) {
       const dispatched = {
         type,

@@ -325,6 +325,106 @@ describe('composePanelDeclarations', async () => {
     assert.equal(meta.get('bogus-panel').react, 'bundled');
   });
 
+  it('binding 归属级别随面板声明下发，未声明不下发且其余字段与改前一致（ADR-0059）', async () => {
+    const made = makePluginTgz({
+      packageName: 'binding-default-plugin',
+      version: '1.0.0',
+      manifest: uiManifest([{ id: 'plain-panel', entry: 'index.js' }]),
+    });
+    const assetsRoot = join(root, 'assets');
+    await extractClientAssets(
+      { archivePath: made.archivePath, packageName: 'binding-default-plugin', version: '1.0.0', archiveDigest: made.digest },
+      { expectClient: true, assetsRoot },
+    );
+    const table = makeLayerTable({
+      'programming-helper': { 'binding-default-plugin': { $mount: { package: 'binding-default-plugin', version: '1.0.0' } } },
+    });
+
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      resolvers: table,
+      assetsRoot,
+    });
+
+    assert.deepEqual(warnings, []);
+    assert.equal(declarations.length, 1);
+    // meta 整体深对比：不含 binding 键，且其余字段与引入前逐字段一致
+    assert.deepEqual(declarations[0].meta, { react: 'bundled', isolation: 'legacy', when: { agentIds: ['programming-helper'] } });
+  });
+
+  it('binding 三种合法形状各自归一化下发（ADR-0059）', async () => {
+    const made = makePluginTgz({
+      packageName: 'binding-plugin',
+      version: '1.0.0',
+      manifest: uiManifest([
+        { id: 'ws-panel', entry: 'index.js', binding: { level: 'workspace' } },
+        { id: 'follow-panel', entry: 'index.js', binding: { level: 'conversation' } },
+        { id: 'pinned-panel', entry: 'index.js', binding: { level: 'conversation', pin: true } },
+      ]),
+    });
+    const assetsRoot = join(root, 'assets');
+    await extractClientAssets(
+      { archivePath: made.archivePath, packageName: 'binding-plugin', version: '1.0.0', archiveDigest: made.digest },
+      { expectClient: true, assetsRoot },
+    );
+    const table = makeLayerTable({
+      'programming-helper': { 'binding-plugin': { $mount: { package: 'binding-plugin', version: '1.0.0' } } },
+    });
+
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      resolvers: table,
+      assetsRoot,
+    });
+
+    assert.deepEqual(warnings, []);
+    const meta = new Map(declarations.map((d) => [d.panelId, d.meta]));
+    // 工作空间级：每个工作空间一个实例，与对话无关；pin 只在对话级有意义，恒归一为 false
+    assert.deepEqual(meta.get('ws-panel').binding, { level: 'workspace', pin: false });
+    // 对话级、跟随：pin 缺省 false
+    assert.deepEqual(meta.get('follow-panel').binding, { level: 'conversation', pin: false });
+    // 对话级、可固定：被固定的对话各留一个实例
+    assert.deepEqual(meta.get('pinned-panel').binding, { level: 'conversation', pin: true });
+  });
+
+  it('binding 非法形状返回 error：面板跳过下发并给出 warning（ADR-0059）', async () => {
+    const made = makePluginTgz({
+      packageName: 'binding-invalid-plugin',
+      version: '1.0.0',
+      manifest: uiManifest([
+        { id: 'not-object-panel', entry: 'index.js', binding: 'workspace' },
+        { id: 'global-panel', entry: 'index.js', binding: { level: 'global' } },
+        { id: 'unknown-level-panel', entry: 'index.js', binding: { level: 'galaxy' } },
+        { id: 'missing-level-panel', entry: 'index.js', binding: {} },
+        { id: 'bad-pin-panel', entry: 'index.js', binding: { level: 'conversation', pin: 'yes' } },
+        { id: 'sanity-panel', entry: 'index.js' },
+      ]),
+    });
+    const assetsRoot = join(root, 'assets');
+    await extractClientAssets(
+      { archivePath: made.archivePath, packageName: 'binding-invalid-plugin', version: '1.0.0', archiveDigest: made.digest },
+      { expectClient: true, assetsRoot },
+    );
+    const table = makeLayerTable({
+      'programming-helper': { 'binding-invalid-plugin': { $mount: { package: 'binding-invalid-plugin', version: '1.0.0' } } },
+    });
+
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      resolvers: table,
+      assetsRoot,
+    });
+
+    // 非法面板整条跳过，合法面板不受影响
+    assert.deepEqual(declarations.map((d) => d.panelId), ['sanity-panel']);
+    assert.equal(warnings.length, 5);
+    assert.match(warnings[0], /面板 not-object-panel binding 非法（须为对象/);
+    assert.match(warnings[1], /面板 global-panel binding level 非法（global 暂不开放/);
+    assert.match(warnings[2], /面板 unknown-level-panel binding level 非法（galaxy/);
+    assert.match(warnings[3], /面板 missing-level-panel binding level 非法（缺 level/);
+    assert.match(warnings[4], /面板 bad-pin-panel binding pin 非法（须为布尔值/);
+  });
+
   it('默认装配源（global 层 $mount）→ 面板可见范围 = opt-in 身份集合（ADR-0046 2026-11-19 修订）', async () => {
     const fixture = makePluginTgz({
       packageName: 'global-mounted-plugin',

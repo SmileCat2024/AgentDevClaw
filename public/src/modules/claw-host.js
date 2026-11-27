@@ -149,6 +149,26 @@
     return (Array.isArray(values) ? values : [values]).map((value) => String(value));
   }
 
+  // ── 归属级别声明（ADR-0059）─────────────────────────────────────
+  // binding = { level, pin }，回答「面板实例属于谁」；与 manifest ui.panels[]
+  // 的 scope（装配建议，回答「哪里能用」）是两个维度，字段名因此不能沿用 scope。
+  //   - { level: 'workspace' }                 工作空间级：每个工作空间一个实例，与对话无关
+  //   - { level: 'conversation' }              对话级、跟随：只留当前对话的实例（pin 缺省 false）
+  //   - { level: 'conversation', pin: true }   对话级、可固定：被固定的对话各留一个实例
+  // 不写即未声明，按「对话级、跟随」对待；global 是预留档（ADR-0059 §8），暂不开放声明。
+  // 返回三态：undefined = 未声明（沿用缺省语义，注册表不落 binding 键）；
+  // null = 非法声明；对象 = 归一化结果（workspace 恒 pin:false，pin 只在对话级有意义）。
+  // 调用方按入参来源区分处理：register（模块作者自己的声明）非法即抛 TypeError；
+  // declarePanel（服务端已校验的下发数据）非法丢弃并告警，不让一条坏声明拖垮整批懒声明。
+  function normalizeBinding(raw) {
+    if (raw == null) return undefined;
+    if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const level = typeof raw.level === 'string' ? raw.level.trim() : '';
+    if (level !== 'workspace' && level !== 'conversation') return null;
+    if (raw.pin !== undefined && typeof raw.pin !== 'boolean') return null;
+    return { level, pin: level === 'conversation' ? raw.pin === true : false };
+  }
+
   function matches(values, actual) {
     return values === null || (actual != null && values.includes(String(actual)));
   }
@@ -190,14 +210,27 @@
       // title 可以是模块自带的、随状态变化的函数：模块没有时才沿用清单的。
       if (panel.title == null && stub.title != null) declared.title = stub.title;
     }
+    // binding 归属级别（ADR-0059）与 when 同口径合流：模块声明的优先，没声明的
+    // 沿用清单占位。register 是重建对象写入注册表，占位上的 binding 必须显式带上，
+    // 否则懒面板被实现替换后归属级别丢失。模块声明非法直接抛错：这是模块作者
+    // 自己的声明，静默丢弃会掩盖笔误。
+    const { binding: rawModuleBinding, ...panelBody } = panel;
+    const moduleBinding = normalizeBinding(rawModuleBinding);
+    if (moduleBinding === null) {
+      throw new TypeError(`Panel "${key}" has an invalid binding (expected { level: 'workspace' | 'conversation', pin?: boolean })`);
+    }
+    // 占位上的 binding 已由 declarePanel 归一化：要么合法对象要么不存在
+    const binding = moduleBinding !== undefined ? moduleBinding : stub?.binding;
     const stubWhen = stub?.when || {};
     panels.set(key, {
-      ...panel,
+      ...panelBody,
       ...declared,
       id: key,
       react: panel.react === 'shared' || stub?.react === 'shared' ? 'shared' : 'bundled',
       isolation: panel.isolation === 'shadow' || stub?.isolation === 'shadow' ? 'shadow' : 'legacy',
       opens,
+      // 未声明时两侧都没有：不落 binding 键，与引入前一致
+      ...(binding ? { binding } : {}),
       owner: owner || null,
       // when 逐字段合流：模块声明的字段优先，没声明的沿用清单。
       when: {
@@ -222,11 +255,20 @@
     }
     if (panels.has(key)) throw new Error(`Panel "${key}" is already registered`);
     const when = (meta && meta.when) || {};
+    // binding 归属级别（ADR-0059）：入参来自服务端已校验的下发数据，仍做防御性
+    // 归一化——非法丢弃并告警，按未声明处理，不让一条坏声明拖垮整批懒声明。
+    const { binding: rawBinding, ...restMeta } = meta || {};
+    const binding = normalizeBinding(rawBinding);
+    if (binding === null) {
+      console.warn('[claw-host] 面板声明 binding 非法（已忽略，按未声明处理）：', key, rawBinding);
+    }
     const stub = {
-      ...(meta || {}),
+      ...restMeta,
       id: key,
       react: meta?.react === 'shared' ? 'shared' : 'bundled',
       isolation: meta?.isolation === 'shadow' ? 'shadow' : 'legacy',
+      // 合法才落键：未声明/非法都不写 binding，占位语义与引入前一致
+      ...(binding ? { binding } : {}),
       owner: null,
       stub: { pluginId: String(loader.pluginId), url: loader.url },
       when: { agentIds: normalizeValues(when.agentIds), surfaces: normalizeValues(when.surfaces) },

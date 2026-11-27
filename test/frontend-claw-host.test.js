@@ -385,6 +385,55 @@ describe('ClawHost 卸载契约', () => {
     assert.equal(plain.when.agentIds, null, '清单没声明的范围保持不限');
   });
 
+  it('懒面板被实现替换时 binding 与 when 同口径合流：模块声明优先、沿用清单占位（ADR-0059）', async () => {
+    // 归属级别可以写在 manifest（经声明成为 stub 的 meta，服务端已归一化），
+    // 实现模块可以不重复声明；模块自带声明时以模块为准。
+    const host = makeHost();
+    host.panels.declare('wf', { binding: { level: 'workspace' } }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    host.panels.declare('pinned', { binding: { level: 'conversation', pin: true } }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    host.panels.declare('plain', { title: '无声明' }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    // 占位即带归一化后的声明（workspace 恒 pin:false）；展开拷贝跨 vm realm 比对
+    assert.deepEqual({ ...host.panels.get('wf').binding }, { level: 'workspace', pin: false });
+    assert.deepEqual({ ...host.panels.get('pinned').binding }, { level: 'conversation', pin: true });
+    assert.equal(host.panels.get('plain').binding, undefined, '未声明不落 binding 键');
+
+    await host.activatePlugin('demo', {
+      id: 'demo', mount() {}, unmount() {},
+      panels: {
+        wf: { binding: { level: 'conversation' }, mountBody() {} },
+        pinned: { mountBody() {} },
+        plain: { mountBody() {} },
+      },
+    });
+
+    assert.deepEqual({ ...host.panels.get('wf').binding }, { level: 'conversation', pin: false }, '模块声明的归属级别优先');
+    assert.deepEqual({ ...host.panels.get('pinned').binding }, { level: 'conversation', pin: true }, '实现未重复声明时沿用清单');
+    assert.equal(host.panels.get('plain').binding, undefined, '双方未声明不落 binding 键');
+  });
+
+  it('register 的 binding 非法时抛 TypeError 指明字段，不留半注册状态', () => {
+    const host = makeHost();
+    // 模块作者自己的声明，静默丢弃会掩盖笔误：非对象、global 预留档、未知级别都拒绝
+    assert.throws(() => host.panels.register('x', { render: () => '', binding: 'workspace' }), /invalid binding/);
+    assert.throws(() => host.panels.register('x', { render: () => '', binding: { level: 'global' } }), /invalid binding/);
+    assert.throws(() => host.panels.register('x', { render: () => '', binding: { level: 'galaxy' } }), /invalid binding/);
+    assert.throws(() => host.panels.register('x', { render: () => '', binding: { level: 'conversation', pin: 'yes' } }), /invalid binding/);
+    assert.equal(host.panels.has('x'), false, '抛错后不得留下半注册状态');
+  });
+
+  it('declare 的 binding 非法时丢弃该字段并保留其余声明（下发数据防御）', () => {
+    // 入参来自服务端已校验的下发数据，仍做防御：丢弃坏声明，不拖垮整批懒声明
+    const warnings = [];
+    const host = makeHost({ console: { warn: (...a) => warnings.push(a.join(' ')), error: () => {} } });
+    host.panels.declare('bad', { title: '坏声明', binding: 'workspace' }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    host.panels.declare('reserved', { title: '预留档', binding: { level: 'global' } }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    assert.equal(host.panels.has('bad'), true, '坏声明不拖垮懒声明本身');
+    assert.equal(host.panels.get('bad').binding, undefined, '非法 binding 丢弃');
+    assert.equal(host.panels.get('bad').title, '坏声明', '其余字段照常生效');
+    assert.equal(host.panels.get('reserved').binding, undefined, 'global 预留档同样丢弃');
+    assert.equal(warnings.length, 2, '丢弃时留下可诊断告警');
+  });
+
   it('多面板共用插件：卸其一不卸模块，全部声明退场才卸', async () => {
     const host = makeHost();
     host.panels.declare('p1', { title: 'P1' }, { pluginId: 'demo', url: '/plugins/demo/index.js' });

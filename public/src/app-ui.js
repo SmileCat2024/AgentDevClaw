@@ -1736,6 +1736,9 @@ let _filesPanelMountId = 0;
 const _filesPanelMounts = new WeakMap();
 registerFeaturePanel('files', {
   when: { agentIds: ['programming-helper'], surfaces: ['chat'] },
+  // ADR-0059：对话级、可固定——被固定的对话各留一个实例（接续不重挂），
+  // 当前对话跟随（面板内部页签见 files-scenes.js）
+  binding: { level: 'conversation', pin: true },
   opens: ['file'],
   onNavigate(host, request) { _filesPanelMounts.get(host)?.navigate(request); },
   title: () => '文件',

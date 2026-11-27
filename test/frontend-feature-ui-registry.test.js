@@ -130,6 +130,20 @@ describe('feature-ui-registry', () => {
     assert.ok(ctx.window.ClawHost.panels.get('demo-panel'), '失败刷新应保留现有声明');
   });
 
+  it('声明 meta 的 binding 经真实声明路径到达宿主占位（ADR-0059 链路）', async () => {
+    pending[0] = {
+      ok: true,
+      declarations: [decl('demo-panel', '/protoclaw/feature-assets/demo-plugin/1.0.0/index.js', {
+        binding: { level: 'workspace' },
+      })],
+    };
+    await ctx.window.ClawFW.featureUi.refresh();
+    const panel = ctx.window.ClawHost.panels.get('demo-panel');
+    assert.ok(panel, 'stub 应已注册');
+    assert.deepEqual(panel.binding, { level: 'workspace' },
+      'server 下发的 binding 应出现在宿主占位上（实例登记按它分流）');
+  });
+
   it('stop() 清理轮询定时器（无 Timeout 句柄残留）', async () => {
     await ctx.window.ClawFW.featureUi.refresh();
     ctx.window.ClawFW.featureUi.stop();

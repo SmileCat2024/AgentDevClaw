@@ -11,7 +11,7 @@
  *
  * 分工：本模块只管文件域的事实与页签 UI（哪些对话固定了、选中谁、怎么
  * 固定、怎么解析线程 head）；实例的保活/暂存/恢复/卸载由 debug-panel-host
- * 的 scenes 机制按 instanceKey 通用处理，宿主不感知「文件」语义。
+ * 的实例登记按归属范围（binding）通用处理，宿主不感知「文件」语义。
  *
  * 现场身份：agentId + threadId（无线程的会话退化为 sessionId，此时不跟随
  * 接续——head 无从解析）。第一版不跨页面刷新持久化（刷新后页签消失，与
@@ -58,13 +58,19 @@ function sceneKey(agentId, threadId, sessionId) {
   return `${agentId}:${threadId || sessionId}`;
 }
 
-function liveInstanceKey(identity) {
-  return `files:live:${identity.agentId}:${identity.sessionId}`;
-}
-
 /** 现场的文件请求目标：线程 head session（接续换代后自动指向新一代）。 */
 function headSessionIdOf(scene) {
   return (scene.threadId && getThreadById(scene.threadId)?.headSessionId) || scene.sessionId;
+}
+
+/** 固定现场登记给宿主的归属范围：线程号以固定时为准，sessionId 用当前 head。 */
+function sceneScope(scene) {
+  return {
+    level: 'conversation',
+    agentId: scene.agentId,
+    threadId: scene.threadId || '',
+    sessionId: headSessionIdOf(scene),
+  };
 }
 
 // ── 页签操作 ───────────────────────────────────────────────────────
@@ -102,7 +108,7 @@ export async function pinCurrentScene() {
     });
   }
   selectedSceneKey = key;
-  adoptSceneInstance(PANEL_ID, key);
+  adoptSceneInstance(PANEL_ID, sceneScope(pinnedScenes.get(key)));
   refreshView();
 }
 
@@ -119,9 +125,11 @@ export function selectPinnedScene(key) {
 }
 
 export function closePinnedScene(key) {
-  if (!pinnedScenes.delete(key)) return false;
+  const scene = pinnedScenes.get(key);
+  if (!scene) return false;
+  pinnedScenes.delete(key);
   if (selectedSceneKey === key) selectedSceneKey = '';
-  releaseSceneInstance(PANEL_ID, key); // 精确卸载该现场实例（暂存或在位）
+  releaseSceneInstance(PANEL_ID, sceneScope(scene)); // 精确卸载该现场实例（暂存或在位）
   refreshView();
   return true;
 }
@@ -133,27 +141,22 @@ export function listPinnedScenes() {
 // ── scenes 能力面（交给面板注册元数据）──────────────────────────
 
 /**
- * 宿主构建面板上下文时的现场覆盖。当前页签给出跟随当前对话的 identity 与
- * live instanceKey；固定页签按线程 head session 寻址，instanceKey 用页签
- * key（接续换代时 identity 更新、instanceKey 不变 → 实例原地保留、请求
- * 重定向到新 head）。pinned 标记面板内部「跟随当前会话」还是「钉住目标」。
+ * 宿主构建面板上下文时的现场覆盖（ADR-0059：overlay 只回答「这次显示哪个
+ * 对话」）。当前页签给出跟随当前对话的 identity；固定页签按线程 head session
+ * 寻址（接续换代时 identity 更新、归属范围不变 → 实例原地保留、请求重定向
+ * 到新 head），并给出面板自己登记的归属范围 scope。pinned 标记面板内部
+ * 「跟随当前会话」还是「钉住目标」。instanceKey / keepAlive 由壳层按登记
+ * 实例给出，不再由本模块提供。
  */
 function overlayContext() {
   const scene = selectedSceneKey ? pinnedScenes.get(selectedSceneKey) : null;
   if (!scene) {
-    const identity = currentIdentity();
-    return {
-      identity,
-      instanceKey: liveInstanceKey(identity),
-      keepAlive: false,
-      pinned: false,
-    };
+    return { identity: currentIdentity(), pinned: false };
   }
   return {
     identity: { agentId: scene.agentId, sessionId: headSessionIdOf(scene) },
-    instanceKey: scene.key,
-    keepAlive: true,
     pinned: true,
+    scope: sceneScope(scene),
   };
 }
 

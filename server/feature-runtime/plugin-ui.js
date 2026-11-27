@@ -28,6 +28,34 @@ import { versionAssetDir, ensureFacetExtracted } from './feature-assets.js';
 
 const SCOPE_VALUES = new Set(['global', 'assembly']);
 
+// 归属级别（ADR-0059）：binding = { level, pin }，回答「实例属于谁」——
+// 与 ui.panels[].scope（装配建议，回答「哪里能用」）是两个维度，字段名因此不能沿用 scope。
+//   - { level: 'workspace' }                 工作空间级：每个工作空间一个实例，与对话无关
+//   - { level: 'conversation' }              对话级、跟随：只留当前对话的实例（pin 缺省 false）
+//   - { level: 'conversation', pin: true }   对话级、可固定：被固定的对话各留一个实例
+// 不写即未声明，按「对话级、跟随」对待；global 是预留档（ADR-0059 §8），暂不开放声明。
+const BINDING_LEVELS = new Set(['workspace', 'conversation']);
+
+/** 归一化面板归属声明：未声明返回 { binding: null }（输出不含 binding 键），非法返回 { error }。 */
+function normalizePanelBinding(raw, packageName, version, panelId) {
+  if (raw == null) return { binding: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: `${packageName}@${version} 面板 ${panelId} binding 非法（须为对象，声明 { level, pin }）` };
+  }
+  const level = typeof raw.level === 'string' ? raw.level.trim() : '';
+  if (level === 'global') {
+    return { error: `${packageName}@${version} 面板 ${panelId} binding level 非法（global 暂不开放，允许 workspace/conversation）` };
+  }
+  if (!BINDING_LEVELS.has(level)) {
+    return { error: `${packageName}@${version} 面板 ${panelId} binding level 非法（${level || '缺 level'}，允许 workspace/conversation）` };
+  }
+  // pin 只在对话级有意义（可固定是对话级的形态）；工作空间级没有固定概念，写了也忽略
+  if (raw.pin !== undefined && typeof raw.pin !== 'boolean') {
+    return { error: `${packageName}@${version} 面板 ${panelId} binding pin 非法（须为布尔值）` };
+  }
+  return { binding: { level, pin: level === 'conversation' ? raw.pin === true : false } };
+}
+
 /** URL / 资产目录共用的包目录段（@scope/name → scope!name，避免路径分隔；@ 不保留）。 */
 function packageDirName(packageName) {
   return String(packageName).replace(/^@([^\/]+)\//, '$1!');
@@ -46,6 +74,8 @@ function normalizePanelDeclaration(raw, packageName, version) {
   if (!SCOPE_VALUES.has(scope)) {
     return { error: `${packageName}@${version} 面板 ${id} scope 非法（${scope}，允许 global/assembly）` };
   }
+  const { binding, error: bindingError } = normalizePanelBinding(raw.binding, packageName, version, id);
+  if (bindingError) return { error: bindingError };
   const label = raw.label && typeof raw.label === 'object' && !Array.isArray(raw.label) ? raw.label : null;
   const description = raw.description && typeof raw.description === 'object' && !Array.isArray(raw.description) ? raw.description : null;
   const icon = typeof raw.icon === 'string' ? raw.icon : '';
@@ -67,6 +97,8 @@ function normalizePanelDeclaration(raw, packageName, version) {
       ...(order !== null ? { order } : {}),
       react,
       isolation,
+      // 未声明不产出 binding 键：存量包的解析结果与引入前逐字段一致
+      ...(binding ? { binding } : {}),
       ...(surfaces ? { surfaces } : {}),
     },
   };
@@ -239,6 +271,9 @@ export async function composePanelDeclarations({ catalogRoots, resolvers, assets
           // 始终下发（含缺省值）：前端按 meta 覆盖已注册面板，缺字段不会把 shadow 改回 legacy
           react: panel.react,
           isolation: panel.isolation,
+          // 归属级别（ADR-0059）随声明下发；未声明不下发——「不写」本身就是
+          // 信号，前端按「对话级、跟随」兜底，存量包的下发结果保持不变
+          ...(panel.binding ? { binding: panel.binding } : {}),
           when,
         },
       });

@@ -1116,12 +1116,71 @@ body[data-theme="light"] .feature-panel-header {
   min-width: var(--feature-panel-width, 500px);
 }
 
+/* ── 实例舞台（ADR-0060 决策 1/2：换位置不销毁）────────────────────
+   body 与实例层重叠占同一块区域（grid 单格），两者始终都参与布局：
+   字符串/未声明面板渲染进 body；声明了 binding 的实例（.feature-panel-instance）
+   只挂在实例层，暂存 = 原地 visibility:hidden（含 iframe 的节点一旦搬动
+   父节点就会重载，display:none 又会让依赖面板内尺寸的浮动内容拿不到
+   getBoundingClientRect，所以隐藏必须是 visibility + pointer-events）。 */
+.feature-panel-stage {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+}
+.feature-panel-stage > .feature-panel-body,
+.feature-panel-stage > .feature-panel-instance-layer {
+  grid-area: 1 / 1;
+  min-height: 0;
+}
+/* 有可见的在位声明实例时：实例层可见、body 隐藏（visibility 不触发布局，
+   单格尺寸恒定，body 的入场过渡状态也得以保留）。 */
+.feature-panel-stage.has-instance > .feature-panel-body {
+  visibility: hidden;
+}
+.feature-panel-instance-layer {
+  position: relative;
+  /* 单格 grid：全部实例（在位与隐藏）重叠占同一块区域，不参与彼此的排布。
+     visibility:hidden 不脱离文档流，普通块级容器里实例会上下堆叠——后挂载
+     的实例被顶到视口外（真实浏览器实测发现的阻断缺陷）；grid 单格里每个
+     实例都是拉伸的 grid item，隐藏中的实例仍有非零布局尺寸（内嵌网页不
+     重载、依赖矩形的镜像内容取得到矩形），实例层对外的几何也不变。 */
+  display: grid;
+  margin-right: 6px;
+  min-width: var(--feature-panel-width, 500px);
+  /* 入场过渡与 .feature-panel-body 同款（声明面板迁入实例层后，淡入动效
+     随 body-ready 触发，计算样式与 body 一致）。 */
+  opacity: 0;
+  transform: translateX(6px);
+  transition: opacity 0.1s ease, transform 0.1s ease;
+  will-change: opacity, transform;
+  visibility: hidden;
+  pointer-events: none;
+}
+.feature-panel-instance-layer > .feature-panel-instance {
+  grid-area: 1 / 1;
+  /* 实例作为 grid item 默认拉伸，作者样式的 display:flex 是其内部的
+     布局形态；宽度不再依赖自身 min-width，交给格子决定。 */
+  min-width: 0;
+}
+.feature-panel-instance-layer.is-active {
+  visibility: visible;
+  pointer-events: auto;
+}
+/* 暂存的实例在实例层内原地隐藏。.feature-panel-instance 的作者样式
+   display:flex 会盖掉 hidden 属性的 UA 默认 display:none，所以隐藏
+   必须写成明确规则，不能依赖 hidden 属性。 */
+.feature-panel-instance.is-stashed {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* 字符串面板的默认内容层：与迁移前容器的留白等价（24px）。 */
 .feature-panel-content {
   padding: 24px;
 }
 
-.feature-panel.body-ready .feature-panel-body {
+.feature-panel.body-ready .feature-panel-body,
+.feature-panel.body-ready .feature-panel-instance-layer {
   opacity: 1;
   transform: translateX(0);
 }
@@ -7345,12 +7404,14 @@ body[data-theme="light"] .preset-tag-opencode {
     max-width: calc(100vw - 56px - 16px);
   }
   .feature-panel-header,
-  .feature-panel-body {
+  .feature-panel-body,
+  .feature-panel-instance-layer {
     width: min(var(--feature-panel-width, 500px), calc(100vw - 56px - 16px));
   }
-  /* 窄屏：内容留白收窄到 16px；body 解除桌面拖窄防护的 min-width，
+  /* 窄屏：内容留白收窄到 16px；body 与实例层解除桌面拖窄防护的 min-width，
      让面板真正收窄（此前 min-width:500px 会顶破 width 造成横向裁切）。 */
-  .feature-panel-body {
+  .feature-panel-body,
+  .feature-panel-instance-layer {
     min-width: 0;
   }
   .feature-panel-content {
@@ -7394,7 +7455,8 @@ body[data-theme="light"] .preset-tag-opencode {
     max-width: calc(100vw - 56px);
   }
   .feature-panel-header,
-  .feature-panel-body {
+  .feature-panel-body,
+  .feature-panel-instance-layer {
     width: calc(100vw - 56px);
   }
 

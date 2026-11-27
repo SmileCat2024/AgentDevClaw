@@ -33,6 +33,22 @@ function createDocumentHarness() {
     document.body.appendChild(el);
     nodes.set(id, el);
   }
+  // 舞台结构（ADR-0060）：body 与实例层在同一个 grid 单格里重叠，实例层是
+  // 全部声明实例唯一的父节点（节点从创建到销毁不搬动）。
+  const stage = document.createElement('div');
+  stage.className = 'feature-panel-stage';
+  const panel = nodes.get('feature-panel');
+  panel.removeChild(nodes.get('feature-panel-body'));
+  stage.appendChild(nodes.get('feature-panel-body'));
+  const instanceLayer = document.createElement('div');
+  instanceLayer.id = 'feature-panel-instance-layer';
+  instanceLayer.className = 'feature-panel-instance-layer';
+  // 复刻 index.html 的初始态：无在位实例时对辅助技术隐藏，由 syncStageVisibility 维护
+  instanceLayer.setAttribute('aria-hidden', 'true');
+  stage.appendChild(instanceLayer);
+  panel.appendChild(stage);
+  nodes.set('feature-panel-stage', stage);
+  nodes.set('feature-panel-instance-layer', instanceLayer);
   // dom-harness 的 style 是普通对象：面板宿主经 setProperty 写面板宽度变量。
   for (const el of nodes.values()) el.style.setProperty = () => {};
   // dom-harness 的 innerHTML 只记录空串（它的用例断言子节点树）。面板宿主的
@@ -83,7 +99,10 @@ async function withPanelHost(fn, { beforeModules } = {}) {
       if (typeof beforeModules === 'function') beforeModules(sandbox, dom);
       else {
         sandbox.window.ClawThreads = { threads: [], byId: {}, sessionIndex: {}, activeConversation: null };
-        sandbox.window.getThreadForSession = () => null;
+        // 身份模块经 window 桥读线程索引（thread-store 的活绑定语义）：
+        // 桩从 ClawThreads 现读，用例改写线程数据即刻生效
+        sandbox.window.getThreadForSession = (agentId, sessionId) =>
+          sandbox.window.ClawThreads.sessionIndex[`${agentId}::${sessionId}`] || null;
         sandbox.window.getCurrentHostAgentRecord = () => ({ id: 'programming-helper' });
         sandbox.window.focusedAgentId = 'programming-helper';
         sandbox.window.currentRuntimeAgentId = 'runtime-current';
@@ -99,6 +118,8 @@ async function withPanelHost(fn, { beforeModules } = {}) {
       window: c.window,
       panel: dom.nodes.get('feature-panel'),
       panelBody: dom.nodes.get('feature-panel-body'),
+      instanceLayer: dom.nodes.get('feature-panel-instance-layer'),
+      stage: dom.nodes.get('feature-panel-stage'),
       panelTitle: dom.nodes.get('feature-panel-title'),
       rail: dom.nodes.get('right-rail'),
       document: dom.document,
@@ -324,7 +345,7 @@ function registerContainerPanels(c, log) {
 }
 
 test('固定文件现场在右栏切换后保留原 DOM，重新选择并关闭时精确卸载', async () => {
-  await withPanelHost(async ({ c, mod, panelBody, document }) => {
+  await withPanelHost(async ({ c, mod, panelBody, instanceLayer, document }) => {
     const scenes = await c.load('public/src/modules/files-scenes.js');
     const mounts = [];
     const activations = [];
@@ -339,6 +360,8 @@ test('固定文件现场在右栏切换后保留原 DOM，重新选择并关闭�
     c.window.ClawPanels.register('files', {
       when: { surfaces: ['chat'] },
       title: () => '文件',
+      // ADR-0059：文件面板声明对话级可固定，实例身份与保活由壳层登记
+      binding: { level: 'conversation', pin: true },
       scenes: scenes.filesSceneCapability,
       mountBody(host, context) {
         mounts.push({ host, context });
@@ -348,7 +371,7 @@ test('固定文件现场在右栏切换后保留原 DOM，重新选择并关闭�
       onContextUpdate(host, context) { activations.push({ host, context }); },
     });
     mod.toggleFeaturePanel('files');
-    const originalHost = panelBody.children[0];
+    const originalHost = instanceLayer.children[0];
     assert.equal(originalHost.dataset.renderedFor, 'session-a');
     const strip = document.getElementById('feature-panel-scenes');
     assert.match(strip.innerHTML, /data-pin-scene/, '未固定对话的当前页签应带加号');
@@ -359,22 +382,683 @@ test('固定文件现场在右栏切换后保留原 DOM，重新选择并关闭�
     currentSessionId = 'session-b';
     scenes.selectCurrentScene();
     assert.match(strip.innerHTML, /data-pin-scene/, '切到未固定对话后当前页签（带加号）重新出现');
-    const currentHost = panelBody.children[0];
+    // A 暂存原地留在实例层（children[0]），B 是随后追加的在位节点
+    const currentHost = instanceLayer.children[instanceLayer.children.length - 1];
     assert.notEqual(currentHost, originalHost, '当前对话入口应创建 B 的独立文件现场');
-    assert.ok(document.body.contains(originalHost), '固定现场 A 应离开活动容器但继续挂载');
+    assert.ok(instanceLayer.contains(originalHost), '固定现场 A 应原地留在实例层（不搬动）');
+    assert.equal(originalHost.parentNode, instanceLayer, '暂存前后父节点是同一个对象');
+    assert.ok(originalHost.classList.contains('is-stashed'), '固定现场 A 暂存 = 原地隐藏');
     assert.equal(unmounts.length, 0, '切换对话不能卸载已固定现场');
 
     assert.equal(mounts.length, 2);
     assert.equal(mounts[1].context.identity.sessionId, 'session-b', '文件入口应按当前焦点建立 B 现场');
     c.window.ClawThreads.byId['thread-a'].headSessionId = 'session-a-2';
     assert.equal(scenes.selectPinnedScene('programming-helper:thread-a'), true);
-    assert.equal(panelBody.children[0], originalHost, '选择 A 页签应恢复原文件面板实例');
+    assert.equal(instanceLayer.children[0], originalHost, '选择 A 页签应恢复原文件面板实例');
     assert.equal(activations.at(-1).context.identity.sessionId, 'session-a-2', '接续后固定现场应解析到线程 head session');
-    assert.equal(panelBody.children[0].dataset.renderedFor, 'session-a');
+    assert.equal(instanceLayer.children[0].dataset.renderedFor, 'session-a');
     assert.equal(scenes.closePinnedScene('programming-helper:thread-a'), true);
     assert.equal(unmounts.filter(host => host === originalHost).length, 1, '关闭 A 固定页签应恰好卸载 A 现场一次');
     assert.equal(unmounts.length, 2, '切换到 A 时已释放未固定的 B 现场，关闭 A 再释放 A');
     assert.equal(scenes.listPinnedScenes().length, 0);
+  });
+});
+
+// ── 实例登记（ADR-0059 §4 / ADR-0060 决策 2）───────────────────────
+// 钉什么：声明 binding 的容器面板由壳层登记实例——身份 = 单元 + 归属范围，
+// 键创建时确定；workspace 级保活暂存、对话级跟随换对话即卸载；接续同线程
+// 换会话与线程索引晚到都不重挂；取不到范围挂临时实例；shadow 隔离拿到
+// 自有节点的 shadow root；面板摘除时暂存实例一并卸载。
+
+test('工作空间级声明面板：切走暂存保活，切回原样接回，换对话不重挂', async () => {
+  await withPanelHost(async ({ c, mod, panelBody, instanceLayer, document }) => {
+    const mounts = [];
+    const updates = [];
+    const unmounts = [];
+    c.window.ClawPanels.register('ws-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => 'WS',
+      binding: { level: 'workspace' },
+      mountBody(host, context) { mounts.push(context); },
+      onContextUpdate(host, context) { updates.push(context); },
+      unmountBody() { unmounts.push(1); },
+    });
+    mod.toggleFeaturePanel('ws-panel');
+    const node = instanceLayer.children[0];
+    assert.equal(mounts.length, 1);
+    assert.equal('identity' in mounts[0], false, '工作空间级实例的上下文不含 identity');
+    assert.equal(mounts[0].keepAlive, true);
+    assert.equal(mounts[0].visible, true, 'mountBody 收到的上下文 visible 为 true');
+    assert.equal(mounts[0].instanceKey, 'ws-panel@ws:programming-helper');
+    assert.equal(node.parentNode, instanceLayer, '实例节点挂在实例层');
+
+    c.window.ClawPanels.register('other', { when: { surfaces: ['chat'] }, title: () => 'o', render: () => '<div></div>' });
+    mod.toggleFeaturePanel('other');
+    assert.equal(unmounts.length, 0, '切走时保活实例暂存而不是卸载');
+    assert.equal(node.parentNode, instanceLayer, '暂存不搬动节点：仍在实例层');
+    assert.ok(node.classList.contains('is-stashed'), '暂存 = 原地隐藏（is-stashed）');
+    assert.equal(updates.length, 1, '切走时可见性翻转通知一次');
+    assert.equal(updates[0].visible, false, '隐藏通知先隐藏后发、visible 为 false');
+    assert.ok(document.body.contains(node), '节点仍在文档里（实例层在面板内）');
+
+    mod.toggleFeaturePanel('ws-panel');
+    assert.equal(mounts.length, 1, '接回不得重挂');
+    assert.equal(instanceLayer.children[0], node, '同一节点对象原样接回');
+    assert.equal(unmounts.length, 0);
+    assert.equal(updates.length, 2, '接回时可见性翻转再通知一次');
+    assert.equal(updates[1].visible, true, '显示通知先显示后发、visible 为 true');
+
+    c.window.getCurrentSessionViewIdentity = () => ({ agentId: 'programming-helper', sessionId: 'session-other' });
+    mod.renderFeaturePanel();
+    assert.equal(mounts.length, 1, '工作空间级实例与对话无关，换对话不重挂');
+    assert.equal(instanceLayer.children[0], node);
+    assert.equal(updates.length, 2, '无可见性翻转不多通知');
+  });
+});
+
+test('对话级跟随声明面板：换对话卸载恰好一次，回来是新实例', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const mounts = [];
+    const unmounted = [];
+    let currentSessionId = 'session-a';
+    c.window.getCurrentSessionViewIdentity = () => ({ agentId: 'programming-helper', sessionId: currentSessionId });
+    c.window.ClawThreads = {
+      threads: [], byId: {},
+      sessionIndex: { 'programming-helper::session-a': { threadId: 'thread-follow', title: 'A' } },
+      activeConversation: null,
+    };
+    c.window.ClawPanels.register('follow-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => '跟随',
+      binding: { level: 'conversation' },
+      mountBody(host) { mounts.push(host); },
+      unmountBody(host) { unmounted.push(host); },
+    });
+    mod.toggleFeaturePanel('follow-panel');
+    const nodeA = instanceLayer.children[0];
+    assert.equal(mounts.length, 1);
+
+    currentSessionId = 'session-b'; // 无线程索引 → 按会话认
+    mod.renderFeaturePanel();
+    assert.deepEqual(unmounted, [nodeA], '换对话时跟随实例卸载恰好一次');
+    const nodeB = instanceLayer.children[0];
+    assert.notEqual(nodeB, nodeA, '目标对话是新实例');
+    assert.equal(mounts.length, 2);
+
+    currentSessionId = 'session-a';
+    mod.renderFeaturePanel();
+    assert.equal(unmounted.length, 2, '切回旧对话同样先卸载当前跟随实例');
+    assert.notEqual(instanceLayer.children[0], nodeA, '跟随实例不暂存，回来是全新实例');
+    assert.equal(mounts.length, 3);
+  });
+});
+
+test('接续换代：同线程换会话不重挂，onContextUpdate 拿到新 identity', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const mounts = [];
+    const updates = [];
+    const unmounts = [];
+    let currentSessionId = 'session-a';
+    c.window.getCurrentSessionViewIdentity = () => ({ agentId: 'programming-helper', sessionId: currentSessionId });
+    c.window.ClawThreads = {
+      threads: [], byId: { 'thread-cont': { threadId: 'thread-cont', headSessionId: 'session-a', title: 'C' } },
+      sessionIndex: { 'programming-helper::session-a': { threadId: 'thread-cont', title: 'C' } },
+      activeConversation: null,
+    };
+    c.window.ClawPanels.register('cont-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => '接续',
+      binding: { level: 'conversation' },
+      mountBody(host) { mounts.push(host); },
+      onContextUpdate(host, context) { updates.push(context); },
+      unmountBody() { unmounts.push(1); },
+    });
+    mod.toggleFeaturePanel('cont-panel');
+    const node = instanceLayer.children[0];
+    assert.equal(mounts.length, 1);
+
+    // 接续：同一条线程换代到 session-a-2（视图切到新一代会话）
+    c.window.ClawThreads.sessionIndex['programming-helper::session-a-2'] = { threadId: 'thread-cont', title: 'C' };
+    currentSessionId = 'session-a-2';
+    mod.renderFeaturePanel();
+    assert.deepEqual(unmounts, [], '接续换代不换线程，不得重挂');
+    assert.equal(mounts.length, 1);
+    assert.equal(instanceLayer.children[0], node);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].identity.sessionId, 'session-a-2', 'onContextUpdate 应拿到新 identity');
+    assert.equal(updates[0].instanceKey, 'cont-panel@thread:programming-helper:thread-cont');
+  });
+});
+
+test('线程索引晚到：不重挂，面板拿到的实例键不变', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const mounts = [];
+    const updates = [];
+    const unmounts = [];
+    let currentSessionId = 'session-late';
+    c.window.getCurrentSessionViewIdentity = () => ({ agentId: 'programming-helper', sessionId: currentSessionId });
+    c.window.ClawThreads = { threads: [], byId: {}, sessionIndex: {}, activeConversation: null };
+    c.window.ClawPanels.register('late-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => '晚到',
+      binding: { level: 'conversation' },
+      mountBody(host, context) { mounts.push(context); },
+      onContextUpdate(host, context) { updates.push(context); },
+      unmountBody() { unmounts.push(1); },
+    });
+    mod.toggleFeaturePanel('late-panel');
+    const node = instanceLayer.children[0];
+    const initialKey = mounts[0].instanceKey;
+    assert.equal(initialKey, 'late-panel@session:programming-helper:session-late', '创建时线程索引没跟上，键按会话');
+
+    c.window.ClawThreads.sessionIndex['programming-helper::session-late'] = { threadId: 'thread-late', title: 'L' };
+    mod.renderFeaturePanel();
+    assert.deepEqual(unmounts, [], '线程索引晚到不得重挂（会话相同判同一实例）');
+    assert.equal(mounts.length, 1);
+    assert.equal(instanceLayer.children[0], node);
+    assert.equal(updates.length, 0, '上下文无实际变化（键与 identity 都没变）不得多通知');
+    assert.equal(mounts[0].instanceKey, initialKey, 'R5：实例键存活期间不变');
+  });
+});
+
+test('没有当前对话：临时实例可挂载，对话出现后按新实例处理', async () => {  await withPanelHost(async ({ c, mod, panelBody }) => {
+    const mounts = [];
+    const unmounts = [];
+    let view = null;
+    c.window.getCurrentSessionViewIdentity = () => view;
+    c.window.ClawPanels.register('tmp-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => '临时',
+      binding: { level: 'conversation' },
+      mountBody(host, context) { mounts.push(context); },
+      unmountBody() { unmounts.push(1); },
+    });
+    mod.toggleFeaturePanel('tmp-panel');
+    assert.equal(mounts.length, 1);
+    assert.equal('identity' in mounts[0], false, '取不到范围时上下文不含 identity');
+    assert.equal(mounts[0].keepAlive, false, '临时实例不保活');
+    assert.equal(mounts[0].instanceKey, 'tmp-panel@pending', '临时实例用保留形式键');
+
+    view = { agentId: 'programming-helper', sessionId: 'session-t' };
+    c.window.ClawThreads = {
+      threads: [], byId: {},
+      sessionIndex: { 'programming-helper::session-t': { threadId: 'thread-t', title: 'T' } },
+      activeConversation: null,
+    };
+    mod.renderFeaturePanel();
+    assert.deepEqual(unmounts, [1], '范围出现后临时实例被卸载');
+    assert.equal(mounts.length, 2, '按新实例挂载');
+    assert.equal(mounts[1].instanceKey, 'tmp-panel@thread:programming-helper:thread-t');
+  });
+});
+
+test('shadow 隔离的声明面板拿到自有节点的 shadow root，节点带 data-panel-instance', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer, document }) => {
+    enableAttachShadow(document);
+    let received = null;
+    let mountCount = 0;
+    c.window.ClawPanels.register('shad', {
+      when: { surfaces: ['chat'] },
+      title: () => '隔离',
+      binding: { level: 'workspace' },
+      isolation: 'shadow',
+      mountBody(bodyEl) { received = bodyEl; mountCount += 1; },
+    });
+    mod.toggleFeaturePanel('shad');
+    assert.ok(received, 'mountBody 应被调用');
+    const host = instanceLayer.children.find((child) => child.shadowRoot === received);
+    assert.ok(host, 'mountBody 收到的应是自有节点的 shadow root（R7）');
+    assert.ok(host.className.includes('feature-panel-instance'));
+    assert.equal(host.dataset.panelInstance, 'shad@ws:programming-helper');
+    mod.toggleFeaturePanel('shad');
+    mod.toggleFeaturePanel('shad');
+    assert.equal(mountCount, 1, 'workspace 级声明面板接回不重挂');
+    assert.equal(instanceLayer.children.find((child) => child.shadowRoot === received), host);
+  });
+});
+
+test('隔离声明面板的四个回调拿到同一个 shadow root（F5）', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer, document }) => {
+    enableAttachShadow(document);
+    const mountBodies = [];
+    const updateBodies = [];
+    const navigateBodies = [];
+    let currentSessionId = 'session-a';
+    c.window.getCurrentSessionViewIdentity = () => ({ agentId: 'programming-helper', sessionId: currentSessionId });
+    c.window.ClawPanels.register('ws-shadow', {
+      when: { surfaces: ['chat'] },
+      title: () => '隔离',
+      binding: { level: 'workspace' },
+      isolation: 'shadow',
+      opens: ['note'],
+      mountBody(bodyEl) { mountBodies.push(bodyEl); },
+      onContextUpdate(bodyEl) { updateBodies.push(bodyEl); },
+      onNavigate(bodyEl) { navigateBodies.push(bodyEl); return true; },
+    });
+    mod.toggleFeaturePanel('ws-shadow');
+    assert.equal(mountBodies.length, 1);
+    const mountBody = mountBodies[0];
+
+    // 原地更新（换对话不换实例）：workspace 级上下文不含会话，内容无变化不回调
+    currentSessionId = 'session-b';
+    mod.renderFeaturePanel();
+    assert.equal(updateBodies.length, 0, 'workspace 级换对话上下文无变化，不得多通知');
+
+    // 暂存接回（切走再切回）：暂存通知 visible:false、接回通知 visible:true
+    const contexts = [];
+    c.window.ClawPanels.get('ws-shadow').onContextUpdate = (bodyEl, context) => contexts.push({ bodyEl, visible: context.visible });
+    c.window.ClawPanels.register('stayer', { when: { surfaces: ['chat'] }, title: () => 's', render: () => '<div></div>' });
+    mod.toggleFeaturePanel('stayer');
+    mod.toggleFeaturePanel('ws-shadow');
+    assert.deepEqual(contexts.map((x) => x.visible), [false, true], '暂存与接回各通知一次 visible 翻转');
+    assert.equal(contexts.every((x) => x.bodyEl === mountBody), true, '翻转通知也拿同一节点');
+
+    // 打开请求导航
+    const request = { type: 'note', identity: { agentId: 'programming-helper', sessionId: 'session-b' }, target: { path: 'x' } };
+    const result = await mod.openPanelRequest(request);
+    assert.deepEqual(result, { ok: true, panelId: 'ws-shadow' });
+
+    // mountBody、接回通知、onNavigate 拿到同一对象，且是包装元素的 shadow root
+    assert.ok(mountBody === contexts[0].bodyEl, '暂存通知的节点应与 mountBody 一致');
+    assert.ok(mountBody === contexts[1].bodyEl, '接回通知的节点应与 mountBody 一致');
+    assert.ok(mountBody === navigateBodies[0], 'onNavigate 的节点应与 mountBody 一致');
+    const host = instanceLayer.children.find((child) => child.shadowRoot === mountBody);
+    assert.ok(host, '回调拿到的应是包装元素的 shadow root');
+    assert.equal(host.dataset.panelInstance, 'ws-shadow@ws:programming-helper');
+  });
+});
+
+test('工作空间级临时实例离开时卸载，不滞留暂存区（F6）', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer, document }) => {
+    const mounts = [];
+    const unmounts = [];
+    let hostResolved = false;
+    c.window.getCurrentHostAgentRecord = () => (hostResolved ? { id: 'programming-helper' } : null);
+    c.window.focusedAgentId = hostResolved ? 'programming-helper' : '';
+    c.window.ClawPanels.register('ws-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => 'WS',
+      binding: { level: 'workspace' },
+      mountBody(host, context) { mounts.push(context); },
+      unmountBody() { unmounts.push(1); },
+    });
+    mod.toggleFeaturePanel('ws-panel');
+    assert.equal(mounts.length, 1);
+    assert.equal(mounts[0].instanceKey, 'ws-panel@pending', '取不到工作空间时挂临时实例');
+
+    // 工作空间出现：临时实例卸载恰好一次，正式实例新建
+    const node = instanceLayer.children[0];
+    hostResolved = true;
+    c.window.focusedAgentId = 'programming-helper';
+    mod.renderFeaturePanel();
+    assert.deepEqual(unmounts, [1], '临时实例应卸载而不是滞留暂存区');
+    assert.equal(mounts.length, 2, '范围出现后按新实例新建');
+    assert.equal(mounts[1].instanceKey, 'ws-panel@ws:programming-helper');
+    const formalNode = instanceLayer.children.find((child) => child !== node);
+    assert.ok(formalNode, '正式实例节点在实例层');
+
+    // 正式实例切走暂存、切回接回：仍然只有这一个实例
+    c.window.ClawPanels.register('stayer', { when: { surfaces: ['chat'] }, title: () => 's', render: () => '<div></div>' });
+    mod.toggleFeaturePanel('stayer');
+    assert.equal(unmounts.length, 1, '正式实例保活暂存');
+    assert.equal(formalNode.parentNode, instanceLayer, '暂存不搬动节点');
+    assert.ok(formalNode.classList.contains('is-stashed'), '暂存 = 原地隐藏');
+    mod.toggleFeaturePanel('ws-panel');
+    assert.equal(mounts.length, 2, '接回不重挂');
+    assert.deepEqual(unmounts, [1], '全程只有临时实例被卸载一次');
+  });
+});
+
+test('面板被摘除时，暂存实例也被卸载（R9）', async () => {  await withPanelHost(async ({ c, mod, instanceLayer, document }) => {    const unmounts = [];
+    c.window.ClawPanels.register('gone-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => '将摘除',
+      binding: { level: 'workspace' },
+      mountBody() {},
+      unmountBody() { unmounts.push(1); },
+    });
+    c.window.ClawPanels.register('stayer', { when: { surfaces: ['chat'] }, title: () => 's', render: () => '<div></div>' });
+    mod.toggleFeaturePanel('gone-panel');
+    const node = instanceLayer.children[0];
+    mod.toggleFeaturePanel('stayer'); // gone-panel 暂存
+    assert.ok(document.body.contains(node));
+    assert.equal(unmounts.length, 0);
+    c.window.ClawHost.panels.unregister('gone-panel');
+    assert.deepEqual(unmounts, [1], '摘除钩子应卸载暂存实例');
+    assert.equal(document.body.contains(node), false, '暂存节点应从实例层移除');
+  });
+});
+
+test('visible 通知序列：打开、切走、切回、关闭右栏、再打开', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const updates = [];
+    c.window.ClawPanels.register('ws-vis', {
+      when: { surfaces: ['chat'] },
+      title: () => 'V',
+      binding: { level: 'workspace' },
+      mountBody(host, context) { updates.push({ phase: 'mount', visible: context.visible }); },
+      onContextUpdate(host, context) { updates.push({ phase: 'update', visible: context.visible }); },
+      unmountBody() { updates.push({ phase: 'unmount' }); },
+    });
+    c.window.ClawPanels.register('stayer', { when: { surfaces: ['chat'] }, title: () => 's', render: () => '<div></div>' });
+
+    mod.toggleFeaturePanel('ws-vis'); // 打开
+    mod.toggleFeaturePanel('stayer'); // 切走
+    mod.toggleFeaturePanel('ws-vis'); // 切回
+    mod.toggleFeaturePanel('ws-vis'); // 关闭右栏（同面板再 toggle）
+    mod.toggleFeaturePanel('ws-vis'); // 再打开
+    assert.deepEqual(updates, [
+      { phase: 'mount', visible: true },
+      { phase: 'update', visible: false }, // 切走：先隐藏再通知
+      { phase: 'update', visible: true }, // 切回：先显示再通知
+      { phase: 'update', visible: false }, // 关闭右栏：隐藏
+      { phase: 'update', visible: true }, // 再打开：接回
+    ], '每步可见性翻转各通知一次，无翻转不多通知，全程不卸载');
+  });
+});
+
+test('离开入口清单：字符串面板接管与关闭右栏都不卸载工作空间级实例', async () => {
+  await withPanelHost(async ({ c, mod, panelBody, instanceLayer, document }) => {
+    const unmounts = [];
+    c.window.ClawPanels.register('ws-leave', {
+      when: { surfaces: ['chat'] },
+      title: () => 'L',
+      binding: { level: 'workspace' },
+      mountBody() {},
+      unmountBody() { unmounts.push(1); },
+    });
+    mod.toggleFeaturePanel('ws-leave');
+    const node = instanceLayer.children[0];
+
+    // 入口 1：切到字符串面板（innerHTML 接管 body）
+    c.window.ClawPanels.register('plain', { when: { surfaces: ['chat'] }, title: () => 'p', render: () => '<div>plain</div>' });
+    mod.toggleFeaturePanel('plain');
+    assert.deepEqual(unmounts, [], '字符串面板接管不得卸载保活实例');
+    assert.ok(document.body.contains(node) && node.classList.contains('is-stashed'), '节点仍在文档且处于隐藏态');
+    assert.equal(node.parentNode, instanceLayer, '隐藏 = 原地在实例层，不搬动');
+    assert.match(panelBody.innerHTML, /plain/, 'body 已被字符串内容接管且可见');
+
+    // 入口 2：关闭右栏（同面板再 toggle）
+    mod.toggleFeaturePanel('plain');
+    assert.deepEqual(unmounts, [], '关闭右栏不得卸载保活实例');
+    assert.ok(node.classList.contains('is-stashed'), '关闭后仍处隐藏态');
+
+    // 再打开右栏回到该面板：同一实例接回
+    mod.toggleFeaturePanel('ws-leave');
+    assert.deepEqual(unmounts, [], '接回不卸载');
+    assert.equal(instanceLayer.children[0], node, '同一节点对象');
+    assert.ok(!node.classList.contains('is-stashed'), '接回后取消隐藏');
+  });
+});
+
+test('隐藏保活区已退役：页面不出现 scene-stash，body 与实例层互斥可见', async () => {
+  await withPanelHost(async ({ c, mod, panelBody, instanceLayer, document }) => {
+    c.window.ClawPanels.register('ws-mutex', {
+      when: { surfaces: ['chat'] },
+      title: () => 'M',
+      binding: { level: 'workspace' },
+      mountBody() {},
+      unmountBody() {},
+    });
+    c.window.ClawPanels.register('legacy', { when: { surfaces: ['chat'] }, title: () => 'l', mountBody() {}, unmountBody() {} });
+
+    mod.toggleFeaturePanel('ws-mutex');
+    const node = instanceLayer.children[0];
+    const stage = document.querySelector('.feature-panel-stage');
+    assert.ok(stage, '舞台容器存在');
+    assert.ok(document.getElementById('feature-panel-scene-stash') === null, '不再出现隐藏保活区');
+    assert.ok(instanceLayer.classList.contains('is-active'), '声明实例在位：实例层可见');
+    assert.ok(stage.classList.contains('has-instance'), '舞台标记实例在位（CSS 据此隐藏 body）');
+    assert.equal(instanceLayer.getAttribute('aria-hidden'), null, '有在位实例时实例层不得标记 aria-hidden');
+
+    mod.toggleFeaturePanel('legacy');
+    assert.ok(!instanceLayer.classList.contains('is-active'), '未声明面板在位：实例层隐藏');
+    assert.ok(!stage.classList.contains('has-instance'), 'body 恢复可见');
+    assert.equal(instanceLayer.getAttribute('aria-hidden'), 'true', '无在位实例时实例层标记 aria-hidden');
+    assert.ok(document.getElementById('feature-panel-scene-stash') === null);
+
+    mod.toggleFeaturePanel('ws-mutex');
+    assert.equal(instanceLayer.getAttribute('aria-hidden'), null, '接回后 aria-hidden 随显示状态移除');
+  });
+});
+
+test('浮层场景：切走切回与关闭再打开，实例节点同一且 mountBody 只调一次', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const mounts = [];
+    const unmounts = [];
+    // 浮层（ADR-0058）持有的就是面板内的同一个 DOM 节点；壳层的义务是
+    // 切走/关闭时节点不销毁、不搬动，浮层因此一直存活。这里钉壳层行为。
+    c.window.ClawPanels.register('ws-float', {
+      when: { surfaces: ['chat'] },
+      title: () => 'F',
+      binding: { level: 'workspace' },
+      mountBody() { mounts.push(1); },
+      unmountBody() { unmounts.push(1); },
+    });
+    c.window.ClawPanels.register('stayer', { when: { surfaces: ['chat'] }, title: () => 's', render: () => '<div></div>' });
+
+    mod.toggleFeaturePanel('ws-float');
+    const node = instanceLayer.children[0];
+    mod.toggleFeaturePanel('stayer');
+    mod.toggleFeaturePanel('ws-float'); // 切走再切回
+    assert.deepEqual(mounts, [1]);
+    assert.deepEqual(unmounts, []);
+    assert.equal(instanceLayer.children[0], node, '切走切回后同一节点（浮层继续存活）');
+
+    mod.toggleFeaturePanel('ws-float'); // 关闭右栏
+    mod.toggleFeaturePanel('ws-float'); // 再打开
+    assert.deepEqual(mounts, [1], '关闭再打开仍不重挂');
+    assert.deepEqual(unmounts, []);
+    assert.equal(instanceLayer.children[0], node, '同一节点对象');
+  });
+});
+
+// ── 跨结构收回（leaveInPlaceContent）与旧现场实例路径退役 ────────────
+// 钉什么：在位内容可能来自旧结构（未声明面板的在位容器）或登记表（声明
+// 面板），任何清空 body 的路径都要把两边一并收回——只收一边会让 unmountBody
+// 拖到未来某次切换才被补调用，期间定时器和订阅都在跑。未声明面板 overlay
+// 返回的 instanceKey / keepAlive 被忽略（实例身份只由壳层计算）。
+
+test('未声明容器在位切到声明面板：前者的 unmountBody 当下恰好一次', async () => {
+  await withPanelHost(async ({ c, mod, panelBody, instanceLayer }) => {
+    const legacyUnmounts = [];
+    c.window.ClawPanels.register('legacy-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => 'legacy',
+      mountBody() {},
+      unmountBody() { legacyUnmounts.push(1); },
+    });
+    c.window.ClawPanels.register('bound-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => 'bound',
+      binding: { level: 'workspace' },
+      mountBody() {},
+      unmountBody() {},
+    });
+    mod.toggleFeaturePanel('legacy-panel');
+    assert.equal(legacyUnmounts.length, 0);
+    mod.toggleFeaturePanel('bound-panel');
+    assert.deepEqual(legacyUnmounts, [1], '切换当下必须卸载旧结构的在位容器');
+    assert.ok(instanceLayer.children.length > 0, '声明面板随后正常挂载');
+  });
+});
+
+test('声明容器在位切到未声明面板：前者的 unmountBody 当下恰好一次', async () => {
+  await withPanelHost(async ({ c, mod }) => {
+    const boundUnmounts = [];
+    const legacyMounts = [];
+    c.window.ClawPanels.register('bound-follow', {
+      when: { surfaces: ['chat'] },
+      title: () => 'bound',
+      binding: { level: 'conversation' }, // 跟随实例不保活，切走即卸载
+      mountBody() {},
+      unmountBody() { boundUnmounts.push(1); },
+    });
+    c.window.ClawPanels.register('legacy-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => 'legacy',
+      mountBody() { legacyMounts.push(1); },
+      unmountBody() {},
+    });
+    mod.toggleFeaturePanel('bound-follow');
+    assert.equal(boundUnmounts.length, 0);
+    mod.toggleFeaturePanel('legacy-panel');
+    assert.deepEqual(boundUnmounts, [1], '切走时跟随实例卸载恰好一次');
+    assert.deepEqual(legacyMounts, [1], '未声明面板随后正常挂载');
+  });
+});
+
+test('字符串面板在位切到未声明的隔离容器面板：共用容器先清空旧内容', async () => {
+  await withPanelHost(async ({ c, mod, panelBody, document }) => {
+    enableAttachShadow(document, panelBody);
+    const legacyMounts = [];
+    c.window.ClawPanels.register('string-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => 'string',
+      render: () => '<div>old-content</div>',
+    });
+    c.window.ClawPanels.register('legacy-shadow', {
+      when: { surfaces: ['chat'] },
+      title: () => 'legacy-shadow',
+      isolation: 'shadow',
+      mountBody(host) { legacyMounts.push(host); },
+      unmountBody() {},
+    });
+    mod.toggleFeaturePanel('string-panel');
+    assert.ok(panelBody.children.length > 0, '字符串面板内容已在共用容器里');
+    mod.toggleFeaturePanel('legacy-shadow');
+    assert.equal(legacyMounts.length, 1);
+    assert.equal(panelBody.children.length, 1, '共用容器里只有新面板的包装元素');
+    assert.equal(panelBody.children[0].className, 'feature-panel-shadow-host', '新面板的 shadow host 是唯一子节点');
+  });
+});
+
+test('声明容器在位切到字符串面板：前者的 unmountBody 当下恰好一次', async () => {
+  await withPanelHost(async ({ c, mod }) => {
+    const boundUnmounts = [];
+    c.window.ClawPanels.register('bound-follow', {
+      when: { surfaces: ['chat'] },
+      title: () => 'bound',
+      binding: { level: 'conversation' },
+      mountBody() {},
+      unmountBody() { boundUnmounts.push(1); },
+    });
+    c.window.ClawPanels.register('string-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => 'string',
+      render: () => '<div>plain</div>',
+    });
+    mod.toggleFeaturePanel('bound-follow');
+    mod.toggleFeaturePanel('string-panel');
+    assert.deepEqual(boundUnmounts, [1], 'innerHTML 路径接管前必须先卸载声明容器');
+  });
+});
+
+test('未声明面板 overlay 返回的 instanceKey 与 keepAlive 被忽略', async () => {
+  await withPanelHost(async ({ c, mod, panelBody }) => {
+    const contexts = [];
+    c.window.ClawPanels.register('legacy-scene', {
+      when: { surfaces: ['chat'] },
+      title: () => 'legacy-scene',
+      scenes: {
+        overlayContext(base) {
+          return { ...base, instanceKey: 'legacy-key', keepAlive: true, identity: { agentId: 'a', sessionId: 's' } };
+        },
+      },
+      mountBody(host, context) { contexts.push(context); },
+    });
+    mod.toggleFeaturePanel('legacy-scene');
+    assert.equal(contexts.length, 1);
+    assert.equal('instanceKey' in contexts[0], false, '实例键由壳层计算，overlay 的 instanceKey 被忽略');
+    assert.equal('keepAlive' in contexts[0], false, '寿命由归属范围决定，overlay 的 keepAlive 被忽略');
+    assert.deepEqual(contexts[0].identity, { agentId: 'a', sessionId: 's' }, '其余 overlay 字段照常合流');
+  });
+});
+
+test('线程索引短暂查不到：记录保留线程号，之后接续不重挂', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const mounts = [];
+    const updates = [];
+    const unmounts = [];
+    let currentSessionId = 'session-a';
+    c.window.getCurrentSessionViewIdentity = () => ({ agentId: 'programming-helper', sessionId: currentSessionId });
+    const sessionIndex = { 'programming-helper::session-a': { threadId: 'thread-t', title: 'T' } };
+    c.window.ClawThreads = {
+      threads: [], byId: { 'thread-t': { threadId: 'thread-t', headSessionId: 'session-a', title: 'T' } },
+      sessionIndex, activeConversation: null,
+    };
+    c.window.ClawPanels.register('flaky-panel', {
+      when: { surfaces: ['chat'] },
+      title: () => 'flaky',
+      binding: { level: 'conversation' },
+      mountBody(host) { mounts.push(host); },
+      onContextUpdate(host, context) { updates.push(context); },
+      unmountBody() { unmounts.push(1); },
+    });
+    mod.toggleFeaturePanel('flaky-panel');
+    const node = instanceLayer.children[0];
+    assert.equal(mounts.length, 1);
+
+    // 同一会话的轮询渲染，线程索引短暂查不到：仍判同一实例，不得重挂
+    delete sessionIndex['programming-helper::session-a'];
+    mod.renderFeaturePanel();
+    assert.deepEqual(unmounts, [], '同会话查不到线程号仍判同一实例');
+    assert.equal(mounts.length, 1);
+    assert.equal(instanceLayer.children[0], node);
+
+    // 接续：同线程换代。若上一步把记录里的线程号丢了，这里会被误判成换实例
+    sessionIndex['programming-helper::session-a'] = { threadId: 'thread-t', title: 'T' };
+    sessionIndex['programming-helper::session-a-2'] = { threadId: 'thread-t', title: 'T' };
+    currentSessionId = 'session-a-2';
+    mod.renderFeaturePanel();
+    assert.deepEqual(unmounts, [], '记录线程号保留后，接续（同线程换会话）不得重挂');
+    assert.equal(mounts.length, 1);
+    assert.equal(updates.length, 1, '索引短暂查不到时不重复通知，接续换代通知恰好一次');
+    assert.equal(updates[0].identity.sessionId, 'session-a-2');
+  });
+});
+
+
+test('按打开请求跳到已固定的对话：接回同一实例并投递导航', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer, document }) => {
+    const scenes = await c.load('public/src/modules/files-scenes.js');
+    const navigations = [];
+    const unmounts = [];
+    let currentSessionId = 'session-a';
+    c.window.getCurrentSessionViewIdentity = () => ({ agentId: 'programming-helper', sessionId: currentSessionId });
+    c.window.ClawThreads = {
+      threads: [], byId: { 'thread-a': { threadId: 'thread-a', headSessionId: 'session-a', title: 'A' } },
+      sessionIndex: { 'programming-helper::session-a': { threadId: 'thread-a', title: 'A' } },
+      activeConversation: null,
+    };
+    c.window.ClawPanels.register('files', {
+      when: { surfaces: ['chat'] },
+      title: () => '文件',
+      binding: { level: 'conversation', pin: true },
+      opens: ['file'],
+      scenes: scenes.filesSceneCapability,
+      mountBody() {},
+      unmountBody() { unmounts.push(1); },
+      onNavigate(host, request) { navigations.push({ host, request }); },
+    });
+    mod.toggleFeaturePanel('files');
+    const originalHost = instanceLayer.children[0];
+    await scenes.pinCurrentScene();
+    currentSessionId = 'session-b';
+    scenes.selectCurrentScene(); // 切到 B 的跟随实例，A 暂存原地留在首位
+    // 在位节点是最后追加的 B
+    assert.notEqual(instanceLayer.children[instanceLayer.children.length - 1], originalHost);
+    assert.ok(originalHost.classList.contains('is-stashed'), 'A 暂存 = 原地隐藏');
+
+    // 接续换代后按新 head 请求 A 现场（文件请求改投新 head）
+    c.window.ClawThreads.byId['thread-a'].headSessionId = 'session-a-2';
+    c.window.ClawThreads.sessionIndex['programming-helper::session-a-2'] = { threadId: 'thread-a', title: 'A' };
+    const request = { type: 'file', identity: { agentId: 'programming-helper', sessionId: 'session-a-2' }, target: { path: 'src/x.ts' } };
+    const result = await mod.openPanelRequest(request);
+    assert.deepEqual(result, { ok: true, panelId: 'files' });
+    assert.equal(instanceLayer.children[0], originalHost, '应接回 A 的固定实例');
+    assert.deepEqual(unmounts, [1], '只有 B 的跟随实例被卸载');
+    assert.deepEqual(navigations, [{ host: originalHost, request }], '导航投给接回的实例');
   });
 });
 
