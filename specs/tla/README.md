@@ -8,6 +8,8 @@
 
 宿主投递面模型见 [HostDeliveryPlane.tla](HostDeliveryPlane.tla)：Thread Inbox 指令从 pending 到 delivered 的最后一跳——双真相源（宿主注册表条目 vs viewer 采纳身份）、投递触发票、换头与 runtime 退出干扰预算。8 场景（修复前后死锁对照、活性假设边界、变异辨别力），运行 `node specs/tla/check-host-delivery.mjs`。发现与裁决事项见 [2026-11-18 宿主投递面调查](../../docs/investigations/2026-11-18-host-delivery-deadlock-and-liveness.md)。
 
+换棒时已投递指令的处置规则对照见 [SuccessionRule.tla](SuccessionRule.tla)：单条指令、单个退役棒，对照三种规则——只看看板轮次事件、看板加保存记录正向补全、保存记录为准。第三种是拟议规则，尚未实施，也未获产品裁决。模型覆盖投递、进入上下文、保存、事件迟到与丢失、截断归档、整体恢复、崩溃、停机失败、换棒提交、未结清通知重复、转交、处置，以及规则升级后对存量记录的重新核对；18 个场景（9 个通过项，9 个预期反例探针，其中 2 个活性），运行 `node specs/tla/check-succession-rule.mjs`。场景全部符合预期只说明规则在模型假设下自洽，不等于生产实现已被证明。
+
 本试验检查“领取命令 → 写入内存 Context → 保存 Session 快照 → ack”与保存失败、取消、runtime 重启的交错。它是诊断工具，不是新的产品契约，也不代表整个命令系统已获证明。生产实现未因本试验改变。
 
 ## 基准与前置条件
