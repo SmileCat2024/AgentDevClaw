@@ -61,6 +61,38 @@ export function extractTokenUsage(parsed) {
 }
 
 /**
+ * 规范空用量：与 extractTokenUsage 对无用量文件的输出同形（lastRequestUsage 键
+ * 恒在、取 null）。新对话的索引记录从创建起就带该形状，会话写回统一规范化成
+ * 四键格式；历史补零默认值（三键零对象）不做批量修复，等该对话下次写回自然
+ * 恢复为新格式。
+ */
+export const EMPTY_SESSION_TOKEN_USAGE = { inputTokens: 0, outputTokens: 0, totalTokens: 0, lastRequestUsage: null };
+
+/**
+ * Coerce any tokenUsage value into the canonical shape without losing data:
+ * canonical values pass through; legacy three-key shapes (including missing /
+ * non-object values) keep their numeric fields and gain `lastRequestUsage:
+ * null`.
+ *
+ * @param {object} tokenUsage - candidate value from an index record
+ * @returns {{ inputTokens: number, outputTokens: number, totalTokens: number, lastRequestUsage: object|null }}
+ */
+export function normalizeTokenUsageShape(tokenUsage) {
+  if (tokenUsage
+    && typeof tokenUsage === 'object'
+    && !Array.isArray(tokenUsage)
+    && Object.prototype.hasOwnProperty.call(tokenUsage, 'lastRequestUsage')) {
+    return tokenUsage;
+  }
+  return {
+    inputTokens: tokenUsage?.inputTokens || 0,
+    outputTokens: tokenUsage?.outputTokens || 0,
+    totalTokens: tokenUsage?.totalTokens || 0,
+    lastRequestUsage: null,
+  };
+}
+
+/**
  * Extract a short preview from the last assistant text, falling back to the
  * last user message. Whitespace is collapsed and content is truncated to 140 characters.
  *

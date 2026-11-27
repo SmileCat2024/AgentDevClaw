@@ -43,7 +43,7 @@ import {
 import { renderConversationHtml, renderConversationMarkdown } from '../conversation-renderer.js';
 import { readWorkspaceState } from './workspace.js';
 import { getPhProject } from './ph-projects.js';
-import { cleanStudioFeatureIds } from './session-helpers-pure.js';
+import { cleanStudioFeatureIds, normalizeTokenUsageShape } from './session-helpers-pure.js';
 import { runInProcessSummary } from '../context-continuity/inprocess-summary.js';
 import { createOperationTrace } from '../shared/operation-trace.js';
 import { resolveAgentTarget, resolveSessionTarget } from '../shared/operation-target.js';
@@ -2503,7 +2503,21 @@ app.post('/protoclaw/session_meta_sync', express.json(), async (req, res, next) 
 
     const messageCount = typeof req.body.messageCount === 'number' ? req.body.messageCount : 0;
     const preview = cleanSessionText(req.body.preview);
-    const tokenUsage = req.body.tokenUsage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    // tokenUsage 只在全量上报（callFinished 的 metaPayload，带 usage 字段）时刷新。
+    // 实时元数据同步（sessionStore.save 包装器：step 保存、用户输入预保存、轮末
+    // 保存）的请求体不带该字段，必须保持索引里已有的用量——本路由只合并活动
+    // 元数据，与下方 modelPatch 对 modelName / contextLength / compressRatio 的
+    // 条件合并同语义。曾经的补零默认值会把轮末写入的用量清零（列表读模型是
+    // 纯索引读，被清零的记录不会自愈）。带用量时统一规范化成四键新格式
+    // （缺 lastRequestUsage 补 null、数值保留），保证凡写回必为新格式。
+    const usagePatch = {};
+    if (
+      req.body.tokenUsage
+      && typeof req.body.tokenUsage === 'object'
+      && !Array.isArray(req.body.tokenUsage)
+    ) {
+      usagePatch.tokenUsage = normalizeTokenUsageShape(req.body.tokenUsage);
+    }
     const savedAt = typeof req.body.savedAt === 'number' ? req.body.savedAt : stat.mtimeMs;
     const modelPatch = {};
     const modelName = cleanSessionText(req.body.modelName);
@@ -2522,7 +2536,7 @@ app.post('/protoclaw/session_meta_sync', express.json(), async (req, res, next) 
           fileSize: stat.size,
           messageCount,
           preview,
-          tokenUsage,
+          ...usagePatch,
           ...modelPatch,
           savedAt,
           metaVersion: META_VERSION,
