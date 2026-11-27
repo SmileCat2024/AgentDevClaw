@@ -203,11 +203,16 @@ export class CoderMonitor {
       for (const ref of eventRefs) {
         if (target.nodes.has(ref)) continue;
         const command = commands.find((c) => c.commandId === ref);
-        const wait = [...target.waits.values()].find((w) => this.wakes(command, w)
+        const wait = [...target.waits.values()].find((w) => (this.wakes(command, w) || this.directlyWakes(event, w))
           && target.nodes.get(w.owner)?.sessionId === event.sessionId);
         if (wait) target.nodes.set(ref, { state: 'pending', sessionId: event.sessionId });
       }
-      const refs = eventRefs.filter((ref) => target.nodes.has(ref));
+      const refs = new Set(eventRefs.filter((ref) => target.nodes.has(ref)));
+      for (const wait of target.waits.values()) {
+        if (this.directlyWakes(event, wait) && target.nodes.get(wait.owner)?.sessionId === event.sessionId) {
+          refs.add(wait.owner);
+        }
+      }
       if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
         target.replies.set(JSON.stringify([event.sessionId, event.item.turn]), { sessionId: event.sessionId, turn: event.item.turn, text: String(event.item.text || '') });
         continue;
@@ -226,7 +231,8 @@ export class CoderMonitor {
         // A progress wakeup can finish while the same work is still pending. Replace
         // only this node's waiting facts, then retain the new authoritative snapshot.
         for (const [key, wait] of target.waits) {
-          if (wait.owner === ref || this.wakes(commands.find((c) => c.commandId === ref), wait)) target.waits.delete(key);
+          if (wait.owner === ref || this.wakes(commands.find((c) => c.commandId === ref), wait)
+            || this.directlyWakes(event, wait)) target.waits.delete(key);
         }
         for (const work of event.pendingWakeups || []) {
           if (typeof work.source === 'string' && typeof work.id === 'string') {
@@ -284,6 +290,14 @@ export class CoderMonitor {
     const metadata = command.metadata?.[wait.source];
     const ids = metadata?.taskIds ?? metadata?.workIds;
     return command.source === wait.source && Array.isArray(ids) && ids.includes(wait.id);
+  }
+
+  /** Direct BackgroundAccess notices wake the owning runtime without a Thread Inbox command. */
+  private directlyWakes(event: Record<string, any>, wait: WaitingWork): boolean {
+    if (!event.sourceRef?.startsWith(`${wait.source}-evt-`)) return false;
+    // A progress notice also wakes the runtime; only release this wait when the
+    // completed turn's authoritative pending-work snapshot no longer contains it.
+    return !(event.pendingWakeups || []).some((work: any) => work?.source === wait.source && work?.id === wait.id);
   }
 
   private expand(target: Observation, thread: Record<string, any>, commands: Array<Record<string, any>>, eventSessionId?: string): void {
