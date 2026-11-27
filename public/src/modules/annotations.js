@@ -504,9 +504,9 @@ function ensurePopover() {
   popoverEl = document.createElement('div');
   popoverEl.className = 'anno-popover hidden';
   popoverEl.innerHTML =
-    `<button type="button" class="anno-popover-btn" data-action="annotate">${escapeHtml(t('标注', 'Annotate'))}</button>`
-    + `<button type="button" class="anno-popover-btn" data-action="copy">${escapeHtml(t('复制', 'Copy'))}</button>`;
-  popoverEl.querySelector('[data-action="annotate"]').addEventListener('click', () => {
+    `<button type="button" class="anno-popover-btn" data-anno-action="annotate">${escapeHtml(t('标注', 'Annotate'))}</button>`
+    + `<button type="button" class="anno-popover-btn" data-anno-action="copy">${escapeHtml(t('复制', 'Copy'))}</button>`;
+  popoverEl.querySelector('[data-anno-action="annotate"]').addEventListener('click', () => {
     const ctx = popoverCtx;
     hidePopover();
     if (ctx) {
@@ -516,7 +516,7 @@ function ensurePopover() {
   });
   // 复制用弹窗时保存的原始选区文本：mousedown 在按钮上时浏览器已清除选区，
   // 且 quote 是空白归一化文本（代码缩进会丢），不等于用户所见所选。
-  popoverEl.querySelector('[data-action="copy"]').addEventListener('click', () => {
+  popoverEl.querySelector('[data-anno-action="copy"]').addEventListener('click', () => {
     const text = popoverRawText;
     hidePopover();
     window.getSelection()?.removeAllRanges();

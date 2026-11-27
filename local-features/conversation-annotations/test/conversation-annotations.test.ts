@@ -2,18 +2,19 @@
  * ConversationAnnotationsFeature 测试：
  * - 快照契约：captureState 形状 / fresh 替换 / rollback 合并（cutoff 语义）
  * - 请求面：list / create（校验 + 幂等）/ remove / unknown
- * - 钩子跟踪：CallStart（N-1 边界）与 StepFinish（N 边界）的单调 max
+ * - 框架插话检查点回退：保留较早插话上的标注，而不是按整数执行轮次截断
  * - declareContinuity 包装：continuity 字段写入 / 剥离 / 合并语义不受影响
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { Agent } from '@agentdevjs/core';
 import {
   ConversationAnnotationsFeatureInner,
   ConversationAnnotationsFeature,
   CONTINUITY_FIELD_KEY,
 } from '../src/index.js';
-import type { AnnotationChannelClient, AnnotationRecord } from '../src/index.js';
+import type { AnnotationChannelClient, AnnotationRecord, ConversationAnnotationsConfig } from '../src/index.js';
 
 class FakeChannelClient implements AnnotationChannelClient {
   events: Array<{ eventType: string; data: unknown }> = [];
@@ -32,10 +33,10 @@ class FakeChannelClient implements AnnotationChannelClient {
   }
 }
 
-function makeFeature() {
+function makeFeature(overrides: Pick<ConversationAnnotationsConfig, 'getContext'> = {}) {
   const client = new FakeChannelClient();
   const feature = new ConversationAnnotationsFeatureInner({
-    agentId: 'ph', sessionId: 's1', serverOrigin: 'http://127.0.0.1:1420', client,
+    agentId: 'ph', sessionId: 's1', serverOrigin: 'http://127.0.0.1:1420', client, ...overrides,
   });
   return { client, feature };
 }
@@ -53,9 +54,8 @@ describe('快照契约', () => {
   it('captureState 返回副本，修改返回值不影响内部状态', async () => {
     const { feature } = makeFeature();
     await createVia(feature, { quote: '原文' });
-    const snapshot = feature.captureState() as { annotations: AnnotationRecord[]; lastCallIndex: number };
+    const snapshot = feature.captureState();
     assert.equal(snapshot.annotations.length, 1);
-    assert.equal(snapshot.lastCallIndex, 0);
     snapshot.annotations.pop();
     const again = feature.captureState() as { annotations: AnnotationRecord[] };
     assert.equal(again.annotations.length, 1);
@@ -159,10 +159,24 @@ describe('快照契约', () => {
 });
 
 describe('请求面', () => {
+  it('插话的轮次可以标注，重开后保留原始轮次，不与整数轮次合并', async () => {
+    const { feature } = makeFeature();
+    const initial = await createVia(feature, { turn: 84 });
+    const interjection = await createVia(feature, { turn: 84.5 });
+    assert.notEqual(interjection.id, initial.id);
+    assert.equal(interjection.turn, 84.5);
+
+    const reopened = makeFeature().feature;
+    await reopened.restoreState(JSON.parse(JSON.stringify(feature.captureState())), { origin: { kind: 'session-revive' } });
+    const { annotations } = await reopened.onHostRequest('list', {});
+    assert.deepEqual(new Map((annotations as AnnotationRecord[]).map(a => [a.id, a.turn])),
+      new Map([[initial.id, 84], [interjection.id, 84.5]]));
+  });
+
   it('create 校验：turn / role / quote / occurrence 逐项拒绝', async () => {
     const { feature } = makeFeature();
     const bad = [
-      { turn: -1 }, { turn: 1.5 }, { turn: '3' },
+      { turn: -1 }, { turn: NaN }, { turn: Infinity }, { turn: '3' },
       { role: 'system' }, { role: 'tool' },
       { quote: '' }, { quote: '   ' }, { quote: 42 },
       { occurrence: -1 }, { occurrence: 0.5 },
@@ -272,17 +286,27 @@ describe('请求面', () => {
 });
 
 describe('轮次边界跟踪', () => {
-  it('CallStart 记录 N-1（user 消息落位前），StepFinish 记录 N，单调 max', async () => {
-    const { feature } = makeFeature();
-    await feature.trackCallIndexAtStart({ agent: { _callIndex: 7 } } as never);
-    let snapshot = feature.captureState() as { lastCallIndex: number };
-    assert.equal(snapshot.lastCallIndex, 6, 'checkpoint 捕获时刻的幸存边界');
-    await feature.trackCallIndexAtStep({ callIndex: 7 } as never);
-    await feature.trackCallIndexAtStart({ agent: { _callIndex: 8 } } as never);
-    await feature.trackCallIndexAtStep({ callIndex: 5 } as never); // 不回退
-    snapshot = feature.captureState() as { lastCallIndex: number };
-    assert.equal(snapshot.lastCallIndex, 7);
+  it('回退到第二次插话：只删除该次插话上的标注，保留第一次插话上的标注', async () => {
+    const agent = new Agent({ llm: { async chat() { return { content: 'reply' }; } } });
+    const { feature } = makeFeature({ getContext: () => agent.getContext() });
+    agent.use(feature);
+    await agent.onCall('轮首');
+    const context = agent.getContext();
+    const first = await agent.captureInterjectionCheckpoint('第一次插话', context);
+    context.addUserMessage('第一次插话', first);
+    const second = await agent.captureInterjectionCheckpoint('第二次插话', context);
+    context.addUserMessage('第二次插话', second);
+    // 在两个检查点都已存在后才加标注，不能靠检查点里已有的标注碰巧保留。
+    const keep = await createVia(feature, { turn: first, quote: '第一次插话' });
+    await createVia(feature, { turn: second, quote: '第二次插话' });
+    await agent.rollbackToCall(second);
+    assert.deepEqual(agent.getContext().getAll().filter(m => m.role === 'user').map(m => m.content),
+      ['轮首', '第一次插话']);
+    assert.deepEqual((await feature.onHostRequest('list', {})).annotations, [keep]);
+    await agent.rollbackToCall(first);
+    assert.deepEqual((await feature.onHostRequest('list', {})).annotations, []);
   });
+
 });
 
 describe('declareContinuity 包装', () => {
@@ -352,13 +376,13 @@ describe('summary 系接续导入（dormant 降级）', () => {
     assert.equal(records.length, 2);
     assert.ok(records.every((r) => r.dormant === true), 'summary 重编号：全部降级 dormant');
     assert.ok(records.every((r) => r.originSession === 's-old'), '携带来源会话 id');
-    const snapshot = feature.captureState() as { annotations: AnnotationRecord[]; lastCallIndex: number };
+    const snapshot = feature.captureState();
     assert.ok(snapshot.annotations.every((r) => r.dormant === true && r.originSession === 's-old'),
       '标记随 captureState 持久化');
-    assert.equal(snapshot.lastCallIndex, 0, '旧编号空间的 lastCallIndex 不采纳，由新会话轮次跟踪重建');
+    assert.equal(snapshot.lastMessageTurn, undefined, '前身快照不提供本会话的消息边界');
   });
 
-  it('trim handoff 导入：保持 live（编号空间连续），lastCallIndex 采纳', async () => {
+  it('trim handoff 导入：保持 live（编号空间连续）', async () => {
     const { feature } = makeFeature();
     await feature.restoreState(predecessorState as never, {
       origin: { kind: 'continuity-import', sourceSessionId: 's-old', mode: 'trim-transcript' },
@@ -366,8 +390,6 @@ describe('summary 系接续导入（dormant 降级）', () => {
     const records = await listRecords(feature);
     assert.equal(records.length, 2);
     assert.ok(records.every((r) => r.dormant === undefined), 'trim 保留原 turn：不打标');
-    const snapshot = feature.captureState() as { lastCallIndex: number };
-    assert.equal(snapshot.lastCallIndex, 12);
   });
 
   it('branch-import：保持 live', async () => {
@@ -447,15 +469,13 @@ describe('summary 系接续导入（dormant 降级）', () => {
     await feature.restoreState(predecessorState as never, {
       origin: { kind: 'continuity-import', sourceSessionId: 's-old', mode: 'summarized-nine-section' },
     });
-    // 首个 CallStart 前框架触发 onInitiate 缓冲区重放：live 实例路径按 rollback 合并，
-    // cutoff 取重放快照的 lastCallIndex（0）；dormant 必须豁免过滤存活。
+    // 首个 CallStart 前框架触发 onInitiate 缓冲区重放；不能把接续当作回退。
     // （declareContinuity 的返回类型未声明运行时新增的 onInitiate，按结构断言调用。）
     await (feature as unknown as { onInitiate(ctx: unknown): Promise<void> }).onInitiate({});
     const list = await feature.onHostRequest('list', {});
     const records = list.annotations as AnnotationRecord[];
     assert.equal(records.length, 2, '重放后 dormant 存活');
     assert.ok(records.every((r) => r.dormant === true && r.originSession === 's-old'));
-    const snapshot = feature.captureState() as { lastCallIndex: number };
-    assert.equal(snapshot.lastCallIndex, 0, '重放不重新采纳旧编号空间边界');
+    assert.equal(feature.captureState().lastMessageTurn, undefined, '重放不重新采纳旧编号空间边界');
   });
 });

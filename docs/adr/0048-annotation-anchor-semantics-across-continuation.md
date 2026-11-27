@@ -16,13 +16,14 @@
 
 1. **锚位编号空间按会话界定。** 跨接续导入的标注按 handoff 形态区分恢复语义，不做无差别导入。
 2. **turn-preserving（`trim*` / `branch`）导入为 live**：锚位继续有效，重放、合并、定位、幂等照常。
-3. **renumbering（`summarized-*` 与未知形态）导入为 dormant（前身会话标注）**：条目携带 `dormant: true` + `originSession`，数据保留（不因接续丢弃用户记录），但在本会话中**永不参与**重放匹配、重叠合并、滚动定位与 create 幂等命中（同数字 turn 只是编号巧合）；rollback 合并的 cutoff 过滤豁免 dormant（其 turn 不在本会话边界语义内，只能由用户显式删除）。同会话的 `lastCallIndex` 属同一编号空间，renumbering 导入不采纳，由新会话自身轮次跟踪重建。
+3. **renumbering（`summarized-*` 与未知形态）导入为 dormant（前身会话标注）**：条目携带 `dormant: true` + `originSession`，数据保留（不因接续丢弃用户记录），但在本会话中**永不参与**重放匹配、重叠合并、滚动定位与 create 幂等命中（同数字 turn 只是编号巧合）；rollback 合并的 cutoff 过滤豁免 dormant（其 turn 不在本会话边界语义内，只能由用户显式删除）。回退上界由目标会话捕获快照时的消息计算，不从前身会话导入。
 4. **未知形态保守按 renumbering 处理。** 误高亮（错误行为）比缺失高亮（降级体验）更不可接受；宁可丢失可匹配性也不让旧 turn 碰撞。
 5. **判定通道：`restoreState` ctx 的 `origin.mode`**（handoff 产物形态）。由宿主装配层 `run-prebuilt-agent` 从 handoff 透传；框架 `RestoreOrigin` 类型未声明该字段，消费方按结构防御性读取。按 ADR-0028 分层：该字段目前只有 Claw 宿主生产与消费，宿主够得着就不下沉框架；将来若有框架级 feature 需要同一判别，再提升为框架契约。
 
 ## 已知边界
 
 - 存量接续会话（本决策部署前已导入的未标记死锚）无法事后鉴别（快照中无 mode 信息），保持原样；本决策只对新的接续生效。
+- `turn` 保留框架消息上的原值：同一执行轮内的插话可以是 `N.5`、`N.75` 等小数；创建、快照恢复与高亮匹配不取整。新检查点从当时实际存在的用户/助手消息计算回退上界 `lastMessageTurn`，不再从 `callIndex` 推算。旧检查点仍使用已保存的 `lastCallIndex`，其整数上界不能精确区分同轮插话。
 - 标注写入的传输层报错（`channel_not_declared` / `runtime_not_connected` 等）是 runtime 停止后的通用寻址行为，与本决策的锚位语义正交。
 
 ## 实施记录

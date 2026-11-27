@@ -182,6 +182,7 @@ export default class ProgrammingHelperAgent extends BasicAgent {
       runtimeIdentity,
       merged,
       config,
+      getContext: () => this.getContext(),
     });
   }
 
@@ -432,7 +433,7 @@ export const staticFeatureManifest = [
     // （captureState/restoreState，rollback 按消息边界合并），前端经
     // feature-comms annotations 通道读写（annotations.js）。
     name: 'conversation-annotations',
-    create: ({ runtimeIdentity }) => new ConversationAnnotationsFeature(runtimeIdentity),
+    create: ({ runtimeIdentity, getContext }) => new ConversationAnnotationsFeature({ ...runtimeIdentity, getContext }),
   },
   {
     // coder 领域 shell（ticket 034）：线程调度收编为受管线约束的 feature 工具。
