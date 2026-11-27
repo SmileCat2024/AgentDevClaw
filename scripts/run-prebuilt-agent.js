@@ -391,6 +391,12 @@ class SessionLifecycle {
     });
     this.disposed = false;
     this.inputLoopRunning = false;
+    // 快照恢复失败的终态生命周期标记（ADR-0034 决策 5）：非 null = 存量快照
+    // loadSession 失败。此后该会话拒绝 READY，且一切写盘路径（continuity
+    // 导入的显式保存 / step 自动保存 / remove 与 main catch 的最终保存 /
+    // comms 去抖保存）都被本状态拦截，保证原快照字节不变——不只是关掉
+    // 自动保存，而是所有保存出口统一过闸。
+    this.restoreFailed = null;
     this.passiveMailboxLoop = null;
     this.lastReportedMessageCount = 0;
     // 上一个输入动作（回退/压缩）的失败原因：随下一次 lease actions 一次性
@@ -533,15 +539,16 @@ class SessionLifecycle {
   /**
    * feature-comms 请求面去抖保存：2s 窗口合并连续请求（连续标注只写一次
    * 盘），串行链保证自身重入不交错；与 callFinished / step auto-save 的
-   * 并发保存由快照语义兜底（后写胜出，双方均为有效快照）。disposed 后静默
-   * 不调度——remove() 的保存屏障已覆盖去抖窗口内的变更。
+   * 并发保存由快照语义兜底（后写胜出，双方均为有效快照）。disposed 或
+   * restoreFailed（快照恢复失败的写盘闸门）后静默不调度——remove() 的
+   * 保存屏障已覆盖去抖窗口内的变更。
    */
   scheduleCommsSave() {
-    if (this.disposed) return;
+    if (this.disposed || this.restoreFailed) return;
     if (this._commsSaveTimer) clearTimeout(this._commsSaveTimer);
     this._commsSaveTimer = setTimeout(() => {
       this._commsSaveTimer = null;
-      if (this.disposed || !this.agent || !this.sessionId) return;
+      if (this.disposed || this.restoreFailed || !this.agent || !this.sessionId) return;
       this._commsSaveChain = this._commsSaveChain
         .then(() => this.agent.saveSession(this.sessionId, sessionStore))
         .catch((error) => {
@@ -734,7 +741,10 @@ class SessionLifecycle {
       else await this.agent.quiesce();
       await Promise.allSettled([...this._hostRequests]);
       await this._commsSaveChain;
-      if (this.sessionId) {
+      // restoreFailed（快照恢复失败）不执行最终保存：内存里只有残缺的恢复
+      // 现场，写回会覆盖磁盘上的原快照（ADR-0034 决策 5）。跳过不是保存
+      // 失败——原快照完好地在磁盘上，persisted 保持 true。
+      if (this.sessionId && !this.restoreFailed) {
         try {
           await this.agent.saveSession(this.sessionId, sessionStore);
         } catch (error) {
@@ -1045,7 +1055,6 @@ SessionLifecycle.prototype.start = async function () {
     console.log(`[ProtoClaw Runtime] Viewer Agent ID: ${this.agent.agentId ?? 'unknown'}`);
   }
 
-  let sessionRestoreFailed = null;
   if (this.sessionId) {
     let sessionLoaded = false;
     try {
@@ -1072,7 +1081,10 @@ SessionLifecycle.prototype.start = async function () {
           }
         }
       } else {
-        sessionRestoreFailed = error;
+        // 记入生命周期终态：此后拒绝 READY，continuity 导入保存 / step
+        // 自动保存 / comms 去抖保存 / remove 与 main catch 最终保存全部
+        // 被该状态拦截，原快照字节保持不变。
+        this.restoreFailed = error;
         console.error(
           '[ProtoClaw Runtime] 会话快照恢复失败（保留原快照，将拒绝 READY）:',
           error instanceof Error ? error.message : String(error),
@@ -1083,8 +1095,10 @@ SessionLifecycle.prototype.start = async function () {
     // 源会话当前选择经注入文件（metadata.handoffPath，mode='branch'）传递——
     // loadSession 成功后仍导入（continuity 覆盖历史值）。接续 handoff 保持
     // 原条件（仅未 loadSession 时导入，避免覆盖已恢复快照中的会话自有状态）。
+    // restoreFailed 时不导入：导入成功后的显式 saveSession 同样会覆盖原快照。
     const handoffMode = this.runtimeHandoff?.handoff?.mode;
-    const shouldImportContinuity = this.runtimeHandoff?.handoff?.featureContinuity
+    const shouldImportContinuity = !this.restoreFailed
+      && this.runtimeHandoff?.handoff?.featureContinuity
       && (!sessionLoaded || handoffMode === 'branch');
     if (shouldImportContinuity) {
       try {
@@ -1120,7 +1134,8 @@ SessionLifecycle.prototype.start = async function () {
         console.warn('[ProtoClaw Runtime] continuity feature state 导入失败:', error instanceof Error ? error.message : String(error));
       }
     }
-    if (typeof this.agent.enableStepAutoSave === 'function') {
+    // restoreFailed 时不启用：step 自动保存会把残缺恢复现场写回原快照。
+    if (!this.restoreFailed && typeof this.agent.enableStepAutoSave === 'function') {
       this.agent.enableStepAutoSave(this.sessionId, sessionStore);
       console.log('[ProtoClaw Runtime] ✓ 已启用 step 级自动保存');
     }
@@ -1146,11 +1161,12 @@ SessionLifecycle.prototype.start = async function () {
   }
 
   // ── 阶段三：READY 门禁（ADR-0034 决策 5）──
-  // 快照损坏恢复失败：拒绝 READY（不覆盖任何会话文件），进程经 main catch
+  // 快照损坏恢复失败：拒绝 READY（continuity / step / comms / 最终保存各
+  // 写盘出口已被 restoreFailed 闸门拦截，原快照字节不变），进程经 main catch
   // 以非零码退出，server spawn 失败处理链接管。
-  if (sessionRestoreFailed) {
+  if (this.restoreFailed) {
     throw new Error(
-      `会话快照恢复失败，拒绝启动（原快照未改动）: ${sessionRestoreFailed instanceof Error ? sessionRestoreFailed.message : String(sessionRestoreFailed)}`,
+      `会话快照恢复失败，拒绝启动（原快照未改动）: ${this.restoreFailed instanceof Error ? this.restoreFailed.message : String(this.restoreFailed)}`,
     );
   }
   // 无可用模型（启动 resolve 失败、agent 构造未注入默认、恢复也未绑定）：

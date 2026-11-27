@@ -1,0 +1,8 @@
+{
+  "id": "restore-failure-probe",
+  "name": "Restore failure probe",
+  "defaultAgentId": "main",
+  "agents": [
+    { "id": "main", "displayName": "Restore probe" }
+  ]
+}
