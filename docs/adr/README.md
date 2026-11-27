@@ -70,8 +70,8 @@
 - [0056 面板插件的依赖共享与隔离契约](0056-panel-plugin-dependency-sharing-and-isolation-contract.md) — 依赖两分类（工具类可选共享 / 单例类 shared|bundled 二选一）、React 实例挂载校验、shadow 隔离 opt-in + 组件自带样式 + 主题变量穿透、共享 React 入口按 major 冻结、裸说明符导入拒绝、SDK 三层推进（Proposed）
 - [0057 面板打开请求协议](0057-panel-open-request-protocol.md) — 发送方经宿主单一入口按类型投递打开请求：类型认领（`opens`）、请求形状（type / identity / target / params）、`onNavigate` 投递保证与多现场选择钩子；附带决定文件读取接口先接受本地绝对路径、权限模型后补（Accepted）
 - [0058 浮动插件组件](0058-floating-plugin-components.md) — 面板里的节点交给宿主 `host.floats` 后由页面级浮层持有：按住拖动、位置记忆、拖回右栏或按钮放回（同一节点回原位）、刷新后经 `restore` 重建、插件卸载按 owner 收回；节点自带样式（Accepted）
-- [0059 界面单元的归属级别](0059-ui-unit-binding-levels.md) — 单元 / 实例 / 位置三个名词；归属级别三档（全局预留、工作空间、对话）与对话级的两种形态；实例身份由壳层计算；作者、壳层、工作空间三方分工（Proposed）
-- [0060 界面实例的生命周期与状态归属](0060-ui-instance-lifecycle-and-state-ownership.md) — 实例寿命等于归属范围的寿命、换位置不销毁、四种销毁原因；配置 / 实例记录 / 几何 / 单元内部状态四类各归其主；布局记录随工作空间存服务端（Proposed）
+- [0059 界面单元的归属级别](0059-ui-unit-binding-levels.md) — 单元 / 实例 / 位置三个名词；归属级别三档（全局预留、工作空间、对话）与对话级的两种形态；实例身份由壳层计算；作者、壳层、工作空间三方分工（实施中）
+- [0060 界面实例的生命周期与状态归属](0060-ui-instance-lifecycle-and-state-ownership.md) — 实例寿命等于归属范围的寿命、换位置不销毁、四种销毁原因；配置 / 实例记录 / 几何 / 单元内部状态四类各归其主；布局记录随工作空间存服务端（实施中）
 - [0061 界面扩展位置与不变量](0061-ui-extension-positions-and-invariants.md) — 所有界面扩展经有名字、有契约的位置：四条不变量、位置契约必答四件事、布局是数据、容器类位置；位置目录、贡献组合方式、对话流内界面等留白（Proposed）
 
 ## 工程治理
