@@ -15,9 +15,10 @@
  * - 面板偏好：每页条数一类的高频轻调整，作者声明方（host.panelPrefs），按
  *   panelId 整块覆写，键值语义宿主不解释。
  * - 布局记录：右栏当前面板 + 保活实例登记（含浮动坐标与内容地址），编排层
- *   （panel-layout-store）整节覆写；address 形状壳层不解释（第五步消费），
- *   这里只做体积与条目数上限。实例键 = panel-instance-identity 的
- *   instanceKeyOf(panelId, scope)，键与 scope 都不含路径分隔符。
+ *   （panel-layout-store）整节覆写；address 形状壳层不解释（面板域以
+ *   setAddress 报告、按记录地址恢复），这里只做体积与条目数上限。实例键 =
+ *   panel-instance-identity 的 instanceKeyOf(panelId, scope)，键与 scope 都
+ *   不含路径分隔符。
  * - 身份域 = 全部可聚焦工作空间（含无 featureMounts 的 home/memo 等，与
  *   memo-app 等路由同惯例：按需懒建 workspace 目录）；路径安全由
  *   sanitizeSessionFragment 等价校验保证（危险字符 400，不拼进文件路径）。
@@ -95,8 +96,10 @@ export function sanitizePanelPrefs(raw) {
 // 实例条目数上限：布局是壳层内部状态，正常数量远低于此；超限说明客户端
 // 状态异常（或被篡改），丢弃多余条目而不是把无界数据写进用户文件。
 const LAYOUT_MAX_INSTANCES = 200;
-// 单个 address（第五步的内容地址，形状壳层不解释）的 JSON 体积上限。
-const LAYOUT_MAX_ADDRESS_JSON = 2048;
+// 单个 address（内容地址，形状壳层不解释）的 JSON 体积上限。文件面板的
+// 地址按整份页签结构计（几十个页签的现场），32768 字符给出充分裕量；超限
+// 条目的 address 静默丢弃并随 PUT 响应回写，前端据此告警。
+const LAYOUT_MAX_ADDRESS_JSON = 32768;
 
 /** 合法片段：非空字符串且不含路径分隔符（实例键 / panelId / 组件 id 同规则）。 */
 function isSafeFragment(value) {

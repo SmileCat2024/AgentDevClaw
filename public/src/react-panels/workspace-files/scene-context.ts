@@ -9,6 +9,10 @@ export type PanelContext = {
   identity?: Identity;
   instanceKey?: string;
   pinned?: boolean;
+  /** 恢复输入：壳层按布局记录创建实例时下发记录里的内容地址，否则 null（ADR-0060 决策 5）。 */
+  address?: unknown;
+  /** 向壳层报告本实例当前内容地址（ADR-0057 请求形状的普通对象），null 清除；壳层做同值合并。 */
+  setAddress?: (next: unknown) => void;
 };
 
 export type SceneContextSource = {

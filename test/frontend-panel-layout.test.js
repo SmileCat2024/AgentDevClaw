@@ -430,3 +430,118 @@ test('无主视图上下文时不恢复当前面板（R3）：runRecheck 不自�
   assert.equal(toggles, 0, '无主视图上下文 → 不发起恢复（修正前自算 surface 误开）');
   assert.equal(win.ClawFW.panelLayoutRecheck && typeof win.ClawFW.panelLayoutRecheck, 'function');
 });
+
+// ── 内容地址通道（ADR-0060 决策 5）──────────────────────────────
+
+test('惰性恢复条目：无实例时对账保留，deleteRecordEntry 删条目，getRecordedAddress 读地址', async () => {
+  const address = { type: 'files-scene', target: { panes: [['tree', 'a.js']] }, params: { selected: ['a.js'], activePane: 0, splitRatio: 0.5, splitDirection: 'horizontal' } };
+  const { store, puts, window: win } = await loadStore('lazy-keys', {
+    autoload: false,
+    prefsLayout: {
+      activePanel: null,
+      instances: {
+        'files@thread:ph:t1': { panelId: 'files', scope: { level: 'conversation', agentId: 'ph', threadId: 't1', sessionId: 's1' }, address },
+      },
+    },
+  });
+  win.ClawPanels = { get: () => null, getAll: () => [], getAvailable: () => [] };
+  let protectedKeys = ['files@thread:ph:t1'];
+  store.setLazyRecordKeys(() => protectedKeys);
+  win.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
+  await drain();
+  assert.equal(store.getRecordedAddress('files@thread:ph:t1'), address, '记录地址可读（实例创建时的恢复输入）');
+  assert.equal(store.getRecordedAddress('missing@ws:x'), null, '无记录条目返回 null');
+
+  // 无实例的对账：受保护条目保留（含地址）
+  await store.notifyRegistryChanged();
+  await drain();
+  let layout = puts.at(-1)?.body?.layout;
+  assert.deepEqual(layout.instances['files@thread:ph:t1']?.address, address, '惰性条目保留');
+
+  // 保护解除（页签关闭路径）：条目从记录删掉
+  protectedKeys = [];
+  assert.equal(store.deleteRecordEntry('files@thread:ph:t1'), true);
+  assert.equal(store.deleteRecordEntry('files@thread:ph:t1'), false, '重复删除幂等');
+  await drain();
+  layout = puts.at(-1)?.body?.layout;
+  assert.equal(layout.instances['files@thread:ph:t1'], undefined, '删掉后不再出现在写回集合');
+});
+
+test('连续对账落到同一快照：只发一笔（内容未变不写）', async () => {
+  const { store, puts } = await loadStore('dedupe');
+  await store.notifyRegistryChanged();
+  await drain();
+  await store.notifyRegistryChanged();
+  await drain();
+  assert.equal(puts.length, 1, '相同快照合并为一笔 PUT');
+});
+
+test('PUT 响应回写缺了地址：warn 提示实例键（服务端超限丢弃的观察点）', async () => {
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.map(String).join(' '));
+  const puts = [];
+  globalThis.window = { focusedAgentId: 'ws-a', ClawFW: {}, KernelState: { claim() {} }, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
+  globalThis.fetch = async (url, opts) => {
+    if (opts?.method === 'PUT') {
+      puts.push(JSON.parse(opts.body));
+      // 复刻服务端行为：超限地址被丢弃后，保存结果随响应回写
+      const saved = JSON.parse(JSON.stringify(JSON.parse(opts.body)));
+      delete saved.layout.instances['probe@ws:ws-a'].address;
+      return { ok: true, status: 200, json: async () => saved };
+    }
+    return { ok: true, status: 200, json: async () => ({ prefs: { layout: null } }) };
+  };
+  try {
+    const store = await import('../public/src/modules/panel-layout-store.js?case=drop-warn');
+    store.setRegistryProvider({
+      listAliveInstances: () => [{ panelId: 'probe', scope: WS_SCOPE, instanceKey: 'probe@ws:ws-a', address: { type: 'probe' } }],
+      findEntryByHostNode: () => null,
+      findEntryByInstanceKey: () => null,
+      createInstanceFromRecord: () => null,
+      togglePanel() {},
+      renderActivePanel() {},
+    });
+    globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
+    await drain();
+    await store.notifyRegistryChanged();
+    await drain();
+    assert.deepEqual(puts.at(-1)?.layout?.instances?.['probe@ws:ws-a']?.address, { type: 'probe' }, '地址随快照发出');
+    assert.ok(warnings.some((w) => w.includes('probe@ws:ws-a') && w.includes('丢弃')), '响应缺地址 → warn 含实例键');
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test('PUT 响应原样带回地址：不 warn（JSON 往返一致，对象比较恒不等不能误报）', async () => {
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.map(String).join(' '));
+  globalThis.window = { focusedAgentId: 'ws-a', ClawFW: {}, KernelState: { claim() {} }, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
+  globalThis.fetch = async (url, opts) => {
+    if (opts?.method === 'PUT') {
+      // 复刻服务端行为：地址合法时随保存结果原样回写（JSON 往返副本）
+      const saved = JSON.parse(JSON.stringify(JSON.parse(opts.body)));
+      return { ok: true, status: 200, json: async () => saved };
+    }
+    return { ok: true, status: 200, json: async () => ({ prefs: { layout: null } }) };
+  };
+  try {
+    const store = await import('../public/src/modules/panel-layout-store.js?case=keep-quiet');
+    store.setRegistryProvider({
+      listAliveInstances: () => [{ panelId: 'probe', scope: WS_SCOPE, instanceKey: 'probe@ws:ws-a', address: { type: 'probe' } }],
+      findEntryByHostNode: () => null,
+      findEntryByInstanceKey: () => null,
+      createInstanceFromRecord: () => null,
+      togglePanel() {},
+      renderActivePanel() {},
+    });
+    globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
+    await drain();
+    await store.notifyRegistryChanged();
+    await drain();
+    assert.ok(!warnings.some((w) => w.includes('丢弃')), '地址往返一致 → 不 warn');
+  } finally {
+    console.warn = origWarn;
+  }
+});

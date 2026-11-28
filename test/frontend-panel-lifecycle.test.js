@@ -1725,3 +1725,337 @@ test('浮出节点在面板内部包装层之下也能挂账（祖先链归属�
     }
   });
 });
+
+// ═══════════════════════════════════════════════════════════════
+// 内容地址通道（ADR-0060 决策 5）——mountBody 上下文 + 记录恢复输入 +
+// files-scenes 固定页签的记录恢复与线程清理（全流程走真实宿主与 store）。
+// ═══════════════════════════════════════════════════════════════
+
+test('内容地址通道：mountBody 带 address/setAddress，报告写进记录、null 清除、非法忽略', async () => {
+  await withPanelHost(async ({ c, mod }) => {
+    const puts = [];
+    const restoreFetch = routeLayoutFetch(puts, null);
+    const warnings = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.map(String).join(' '));
+    try {
+      const contexts = [];
+      c.window.ClawPanels.register('probe', {
+        when: { surfaces: ['chat'] },
+        title: () => 'P',
+        binding: { level: 'workspace' },
+        mountBody(_body, context) { contexts.push(context); },
+      });
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      await drainLayout();
+      mod.toggleFeaturePanel('probe');
+      await drainLayout();
+      assert.equal(contexts.length, 1);
+      assert.equal(contexts[0].address, null, '无记录地址时上下文 address 是 null');
+      assert.equal(typeof contexts[0].setAddress, 'function', '登记实例的上下文带报告通道');
+
+      contexts[0].setAddress({ type: 'probe', v: 1 });
+      await drainLayout();
+      const record = () => puts.at(-1)?.body?.layout?.instances?.['probe@ws:programming-helper'];
+      assert.deepEqual(record()?.address, { type: 'probe', v: 1 }, '报告的地址写进布局记录');
+
+      const writesBefore = puts.length;
+      contexts[0].setAddress({ type: 'probe', v: 1 });
+      await drainLayout();
+      assert.equal(puts.length, writesBefore, '同值报告合并，不产生新写入');
+
+      contexts[0].setAddress(['not-an-object']);
+      await drainLayout();
+      assert.equal(puts.length, writesBefore, '非法地址不产生写入');
+      assert.ok(warnings.some((w) => w.includes('setAddress')), '非法地址有告警');
+
+      contexts[0].setAddress(null);
+      await drainLayout();
+      assert.equal(record()?.address, undefined, 'null 清除记录里的地址');
+
+      c.window.ClawHost.panels.unregister('probe');
+      await drainLayout();
+    } finally {
+      console.warn = origWarn;
+      restoreFetch();
+    }
+  });
+});
+
+test('记录地址在实例创建时下发（activePanel 恢复的常规渲染路径）', async () => {
+  await withPanelHost(async ({ c }) => {
+    const puts = [];
+    const address = { type: 'files-scene', target: { panes: [['tree', 'a.js']] }, params: { selected: ['a.js'], activePane: 0, splitRatio: 0.5, splitDirection: 'horizontal' } };
+    const restoreFetch = routeLayoutFetch(puts, {
+      activePanel: 'probe',
+      instances: {
+        'probe@ws:programming-helper': {
+          panelId: 'probe',
+          scope: { level: 'workspace', agentId: 'programming-helper' },
+          address,
+        },
+      },
+    });
+    try {
+      const contexts = [];
+      c.window.ClawPanels.register('probe', {
+        when: { surfaces: ['chat'] },
+        title: () => 'P',
+        binding: { level: 'workspace' },
+        mountBody(_body, context) { contexts.push(context); },
+      });
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      await drainLayout();
+      await drainLayout();
+      assert.equal(contexts.length, 1, 'activePanel 恢复 → 实例按记录创建');
+      assert.deepEqual(contexts[0].address, address, '记录地址经上下文下发为恢复输入');
+      c.window.ClawHost.panels.unregister('probe');
+      await drainLayout();
+    } finally {
+      restoreFetch();
+    }
+  });
+});
+
+test('固定页签从布局记录惰性恢复：活线程条目还原页签、已删线程条目删记录、关页签删记录', async () => {
+  await withPanelHost(async ({ c }) => {
+    const puts = [];
+    const liveKey = 'files@thread:programming-helper:t-live';
+    const goneKey = 'files@thread:programming-helper:t-gone';
+    const address = { type: 'files-scene', target: { panes: [['tree', 'a.js']] }, params: { selected: ['a.js'], activePane: 0, splitRatio: 0.5, splitDirection: 'horizontal' } };
+    const restoreFetch = routeLayoutFetch(puts, {
+      activePanel: null,
+      instances: {
+        [liveKey]: { panelId: 'files', scope: { level: 'conversation', agentId: 'programming-helper', threadId: 't-live', sessionId: 's-live' }, address },
+        [goneKey]: { panelId: 'files', scope: { level: 'conversation', agentId: 'programming-helper', threadId: 't-gone', sessionId: 's-gone' } },
+      },
+    });
+    try {
+      // 线程事实预置：t-live 存在（t-gone 不存在），lastThreadsSig 已置位表示已加载。
+      // 恢复内部的 refreshThreads(true) 走本用例 fetch 桩（返回 {}）→ 不覆盖预置事实。
+      const threads = await c.load('public/src/modules/thread-store.js');
+      threads.ClawThreads.byId['t-live'] = { threadId: 't-live', headSessionId: 's-live', title: 'Live' };
+      threads.ClawThreads.lastThreadsSig = '[]';
+      const scenes = await c.load('public/src/modules/files-scenes.js');
+
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['files']) });
+      await drainLayout();
+      await drainLayout();
+
+      const restored = scenes.listPinnedScenes();
+      assert.deepEqual(restored.map((scene) => scene.key), ['programming-helper:t-live'],
+        '活线程条目恢复成页签，已删线程条目不恢复');
+      assert.equal(restored[0].label, 'Live', '标签取线程标题');
+      const layout = puts.at(-1)?.body?.layout;
+      assert.deepEqual(layout.instances[liveKey]?.address, address, '惰性条目保留（含地址）');
+      assert.equal(layout.instances[goneKey], undefined, '已删线程的记录条目删掉');
+
+      // 关闭页签 = 用户关闭同路径：保护解除 → 记录条目删除
+      assert.equal(scenes.closePinnedScene('programming-helper:t-live'), true);
+      await drainLayout();
+      assert.deepEqual(puts.at(-1)?.body?.layout?.instances, {}, '关页签 → 记录条目删除');
+    } finally {
+      restoreFetch();
+    }
+  });
+});
+
+test('线程事实未加载时不恢复不清理（refreshThreads 失败静默保留记录）', async () => {
+  await withPanelHost(async ({ c }) => {
+    const puts = [];
+    const liveKey = 'files@thread:programming-helper:t-live';
+    const restoreFetch = routeLayoutFetch(puts, {
+      activePanel: null,
+      instances: {
+        [liveKey]: { panelId: 'files', scope: { level: 'conversation', agentId: 'programming-helper', threadId: 't-live', sessionId: 's-live' } },
+      },
+    });
+    try {
+      // 事实未加载：lastThreadsSig 保持 ''（从未成功拉取）
+      const threads = await c.load('public/src/modules/thread-store.js');
+      threads.ClawThreads.byId['t-live'] = { threadId: 't-live', headSessionId: 's-live', title: 'Live' };
+      const scenes = await c.load('public/src/modules/files-scenes.js');
+      const store = await c.load('public/src/modules/panel-layout-store.js');
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['files']) });
+      await drainLayout();
+      await drainLayout();
+      assert.deepEqual(scenes.listPinnedScenes(), [], '事实未加载 → 不恢复成页签');
+      assert.ok(store.getLayoutInstancesSnapshot()?.[liveKey], '记录条目原样保留（不误判成已删除）');
+    } finally {
+      restoreFetch();
+    }
+  });
+});
+
+test('恢复等待窗口内的对账不清待恢复记录（记录已加载、线程拉取在途）', async () => {
+  await withPanelHost(async ({ c }) => {
+    const puts = [];
+    const liveKey = 'files@thread:programming-helper:t-live';
+    const address = { type: 'files-scene', target: { panes: [['a.js']] }, params: { selected: ['a.js'], activePane: 0 } };
+    const realFetch = globalThis.fetch;
+    // threads 拉取挂起（可手动放行），精确复现「记录已加载、线程事实未就绪」窗口
+    let releaseThreads = null;
+    globalThis.fetch = async (url, opts) => {
+      if (opts?.method === 'PUT') {
+        puts.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true };
+      }
+      if (String(url).includes('/threads')) {
+        return new Promise((resolve) => { releaseThreads = () => resolve({
+          ok: true,
+          json: async () => ({ threads: [{ threadId: 't-live', agentId: 'programming-helper', headSessionId: 's-live', sessionIds: ['s-live'], title: 'Live' }] }),
+        }); });
+      }
+      return { ok: true, status: 200, json: async () => ({ prefs: { layout: { activePanel: null, instances: { [liveKey]: { panelId: 'files', scope: { level: 'conversation', agentId: 'programming-helper', threadId: 't-live', sessionId: 's-live' }, address } } } } }) };
+    };
+    try {
+      const scenes = await c.load('public/src/modules/files-scenes.js');
+      const store = await c.load('public/src/modules/panel-layout-store.js');
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['files']) });
+      await drainLayout();
+      // 窗口内：记录已加载、恢复在途（pinnedScenes 还空）。登记表通知触发的
+      // 对账（rebuildInstances）不得把待恢复条目当孤儿清掉——保护在此被真实
+      // 行使（recheck 本身只做布局加载与面板恢复，不对账）。
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['files']) });
+      await drainLayout();
+      store.notifyRegistryChanged();
+      await drainLayout();
+      assert.ok(store.getLayoutInstancesSnapshot()?.[liveKey], '窗口内的对账保留待恢复条目');
+      releaseThreads();
+      await drainLayout();
+      await drainLayout();
+      assert.deepEqual(scenes.listPinnedScenes().map((s) => s.key), ['programming-helper:t-live'], '放行后恢复成页签');
+      assert.equal(store.getLayoutInstancesSnapshot()?.[liveKey]?.address, address, '恢复完成记录与地址原样保留');
+    } finally {
+      if (releaseThreads) releaseThreads();
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+test('恢复成功按空间记账：首页空布局先对账后，真实工作空间的记录仍会恢复', async () => {
+  await withPanelHost(async ({ c }) => {
+    const puts = [];
+    const liveKey = 'files@thread:programming-helper:t-live';
+    const address = { type: 'files-scene', target: { panes: [['a.js']] }, params: { selected: ['a.js'], activePane: 0 } };
+    const record = { panelId: 'files', scope: { level: 'conversation', agentId: 'programming-helper', threadId: 't-live', sessionId: 's-live' }, address };
+    const realFetch = globalThis.fetch;
+    // GET 按 agentId 分流：home 是空布局（首页门户），真实空间带记录
+    globalThis.fetch = async (url, opts) => {
+      if (opts?.method === 'PUT') {
+        puts.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true };
+      }
+      if (String(url).includes('/threads')) return { ok: true, json: async () => ({}) };
+      const agentId = String(url).match(/agentId=([^&]+)/)?.[1] || '';
+      const layout = agentId === 'home'
+        ? { activePanel: null, instances: {} }
+        : { activePanel: null, instances: { [liveKey]: record } };
+      return { ok: true, status: 200, json: async () => ({ prefs: { layout } }) };
+    };
+    try {
+      // 线程事实预置并置位 sig（恢复内部的 refreshThreads(true) 走空响应桩不覆盖）
+      const threads = await c.load('public/src/modules/thread-store.js');
+      threads.ClawThreads.byId['t-live'] = { threadId: 't-live', headSessionId: 's-live', title: 'Live' };
+      threads.ClawThreads.lastThreadsSig = '[]';
+      const scenes = await c.load('public/src/modules/files-scenes.js');
+      const store = await c.load('public/src/modules/panel-layout-store.js');
+
+      // 首页门户：真实切到 home（窗口聚焦空间同步改，否则布局响应会被当过期丢弃，
+      // 恢复入口一次都不跑）。空布局的空对账把「已恢复」记账记在 home 上。
+      c.window.focusedAgentId = 'home';
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'home', availablePanelIds: new Set() });
+      await drainLayout();
+      await drainLayout();
+      await drainLayout();
+      assert.deepEqual(store.getLayoutInstancesSnapshot(), {}, '首页布局已真实加载进内存（空记录）');
+      assert.deepEqual(scenes.listPinnedScenes(), [], '首页空布局无可恢复条目');
+
+      // 进入真实工作空间：换空间必须解除 home 的记账，记录照常恢复
+      c.window.focusedAgentId = 'programming-helper';
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['files']) });
+      await drainLayout();
+      await drainLayout();
+      await drainLayout();
+      assert.deepEqual(scenes.listPinnedScenes().map((s) => s.key), ['programming-helper:t-live'],
+        '首页先对账过，真实空间的记录仍恢复成页签');
+      assert.equal(store.getLayoutInstancesSnapshot()?.[liveKey]?.address, address, '记录与地址原样保留');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+test('恢复在途时切换工作空间：在途结束后为新空间补跑恢复', async () => {
+  await withPanelHost(async ({ c }) => {
+    const puts = [];
+    const liveKey = 'files@thread:programming-helper:t-live';
+    const address = { type: 'files-scene', target: { panes: [['a.js']] }, params: { selected: ['a.js'], activePane: 0 } };
+    const record = { panelId: 'files', scope: { level: 'conversation', agentId: 'programming-helper', threadId: 't-live', sessionId: 's-live' }, address };
+    const realFetch = globalThis.fetch;
+    // 首次 threads 拉取挂起（首页的恢复在途），放行后的拉取立即返回
+    let threadsPending = true;
+    let releaseThreads = null;
+    globalThis.fetch = async (url, opts) => {
+      if (opts?.method === 'PUT') {
+        puts.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true };
+      }
+      if (String(url).includes('/threads')) {
+        const respond = () => ({ ok: true, json: async () => ({ threads: [{ threadId: 't-live', agentId: 'programming-helper', headSessionId: 's-live', sessionIds: ['s-live'], title: 'Live' }] }) });
+        if (!threadsPending) return respond();
+        return new Promise((resolve) => {
+          releaseThreads = () => { threadsPending = false; resolve(respond()); };
+        });
+      }
+      const agentId = String(url).match(/agentId=([^&]+)/)?.[1] || '';
+      const layout = agentId === 'home'
+        ? { activePanel: null, instances: {} }
+        : { activePanel: null, instances: { [liveKey]: record } };
+      return { ok: true, status: 200, json: async () => ({ prefs: { layout } }) };
+    };
+    try {
+      const threads = await c.load('public/src/modules/thread-store.js');
+      threads.ClawThreads.lastThreadsSig = '[]';
+      const scenes = await c.load('public/src/modules/files-scenes.js');
+      const store = await c.load('public/src/modules/panel-layout-store.js');
+
+      // ① 首页门户：布局加载、恢复在途（线程拉取挂起），记账将记在 home 上
+      c.window.focusedAgentId = 'home';
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'home', availablePanelIds: new Set() });
+      await drainLayout();
+      await drainLayout();
+      await drainLayout();
+      assert.deepEqual(store.getLayoutInstancesSnapshot(), {}, '首页布局已真实加载进内存（空记录）');
+
+      // ② 恢复还在途时切到真实工作空间：布局加载完成，记录进入内存
+      c.window.focusedAgentId = 'programming-helper';
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['files']) });
+      await drainLayout();
+      await drainLayout();
+      await drainLayout();
+      assert.deepEqual(scenes.listPinnedScenes(), [], '在途期间页签还没恢复');
+      assert.equal(store.getLayoutInstancesSnapshot()?.[liveKey]?.address, address, '记录已进入内存且保留');
+
+      // ③ 放行：在途恢复（首页的空记录）结束后，必须为真实工作空间补跑一次
+      releaseThreads();
+      await drainLayout();
+      await drainLayout();
+      await drainLayout();
+      await drainLayout();
+      assert.deepEqual(scenes.listPinnedScenes().map((s) => s.key), ['programming-helper:t-live'],
+        '在途恢复结束后为新空间补跑，页签恢复');
+      assert.equal(store.getLayoutInstancesSnapshot()?.[liveKey]?.address, address, '记录与地址原样保留');
+
+      // ④ 之后的常规触发不再重复恢复，也不丢页签
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['files']) });
+      await drainLayout();
+      await drainLayout();
+      assert.deepEqual(scenes.listPinnedScenes().map((s) => s.key), ['programming-helper:t-live'],
+        '常规触发后页签保持');
+    } finally {
+      if (releaseThreads) releaseThreads();
+      globalThis.fetch = realFetch;
+    }
+  });
+});

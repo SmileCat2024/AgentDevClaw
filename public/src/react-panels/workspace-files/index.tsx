@@ -37,6 +37,7 @@ import cssText from './style.css';
 import { FileTypeIcon, FolderCloseIcon, FolderOpenIcon, ZoomInIcon, ZoomOutIcon } from './icons.tsx';
 import { createSceneContextSource } from './scene-context.ts';
 import type { Identity, PanelContext, SceneContextSource } from './scene-context.ts';
+import { buildSceneAddress, parseSceneAddress } from './scene-address.ts';
 import type { ReactNode } from 'react';
 
 type Entry = { name: string; path: string; kind: 'directory' | 'file'; supported?: boolean; size?: number };
@@ -916,6 +917,51 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     return () => window.removeEventListener('claw:session-view-changed', onViewChanged);
   }, [followsCurrentSession]);
 
+  // 在途请求的身份守卫：现场面板以宿主下发的 context.identity 为准；
+  // 无上下文身份（异常形态）退回全局当前会话。
+  const identityGuarded = () => {
+    const current = contextRef.current;
+    return identityEquals(readIdentity(current.identity ?? null), identity);
+  };
+
+  // 文件内容读取（openFile 与地址恢复共用）：命中即按 kind 归一为 Preview。
+  const fetchPreviewFor = async (normalizedPath: string): Promise<Preview> => {
+    const response = await fetch('/protoclaw/workspace-files/read', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...identity, path: normalizedPath }),
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(previewErrorMessage(String(body.error || `HTTP ${response.status}`)));
+    if (body.kind === 'image') {
+      return { state: 'image', dataUrl: String(body.dataUrl || ''), mimeType: String(body.mimeType || '') };
+    }
+    if (body.kind === 'office-pdf') {
+      return { state: 'office-pdf', url: officePdfUrl(identity, normalizedPath), mimeType: 'application/pdf' };
+    }
+    if (body.kind === 'pdf' || body.kind === 'video' || body.kind === 'audio'
+      || body.kind === 'docx' || body.kind === 'xlsx') {
+      return { state: body.kind, url: rawFileUrl(identity, normalizedPath), mimeType: String(body.mimeType || '') };
+    }
+    return { state: 'text', content: String(body.content ?? '') };
+  };
+
+  // 按地址恢复的页签内容加载（ADR-0060 决策 5）：文件内容不进地址，按路径重读；
+  // 页签已被用户关掉的不再写回。
+  const loadRestoredFiles = async (paths: string[]) => {
+    await Promise.all(paths.map(async (normalizedPath) => {
+      try {
+        const preview = await fetchPreviewFor(normalizedPath);
+        if (!identityGuarded()) return;
+        setFiles(current => current[normalizedPath] ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview } } : current);
+      } catch (error) {
+        if (!identityGuarded()) return;
+        setFiles(current => current[normalizedPath]
+          ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview: { state: 'error', message: error instanceof Error ? error.message : String(error) } } }
+          : current);
+      }
+    }));
+  };
+
   // 身份切换：当前状态已由上面的快照 effect 存进旧 key；此处从缓存恢复
   // 新会话状态（无缓存则复位为初始单 pane 形态），并做 LRU 淘汰。
   useEffect(() => {
@@ -937,19 +983,56 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       setViewScales(cached.viewScales ?? {});
       nextPaneId.current = cached.nextPaneId;
     } else {
-      setTree(identity.agentId && identity.sessionId ? { '': { loading: true } } : {});
-      setExpanded(new Set(['']));
-      setFiles({});
-      setPanes([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
-      setActivePaneId(1);
-      setSplitRatio(0.5);
-      setSplitDirection('horizontal');
-      setViewScales({});
-      nextPaneId.current = 2;
+      // 挂载初始化（key 尚为 null）且壳层下发了记录地址：按地址重建页签/
+      // 分栏结构，文件按路径重读（地址只在实例创建那一刻是恢复输入，后续
+      // 会话切换仍走默认复位）。解析失败回退默认单栏形态。
+      const restored = stateKeyRef.current === null ? parseSceneAddress(panelContext.address) : null;
+      if (restored) {
+        setTree(identity.agentId && identity.sessionId ? { '': { loading: true } } : {});
+        setExpanded(new Set(['']));
+        setFiles(Object.fromEntries(restored.filePaths.map(path => [path, { path, name: path.split('/').pop() || path, preview: { state: 'loading' } as Preview }])));
+        setPanes(restored.panes);
+        setActivePaneId(restored.activePaneId);
+        setSplitRatio(restored.splitRatio);
+        setSplitDirection(restored.splitDirection);
+        setViewScales({});
+        nextPaneId.current = restored.panes.length + 1;
+        void loadRestoredFiles(restored.filePaths);
+      } else {
+        setTree(identity.agentId && identity.sessionId ? { '': { loading: true } } : {});
+        setExpanded(new Set(['']));
+        setFiles({});
+        setPanes([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
+        setActivePaneId(1);
+        setSplitRatio(0.5);
+        setSplitDirection('horizontal');
+        setViewScales({});
+        nextPaneId.current = 2;
+      }
     }
     stateKeyRef.current = identityKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identityKey]);
+
+  // 内容地址报告（ADR-0060 决策 5）：结构变化（页签/分栏/激活/分栏比例方向）
+  // 后防抖 200ms 报告给壳层，写进布局记录；无文件页签的形态报告 null 清除。
+  // 防抖吸收拖 divider 调比例的高频中间态；连续同值由壳层合并。
+  const addressReportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const report = contextRef.current.setAddress;
+    if (typeof report !== 'function') return;
+    if (addressReportTimer.current !== null) clearTimeout(addressReportTimer.current);
+    addressReportTimer.current = setTimeout(() => {
+      addressReportTimer.current = null;
+      contextRef.current.setAddress?.(buildSceneAddress(panes, activePaneId, splitRatio, splitDirection));
+    }, 200);
+    return () => {
+      if (addressReportTimer.current !== null) {
+        clearTimeout(addressReportTimer.current);
+        addressReportTimer.current = null;
+      }
+    };
+  }, [panes, activePaneId, splitRatio, splitDirection]);
 
   const loadDirectory = useCallback(async (directory: string) => {
     if (!identity.agentId || !identity.sessionId) return;
@@ -974,13 +1057,6 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     void loadDirectory('');
   }, [identityKey, identity.agentId, identity.sessionId, loadDirectory]);
 
-  // 在途请求的身份守卫：现场面板以宿主下发的 context.identity 为准；
-  // 无上下文身份（异常形态）退回全局当前会话。
-  const identityGuarded = () => {
-    const current = contextRef.current;
-    return identityEquals(readIdentity(current.identity ?? null), identity);
-  };
-
   const openFile = async (entry: Entry, line?: number) => {
     if (!entry.supported || !identity.agentId || !identity.sessionId) return;
     const normalizedPath = entry.path.replace(/\\/g, '/');
@@ -997,25 +1073,8 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     setActivePaneId(target.id);
     setFiles(current => ({ ...current, [normalizedPath]: { path: normalizedPath, name: entry.name, preview: { state: 'loading' } } }));
     try {
-      const requestPath = normalizedPath;
-      const response = await fetch('/protoclaw/workspace-files/read', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...identity, path: requestPath }),
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(previewErrorMessage(String(body.error || `HTTP ${response.status}`)));
+      const preview = await fetchPreviewFor(normalizedPath);
       if (!identityGuarded()) return;
-      let preview: Preview;
-      if (body.kind === 'image') {
-        preview = { state: 'image', dataUrl: String(body.dataUrl || ''), mimeType: String(body.mimeType || '') };
-      } else if (body.kind === 'office-pdf') {
-        preview = { state: 'office-pdf', url: officePdfUrl(identity, normalizedPath), mimeType: 'application/pdf' };
-      } else if (body.kind === 'pdf' || body.kind === 'video' || body.kind === 'audio'
-        || body.kind === 'docx' || body.kind === 'xlsx') {
-        preview = { state: body.kind, url: rawFileUrl(identity, normalizedPath), mimeType: String(body.mimeType || '') };
-      } else {
-        preview = { state: 'text', content: String(body.content ?? '') };
-      }
       setFiles(current => {
         const tab = current[normalizedPath];
         if (!tab) return current;

@@ -12,10 +12,16 @@
  *       [instanceKey]: {                       // 键 = instanceKeyOf(panelId, scope)
  *         panelId, scope: { level, agentId, threadId?, sessionId? },
  *         float?: { component, left, top },    // 仅当实例节点此刻浮在页面上
- *         address?: {...},                     // 第五步：内容地址，本步原样保留
+ *         address?: {...},                     // 内容地址：刷新后实例恢复的输入（决策 5）
  *       },
  *     },
  *   }
+ *
+ * address 通道：面板域在 mountBody 收到的上下文里调 setAddress(next) 报告
+ * 「当前显示的内容是什么」（ADR-0057 请求形状），登记表存进实例条目，对账
+ * 时写进布局记录；创建实例时（常规渲染与按记录重建）把记录里的地址经上下文
+ * address 字段回传给面板做恢复输入。壳层不解释地址内容——有效性、结构与
+ * 恢复语义都是面板域自己的事。
  *
  * 职责分界：
  *   - 本模块持有内存事实源 layoutState 并负责读写服务端；登记表（debug-panel-host
@@ -79,6 +85,24 @@ function currentLayoutAgentId() {
 let layoutState = null; // { activePanel, instances }；仅 loadedAgentId 有效期内可信
 let loadedAgentId = null;
 const persistQueueByAgent = Object.create(null); // agentId -> 尾部写 Promise（串行写队列）
+const lastPersistedBodyByAgent = Object.create(null); // agentId -> 上一次成功发送的请求体
+
+/**
+ * PUT 响应回读：服务端按 32768 字符上限丢弃超限 address 并回写保存结果，
+ * 这里发现保存结果里少了地址就告警（只提示不重试——内容超限是面板域的
+ * 地址设计问题，重发只会循环触发）。
+ */
+function warnDroppedAddresses(snapshot, saved) {
+  const savedInstances = saved?.layout?.instances;
+  if (!savedInstances) return;
+  for (const [instanceKey, entry] of Object.entries(snapshot.instances)) {
+    if (entry.address === undefined) continue;
+    // 响应里的地址是 JSON 往返副本，按串比较（对象比较恒不等会误报）
+    if (JSON.stringify(savedInstances[instanceKey]?.address ?? null) !== JSON.stringify(entry.address)) {
+      console.warn(`[panel-layout] 内容地址被服务端丢弃（超 32768 字符上限）：${instanceKey}`);
+    }
+  }
+}
 
 /** 登记表能力注入（debug-panel-host 模块相调用；见文件头依赖方向说明）。 */
 let provider = null;
@@ -107,12 +131,20 @@ function persistLayout(agentId) {
   if (!layoutState) return Promise.resolve();
   // 快照后置：序列化当前事实源，链上后续变化不影响已在途的请求体。
   const snapshot = JSON.parse(JSON.stringify({ activePanel: layoutState.activePanel, instances: layoutState.instances }));
+  const body = JSON.stringify({ agentId, layout: snapshot });
+  // 内容未变不写：连续多次 notify（如 setAddress 逐键报告）落到的最终快照与
+  // 上一次成功发送相同，就不再发请求（服务端超限丢弃地址造成的重发风暴防线）。
+  if (lastPersistedBodyByAgent[agentId] === body) return Promise.resolve();
   const send = () => fetch('/api/feature-ui/layout', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ agentId, layout: snapshot }),
-  }).then((res) => {
+    body,
+  }).then(async (res) => {
     if (!res.ok) throw new Error('HTTP ' + res.status);
+    lastPersistedBodyByAgent[agentId] = body;
+    let saved;
+    try { saved = await res.json(); } catch { saved = null; } // 响应体不可读不影响写成功的判定
+    warnDroppedAddresses(snapshot, saved);
   });
   const previous = persistQueueByAgent[agentId];
   const write = (previous ? previous.catch(() => {}).then(send) : send()).catch((err) => {
@@ -148,6 +180,14 @@ function ensureLayoutLoaded(agentId) {
       instances: layout?.instances ?? {},
     };
     migrateLegacyFloats();
+    // 记录监听器（files-scenes 的固定页签恢复）：布局每加载一次通知一次，
+    // 附带空间身份（恢复的成功记账按空间区分——首页门户的空布局不得替真实
+    // 工作空间「预支」恢复成功）；由消费方自己做幂等；抛错不阻塞布局恢复链。
+    if (recordsLoadedListener) {
+      try { recordsLoadedListener(layoutState.instances, agentId); } catch (err) {
+        console.warn('[panel-layout] 布局记录监听器失败：', err);
+      }
+    }
     scheduleRecheck();
   }).catch((err) => {
     console.warn('[panel-layout] 布局加载失败（保留空布局，下次 recheck 重试）：', err);
@@ -164,6 +204,52 @@ function ensureLayoutLoaded(agentId) {
 const pendingRestore = new Set();
 /** 恢复发起去重：recheck 可能高频触发（主视图渲染、插件落定），同一实例不并发发起。 */
 const restoreInFlight = new Set();
+
+/** 布局加载完成后的记录监听器（files-scenes 注册，见 ensureLayoutLoaded）。 */
+let recordsLoadedListener = null;
+export function setLayoutRecordsListener(injected) {
+  recordsLoadedListener = typeof injected === 'function' ? injected : null;
+}
+
+/**
+ * 惰性恢复条目的键提供方（files-scenes 注册）：这些条目没有活实例（固定页签
+ * 还没被首次显示），但对账必须保留记录，否则任何一次登记表变化都会把还没
+ * 显示过的固定页签记录整条冲掉。保护随页签关闭消失。
+ */
+let lazyRecordKeysProvider = null;
+export function setLazyRecordKeys(injected) {
+  lazyRecordKeysProvider = typeof injected === 'function' ? injected : null;
+}
+
+function lazyRecordKeys() {
+  const keys = lazyRecordKeysProvider?.() || [];
+  return keys.filter((k) => typeof k === 'string' && k);
+}
+
+/**
+ * 布局记录里某实例键的内容地址（实例创建时经上下文 address 下发为恢复输入；
+ * ADR-0060 决策 5）。没有记录或该条目无地址时为 null。
+ */
+export function getRecordedAddress(instanceKey) {
+  return layoutState?.instances?.[instanceKey]?.address ?? null;
+}
+
+/** 当前布局记录的浅快照（files-scenes 的记录恢复读数）；未加载时为 null。 */
+export function getLayoutInstancesSnapshot() {
+  return layoutState ? { ...layoutState.instances } : null;
+}
+
+/**
+ * 删掉一条记录条目（files-scenes 的页签关闭与线程清理入口）：条目与在途
+ * 恢复保护一并移除并触发落盘。返回是否真的删了（幂等调用安全）。
+ */
+export function deleteRecordEntry(instanceKey) {
+  if (!hasLayout() || !layoutState.instances[instanceKey]) return false;
+  delete layoutState.instances[instanceKey];
+  pendingRestore.delete(instanceKey);
+  schedulePersist();
+  return true;
+}
 
 function floatStateOfHost() {
   return hostWindow()?.ClawHost?.getFloatLayoutState?.() || [];
@@ -205,12 +291,17 @@ function rebuildInstances() {
     next[inst.instanceKey] = {
       panelId: inst.panelId,
       scope: { ...inst.scope },
+      ...(inst.address ? { address: inst.address } : {}),
       ...(floatRecord ? { float: { component: floatRecord.component, left: floatRecord.left, top: floatRecord.top } } : {}),
     };
   }
+  const lazyKeys = lazyRecordKeys();
   for (const [key, record] of Object.entries(state.instances)) {
     if (next[key]) continue;
     if (pendingRestore.has(key)) next[key] = record;
+    // 惰性恢复的固定页签（files-scenes）：实例还没被首次显示，条目保留等恢复；
+    // 保护随页签关闭解除（closePinnedScene → deleteRecordEntry）。
+    else if (lazyKeys.includes(key)) next[key] = record;
   }
   state.instances = next;
   schedulePersist();
@@ -357,6 +448,7 @@ function restoreFloatInstance(instanceKey, record) {
     if (!bodyEl) {
       const created = provider.createInstanceFromRecord(record.panelId, record.scope, {
         visible: activeFeaturePanel === record.panelId,
+        address: record.address ?? null, // 决策 5：记录地址经上下文回传为恢复输入
       });
       if (!created) return; // 创建失败：保留记录等下次
       bodyEl = created.bodyEl;

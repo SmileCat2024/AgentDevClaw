@@ -49,6 +49,7 @@ import {
   setRegistryProvider,
   notifyRegistryChanged,
   setActivePanel as setLayoutActivePanel,
+  getRecordedAddress,
 } from './panel-layout-store.js';
 
 const { featurePanel, featurePanelTitle, featurePanelBody } = domRefs;
@@ -164,13 +165,14 @@ let mountedContainer = null;
 // 同时承载在位与暂存实例（stashed 标记区分），挂载、暂存、接回、卸载各只
 // 有一个实现——不再有「当前挂载变量 + 另一张保活表」的两套结构。
 //
-// 记录形状（R1）：{ panelId, binding, scope, keepAlive, instanceKey, node,
-// bodyEl, settingsKey, unmount, stashed, visible, lastContext }。scope 是归属
+// 记录形状（R1）：{ panelId, binding, scope, keepAlive, instanceKey, address,
+// node, bodyEl, settingsKey, unmount, stashed, visible, lastContext }。scope 是归属
 // 范围的事实对象（level / agentId / threadId / sessionId，取不到时为 null——
-// 临时实例）。node 是壳层用来显隐、移除的包装元素（从创建到销毁留在实例层
-// 不搬动）；bodyEl 是面板回调拿到的节点（隔离时为 node 的 shadow root，否则
-// 就是 node 本身）——四个回调必须拿到同一个。visible / lastContext 服务可见性
-// 通知（ADR-0060 决策 2）。
+// 临时实例）。address 是面板域报告的内容地址（ADR-0060 决策 5，null = 无现场），
+// 对账时写进布局记录、创建实例时经上下文回传做恢复输入。node 是壳层用来显隐、
+// 移除的包装元素（从创建到销毁留在实例层不搬动）；bodyEl 是面板回调拿到的节点
+//（隔离时为 node 的 shadow root，否则就是 node 本身）——四个回调必须拿到同一个。
+// visible / lastContext 服务可见性通知（ADR-0060 决策 2）。
 const panelInstances = new Map(); // `${panelId}::${instanceKey}` → 实例记录
 
 /** 是不是同一个实例（R4）：按事实判定，不比较键字符串。 */
@@ -260,13 +262,14 @@ function notifyInstanceVisibility(entry, visible) {
   panel.onContextUpdate(entry.bodyEl, { ...entry.lastContext, visible });
 }
 
-/** 上下文逐键比较：原始值用 ===，对象（identity / pinned 页签信息）走 JSON。 */
+/** 上下文逐键比较：原始值用 ===，函数（setAddress）视作稳定通道，对象走 JSON。 */
 function isSamePanelContext(a, b) {
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;
   return keys.every((k) => {
     if (!(k in b)) return false;
     if (a[k] === b[k]) return true;
+    if (typeof a[k] === 'function' && typeof b[k] === 'function') return true;
     if (typeof a[k] !== 'object' || typeof b[k] !== 'object' || a[k] === null || b[k] === null) return false;
     return JSON.stringify(a[k]) === JSON.stringify(b[k]);
   });
@@ -348,7 +351,12 @@ function listAliveInstances() {
   const result = [];
   for (const entry of panelInstances.values()) {
     if (!entry.keepAlive || !entry.scope) continue;
-    result.push({ panelId: entry.panelId, scope: { ...entry.scope }, instanceKey: entry.instanceKey });
+    result.push({
+      panelId: entry.panelId,
+      scope: { ...entry.scope },
+      instanceKey: entry.instanceKey,
+      address: entry.address ?? null,
+    });
   }
   return result;
 }
@@ -390,8 +398,9 @@ function findEntryByInstanceKey(instanceKey) {
  * 不因恢复路径而漂移。创建为隐藏形态（不占共用 body、不影响显示状态——
  * 记录面板是当前打开面板时在位实例已由 restoreActivePanel 先行创建，这里
  * 只会以隐藏形态重建），mount 上下文 visible 与传入一致（默认 false）。
+ * address（决策 5）：记录里的内容地址，经上下文 address 下发为恢复输入。
  */
-function createInstanceFromRecord(panelId, scope, { visible = false } = {}) {
+function createInstanceFromRecord(panelId, scope, { visible = false, address = null } = {}) {
   const panel = window.ClawPanels.get(panelId);
   if (!panel || !isBindingDeclared(panel) || typeof panel.mountBody !== 'function') return null;
   const instanceKey = instanceKeyOf(panelId, scope);
@@ -417,6 +426,7 @@ function createInstanceFromRecord(panelId, scope, { visible = false } = {}) {
     scope: { ...scope },
     keepAlive: true,
     instanceKey,
+    address: address ?? null,
     node,
     bodyEl,
     settingsKey: plan.settingsKey,
@@ -648,8 +658,37 @@ function resolveInstancePlan(panel, panelId, baseContext) {
 }
 
 /**
+ * 实例条目的地址更新（上下文 setAddress 的落点，ADR-0060 决策 5）：地址是
+ * 请求形状的普通对象（ADR-0057），壳层只校验可序列化、不解释内容。null =
+ * 清除（面板回到无可恢复现场）。非法或不可序列化 warn 忽略；同值报告合并
+ * 成一次登记表通知。
+ */
+function setInstanceAddress(entry, next) {
+  if (next === null) {
+    if (entry.address === null) return;
+    entry.address = null;
+    notifyRegistryChanged(); // 地址变化 → 布局记录同步
+    return;
+  }
+  if (!next || typeof next !== 'object' || Array.isArray(next)) {
+    console.warn(`[panel:${entry.panelId}] setAddress 忽略非法地址（须为普通对象或 null）`);
+    return;
+  }
+  let json;
+  try { json = JSON.stringify(next); } catch (err) {
+    console.warn(`[panel:${entry.panelId}] setAddress 忽略不可序列化的地址`, err);
+    return;
+  }
+  if (entry.address !== null && JSON.stringify(entry.address) === json) return; // 同值合并
+  entry.address = JSON.parse(json); // 存结构化副本，序列化两次换后续比较的稳定性
+  notifyRegistryChanged();
+}
+
+/**
  * 面板上下文：形状与旧机制一致，instanceKey / keepAlive / pinned / visible
  * 都由壳层给出（visible 见 notifyInstanceVisibility，创建时恒为 true）。
+ * address 是恢复输入（按记录创建时为记录里的地址，否则 null），setAddress
+ * 是面板域的报告通道——只进登记表实例的上下文，未声明面板不给。
  */
 function buildInstanceContext(baseContext, plan, entry) {
   const context = {
@@ -658,6 +697,8 @@ function buildInstanceContext(baseContext, plan, entry) {
     keepAlive: plan.keepAlive,
     pinned: plan.pinned,
     visible: entry.visible ?? true,
+    address: entry.address ?? null,
+    setAddress: (next) => setInstanceAddress(entry, next),
   };
   if (plan.identity) context.identity = plan.identity;
   return context;
@@ -667,8 +708,8 @@ function createInstanceEntry(panel, panelId, plan, baseContext) {
   const node = document.createElement('div');
   node.className = 'feature-panel-instance';
   node.dataset.panelInstance = plan.instanceKey;
-  // R7：声明面板一律有自己的节点；shadow 隔离时该节点即 shadow host，
-  // 面板拿到的是 shadow root，不隔离时拿到的就是节点本身
+  // R7：声明面板一律有自己的节点；shadow 隔离时该节点即 shadow host，面板
+  // 拿到的是 shadow root，不隔离时拿到的就是节点本身
   let bodyEl = node;
   if (panel.isolation === 'shadow') bodyEl = node.attachShadow({ mode: 'open' });
   // 实例层是全部声明实例唯一的父节点（ADR-0060 决策 1/2）：从创建到销毁
@@ -683,6 +724,9 @@ function createInstanceEntry(panel, panelId, plan, baseContext) {
     scope: plan.scope ? { ...plan.scope } : null,
     keepAlive: plan.keepAlive,
     instanceKey: plan.instanceKey,
+    // 恢复输入：记录里已有本实例的地址（如刷新后的固定页签首次显示）就下发，
+    // 否则 null（面板按无现场初始化）
+    address: getRecordedAddress(plan.instanceKey),
     node,
     bodyEl, // 面板回调拿到的节点：与 mountBody 收到的一致（隔离时是 shadow root）
     settingsKey: plan.settingsKey,

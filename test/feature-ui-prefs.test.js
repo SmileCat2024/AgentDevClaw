@@ -160,17 +160,23 @@ describe('sanitizeLayout', () => {
     assert.deepEqual(clean.instances.k4.float, { component: 'c', left: 1.25, top: 2.5 });
   });
 
-  it('address 超体积上限丢弃（字段本身原样保留）', () => {
-    const big = { blob: 'x'.repeat(3000) };
+  it('address 超体积上限丢弃（32768 字符），恰好压线保留', () => {
+    // JSON.stringify({ blob }) 的固定开销是 11 个字符（{"blob":"…"）
+    const tooBig = { blob: 'x'.repeat(32768 - 11 + 1) };
+    const atLimit = { blob: 'x'.repeat(32768 - 11) };
+    assert.equal(JSON.stringify(tooBig).length, 32769);
+    assert.equal(JSON.stringify(atLimit).length, 32768);
     const clean = sanitizeLayout({
       activePanel: null,
       instances: {
-        'k1': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: big },
-        'k2': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: { ok: true } },
+        'k1': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: tooBig },
+        'k2': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: atLimit },
+        'k3': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: { ok: true } },
       },
     });
     assert.equal(clean.instances.k1.address, undefined);
-    assert.deepEqual(clean.instances.k2.address, { ok: true });
+    assert.deepEqual(clean.instances.k2.address, atLimit);
+    assert.deepEqual(clean.instances.k3.address, { ok: true });
   });
 
   it('损坏与非对象输入按空处理；条目数超上限截断', () => {

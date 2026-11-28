@@ -38886,9 +38886,55 @@ function createSceneContextSource(host) {
   };
 }
 
+// public/src/react-panels/workspace-files/scene-address.ts
+var TREE_TAB = "tree";
+var clampRatio = (value) => Math.min(0.8, Math.max(0.2, value));
+function buildSceneAddress(panes, activePaneId, splitRatio, splitDirection) {
+  const withFiles = panes.filter((pane) => Array.isArray(pane.tabs) && pane.tabs.some((id) => id !== TREE_TAB));
+  if (withFiles.length === 0) return null;
+  const activeIndex = Math.max(0, withFiles.findIndex((pane) => pane.id === activePaneId));
+  return {
+    type: "files-scene",
+    target: { panes: withFiles.map((pane) => [...pane.tabs]) },
+    params: {
+      selected: withFiles.map((pane) => pane.active),
+      activePane: activeIndex,
+      splitRatio: clampRatio(splitRatio),
+      splitDirection: splitDirection === "vertical" ? "vertical" : "horizontal"
+    }
+  };
+}
+var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
+function parseSceneAddress(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const address = raw;
+  if (address.type !== "files-scene" || !address.target || typeof address.target !== "object") return null;
+  const rawPanes = address.target.panes;
+  if (!Array.isArray(rawPanes)) return null;
+  const tabLists = rawPanes.map((pane) => isStringArray(pane) ? pane.filter((id) => id !== "") : []).filter((tabs) => tabs.length > 0);
+  if (tabLists.length === 0) return null;
+  if (!tabLists.some((tabs) => tabs.some((id) => id !== TREE_TAB))) return null;
+  const params = address.params && typeof address.params === "object" ? address.params : {};
+  const selected = isStringArray(params.selected) ? params.selected : [];
+  const panes = tabLists.map((tabs, index) => ({
+    id: index + 1,
+    tabs,
+    active: tabs.includes(selected[index]) ? selected[index] : tabs[0]
+  }));
+  const rawActive = typeof params.activePane === "number" && Number.isInteger(params.activePane) && params.activePane >= 0 && params.activePane < panes.length ? params.activePane : 0;
+  const filePaths = [...new Set(panes.flatMap((pane) => pane.tabs).filter((id) => id !== TREE_TAB))];
+  return {
+    panes,
+    activePaneId: panes[rawActive].id,
+    splitRatio: typeof params.splitRatio === "number" && Number.isFinite(params.splitRatio) ? clampRatio(params.splitRatio) : 0.5,
+    splitDirection: params.splitDirection === "vertical" ? "vertical" : "horizontal",
+    filePaths
+  };
+}
+
 // public/src/react-panels/workspace-files/index.tsx
 import { jsx as jsx2, jsxs as jsxs2 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
-var TREE_TAB = "tree";
+var TREE_TAB2 = "tree";
 var MARKDOWN_EXTENSIONS = /* @__PURE__ */ new Set([".md", ".markdown", ".mdx"]);
 var HTML_EXTENSIONS = /* @__PURE__ */ new Set([".html", ".htm"]);
 var CSV_EXTENSIONS = /* @__PURE__ */ new Set([".csv", ".tsv"]);
@@ -38957,7 +39003,7 @@ function readIdentity(explicit) {
 function identityEquals(a, b) {
   return a.agentId === b.agentId && a.sessionId === b.sessionId;
 }
-function clampRatio(value) {
+function clampRatio2(value) {
   return Math.min(0.8, Math.max(0.2, value));
 }
 function rawFileUrl(identity, filePath) {
@@ -39517,7 +39563,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
           setTree({});
           setExpanded(/* @__PURE__ */ new Set([""]));
           setFiles({});
-          setPanes([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
+          setPanes([{ id: 1, tabs: [TREE_TAB2], active: TREE_TAB2 }]);
           setActivePaneId(1);
           setSplitRatio(0.5);
           setSplitDirection("horizontal");
@@ -39534,7 +39580,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   const [tree, setTree] = useState({});
   const [expanded, setExpanded] = useState(() => /* @__PURE__ */ new Set([""]));
   const [files, setFiles] = useState({});
-  const [panes, setPanes] = useState([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
+  const [panes, setPanes] = useState([{ id: 1, tabs: [TREE_TAB2], active: TREE_TAB2 }]);
   const [activePaneId, setActivePaneId] = useState(1);
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [splitDirection, setSplitDirection] = useState("horizontal");
@@ -39609,7 +39655,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     }
   }, [panes, tabRows]);
   const renderTab = (pane, tabId) => {
-    const isTree = tabId === TREE_TAB;
+    const isTree = tabId === TREE_TAB2;
     const file = files[tabId];
     const isActive = pane.active === tabId;
     const label = isTree ? "\u6587\u4EF6\u6811" : file?.name ?? (tabId.split("/").pop() || tabId);
@@ -39685,6 +39731,41 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     window.addEventListener("claw:session-view-changed", onViewChanged);
     return () => window.removeEventListener("claw:session-view-changed", onViewChanged);
   }, [followsCurrentSession]);
+  const identityGuarded = () => {
+    const current = contextRef.current;
+    return identityEquals(readIdentity(current.identity ?? null), identity);
+  };
+  const fetchPreviewFor = async (normalizedPath) => {
+    const response = await fetch("/protoclaw/workspace-files/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...identity, path: normalizedPath })
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(previewErrorMessage(String(body.error || `HTTP ${response.status}`)));
+    if (body.kind === "image") {
+      return { state: "image", dataUrl: String(body.dataUrl || ""), mimeType: String(body.mimeType || "") };
+    }
+    if (body.kind === "office-pdf") {
+      return { state: "office-pdf", url: officePdfUrl(identity, normalizedPath), mimeType: "application/pdf" };
+    }
+    if (body.kind === "pdf" || body.kind === "video" || body.kind === "audio" || body.kind === "docx" || body.kind === "xlsx") {
+      return { state: body.kind, url: rawFileUrl(identity, normalizedPath), mimeType: String(body.mimeType || "") };
+    }
+    return { state: "text", content: String(body.content ?? "") };
+  };
+  const loadRestoredFiles = async (paths) => {
+    await Promise.all(paths.map(async (normalizedPath) => {
+      try {
+        const preview = await fetchPreviewFor(normalizedPath);
+        if (!identityGuarded()) return;
+        setFiles((current) => current[normalizedPath] ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview } } : current);
+      } catch (error) {
+        if (!identityGuarded()) return;
+        setFiles((current) => current[normalizedPath] ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview: { state: "error", message: error instanceof Error ? error.message : String(error) } } } : current);
+      }
+    }));
+  };
   useEffect(() => {
     if (stateKeyRef.current === identityKey) return;
     while (sessionStateCache.size > MAX_CACHED_SESSIONS) {
@@ -39704,18 +39785,48 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       setViewScales(cached.viewScales ?? {});
       nextPaneId.current = cached.nextPaneId;
     } else {
-      setTree(identity.agentId && identity.sessionId ? { "": { loading: true } } : {});
-      setExpanded(/* @__PURE__ */ new Set([""]));
-      setFiles({});
-      setPanes([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
-      setActivePaneId(1);
-      setSplitRatio(0.5);
-      setSplitDirection("horizontal");
-      setViewScales({});
-      nextPaneId.current = 2;
+      const restored = stateKeyRef.current === null ? parseSceneAddress(panelContext.address) : null;
+      if (restored) {
+        setTree(identity.agentId && identity.sessionId ? { "": { loading: true } } : {});
+        setExpanded(/* @__PURE__ */ new Set([""]));
+        setFiles(Object.fromEntries(restored.filePaths.map((path) => [path, { path, name: path.split("/").pop() || path, preview: { state: "loading" } }])));
+        setPanes(restored.panes);
+        setActivePaneId(restored.activePaneId);
+        setSplitRatio(restored.splitRatio);
+        setSplitDirection(restored.splitDirection);
+        setViewScales({});
+        nextPaneId.current = restored.panes.length + 1;
+        void loadRestoredFiles(restored.filePaths);
+      } else {
+        setTree(identity.agentId && identity.sessionId ? { "": { loading: true } } : {});
+        setExpanded(/* @__PURE__ */ new Set([""]));
+        setFiles({});
+        setPanes([{ id: 1, tabs: [TREE_TAB2], active: TREE_TAB2 }]);
+        setActivePaneId(1);
+        setSplitRatio(0.5);
+        setSplitDirection("horizontal");
+        setViewScales({});
+        nextPaneId.current = 2;
+      }
     }
     stateKeyRef.current = identityKey;
   }, [identityKey]);
+  const addressReportTimer = useRef(null);
+  useEffect(() => {
+    const report = contextRef.current.setAddress;
+    if (typeof report !== "function") return;
+    if (addressReportTimer.current !== null) clearTimeout(addressReportTimer.current);
+    addressReportTimer.current = setTimeout(() => {
+      addressReportTimer.current = null;
+      contextRef.current.setAddress?.(buildSceneAddress(panes, activePaneId, splitRatio, splitDirection));
+    }, 200);
+    return () => {
+      if (addressReportTimer.current !== null) {
+        clearTimeout(addressReportTimer.current);
+        addressReportTimer.current = null;
+      }
+    };
+  }, [panes, activePaneId, splitRatio, splitDirection]);
   const loadDirectory = useCallback(async (directory) => {
     if (!identity.agentId || !identity.sessionId) return;
     setTree((current) => ({ ...current, [directory]: { ...current[directory], loading: true, error: void 0 } }));
@@ -39738,10 +39849,6 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     if (!identity.agentId || !identity.sessionId) return;
     void loadDirectory("");
   }, [identityKey, identity.agentId, identity.sessionId, loadDirectory]);
-  const identityGuarded = () => {
-    const current = contextRef.current;
-    return identityEquals(readIdentity(current.identity ?? null), identity);
-  };
   const openFile = async (entry, line) => {
     if (!entry.supported || !identity.agentId || !identity.sessionId) return;
     const normalizedPath = entry.path.replace(/\\/g, "/");
@@ -39757,25 +39864,8 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     setActivePaneId(target.id);
     setFiles((current) => ({ ...current, [normalizedPath]: { path: normalizedPath, name: entry.name, preview: { state: "loading" } } }));
     try {
-      const requestPath = normalizedPath;
-      const response = await fetch("/protoclaw/workspace-files/read", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...identity, path: requestPath })
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(previewErrorMessage(String(body.error || `HTTP ${response.status}`)));
+      const preview = await fetchPreviewFor(normalizedPath);
       if (!identityGuarded()) return;
-      let preview;
-      if (body.kind === "image") {
-        preview = { state: "image", dataUrl: String(body.dataUrl || ""), mimeType: String(body.mimeType || "") };
-      } else if (body.kind === "office-pdf") {
-        preview = { state: "office-pdf", url: officePdfUrl(identity, normalizedPath), mimeType: "application/pdf" };
-      } else if (body.kind === "pdf" || body.kind === "video" || body.kind === "audio" || body.kind === "docx" || body.kind === "xlsx") {
-        preview = { state: body.kind, url: rawFileUrl(identity, normalizedPath), mimeType: String(body.mimeType || "") };
-      } else {
-        preview = { state: "text", content: String(body.content ?? "") };
-      }
       setFiles((current) => {
         const tab = current[normalizedPath];
         if (!tab) return current;
@@ -39797,7 +39887,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     setActivePaneId(paneId);
   };
   const closeTab = (paneId, tabId) => {
-    if (tabId === TREE_TAB) return;
+    if (tabId === TREE_TAB2) return;
     const pane = panes.find((item) => item.id === paneId);
     if (!pane) return;
     setFiles((current) => {
@@ -39817,7 +39907,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       if (otherPaneId !== void 0) setActivePaneId(otherPaneId);
       return;
     }
-    const fallbackActive = pane.active === tabId ? pane.tabs[Math.max(0, pane.tabs.indexOf(tabId) - 1)] ?? remaining[0] ?? TREE_TAB : pane.active;
+    const fallbackActive = pane.active === tabId ? pane.tabs[Math.max(0, pane.tabs.indexOf(tabId) - 1)] ?? remaining[0] ?? TREE_TAB2 : pane.active;
     setPanes((current) => current.map((item) => item.id === paneId ? { ...item, tabs: remaining, active: fallbackActive } : item));
   };
   const toggleDirectory = (entry) => {
@@ -39890,7 +39980,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       const targetTabs = insertTabAt(targetPane.tabs, dragTab, targetTabId, after);
       setPanes((current) => current.map((pane) => {
         if (pane.id === sourcePane.id) {
-          return { ...pane, tabs: sourceRemaining, active: pane.active === dragTab ? sourceRemaining[0] ?? TREE_TAB : pane.active };
+          return { ...pane, tabs: sourceRemaining, active: pane.active === dragTab ? sourceRemaining[0] ?? TREE_TAB2 : pane.active };
         }
         if (pane.id === targetPaneId) return { ...pane, tabs: targetTabs, active: dragTab };
         return pane;
@@ -40048,7 +40138,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       const sourceRemaining = sourcePane.tabs.filter((id) => id !== dragTab);
       setPanes((current) => current.map((pane) => {
         if (pane.id === sourcePane.id) {
-          return { ...pane, tabs: sourceRemaining, active: pane.active === dragTab ? sourceRemaining[0] ?? TREE_TAB : pane.active };
+          return { ...pane, tabs: sourceRemaining, active: pane.active === dragTab ? sourceRemaining[0] ?? TREE_TAB2 : pane.active };
         }
         if (pane.id === targetPaneId) return { ...pane, tabs: [...pane.tabs, dragTab], active: dragTab };
         return pane;
@@ -40069,7 +40159,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     const extent = splitDirection === "horizontal" ? rect.width : rect.height;
     const coordinate = splitDirection === "horizontal" ? event.clientX - rect.left : event.clientY - rect.top;
     if (extent === 0) return;
-    setSplitRatio(clampRatio(coordinate / extent));
+    setSplitRatio(clampRatio2(coordinate / extent));
   };
   const onDividerPointerUp = (event) => {
     event.currentTarget.releasePointerCapture(event.pointerId);
@@ -40110,7 +40200,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     return /* @__PURE__ */ jsx2("div", { className: "wf-tree-state", style: { paddingLeft: depthPadding }, children: directory ? "\u7A7A\u76EE\u5F55" : "\u6682\u65E0\u5185\u5BB9" });
   };
   const renderTabContent = (tabId) => {
-    if (tabId === TREE_TAB) {
+    if (tabId === TREE_TAB2) {
       return /* @__PURE__ */ jsx2("div", { className: "wf-tree", children: identity.agentId && identity.sessionId ? renderTreeEntries("") : /* @__PURE__ */ jsx2("div", { className: "wf-tree-state", children: "\u672A\u9009\u62E9\u4F1A\u8BDD" }) });
     }
     const file = files[tabId];
