@@ -1,4 +1,4 @@
-/* global window, document, MutationObserver, getComputedStyle */
+/* global window, document, MutationObserver, getComputedStyle, CSSTransition, Element, requestAnimationFrame */
 // Run explicitly: this exercises real pointer gestures and HTTP persistence in Chromium.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -127,7 +127,13 @@ try {
   await page.evaluate(() => window.fixtureSelectRuntime('session-demo'));
   const selectedSession = page.locator('.agent-runtime-item.active');
   assert.equal(await selectedSession.count(), 1);
-  const selectedBackground = await selectedSession.evaluate(el => getComputedStyle(el).backgroundColor);
+  // Read immediately: an in-place selection change must not fade in (same look as a rebuild).
+  const selection = await selectedSession.evaluate((el) => {
+    const background = getComputedStyle(el).backgroundColor; // flush style so a transition would exist
+    return { background, transitions: el.getAnimations().filter(animation => animation instanceof CSSTransition).length };
+  });
+  assert.equal(selection.transitions, 0, 'selection highlight appears at once, like a rebuild');
+  const selectedBackground = selection.background;
   const sourceBox = await app('memo').boundingBox();
   const targetBox = await folder('tool-group').boundingBox();
   await page.mouse.move(sourceBox.x + 60, sourceBox.y + sourceBox.height / 2);
@@ -175,6 +181,140 @@ try {
   await folder('prebuilt-group').click();
   await waitSaved();
   console.log('PASS short click/navigation and collapse survives page reload');
+
+  // ── 列表重渲不替换未变化的行（悬停高亮灭掉又亮、首次点击不切换的共同根因）──
+  const rowState = () => page.evaluate(() => ({
+    navigation: document.getElementById('navigation').textContent,
+    memoIsKept: document.querySelector('[data-layout-handle="app:memo"]') === window.__keptRow,
+    memoHover: window.__keptRow.matches(':hover'),
+    sessionIsKept: document.querySelector('.agent-runtime-item[data-agent-id="session-demo"]') === window.__sessionRow,
+    sessionCalling: window.__sessionRow.classList.contains('calling'),
+    sessionTitle: window.__sessionRow.querySelector('.agent-name').textContent,
+    removedSidebarRows: window.__removedSidebarRows,
+  }));
+  const watchRows = async (agentId) => {
+    const box = await app(agentId).boundingBox();
+    await page.mouse.move(box.x + 60, box.y + box.height / 2, { steps: 3 });
+    await page.waitForTimeout(300); // let the 0.2s hover transition settle
+    await page.evaluate(() => {
+      window.__keptRow = document.querySelector('[data-layout-handle="app:memo"]');
+      window.__sessionRow = document.querySelector('.agent-runtime-item[data-agent-id="session-demo"]');
+      // 首次整表渲染得到的会话行标记，作为"新行内容完整"的对照（忽略指针移动写入的内联 style）。
+      window.__normalizeRow = el => {
+        const clone = el.cloneNode(true);
+        clone.removeAttribute('style');
+        clone.querySelectorAll('[style]').forEach(node => node.removeAttribute('style'));
+        return clone.outerHTML;
+      };
+      window.__sessionRowHtml = window.__normalizeRow(window.__sessionRow);
+      window.__removedSidebarRows = 0;
+      new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.removedNodes) {
+            if (node instanceof Element && (node.matches('.agent-item') || node.querySelector('.agent-item'))) {
+              window.__removedSidebarRows += 1;
+            }
+          }
+        }
+      }).observe(document.getElementById('agent-list'), { childList: true, subtree: true });
+    });
+  };
+  const sampleMemoBackground = () => page.evaluate(() => {
+    window.__backgroundSamples = [];
+    const tick = () => {
+      window.__backgroundSamples.push(getComputedStyle(window.__keptRow).backgroundColor);
+      if (window.__backgroundSamples.length < 12) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const backgroundSamples = () => page.waitForFunction(() => window.__backgroundSamples?.length >= 12, null, { timeout: 5000 })
+    .then(() => page.evaluate(() => window.__backgroundSamples));
+  const editAgents = (edit) => page.evaluate((value) => window.fixtureEditAgents(value), edit);
+
+  // A list update landing while the button is held is deferred by the press gesture;
+  // the release must not rebuild the pressed row before click is dispatched.
+  {
+    const box = await app('qqbot').boundingBox();
+    await page.mouse.move(box.x + 60, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => window.__fixtureSetCalling('session-demo', true));
+    await page.mouse.up();
+    await page.waitForFunction(() => document.getElementById('navigation').textContent === 'qqbot', null, { timeout: 1500 });
+    await page.evaluate(() => window.__fixtureSetCalling('session-demo', false));
+    console.log('PASS one click navigates even when a list update lands while the button is held');
+  }
+
+  // The mouse rests on a row and another row changes: the hovered row keeps its node
+  // and its highlight through the update, and the changed row is updated in place.
+  await watchRows('memo');
+  const settled = await page.evaluate(() => getComputedStyle(window.__keptRow).backgroundColor);
+  await sampleMemoBackground();
+  await page.waitForTimeout(60);
+  await page.evaluate(() => window.__fixtureSetCalling('session-demo', true));
+  const hovered = await backgroundSamples();
+  assert.deepEqual([...new Set(hovered)], [settled], 'hover highlight stays steady across a rebuild caused by another row');
+  let state = await rowState();
+  assert.equal(state.memoIsKept && state.memoHover, true, 'hovered row keeps its node');
+  assert.equal(state.sessionIsKept && state.sessionCalling, true, 'changed session row is updated in place');
+  assert.equal(state.removedSidebarRows, 0, 'no sidebar row is replaced');
+  await editAgents({ renameSession: '改名后的会话' });
+  state = await rowState();
+  assert.equal(state.sessionIsKept && state.sessionTitle === '改名后的会话', true, 'text change lands on the same node');
+  await editAgents({ addSession: 'session-beta' });
+  state = await rowState();
+  assert.deepEqual(await page.locator('.agent-runtime-item').evaluateAll((els) => els.map((el) => el.dataset.agentId)), ['session-beta', 'session-demo']);
+  assert.equal(state.sessionIsKept && state.removedSidebarRows === 0, true, 'a new row is inserted without touching existing rows');
+  await editAgents({ removeSessions: ['session-beta', 'session-demo'] });
+  assert.equal(await page.locator('.agent-runtime-item').count(), 0, 'a removed session drops its row');
+  assert.equal(await page.locator('#prebuilt-agent-list .agent-entry > .agent-runtime-list').count(), 0);
+  state = await rowState();
+  assert.equal(state.memoIsKept && state.memoHover, true, 'hovered row is untouched by row removal elsewhere');
+  // Back to the state of the first render (not calling), then compare the re-added row with it.
+  await page.evaluate(() => window.__fixtureSetCalling('session-demo', false));
+  await page.evaluate((list) => window.fixtureSetAgents(list), fixture.initialAgents);
+  state = await rowState();
+  assert.equal(state.sessionIsKept, false, 'a re-added session is a new row');
+  assert.equal(state.memoIsKept, true, 'hovered row survives add and remove cycles');
+  const readdedRow = await page.locator('.agent-runtime-item[data-agent-id="session-demo"]').evaluate((el) => ({
+    html: window.__normalizeRow(el), reference: window.__sessionRowHtml,
+  }));
+  if (readdedRow.html !== readdedRow.reference) {
+    let at = 0;
+    while (readdedRow.html[at] === readdedRow.reference[at]) at += 1;
+    assert.fail(`a re-added row is identical to its first render; first difference at ${at}\n`
+      + `  got      …${readdedRow.html.slice(Math.max(0, at - 60), at + 120)}\n`
+      + `  expected …${readdedRow.reference.slice(Math.max(0, at - 60), at + 120)}`);
+  }
+
+  // Inline pointer state on a runtime row survives an in-place update of that row.
+  const sessionBox = await page.locator('.agent-runtime-item[data-agent-id="session-demo"]').boundingBox();
+  await page.mouse.move(sessionBox.x + sessionBox.width - 10, sessionBox.y + sessionBox.height / 2, { steps: 3 });
+  await page.evaluate(() => {
+    window.__sessionRow = document.querySelector('.agent-runtime-item[data-agent-id="session-demo"]');
+  });
+  assert.equal(await page.evaluate(() => window.__sessionRow.style.getPropertyValue('--more-vis')), 'visible', 'pointer move over the row leaves inline state');
+  await page.evaluate(() => window.__fixtureSetCalling('session-demo', true));
+  assert.deepEqual(await page.evaluate(() => [
+    document.querySelector('.agent-runtime-item[data-agent-id="session-demo"]') === window.__sessionRow,
+    window.__sessionRow.classList.contains('calling'),
+    window.__sessionRow.style.getPropertyValue('--more-vis'),
+  ]), [true, true, 'visible'], 'in-place update keeps the node and its inline pointer state');
+  await page.evaluate(() => window.__fixtureSetCalling('session-demo', false));
+
+  // Arrangement handles are part of the row markup as far as reuse is concerned.
+  assert.deepEqual(await app('memo').evaluate((el) => ({
+    tabindex: el.getAttribute('tabindex'), role: el.getAttribute('role'), hasTitle: !!el.title,
+    parent: el.parentElement.dataset.layoutId, focused: document.activeElement === el,
+  })), {
+    tabindex: '0', role: 'button', hasTitle: true, parent: 'app:memo', focused: false,
+  });
+  // A forced re-render of unchanged data replaces nothing.
+  await page.evaluate(() => { window.__removedSidebarRows = 0; });
+  await page.locator('#refresh').dispatchEvent('click');
+  state = await rowState();
+  assert.equal(state.removedSidebarRows, 0, 'a forced re-render replaces nothing');
+  assert.equal(state.memoIsKept && state.sessionIsKept, true, 'a forced re-render keeps the existing rows');
+  console.log('PASS unchanged rows keep their nodes, highlight and handle decoration across updates');
 
   await drag(app('coder'), folder('prebuilt-group'));
   assert.equal(await page.locator('#prebuilt-agent-list [data-agent-id="coder"]').count(), 1);

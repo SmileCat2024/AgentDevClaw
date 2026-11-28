@@ -13,7 +13,11 @@
  *     改为 import。
  *   - 对外 API 仍是 `window.ClawSidebarLayout`（sidebar-render / 诊断面消费），
  *     经 KernelState 桥键注册，不自造 `window.X = ...`。
+ *   - 列表落 DOM 走 sidebar-reconcile 的行级复用：条目按身份对齐，标记没变的
+ *     行保留原节点；整理把手等渲染后才加的属性经 `prepareRow` 同样加到新行上。
  */
+import { reconcileSidebarRows } from './sidebar-reconcile.js';
+
 const folderIds = ['prebuilt-group', 'tool-group'];
 const groupKeys = ['prebuilt', 'tool'];
 const endpoint = '/protoclaw/workspace_settings/sidebar_layout';
@@ -110,14 +114,13 @@ function render(groups) {
   const focusId = document.activeElement?.dataset?.layoutHandle;
   const next = project(groups);
   const agents = new Map(groupKeys.flatMap(key => groups[key] || []).map(agent => [agent.id, agent]));
-  root.querySelectorAll(':scope > .sidebar-root-app').forEach(el => el.remove());
   const labels = zh() ? ['系统空间', '工具与效率'] : ['System spaces', 'Tools & productivity'];
   for (const folder of next.folders) {
     const el = document.getElementById(folder.id);
     const header = el.querySelector('.agent-group-header');
     const items = el.querySelector('.agent-group-items');
     const entries = folder.apps.map(id => agents.get(id)).filter(Boolean);
-    window.renderAgentGroup(items, el, el.querySelector('.agent-group-count'), entries, { prebuilt: true });
+    window.renderAgentGroup(items, el, el.querySelector('.agent-group-count'), entries, { prebuilt: true, prepareRow: decorateRow });
     // Empty folders remain available as destinations after their last app moves out.
     el.style.display = '';
     el.dataset.layoutId = `folder:${folder.id}`;
@@ -128,34 +131,49 @@ function render(groups) {
     header.title = zh() ? '长按拖动排序；键盘空格整理、方向键选择位置、回车确认' : 'Hold to reorder; Space to arrange, arrows to choose, Enter to confirm';
     header.querySelector('.agent-group-header-label > span:last-child').textContent = labels[folderIds.indexOf(folder.id)];
     el.classList.toggle('collapsed', folder.collapsed);
-    decorate(items);
   }
+  // 顶层 APP：外层容器按身份复用，标记没变的条目保留原节点（悬停、焦点不丢）。
+  const wrappers = new Map([...root.querySelectorAll(':scope > .sidebar-root-app')].map(el => [el.dataset.layoutId, el]));
+  const ordered = [];
   for (const id of next.order) {
-    if (id.startsWith('folder:')) root.appendChild(document.getElementById(id.slice(7)));
-    else {
-      const agent = agents.get(id.slice(4));
-      if (!agent) continue;
-      const el = document.createElement('div');
+    if (id.startsWith('folder:')) {
+      const folderEl = document.getElementById(id.slice(7));
+      if (folderEl) ordered.push(folderEl);
+      continue;
+    }
+    const agent = agents.get(id.slice(4));
+    if (!agent) continue;
+    let el = wrappers.get(id);
+    if (!el) {
+      el = document.createElement('div');
       el.className = 'sidebar-root-app';
       el.dataset.layoutId = id;
-      el.innerHTML = window.renderAgentItems([agent], { prebuilt: true });
-      decorate(el);
       root.appendChild(el);
+      wrappers.set(id, el);
     }
+    reconcileSidebarRows(el, window.renderAgentItems([agent], { prebuilt: true }), { prepare: decorateRow });
+    ordered.push(el);
   }
-  root.appendChild(document.getElementById('external-group'));
-  document.getElementById('external-group').classList.toggle('collapsed', next.externalCollapsed);
+  wrappers.forEach((el, id) => { if (!ordered.includes(el)) el.remove(); });
+  const external = document.getElementById('external-group');
+  // 只在顺序不符时移动节点：移动等于移除后重新插入，会打断被移动行上的悬停。
+  for (let index = 0; index < ordered.length; index += 1) {
+    const slot = root.children[index];
+    if (slot !== ordered[index]) root.insertBefore(ordered[index], slot === external || slot === undefined ? null : slot);
+  }
+  if (root.lastElementChild !== external) root.appendChild(external);
+  external.classList.toggle('collapsed', next.externalCollapsed);
   if (focusId) [...root.querySelectorAll('[data-layout-handle]')].find(el => el.dataset.layoutHandle === focusId)?.focus({ preventScroll: true });
 }
 
-function decorate(container) {
-  container.querySelectorAll('[data-agent-prebuilt="true"]').forEach(el => {
-    el.dataset.layoutHandle = `app:${el.dataset.agentId}`;
-    el.setAttribute('tabindex', '0');
-    el.setAttribute('role', 'button');
-    el.title = zh() ? '点击打开；长按拖动整理，或按空格整理' : 'Click to open; hold or press Space to arrange';
-    el.parentElement.dataset.layoutId = el.dataset.layoutHandle;
-  });
+/** 把渲染出的工作空间条目变成整理把手；entry 是直接包住 `.agent-item` 的那一层。 */
+function decorateRow(entry) {
+  const el = entry.firstElementChild;
+  el.dataset.layoutHandle = `app:${el.dataset.agentId}`;
+  el.setAttribute('tabindex', '0');
+  el.setAttribute('role', 'button');
+  el.title = zh() ? '点击打开；长按拖动整理，或按空格整理' : 'Click to open; hold or press Space to arrange';
+  entry.dataset.layoutId = el.dataset.layoutHandle;
 }
 
 function current() { return project(window.groupConnectedAgents(window.allAgents)); }
@@ -235,7 +253,17 @@ function finish(commit) {
     const next = moved(value, old.source, old.target);
     if (JSON.stringify(value) !== JSON.stringify(next)) void save(next);
     else window.renderAgentList();
-  } else window.renderAgentList();
+  } else renderAfterGesture();
+}
+
+// 按压结束后的补渲染推迟到当前输入任务之后。浏览器在 pointerup 的监听器跑完
+// 后才派发 click：此刻同步重渲若移动或移除了被按住的条目，按下与松开就落在
+// 不同节点上，click 不再产生，短按导航丢失——按压期间到达的轮询 / SSE 更新
+// 是触发条件。行级复用已保证内容变化的条目不被换掉，这里兜住顺序变化与条目
+// 移除。必须是宏任务：微任务会在 pointerup 与 click 之间执行。renderAgentList
+// 自带签名去重与交互态守卫，多调一次没有副作用。
+function renderAfterGesture() {
+  setTimeout(() => window.renderAgentList(), 0);
 }
 
 root.addEventListener('pointerdown', event => {

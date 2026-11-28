@@ -989,10 +989,14 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - 权威存储为用户数据根 `workspace-settings.json` 的 `sidebarLayout` 节，经 `/protoclaw/workspace_settings/sidebar_layout` GET/PUT 读写，复用设置文件写锁和原子落盘，保留 visibility/resourcePolicy 兄弟节。布局用稳定应用 ID 和文件夹 ID，隐藏只影响呈现、不删除位置；新应用追加到默认文件夹。设置文件或 `sidebarLayout` 节缺省时返回 `null`，前端按默认分组与展开状态呈现；首次排序或切换折叠才落盘，保留已有设置兄弟节。
 - `sidebar-layout.js` 必须先于 `sidebar-render.js` 加载。首次加载与 agents 并行取布局；重新聚焦/前台恢复时读最新服务端布局。读取失败禁止整理，仅 console.warn 诊断；保存期间禁止再次整理，失败静默回滚，不退到本地浏览器存储。
 - `renderAgentList` 在按压/拖动期间不替换 DOM，手势结束后消费最新 agents；布局与语言进入渲染签名。文件夹折叠从布局恢复，项目目录折叠仍归原逻辑，不混入布局。
+- **行级复用（2026-11-29）**：列表落 DOM 走 `modules/sidebar-reconcile.js` 的 `reconcileSidebarRows`，不再整组 `innerHTML` 替换。行身份取 `.agent-item` 的 `data-agent-id`（工作空间 = APP id，会话 = runtimeId）；包着工作空间条目的外层 `.agent-entry` 以内部条目的身份为准；项目组取 `projectKey`。身份与标记都没变的行保留原节点；内容变化的行就地更新；顺序变化只移动；多余行移除、新行插入。历史事故：轮询 tick、SSE 调用状态翻转让整组换节点，鼠标停着的行先失去 `:hover`、再经 `.agent-item` 的 0.2s 背景过渡淡回，表现为高亮灭掉又亮；按压期间到达的更新在松开时补做重建，被按住的行在 `click` 派发前被换掉，`click` 不再产生，短按导航丢失。
+- 行级复用的三条约束：① 行标记不得带 `style` 属性——`style` 是运行期交互态（`onSidebarItemPointerMove` 写入的悬停渐显变量），就地更新不同步它；② 渲染后才加到行上的属性与类（整理把手的 `tabindex` / `role` / `data-layout-handle`）必须经 `prepareRow` 同样加到新行上再比对，否则会被当作差异清除；③ 数据驱动的类名切换（选中、调用中）在同步时不过渡，与整表重建的表现一致，过渡只留给悬停这类交互。
+- 手势结束后的补渲染必须是宏任务（`sidebar-layout.js` 的 `renderAfterGesture`）：浏览器在 `pointerup` 监听器跑完之后才派发 `click`，此刻同步重渲若移动或移除了被按住的条目，按下与松开就落在不同节点上，`click` 不再产生；微任务同样早于 `click`。`renderAgentList` 自带签名去重与交互态守卫，多调一次没有副作用。
+- 右键菜单与行内重命名期间的渲染守卫不因行级复用而取消：守卫保证的是"此时不动 DOM"，复用只保证标记未变的行不动，被菜单锚定或正在编辑的行自身可能正在变化。
 - 长按拖动与键盘整理共用移动函数；短按保持导航/折叠，Esc、pointercancel、失焦取消不落盘，拖动松手抑制合成点击，下一次真实按压立即解除抑制。会话引用拖拽不是应用整理手势。
 - 落点按布局矩形解析，行间空隙归属相邻插入位置，不按 `elementFromPoint` 命中的后代元素切换语义；文件夹标题触发放入，描边覆盖整个文件夹容器（标题与内容），鼠标与键盘共用；描边由不占布局、不可命中的上层伪元素绘制，不铺整块强调底色，保留内部卡片选中底色且不被卡片覆盖；应用区排序，左缘顶层排序。源条目整块（含运行会话）不作为目标。相同落点不重写高亮，源条目淡化；拖动过程只显示落点，全程不显示保存/错误状态条，诊断走 console.warn。浏览器回归须逐像素跨越行间空隙及标题边缘，并验证手势期间列表尺寸不变。
 - 当前文件夹只有系统空间和工具与效率。读取存量 `work-group-group` 文件夹时原位展开其已保存应用为顶层条目，保留其他顺序、隐藏位置和折叠状态；后续保存只接受当前文件夹，不继续写入已退役分类。
-- 回归：`test/sidebar-layout.test.js`、`test/frontend-sidebar-layout.test.js`；真实 Chromium 手势及共享 HTTP 存储验证运行 `test/sidebar-layout-browser-check.mjs`，隔离 fixture 不访问真实用户资产。
+- 回归：`test/sidebar-layout.test.js`、`test/frontend-sidebar-layout.test.js`；真实 Chromium 手势及共享 HTTP 存储验证运行 `test/sidebar-layout-browser-check.mjs`（夹具按 `index.html` 的装载方式加载真实 ES 模块，先 classic 相的 `kernel-state` 桥与宿主面，再求值 `sidebar-render` 与 `sidebar-layout`），隔离 fixture 不访问真实用户资产。同一文件覆盖"按压期间到达的更新不吞掉一次点击"与"未变化的行跨重渲保留节点、悬停高亮稳定、变化的行就地更新"。
 
 ## 12b. 右侧面板注册表：面板清单的单一真相（2026-09-23）
 

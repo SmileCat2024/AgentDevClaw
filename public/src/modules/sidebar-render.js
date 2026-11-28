@@ -51,6 +51,7 @@ import { currentRuntimeAgentId } from './orchestration-state.js';
 import { activeFeaturePanel } from './render-entry-state.js';
 import { callActivity } from './p2-bootstrap-call-activity.js';
 import { domRefs } from './p2-bootstrap-dom.js';
+import { reconcileSidebarRows } from './sidebar-reconcile.js';
 import {
   _agentSuspended,
   collectRuntimeEntriesForPrebuilt,
@@ -380,7 +381,9 @@ export function getAgentIconHtml(agentId) {
 export function renderAgentGroup(listElement, groupElement, countElement, agents, options = {}) {
   groupElement.style.display = agents.length ? '' : 'none';
   countElement.textContent = String(agents.length);
-  listElement.innerHTML = renderAgentItems(agents, options);
+  // 行级复用而非 innerHTML 整组替换：标记没变的行保留原节点，悬停、焦点与
+  // 进行中的动画不中断（约束见 sidebar-reconcile.js 文件头）。
+  reconcileSidebarRows(listElement, renderAgentItems(agents, options), { prepare: options.prepareRow || null });
 }
 
 export function renderAgentItems(agents, { prebuilt = false } = {}) {
@@ -645,11 +648,12 @@ export function createAgentCallStatesHost() {
 
 let lastAgentListRenderSignature = '';
 
-// 右键 / ⋯ 菜单打开期间抑制全量重建（对齐布局拖拽 isInteracting 与重命名
-// .editing 守卫）：菜单锚定的条目被 innerHTML 替换会撤走锚点、丢 hover 内联
-// 状态，表现为菜单使用中的视觉闪动。抑制不是丢弃——置位 pending 标志，菜
-// 单关闭后的下一次 renderAgentList 调用（轮询 tick / SSE 事件，≤3s）立即
-// 补上被延迟的重建（签名机制会判定是否真的需要重建）。
+// 右键 / ⋯ 菜单打开期间抑制列表重渲（对齐布局拖拽 isInteracting 与重命名
+// .editing 守卫）：菜单锚定的条目若在菜单打开期间被更新或移除，会撤走锚点
+// （行级复用只保证标记未变的行不动；锚点行自身的状态可能正在变，例如正在
+// 关闭的会话）。抑制不是丢弃——置位 pending 标志，菜单关闭后的下一次
+// renderAgentList 调用（轮询 tick / SSE 事件，≤3s）立即补上被延迟的重渲
+// （签名机制会判定是否真的需要）。
 const CONTEXT_MENU_ELEMENT_IDS = [
   'ctx-menu', 'agent-context-menu',
   'compact-context-menu', 'project-context-menu', 'feature-repo-context-menu',
