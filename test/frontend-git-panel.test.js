@@ -55,13 +55,22 @@ const okBranches = { ok: true, locals: [], remotes: [], current: 'main' };
 const record = { workspace_sessions: { sessions: [{ id: 'sess-1', openDirectory: '/repo' }] } };
 
 async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) {
-  const timers = new Set();
+  const timers = new Map();
   const bodyListeners = {};
   const docBodyListeners = {};
   const appendedBodyNodes = [];
   let autoTickFn = null;
-  const trackedSetTimeout = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
-  const trackedSetInterval = (fn, ms) => { autoTickFn = fn; const t = setInterval(fn, ms); timers.add(t); return t; };
+  const trackedSetTimeout = (fn, ms) => {
+    const t = setTimeout(() => { timers.delete(t); fn(); }, ms);
+    timers.set(t, { fn, ms, interval: false });
+    return t;
+  };
+  const trackedSetInterval = (fn, ms) => {
+    autoTickFn = fn;
+    const t = setInterval(fn, ms);
+    timers.set(t, { fn, ms, interval: true });
+    return t;
+  };
   const trackedClear = (t) => { clearTimeout(t); clearInterval(t); timers.delete(t); };
   const body = {
     addEventListener(type, fn) { (bodyListeners[type] = bodyListeners[type] || []).push(fn); },
@@ -121,7 +130,15 @@ async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) 
     getCurrentAgentRecord: () => agentRecord,
     renderFeaturePanel: () => { ctx.__dom = ctx.__gitPanel.render(); },
   });
-  ctx.__disposeTimers = () => { for (const t of timers) trackedClear(t); timers.clear(); };
+  ctx.__disposeTimers = () => { for (const t of timers.keys()) trackedClear(t); timers.clear(); };
+  ctx.__advanceTimers = (ms) => {
+    for (const [timer, details] of [...timers]) {
+      if (details.ms <= ms && !details.interval) {
+        trackedClear(timer);
+        details.fn();
+      }
+    }
+  };
   ctx.__appendedBodyNodes = appendedBodyNodes;
   ctx.__autoTick = () => { if (autoTickFn) autoTickFn(); };
   ctx.__fireBody = (type, event) => (bodyListeners[type] || []).forEach((fn) => fn(event));
@@ -163,6 +180,8 @@ describe('git-panel 刷新链路稳定性', () => {
 
       let hoverRow = {
         isConnected: true,
+        matches: (selector) => selector === ':hover' && hoverRow.isHovered,
+        isHovered: true,
         dataset: { gpCommit: 'a1b2c3d4e5f6' },
         attributes: {},
         setAttribute(name, value) { this.attributes[name] = value; },
@@ -197,6 +216,45 @@ describe('git-panel 刷新链路稳定性', () => {
       assert.match(popup.stats.innerHTML, /1 个文件变更/);
       assert.match(popup.stats.innerHTML, /git-num is-add[^>]*>\+3 新增</, '新增行数使用既有新增颜色样式');
       assert.match(popup.stats.innerHTML, /git-num is-del[^>]*>-2 删除</, '删除行数使用既有删除颜色样式');
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
+  it('延迟期间指针已离开提交行时，不在旧行位置打开悬浮卡', async () => {
+    const ctx = await makeSandbox({ fetchImpl: goodFetch() });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const hoverRow = {
+        isConnected: true,
+        isHovered: true,
+        matches(selector) { return selector === ':hover' && this.isHovered; },
+        contains: () => false,
+        setAttribute() {},
+        removeAttribute() {},
+        getBoundingClientRect: () => ({ top: 30, left: 20, right: 220, bottom: 56 }),
+        dataset: { gpCommit: 'a1b2c3d4e5f6' },
+      };
+      ctx.__fireBody('pointerover', {
+        type: 'pointerover',
+        target: { closest: () => hoverRow },
+        relatedTarget: null,
+      });
+      // 指针扫过提交行后进入弹窗将要覆盖的空白区域。离开事件已发出，
+      // 后续延迟回调不能仅凭旧的 pointerover 继续开卡。
+      hoverRow.isHovered = false;
+      ctx.__fireBody('pointerout', {
+        type: 'pointerout',
+        target: { closest: () => hoverRow },
+        relatedTarget: null,
+      });
+      ctx.__advanceTimers(450);
+      assert.equal(
+        ctx.__appendedBodyNodes.some((node) => node.className === 'git-commit-hover'),
+        false,
+        '指针离开提交行后，延迟打开不应在之前的坐标创建卡片',
+      );
     } finally {
       ctx.__disposeTimers();
     }

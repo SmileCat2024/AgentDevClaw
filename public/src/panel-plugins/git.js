@@ -859,7 +859,13 @@
       commitHover = popup;
     };
     if (immediate) show();
-    else commitHoverTimer = setTimeout(() => { commitHoverTimer = null; show(); }, 450);
+    else commitHoverTimer = setTimeout(() => {
+      commitHoverTimer = null;
+      // The pointer may leave the row without a delegated pointerout reaching
+      // this panel (for example, when moving through an overlay's future area).
+      if (typeof row.matches === 'function' && !row.matches(':hover')) return;
+      show();
+    }, 450);
   }
   function onCommitHoverIn(e) {
     const row = e.target.closest?.('[data-gp-commit]');
