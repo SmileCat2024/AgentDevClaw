@@ -45,6 +45,11 @@ import {
   currentConversationScope,
   instanceKeyOf,
 } from './panel-instance-identity.js';
+import {
+  setRegistryProvider,
+  notifyRegistryChanged,
+  setActivePanel as setLayoutActivePanel,
+} from './panel-layout-store.js';
 
 const { featurePanel, featurePanelTitle, featurePanelBody } = domRefs;
 
@@ -297,6 +302,7 @@ function destroyRegisteredEntry(entry, reason) {
     delete featurePanelBody.dataset.panel;
   }
   syncStageVisibility();
+  notifyRegistryChanged(); // 登记表变化 → 布局记录同步（ADR-0060 决策 6）
 }
 
 /**
@@ -332,6 +338,117 @@ function leaveInPlaceContent(reason) {
   reclaimRegisteredInstance(reason);
 }
 
+// ── 布局记录的登记表侧能力（panel-layout-store 的 provider）────────
+// 布局模块（存储与恢复编排）经这组函数读取登记表事实、按记录重建实例；
+// 注入方向见 panel-layout-store.js 文件头（本模块 import 它，反向能力注入，
+// 避免 import 环）。登记表每次实质变化（创建/固定/销毁）都通知重建。
+
+/** 保活实例清单（布局记录只收 keepAlive 且有归属范围的实例；跟随不进记录）。 */
+function listAliveInstances() {
+  const result = [];
+  for (const entry of panelInstances.values()) {
+    if (!entry.keepAlive || !entry.scope) continue;
+    result.push({ panelId: entry.panelId, scope: { ...entry.scope }, instanceKey: entry.instanceKey });
+  }
+  return result;
+}
+
+/**
+ * 浮出节点的原位宿主属于哪个实例（openFloating 记录的 home：节点浮出前的父节点）。
+ * 挂账按祖先链归属：home 可能位于面板内部包装层之下（body > div.wrap > node 是
+ * 真实面板最常见的结构），沿祖先链向上命中任一登记实例的 node 即归属该实例；
+ * 跨 Shadow DOM 边界——元素的 parentElement 为空时取 getRootNode() 的 host，
+ * home 本身是 ShadowRoot 时取它的 host。身份比较用 instanceKey。
+ */
+function findEntryByHostNode(home) {
+  if (!home) return null;
+  let current = home.host || home; // home 是 ShadowRoot 时从宿主元素起走
+  const seen = new Set();
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    for (const entry of panelInstances.values()) {
+      if (current === entry.node) return entry;
+    }
+    const root = typeof current.getRootNode === 'function' ? current.getRootNode() : null;
+    const acrossShadow = root && root.host ? root.host : null;
+    current = current.parentElement || acrossShadow || null;
+  }
+  return null;
+}
+
+function findEntryByInstanceKey(instanceKey) {
+  for (const entry of panelInstances.values()) {
+    if (entry.instanceKey === instanceKey) return entry;
+  }
+  return null;
+}
+
+/**
+ * 按布局记录的归属范围创建实例（恢复浮动实例用，ADR-0060 决策 6）：
+ * 记录只收保活实例，keepAlive 恒 true；scope 用记录事实（不走 overlay）；
+ * settingsKey 与正常渲染同源（pluginPanelContext），后续在位判定（R4+R8）
+ * 不因恢复路径而漂移。创建为隐藏形态（不占共用 body、不影响显示状态——
+ * 记录面板是当前打开面板时在位实例已由 restoreActivePanel 先行创建，这里
+ * 只会以隐藏形态重建），mount 上下文 visible 与传入一致（默认 false）。
+ */
+function createInstanceFromRecord(panelId, scope, { visible = false } = {}) {
+  const panel = window.ClawPanels.get(panelId);
+  if (!panel || !isBindingDeclared(panel) || typeof panel.mountBody !== 'function') return null;
+  const instanceKey = instanceKeyOf(panelId, scope);
+  if (!instanceKey) return null;
+  const baseContext = pluginPanelContext(panelId, { skipOverlay: true });
+  const plan = {
+    scope: { ...scope },
+    identity: scope.level === 'conversation' ? { agentId: scope.agentId, sessionId: scope.sessionId } : null,
+    pinned: scope.level === 'conversation',
+    keepAlive: true,
+    instanceKey,
+    settingsKey: baseContext.settingsKey ?? null,
+  };
+  const node = document.createElement('div');
+  node.className = 'feature-panel-instance is-stashed'; // 隐藏形态：原地隐藏，接回时才移除类
+  node.dataset.panelInstance = instanceKey;
+  let bodyEl = node;
+  if (panel.isolation === 'shadow') bodyEl = node.attachShadow({ mode: 'open' });
+  instanceLayerEl().appendChild(node);
+  const entry = {
+    panelId,
+    binding: resolveBinding(panel),
+    scope: { ...scope },
+    keepAlive: true,
+    instanceKey,
+    node,
+    bodyEl,
+    settingsKey: plan.settingsKey,
+    visible,
+    lastContext: null,
+    unmount: () => panel.unmountBody?.(bodyEl),
+    stashed: true, // 隐藏形态：不占共用 body，显示状态不受影响
+  };
+  const mountContext = buildInstanceContext(baseContext, plan, entry);
+  entry.lastContext = mountContext;
+  panelInstances.set(`${panelId}::${instanceKey}`, entry);
+  try {
+    panel.mountBody(bodyEl, mountContext);
+  } catch (err) {
+    console.error(`[panel:${panelId}] mountBody failed (restore)`, err);
+    panelInstances.delete(`${panelId}::${instanceKey}`);
+    node.remove();
+    return null;
+  }
+  notifyRegistryChanged();
+  return { bodyEl, context: mountContext };
+}
+
+setRegistryProvider({
+  listAliveInstances,
+  findEntryByHostNode,
+  findEntryByInstanceKey,
+  createInstanceFromRecord,
+  togglePanel: toggleFeaturePanel,
+  renderActivePanel: () => renderFeaturePanel(),
+});
+
 /** 面板从注册表消失时（摘除钩子）清掉它的全部实例，含暂存（R9）。 */
 function releaseAllRegisteredInstances(panelId) {
   for (const [key, entry] of [...panelInstances]) {
@@ -343,6 +460,7 @@ function releaseAllRegisteredInstances(panelId) {
     entry.node.remove();
   }
   syncStageVisibility();
+  notifyRegistryChanged(); // 登记表变化 → 布局记录同步（ADR-0060 决策 6）
 }
 
 /**
@@ -397,6 +515,7 @@ export function adoptSceneInstance(panelId, scope) {
   const mounted = findMountedInstanceEntry(panelId);
   if (!mounted || !isSameInstanceScope(mounted.scope, scope)) return false;
   mounted.keepAlive = true;
+  notifyRegistryChanged(); // 转正（跟随 → 保活）→ 布局记录收进该实例
   return true;
 }
 
@@ -583,6 +702,7 @@ function createInstanceEntry(panel, panelId, plan, baseContext) {
     node.remove(); // 挂载失败视作未挂载，防幽灵 unmount
   }
   syncStageVisibility();
+  notifyRegistryChanged(); // 登记表变化 → 布局记录同步（ADR-0060 决策 6）
 }
 
 /** 声明 binding 的容器面板渲染：原地更新 / 暂存接回 / 新建，单实现（R2）。 */
@@ -939,7 +1059,7 @@ export async function openPanelRequest(request) {
     }
     // 在位校验（ADR-0059）：登记实例按归属范围做同一实例判定（R4），
     // 双方都取不到范围视为同一个临时实例；未声明面板只看在位容器身份。
-    let inPlaceNode = null;
+    let inPlaceNode;
     if (registeredPanel) {
       const entry = findMountedInstanceEntry(panel.id);
       if (!entry || entry.node.isConnected === false) {
@@ -1004,6 +1124,9 @@ export function toggleFeaturePanel(panelId) {
   }
 
   setActiveFeaturePanel(wasOpen ? null : panelId);
+  // 用户明确打开/切换/关闭才写布局记录（ADR-0060 决策 4）；页面变化或窗口
+  // 过窄导致的清空走 setActiveFeaturePanel(null) 的其他调用点，不经过这里。
+  setLayoutActivePanel(wasOpen ? null : panelId);
   renderFeaturePanel({ deferBody: shouldDeferBody });
 
   // 面板打开使中央区低于阈值时做级联适配（收左栏 → 缩右栏）。
@@ -1135,6 +1258,9 @@ if (window.ClawHost && typeof window.ClawHost.setPanelTeardownHook === 'function
     releaseAllRegisteredInstances(panelId);
     if (activeFeaturePanel !== panelId) return;
     setActiveFeaturePanel(null);
+    // 被摘除的正是记录的当前面板 → 记录改写为 null（ADR-0060 决策 4）。
+    // 其余实例摘除后 activePanel 仍指向可用面板，记录不动。
+    setLayoutActivePanel(null);
     renderFeaturePanel();
   });
 }

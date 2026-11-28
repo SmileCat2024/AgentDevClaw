@@ -18,7 +18,6 @@ import { createFrontendSandbox } from './helpers/frontend-vm.js';
 import { createDomHarness } from './helpers/dom-harness.js';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 
-const STATE_KEY = 'claw-plugin-floating:v2';
 // 夹具里浮层内容的尺寸；拖动与边界断言按它计算。
 const FLOAT_SIZE = { width: 200, height: 160 };
 // 动作钮悬在外壳右上角外侧 14px（layout.css .claw-float__actions）：
@@ -381,7 +380,7 @@ describe('ClawHost floats：拉出与放回', () => {
 
 describe('ClawHost floats：拖动与位置记忆', () => {
   it('按住拖动移动浮层，拖出视口时停在可视范围内；松手后位置被记住', () => {
-    const { document, host, storage, viewport } = createFloatHost();
+    const { document, host, viewport } = createFloatHost();
     const { node } = createPanelContent(document);
     host.floats.register('pet', { label: '宠物' });
     tearOffAt(host, node);
@@ -414,12 +413,17 @@ describe('ClawHost floats：拖动与位置记忆', () => {
     assert.equal(shell.classList.contains('is-dragging'), false);
     assert.equal(zone.classList.contains('is-visible'), false, '松手后落点提示收起');
     assert.equal(host.floats.isOpen('pet'), true, '没放在落点上：继续浮着');
-    assert.deepEqual(JSON.parse(storage.getItem(STATE_KEY)), { pet: { ...released, owner: null } }, '松手时的位置连同归属被记住');
+    // 位置不再写浏览器存储（ADR-0060 决策 6）：坐标留在宿主浮层状态里，
+    // 布局层（panel-layout-store）经 getFloatLayoutState 读出写回服务端。
+    assert.deepEqual(
+      Array.from(host.getFloatLayoutState(), (f) => ({ component: f.component, left: f.left, top: f.top })),
+      [{ component: 'pet', left: released.left, top: released.top }],
+      '松手后的坐标留在宿主浮层状态，供布局层读取');
   });
 
   it('原地按下再松开是一次点击：浮层里的内容照常收到它，浮层不拖动、不出落点提示，也不放回', () => {
     const { document, host, viewport } = createFloatHost();
-    const { panel, node } = createPanelContent(document);
+    const { node } = createPanelContent(document);
     host.floats.register('pet', { label: '宠物' });
     tearOffAt(host, node);
     const { shell } = floatOf(document);
@@ -623,45 +627,51 @@ describe('ClawHost floats：拖动与位置记忆', () => {
     assert.equal(node.parentNode, panel, '面板还开着，收起后节点仍在面板里');
   });
 
-  it('重新加载页面后，登记时提供 restore 的组件按记住的位置重建', async () => {
-    const first = createFloatHost();
-    const { node } = createPanelContent(first.document);
-    first.host.floats.register('pet', { label: '宠物' });
-    first.host.floats.tearOff('pet', node);
-    const remembered = positionOf(floatOf(first.document).shell);
-
-    const second = createFloatHost(first.storage);
-    const rebuilt = second.document.createElement('section');
-    let restoreCalls = 0;
-    second.host.floats.register('pet', { label: '宠物', restore: () => { restoreCalls += 1; return rebuilt; } });
+  it('登记时提供 restore 不再自动浮出；恢复由编排层经 restoreFloatComponent 完成', async () => {
+    const { document, host, window } = createFloatHost();
+    const { node } = createPanelContent(document);
+    const calls = [];
+    const rebuilt = document.createElement('section');
+    host.floats.register('pet', {
+      label: '宠物',
+      restore: (bodyEl, context) => {
+        calls.push({ bodyEl, context });
+        return bodyEl === null ? rebuilt : node;
+      },
+    });
     await settle();
+    assert.equal(host.floats.isOpen('pet'), false, 'register 不再触发自动恢复（ADR-0060 决策 6）');
 
-    assert.equal(second.host.floats.isOpen('pet'), true);
-    const { bodyHost } = floatOf(second.document);
-    assert.equal(rebuilt.parentNode, bodyHost.shadowRoot, '重建的节点由浮层持有');
-    assert.deepEqual(positionOf(floatOf(second.document).shell), remembered);
-    assert.equal(restoreCalls, 1);
+    // 实例创建后编排层带着 bodyEl 与上下文来取节点；拿到后由编排层 openFloating。
+    const bodyEl = document.createElement('div');
+    const context = { identity: { agentId: 'a', sessionId: 's' }, instanceKey: 'pet@session:a:s' };
+    const restored = await host.restoreFloatComponent('pet', bodyEl, context);
+    assert.equal(restored, node, 'restore 收到 (bodyEl, context)，返回它的节点');
+    assert.deepEqual(calls, [{ bodyEl, context }]);
+    assert.equal(host.floats.isOpen('pet'), false, '取到节点不等于浮出：浮出由编排层显式 openFloating');
+    host.floats.open('pet', node, { left: 30, top: 40 });
+    assert.equal(host.floats.isOpen('pet'), true);
+    assert.deepEqual(positionOf(floatOf(document).shell), { left: 30, top: 40 });
+    void window;
   });
 
-  it('重新加载后无法重建（没有 restore）的组件不再浮出，记住的状态被清除', async () => {
-    const first = createFloatHost();
-    const { node } = createPanelContent(first.document);
-    first.host.floats.register('pet', { label: '宠物' });
-    first.host.floats.tearOff('pet', node);
-    assert.notEqual(first.storage.getItem(STATE_KEY), '{}');
+  it('restore 给不出节点时如实返回 null，清记录由编排层负责', async () => {
+    const { document, host } = createFloatHost();
+    const { node } = createPanelContent(document);
+    host.floats.register('pet', { label: '宠物', restore: () => null });
+    const restored = await host.restoreFloatComponent('pet', document.createElement('div'), {});
+    assert.equal(restored, null);
+    assert.equal(host.floats.isOpen('pet'), false, '没有节点就不浮出');
 
-    const second = createFloatHost(first.storage);
-    second.host.floats.register('pet', { label: '宠物' });
-    await settle();
-
-    assert.equal(second.host.floats.isOpen('pet'), false);
-    assert.equal(second.storage.getItem(STATE_KEY), '{}');
+    host.floats.register('bare', { label: '无 restore' });
+    assert.equal(await host.restoreFloatComponent('bare', null, {}), null, '没有 restore 的组件返回 null');
+    void node;
   });
 });
 
 describe('ClawHost floats：归属与校验', () => {
   it('插件卸载时它的浮动节点一并离开页面，记住的位置被清除', async () => {
-    const { document, host, storage } = createFloatHost();
+    const { document, host } = createFloatHost();
     const { panel, node } = createPanelContent(document);
     panel.remove();
     await host.activatePlugin('pet-plugin', {
@@ -672,14 +682,15 @@ describe('ClawHost floats：归属与校验', () => {
       },
     });
     assert.equal(host.floats.isOpen('pet'), true);
-    assert.equal(JSON.parse(storage.getItem(STATE_KEY)).pet.owner, 'pet-plugin', '记住的位置带上归属它的插件');
+    // 沙箱对象跨 realm：展开拷贝转回宿主 realm 再比较。
+    assert.deepEqual(Array.from(host.getFloatOwners(), (f) => ({ ...f })), [{ id: 'pet', owner: 'pet-plugin' }], '浮出状态带上归属它的插件，供布局记录标注 owner');
 
     await host.unloadPlugin('pet-plugin');
     assert.equal(host.floats.isOpen('pet'), false);
     assert.equal(document.querySelector('.claw-float'), null, '浮动外壳离开页面');
     assert.equal(node.isConnected, false, '面板已关：浮动节点随插件卸载移除');
     assert.equal(host.floats.getAll().length, 0, '没有残留的浮动组件登记');
-    assert.equal(storage.getItem(STATE_KEY), '{}');
+    assert.equal(host.getFloatLayoutState().length, 0, '浮层状态清空，布局层据此清掉对应 float 记录');
   });
 
   it('mount 抛错回滚时，本轮登记的浮动组件一并收回', async () => {
@@ -762,66 +773,5 @@ describe('ClawHost floats：与界面语言切换的衔接', () => {
       assert.equal(panel.querySelector('.claw-float-placeholder').children[2].textContent, 'Return', '面板里的占位跟着变');
       assert.deepEqual(notified, [node], '插件被告知语言变了');
     });
-  });
-});
-
-describe('ClawHost floats：刷新后恢复的触发', () => {
-  /** 带着上一页留下的浮动状态新建宿主。 */
-  function reloadWith(state) {
-    const first = createFloatHost();
-    first.storage.setItem(STATE_KEY, JSON.stringify(state));
-    return createFloatHost(first.storage);
-  }
-
-  it('插件名下有记住的浮动组件时，声明它的面板会提前装载它', async () => {
-    const { host } = reloadWith({ pet: { left: 40, top: 60, owner: 'pet-plugin' } });
-
-    host.panels.declare('pet-panel', { title: '宠物' }, { pluginId: 'pet-plugin', url: '/plugins/pet/index.js' });
-    host.panels.declare('other-panel', { title: '其他' }, { pluginId: 'other-plugin', url: '/plugins/other/index.js' });
-
-    assert.equal(host.getPluginLoadState('pet-plugin'), 'loading', '没等面板被打开就开始装载');
-    assert.equal(host.getPluginLoadState('other-plugin'), null, '没有浮动组件的插件仍按需装载');
-    // 夹具里没法真正导入模块：等这次装载落定，不把进行中的 promise 留给后面的用例。
-    await settle();
-  });
-
-  it('插件成功激活后，它名下已不再登记的浮动组件记忆被清除', async () => {
-    const { document, host, storage } = reloadWith({
-      pet: { left: 40, top: 60, owner: 'pet-plugin' },
-      gone: { left: 1, top: 2, owner: 'pet-plugin' },
-    });
-    const node = document.createElement('section');
-    await host.activatePlugin('pet-plugin', {
-      id: 'pet-plugin',
-      mount(api) {
-        api.floats.register('pet', { label: '宠物', restore: () => node });
-      },
-    });
-    await settle();
-
-    assert.deepEqual(
-      JSON.parse(storage.getItem(STATE_KEY)),
-      { pet: { left: 40, top: 60, owner: 'pet-plugin' } },
-      '仍在登记的组件记忆保留，其余清掉',
-    );
-  });
-
-  it('插件激活失败时保留记忆，下次加载照常重试恢复', async () => {
-    const saved = { pet: { left: 40, top: 60, owner: 'pet-plugin' } };
-    const { document, host, storage } = reloadWith(saved);
-    const node = document.createElement('section');
-    await assert.rejects(
-      host.activatePlugin('pet-plugin', {
-        id: 'pet-plugin',
-        mount(api) {
-          api.floats.register('pet', { label: '宠物', restore: () => node });
-          throw new Error('boom');
-        },
-      }),
-      /boom/,
-    );
-    await settle();
-
-    assert.deepEqual(JSON.parse(storage.getItem(STATE_KEY)), saved);
   });
 });

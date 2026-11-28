@@ -1505,6 +1505,13 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
   if (activePanelBecameUnavailable && typeof renderFeaturePanel === 'function') {
     renderFeaturePanel();
   }
+  // ── 布局恢复触发（ADR-0060 决策 4/6）：主视图渲染是面板可用性重算的单点
+  // 时机（进会话/切空间/回首页都经过这里）。恢复编排（含提前装载懒面板）在
+  // panel-layout-store；布局晚于面板声明、声明晚于布局两个方向的时序都在
+  // store 内消化，这里只把身份与可用面板集合交给它。
+  if (typeof window.ClawFW?.panelLayoutRecheck === 'function') {
+    window.ClawFW.panelLayoutRecheck({ agentId: agent?.id || null, availablePanelIds });
+  }
   // 离开 group chat workspace 时清理状态（面板可见性已由注册表适用性处理）
   if (!isWorkGroup) {
     if (window._wgActive && typeof window.WorkGroupUI?.deactivate === 'function') {

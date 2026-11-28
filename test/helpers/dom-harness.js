@@ -37,6 +37,11 @@ export function createDomHarness() {
       this.className = '';
       this.parentNode = null;
       this.listeners = new Map();
+      // 与真实 DOM 同语义：父节点是元素时返回它，否则为 null。
+      Object.defineProperty(this, 'parentElement', {
+        get: () => this.parentNode,
+        enumerable: true,
+      });
       this._id = '';
       this._textContent = '';
       this.value = '';

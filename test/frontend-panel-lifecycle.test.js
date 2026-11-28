@@ -345,7 +345,7 @@ function registerContainerPanels(c, log) {
 }
 
 test('固定文件现场在右栏切换后保留原 DOM，重新选择并关闭时精确卸载', async () => {
-  await withPanelHost(async ({ c, mod, panelBody, instanceLayer, document }) => {
+  await withPanelHost(async ({ c, mod, _panelBody, instanceLayer, document }) => {
     const scenes = await c.load('public/src/modules/files-scenes.js');
     const mounts = [];
     const activations = [];
@@ -411,7 +411,7 @@ test('固定文件现场在右栏切换后保留原 DOM，重新选择并关闭�
 // 自有节点的 shadow root；面板摘除时暂存实例一并卸载。
 
 test('工作空间级声明面板：切走暂存保活，切回原样接回，换对话不重挂', async () => {
-  await withPanelHost(async ({ c, mod, panelBody, instanceLayer, document }) => {
+  await withPanelHost(async ({ c, mod, _panelBody, instanceLayer, document }) => {
     const mounts = [];
     const updates = [];
     const unmounts = [];
@@ -561,7 +561,7 @@ test('线程索引晚到：不重挂，面板拿到的实例键不变', async ()
   });
 });
 
-test('没有当前对话：临时实例可挂载，对话出现后按新实例处理', async () => {  await withPanelHost(async ({ c, mod, panelBody }) => {
+test('没有当前对话：临时实例可挂载，对话出现后按新实例处理', async () => {  await withPanelHost(async ({ c, mod, _panelBody }) => {
     const mounts = [];
     const unmounts = [];
     let view = null;
@@ -669,7 +669,7 @@ test('隔离声明面板的四个回调拿到同一个 shadow root（F5）', asy
 });
 
 test('工作空间级临时实例离开时卸载，不滞留暂存区（F6）', async () => {
-  await withPanelHost(async ({ c, mod, instanceLayer, document }) => {
+  await withPanelHost(async ({ c, mod, instanceLayer, _document }) => {
     const mounts = [];
     const unmounts = [];
     let hostResolved = false;
@@ -730,7 +730,7 @@ test('面板被摘除时，暂存实例也被卸载（R9）', async () => {  awa
 });
 
 test('visible 通知序列：打开、切走、切回、关闭右栏、再打开', async () => {
-  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+  await withPanelHost(async ({ c, mod, _instanceLayer }) => {
     const updates = [];
     c.window.ClawPanels.register('ws-vis', {
       when: { surfaces: ['chat'] },
@@ -792,7 +792,7 @@ test('离开入口清单：字符串面板接管与关闭右栏都不卸载工�
 });
 
 test('隐藏保活区已退役：页面不出现 scene-stash，body 与实例层互斥可见', async () => {
-  await withPanelHost(async ({ c, mod, panelBody, instanceLayer, document }) => {
+  await withPanelHost(async ({ c, mod, _panelBody, instanceLayer, document }) => {
     c.window.ClawPanels.register('ws-mutex', {
       when: { surfaces: ['chat'] },
       title: () => 'M',
@@ -803,7 +803,7 @@ test('隐藏保活区已退役：页面不出现 scene-stash，body 与实例层
     c.window.ClawPanels.register('legacy', { when: { surfaces: ['chat'] }, title: () => 'l', mountBody() {}, unmountBody() {} });
 
     mod.toggleFeaturePanel('ws-mutex');
-    const node = instanceLayer.children[0];
+    const _node = instanceLayer.children[0];
     const stage = document.querySelector('.feature-panel-stage');
     assert.ok(stage, '舞台容器存在');
     assert.ok(document.getElementById('feature-panel-scene-stash') === null, '不再出现隐藏保活区');
@@ -860,7 +860,7 @@ test('浮层场景：切走切回与关闭再打开，实例节点同一且 moun
 // 返回的 instanceKey / keepAlive 被忽略（实例身份只由壳层计算）。
 
 test('未声明容器在位切到声明面板：前者的 unmountBody 当下恰好一次', async () => {
-  await withPanelHost(async ({ c, mod, panelBody, instanceLayer }) => {
+  await withPanelHost(async ({ c, mod, _panelBody, instanceLayer }) => {
     const legacyUnmounts = [];
     c.window.ClawPanels.register('legacy-panel', {
       when: { surfaces: ['chat'] },
@@ -955,7 +955,7 @@ test('声明容器在位切到字符串面板：前者的 unmountBody 当下恰�
 });
 
 test('未声明面板 overlay 返回的 instanceKey 与 keepAlive 被忽略', async () => {
-  await withPanelHost(async ({ c, mod, panelBody }) => {
+  await withPanelHost(async ({ c, mod, _panelBody }) => {
     const contexts = [];
     c.window.ClawPanels.register('legacy-scene', {
       when: { surfaces: ['chat'] },
@@ -1020,7 +1020,7 @@ test('线程索引短暂查不到：记录保留线程号，之后接续不重�
 
 
 test('按打开请求跳到已固定的对话：接回同一实例并投递导航', async () => {
-  await withPanelHost(async ({ c, mod, instanceLayer, document }) => {
+  await withPanelHost(async ({ c, mod, instanceLayer, _document }) => {
     const scenes = await c.load('public/src/modules/files-scenes.js');
     const navigations = [];
     const unmounts = [];
@@ -1501,5 +1501,227 @@ test('模块 id 与 pluginId 不一致时落定回调不认领（该形态被清
     await new Promise((resolve) => setImmediate(resolve));
     assert.match(panelBody.innerHTML, /面板加载中/,
       'owner 不匹配时回调不重渲染——占位滞留即首开卡死形态');
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════
+// 布局记录与刷新恢复（ADR-0060 决策 4/6）——真实面板宿主 + panel-layout-store
+// 全流程。store 自身的串行写队列、过期响应、迁移见 frontend-panel-layout.test.js。
+// fetch 路由挂在 node 侧 globalThis（真实 import 的 store 读的是它），用例内
+// 替换、finally 恢复。
+// ═══════════════════════════════════════════════════════════════
+
+/** 给 withPanelHost 场景装可编程 fetch：GET 返回给定布局，PUT 记录请求体。 */
+function routeLayoutFetch(puts, prefsLayout) {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (opts?.method === 'PUT') {
+      puts.push({ url, body: JSON.parse(opts.body) });
+      return { ok: true };
+    }
+    return { ok: true, status: 200, json: async () => ({ prefs: { layout: prefsLayout } }) };
+  };
+  return () => { globalThis.fetch = realFetch; };
+}
+
+const drainLayout = () => new Promise((resolve) => setImmediate(resolve));
+
+test('布局记录随登记表同步：创建写实例条目、摘除清空并改写 activePanel', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const puts = [];
+    const restoreFetch = routeLayoutFetch(puts, null);
+    try {
+      c.window.ClawPanels.register('probe', {
+        when: { surfaces: ['chat'] },
+        title: () => 'P',
+        binding: { level: 'workspace' },
+        mountBody() {},
+      });
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      await drainLayout();
+
+      mod.toggleFeaturePanel('probe');
+      await drainLayout();
+      const openPut = puts.at(-1)?.body;
+      assert.equal(openPut?.layout?.activePanel, 'probe', '明确打开写 activePanel');
+      assert.deepEqual(openPut?.layout?.instances?.['probe@ws:programming-helper']?.scope,
+        { level: 'workspace', agentId: 'programming-helper' }, '实例条目取登记表事实');
+
+      c.window.ClawHost.panels.unregister('probe'); // 摘除：销毁唯一实例且它正是当前面板
+      await drainLayout();
+      const teardownPut = puts.at(-1)?.body;
+      assert.deepEqual(teardownPut?.layout?.instances, {}, '摘除后实例条目清空');
+      assert.equal(teardownPut?.layout?.activePanel, null, '被摘除的正是记录面板 → 改写 null');
+      assert.equal(instanceLayer.children.length, 0, '节点从实例层移除');
+    } finally {
+      restoreFetch();
+    }
+  });
+});
+
+test('activePanel 写规则：页面清空（setActiveFeaturePanel(null)）不改写记录', async () => {
+  await withPanelHost(async ({ c, mod, _instanceLayer }) => {
+    const puts = [];
+    const restoreFetch = routeLayoutFetch(puts, null);
+    try {
+      c.window.ClawPanels.register('probe', {
+        when: { surfaces: ['chat'] },
+        title: () => 'P',
+        binding: { level: 'workspace' },
+        mountBody() {},
+      });
+      c.window.ClawPanels.register('stayer', { when: { surfaces: ['chat'] }, title: () => 's', render: () => '<div></div>' });
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      await drainLayout();
+
+      mod.toggleFeaturePanel('probe');
+      await drainLayout();
+      const openPut = puts.at(-1)?.body;
+      assert.equal(openPut?.layout?.activePanel, 'probe');
+
+      // 页面变化清空路径：直接置空 + 重渲染（不经 toggleFeaturePanel）。
+      // KernelState 桥访问器直通 render-entry 的 impl.set——与 app-ui 清空点
+      // 调用的 setActiveFeaturePanel 是同一个状态面。
+      c.window.activeFeaturePanel = null;
+      mod.renderFeaturePanel();
+      await drainLayout();
+      const afterClear = puts.at(-1)?.body;
+      assert.equal(afterClear?.layout?.activePanel, 'probe',
+        '被清空不算关闭——记录保留期望面板，回到可用时恢复');
+      assert.deepEqual(afterClear?.layout?.instances?.['probe@ws:programming-helper']?.scope,
+        { level: 'workspace', agentId: 'programming-helper' }, '保活实例仍登记（离开视野不销毁）');
+      // 用例内摘干净：helper 的清理期 unloadPlugin 是异步的，摘除联动链若留到
+      // 那时才跑，store 对账读到的 window 已被恢复，会以 uncaughtException 收场
+      c.window.ClawHost.panels.unregister('probe');
+      await drainLayout();
+    } finally {
+      restoreFetch();
+    }
+  });
+});
+
+test('浮动恢复全流程：预置布局 → 创建实例 → restore(bodyEl) → 钳制后浮出', async () => {
+  await withPanelHost(async ({ c, _mod, instanceLayer, document }) => {
+    const puts = [];
+    const restoreCalls = [];
+    const scope = { level: 'workspace', agentId: 'programming-helper' };
+    const restoreFetch = routeLayoutFetch(puts, {
+      activePanel: null,
+      instances: {
+        'probe@ws:programming-helper': {
+          panelId: 'probe',
+          scope,
+          float: { component: 'probe-float', left: 15, top: 25 },
+        },
+      },
+    });
+    try {
+      let mountContext = null;
+      let mountedBody = null;
+      c.window.ClawPanels.register('probe', {
+        when: { surfaces: ['chat'] },
+        title: () => 'P',
+        binding: { level: 'workspace' },
+        mountBody(host, context) { mountedBody = host; mountContext = context; },
+      });
+      const unregisterFloat = c.window.ClawHost.floats.register('probe-float', {
+        label: () => '探针',
+        panel: 'probe',
+        restore: (bodyEl, context) => {
+          restoreCalls.push({ bodyEl, context });
+          const node = document.createElement('div');
+          node.className = 'probe-float-node';
+          return node;
+        },
+      });
+
+      assert.equal(typeof c.window.ClawFW.panelLayoutRecheck, 'function', '恢复入口已挂载');
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      await drainLayout();
+      await drainLayout();
+
+      // 实例按记录创建（隐藏形态：activePanel 不是它）
+      const node = instanceLayer.querySelector('[data-panel-instance="probe@ws:programming-helper"]');
+      assert.ok(node, '实例节点在实例层');
+      assert.ok(node.classList.contains('is-stashed'), 'activePanel 不是它 → 隐藏形态');
+      assert.equal(mountContext?.visible, false, 'mount 上下文可见性与实际一致');
+      // restore 契约：实例已创建后调用，bodyEl 与面板回调拿到的是同一个节点
+      assert.equal(restoreCalls.length, 1);
+      assert.equal(restoreCalls[0].bodyEl, mountedBody);
+      // 浮层外壳已在页面上，坐标是有限数（dom 桩矩形为 0，钳制结果不定但必须有限）
+      const shell = document.querySelector('.claw-float[data-float="probe-float"]');
+      assert.ok(shell, '浮动外壳已浮出');
+      assert.ok(Number.isFinite(Number.parseFloat(shell.style.left)), '坐标经钳制后有限');
+      // 记录写回：实例条目 + float 坐标保留（恢复浮出无原位宿主，按组件对回）
+      console.log('DIAG puts=', JSON.stringify(puts), 'floats=', JSON.stringify(c.window.ClawHost.getFloatLayoutState()));
+      const floatRecord = puts.at(-1)?.body?.layout?.instances?.['probe@ws:programming-helper']?.float;
+      assert.equal(floatRecord?.component, 'probe-float', 'float 记录保留在写回集合');
+      assert.ok(Number.isFinite(floatRecord?.left) && Number.isFinite(floatRecord?.top), '坐标经钳制后有限');
+      // 幂等：再次 recheck 不重复创建实例、不重复浮出
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      await drainLayout();
+      await drainLayout();
+      assert.equal(restoreCalls.length, 1, '已恢复的条目不重复发起');
+      assert.ok(
+        instanceLayer.querySelector('[data-panel-instance="probe@ws:programming-helper"]'),
+        '不重复创建实例（同一节点仍在实例层）');
+      // 用例内摘干净（teardown 链当期排空）：见 B2 用例尾说明
+      unregisterFloat();
+      c.window.ClawHost.panels.unregister('probe');
+      await drainLayout();
+      console.log('DIAG-RES', JSON.stringify(process.getActiveResourcesInfo()));
+    } finally {
+      restoreFetch();
+    }
+  });
+});
+
+test('浮出节点在面板内部包装层之下也能挂账（祖先链归属，R1）', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer, document }) => {
+    const puts = [];
+    const restoreFetch = routeLayoutFetch(puts, null);
+    try {
+      c.window.ClawPanels.register('wrap', {
+        when: { surfaces: ['chat'] },
+        title: () => 'W',
+        binding: { level: 'workspace' },
+        mountBody(bodyEl) {
+          // 真实面板形态：chip 在两层包装 div 之下——修正前 findEntryByHostNode
+          // 只认 home === node/bodyEl，此形态的 float 记录永远收集不到。
+          // shadow 边界的跨根归属由浏览器场景覆盖（沙箱 DOM 不实现 shadow 语义）。
+          const wrapEl = document.createElement('div');
+          wrapEl.className = 'wrap';
+          const innerEl = document.createElement('div');
+          innerEl.className = 'inner';
+          const chip = document.createElement('div');
+          chip.dataset.chip = '1';
+          chip.style.width = '20px';
+          chip.style.height = '12px';
+          innerEl.appendChild(chip);
+          wrapEl.appendChild(innerEl);
+          bodyEl.appendChild(wrapEl);
+        },
+      });
+      // 触发布局加载（GET）——没有它 hasLayout 为假，任何变化都不落盘
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['wrap']) });
+      await drainLayout();
+      c.window.ClawHost.floats.register('wrap-float', { label: 'W 浮层', panel: 'wrap', restore: () => null });
+      mod.toggleFeaturePanel('wrap');
+      const host = instanceLayer.children.find((child) => child.dataset.panelInstance?.startsWith('wrap@'));
+      assert.ok(host, '实例已创建');
+      const chip = host.querySelector('[data-chip="1"]');
+      assert.ok(chip, '包装层里的节点可查到');
+      assert.equal(
+        c.window.ClawHost.floats.tearOff('wrap-float', chip),
+        true,
+        'chip 的原父是 .inner（包装层），祖先链归属后 tearOff 成功',
+      );
+      await drainLayout();
+      const record = puts.at(-1)?.body?.layout?.instances?.['wrap@ws:programming-helper'];
+      assert.ok(record?.float, '包装层下的浮出节点 float 记录挂账');
+      assert.equal(record?.float?.component, 'wrap-float');
+    } finally {
+      restoreFetch();
+    }
   });
 });

@@ -275,8 +275,6 @@
     };
     panelStubs.set(key, { meta: stub, pluginId: stub.stub.pluginId, url: stub.stub.url });
     panels.set(key, stub);
-    // 该插件有记住的浮动组件：不等面板被打开就装载实现，让它登记时的 restore 把组件放回页面。
-    if (rememberedFloatIdsOf(stub.stub.pluginId).length) ensurePlugin(stub.stub.pluginId, stub.stub.url);
     return stub;
   }
 
@@ -412,18 +410,19 @@
   }
 
   // ── 全局浮动插件组件 ──────────────────────────────────────────────
-  // 插件把面板里的一个节点交给宿主，宿主把它移进页面级浮层：按住拖动移动、
-  // 记住位置，放回时移回原来的位置。节点始终是同一个实例（React 面板交出
-  // 自己的根容器同样适用），拖出、放回都不丢状态。浮层由宿主持有而非当前
-  // 面板，切换右栏不影响它。位置存 localStorage，刷新后插件重新注册时经
-  // restore 重建；插件卸载与 mount 失败回滚按 owner 收回。
+  // 插件把面板里的一个节点交给宿主，宿主把它移进页面级浮层：按住拖动移动，
+  // 放回时移回原来的位置。节点始终是同一个实例（React 面板交出自己的根容器
+  // 同样适用），拖出、放回都不丢状态。浮层由宿主持有而非当前面板，切换右栏
+  // 不影响它。坐标记录在服务端布局（panel-layout-store 经 getFloatLayoutState
+  // 读出并写回 layout 节，ADR-0060 决策 6），刷新后由 store 编排恢复：按记录
+  // 创建实例后调 restoreFloatComponent 取节点，再 openFloating 到记录坐标；
+  // 本文件不再读浏览器存储。插件卸载与 mount 失败回滚按 owner 收回。
   // 节点要自带样式：面板 Shadow DOM 里的 <style> 不会跟着节点走。
   // 拖动：在浮层上按下只是记下起点，原地松开是一次点击；指针移动超过阈值才
   // 进入拖动，那时才把指针捕获到外壳上。按下到进入拖动之间，指针事件由挂在
   // 文档层的临时监听跟踪，指针快速划出浮层也不会丢掉这次拖动。
   const floatingComponents = new Map(); // id -> { owner, label, panel, restore, onReturn, onDetach, onFloat, onSettle, onLanguageChange }
   const floatingInstances = new Map();  // id -> { key, component, node, home, anchor, placeholder, drag, shell, body }
-  const FLOAT_STATE_KEY = 'claw-plugin-floating:v2';
   // 动作钮悬在外壳右上角外侧：给视口留出这段距离，按钮才不会被裁掉。
   const FLOAT_ACTION_INSET = 14;
   // 按下后指针至少移动这么远才算拖动。
@@ -442,48 +441,15 @@
     return (typeof currentLanguage === 'string' ? currentLanguage : 'zh') === 'zh' ? zh : en;
   }
 
-  function readFloatingState() {
-    try {
-      const parsed = JSON.parse(window.localStorage?.getItem(FLOAT_STATE_KEY) || '{}');
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch { return {}; }
+  // ── 布局钩子（panel-layout-store 订阅：浮层集合或坐标变化 → 重建记录）──
+  let floatLayoutHook = null;
+  function setFloatLayoutHook(fn) {
+    floatLayoutHook = typeof fn === 'function' ? fn : null;
   }
-
-  function writeFloatingState(state) {
-    try { window.localStorage?.setItem(FLOAT_STATE_KEY, JSON.stringify(state)); }
-    catch (err) { console.warn('[claw-host] 浮动组件状态保存失败：', err); }
-  }
-
-  function forgetFloatingState(id) {
-    const state = readFloatingState();
-    if (!(id in state)) return;
-    delete state[id];
-    writeFloatingState(state);
-  }
-
-  /** 某插件名下记住的浮动组件 id（状态条目带 owner）。 */
-  function rememberedFloatIdsOf(owner) {
-    return Object.entries(readFloatingState())
-      .filter(([, item]) => item && typeof item === 'object' && item.owner === owner)
-      .map(([id]) => id);
-  }
-
-  /** 插件登记完毕后调用：清掉它名下已不再登记的浮动组件记忆，免得每次加载都为它们提前装载。 */
-  function pruneRememberedFloats(owner) {
-    for (const id of rememberedFloatIdsOf(owner)) {
-      if (!floatingComponents.has(id)) forgetFloatingState(id);
-    }
-  }
-
-  function persistFloatingPosition(id) {
-    const instance = floatingInstances.get(id);
-    if (!instance) return;
-    const left = Number.parseFloat(instance.shell.style.left);
-    const top = Number.parseFloat(instance.shell.style.top);
-    if (!Number.isFinite(left) || !Number.isFinite(top)) return;
-    const state = readFloatingState();
-    state[id] = { left, top, owner: instance.component.owner || null };
-    writeFloatingState(state);
+  function notifyFloatLayout() {
+    if (!floatLayoutHook) return;
+    try { floatLayoutHook(); }
+    catch (err) { console.error('[claw-host] float layout hook failed:', err); }
   }
 
   function floatLabelOf(component, key) {
@@ -724,7 +690,7 @@
     const shouldReturn = released && drag.returnZoneArmed && isFloatOverReturnZone(instance);
     hideFloatReturnZone();
     if (!released) return;
-    persistFloatingPosition(instance.key);
+    notifyFloatLayout(); // 拖动结束：坐标变化 → 布局记录同步
     if (shouldReturn) returnFloating(instance.key);
   }
 
@@ -821,9 +787,10 @@
     }
     // 先通知插件节点已浮出，再量尺寸：插件常在这一步把节点换成紧凑外观。
     runFloatCallback(component, 'onFloat', node);
-    const saved = readFloatingState()[key] || {};
-    let left = Number.isFinite(options.left) ? options.left : saved.left;
-    let top = Number.isFinite(options.top) ? options.top : saved.top;
+    // 坐标只看调用方：恢复流程传记录坐标，页内拖出由 before 矩形算；都没有
+    // （显式 open 无坐标）时落默认位，经 clampFloatPosition 钳制。
+    let left = Number.isFinite(options.left) ? options.left : null;
+    let top = Number.isFinite(options.top) ? options.top : null;
     if (before) {
       left = before.left - (instance.bodyHost.getBoundingClientRect().left - instance.shell.getBoundingClientRect().left);
       top = before.top - (instance.bodyHost.getBoundingClientRect().top - instance.shell.getBoundingClientRect().top);
@@ -840,7 +807,7 @@
     }
     const placed = clampFloatPosition(instance, left, top);
     placeFloat(instance, placed.left, placed.top);
-    persistFloatingPosition(key);
+    notifyFloatLayout(); // 浮出 → 布局记录同步（含坐标）
     attachFloatDrag(instance);
     return true;
   }
@@ -865,7 +832,7 @@
     floatingInstances.delete(key);
     instance.dispose?.();
     const returned = settleFloatNode(instance);
-    forgetFloatingState(key);
+    notifyFloatLayout(); // 收起/放回：浮动集合变化 → 布局记录同步（float 记录清掉）
     // 插件卸载时不再回调：插件自身已在收尾。
     if (!notify) return true;
     if (returned) runFloatCallback(instance.component, 'onSettle', instance.node);
@@ -882,22 +849,23 @@
     return dismissFloating(id);
   }
 
-  function restoreFloating(key, component) {
-    const saved = readFloatingState()[key];
-    if (!saved) return;
-    if (typeof component.restore !== 'function') {
-      // 重建不了就丢弃：免得每次加载都白试一轮。
-      forgetFloatingState(key);
-      return;
-    }
-    Promise.resolve()
-      .then(() => (floatingComponents.get(key) === component && !floatingInstances.has(key) ? component.restore() : null))
-      .then((node) => {
-        if (node && floatingComponents.get(key) === component && !floatingInstances.has(key)) {
-          openFloating(key, node, { left: saved.left, top: saved.top });
-        }
-      })
-      .catch((err) => { console.error('[claw-host] 浮动组件恢复失败：', key, err); });
+  /**
+   * 布局恢复取节点（panel-layout-store 编排，ADR-0060 决策 6）：实例已创建后
+   * 由 store 调用，参数 (bodyEl, context)——bodyEl 是该实例交给面板回调的同一
+   * 个节点。返回节点或解析为节点的 Promise（React 渲染异步提交）；null /
+   * undefined / 抛错由 store 处理（清 float 记录，不重试）。不再在 register
+   * 时调用——旧「register 即自恢复」路径已随浏览器存储一起删除。
+   *
+   * restore 的返回节点契约：应返回实例体内已挂载的节点（挂在该实例的 DOM
+   * 子树下）——放回面板时同一节点回原位，现场与状态都保留。返回游离节点
+   *（未挂进实例体内）也可以浮出，但那是「无家」的节点：放回时节点会被
+   * 丢弃（settleFloatNode 走丢弃分支、只打开面板），面板需自行重建内容。
+   */
+  function restoreFloatComponent(componentId, bodyEl, context) {
+    const key = String(componentId || '').trim();
+    const component = floatingComponents.get(key);
+    if (!component || typeof component.restore !== 'function') return Promise.resolve(null);
+    return Promise.resolve().then(() => component.restore(bodyEl, context));
   }
 
   function registerFloating(id, spec, owner) {
@@ -910,7 +878,6 @@
     if (floatingComponents.has(key)) throw new Error(`floating component "${key}" is already registered`);
     const component = { ...spec, owner: owner || null };
     floatingComponents.set(key, component);
-    restoreFloating(key, component);
     return () => {
       if (floatingComponents.get(key) !== component) return;
       closeFloating(key);
@@ -941,6 +908,35 @@
     if (floatReturnZoneLabel) {
       floatReturnZoneLabel.textContent = floatText('松手放回面板', 'Drop here to return to the panel');
     }
+  }
+
+  // ── 布局查询面（panel-layout-store 消费；只读，不做任何写）──────────
+  /** 浮动实例清单：id、宿主节点（浮出前的父）、当前坐标。 */
+  function getFloatLayoutState() {
+    const result = [];
+    for (const [id, instance] of floatingInstances) {
+      const left = Number.parseFloat(instance.shell.style.left);
+      const top = Number.parseFloat(instance.shell.style.top);
+      result.push({
+        id,
+        component: id,
+        home: instance.home || null,
+        left: Number.isFinite(left) ? left : null,
+        top: Number.isFinite(top) ? top : null,
+      });
+    }
+    return result;
+  }
+
+  /** 已登记的浮动组件清单（id + 所属插件），对账用。 */
+  function getFloatOwners() {
+    return [...floatingComponents].map(([id, component]) => ({ id, owner: component.owner || null }));
+  }
+
+  /** 懒面板占位信息（pluginId + url），布局恢复据此提前装载。 */
+  function getPanelStubInfo(panelId) {
+    const entry = panelStubs.get(String(panelId || '').trim());
+    return entry ? { pluginId: entry.pluginId, url: entry.url } : null;
   }
 
   // ── effect 撤销面 ─────────────────────────────────────────────────
@@ -1055,8 +1051,8 @@
         throw err;
       }
     }
-    // 只在成功激活后清理：激活失败时保留记忆，下次加载照常重试恢复。
-    pruneRememberedFloats(owner);
+    // 激活成功后浮动记录的对账（清掉已不再登记的组件对应条目）由
+    // panel-layout-store 经 onPluginLoadSettled 钩子完成，宿主不再持浏览器记忆。
     loaded.set(key, { module: mod, owner, url });
     return mod;
   }
@@ -1359,6 +1355,12 @@
     setPanelTeardownHook,
     unloadPlugin,
     isPluginLoaded,
+    // 浮层布局面（panel-layout-store 编排 ADR-0060 决策 6 用）
+    setFloatLayoutHook,
+    getFloatLayoutState,
+    getFloatOwners,
+    getPanelStubInfo,
+    restoreFloatComponent,
   };
 
   window.ClawHost = api;
