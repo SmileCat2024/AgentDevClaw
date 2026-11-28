@@ -9,6 +9,7 @@
  *   - session-list-render：renderPhSessionItemHtml（正常列表与搜索共用骨架）
  *   - ctx-menu-items：getCtxMenuItems；time-format-host：formatWorkspaceDate
  *   - context-menu：closeAgentContextMenu / closeCompactMenu / closeProjectContextMenu
+ *   - ph-topic-detail：openPhTopicDetail（卡片点开的主题详情页，工作空间二级页）
  *   - i18n-environment-state：实时语言；markdown-utils：escapeHtml / splitMarkdownFrontmatter
  *   - p2-bootstrap-ph-session：phSessionUi.phSearchQuery / phSessionUi._phSearchTimer / phSessionUi.phSessionSortMode /
  *     savedPhTabState（owner 仍是 app-core 的词法状态，经 classic 工厂适配）
@@ -33,8 +34,25 @@ import { getCtxMenuItems } from './ctx-menu-items.js';
 import { renderPhSessionItemHtml } from './session-list-render.js';
 import { phSessionUi } from './p2-bootstrap-ph-session.js';
 import { closeAgentContextMenu, closeCompactMenu, closeProjectContextMenu } from './context-menu.js';
+import { openPhTopicDetail, renderTopicConversationStatHtml } from './ph-topic-detail.js';
 
 const phTopicGroups = new Map();
+
+/**
+ * 卡片主体的点击是不是落在卡内自成一体的区域上：折叠块（details，含折叠
+ * 标题与展开后的条目）、链接、按钮——这些都不是「点开卡片看详情」，标题与
+ * 简介区域才是点开详情的热区。鼠标点击还要排除一次拖选文字后的松开；键盘
+ * 激活（Enter / 空格）不看选区，页面上残留的选区不影响它。
+ */
+function _phTopicCardClickHitsInnerControl(card, event) {
+  const target = event?.target;
+  if (!target || typeof target.closest !== 'function') return true;
+  const control = target.closest('details, a, button, input, textarea, select, [data-action]');
+  if (control && control !== card) return true;
+  if (event?.type !== 'click') return false;
+  const selection = typeof window.getSelection === 'function' ? window.getSelection() : null;
+  return Boolean(selection && String(selection));
+}
 
 function _phTopicKeyFromAttrs(agentId, projectId, directory) {
   return [agentId || '', projectId || '', directory || ''].join('|');
@@ -68,19 +86,6 @@ function _phTopicHtmlByKey(key) {
   // 已加载且为空才是「暂无主题」——两者不能混用。
   if (!state.loaded) return '<div class="ph-topic-status">' + escapeHtml(isZh ? '切换到 Topics 后加载' : 'Switch to Topics to load') + '</div>';
   if (!state.groups.length) return '<div class="ph-topic-status">' + escapeHtml(isZh ? '暂无关联主题' : 'No related topics yet') + '</div>';
-  // 锚点条带（参考文档 / 相关提交，agent 经工具维护、这里只读展示）：
-  // 条目是自由文本，http(s) 开头渲染为外链，其余纯文本；单行省略防挤乱卡片。
-  const anchorItems = (items) => items.map((item) => {
-    const safe = escapeHtml(item);
-    return /^https?:\/\//i.test(item)
-      ? '<a class="ph-topic-anchor-item" href="' + safe + '" target="_blank" rel="noopener noreferrer" title="' + safe + '">' + safe + '</a>'
-      : '<span class="ph-topic-anchor-item" title="' + safe + '">' + safe + '</span>';
-  }).join('');
-  const anchorField = (label, items) => items.length
-    ? '<div class="ph-topic-field"><span class="ph-topic-field-label">' + escapeHtml(label) + '</span>'
-      + '<div class="ph-topic-field-items">' + anchorItems(items) + '</div></div>'
-    : '';
-  const textList = (value) => (Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : []);
   const columns = [[], []];
   state.groups.forEach((group, index) => {
     // 保留服务端的新旧顺序，同时让相邻主题分居左右两列；每列内部
@@ -88,32 +93,23 @@ function _phTopicHtmlByKey(key) {
     columns[index % 2].push(group);
   });
   return '<div class="ph-topic-list">' + columns.map((groups) => '<div class="ph-topic-column">' + groups.map((group) => {
-    // 卡片主体是主题 + 简介（server 已合并自定义标注与会话标题回退）；
-    // 参考文档 / 相关提交锚点条带跟在简介后；对话明细折叠在 details 里，
-    // 不与主题争夺视觉。
+    // 卡片只呈现主题、简介与对话数；完整资料收进工作空间内的详情页。
     const title = group.title || (isZh ? '未命名主题' : 'Untitled topic');
     const summary = group.summary || '';
-    const docs = textList(group.docs);
-    const commits = textList(group.commits);
     const threads = Array.isArray(group.threads) ? group.threads : [];
-    const rows = threads.map((thread) => {
-      const sessionId = Array.isArray(thread.sessionIds) ? thread.sessionIds.at(-1) : '';
-      const action = escapeHtml(JSON.stringify({ type: 'open_session', sessionId }));
-      return '<div class="ph-topic-thread"><span class="ph-topic-thread-title">' + escapeHtml(thread.title || thread.threadId) + '</span>'
-        + '<span class="ph-topic-thread-time">' + escapeHtml(formatWorkspaceDate(thread.updatedAt)) + '</span>'
-        + (sessionId ? '<button class="workspace-action secondary ph-topic-open" type="button" data-workspace-action="' + action + '" data-action="sessions.workspaceAction">' + escapeHtml(isZh ? '打开' : 'Open') + '</button>' : '')
-        + '</div>';
-    }).join('');
     // 卡片可拖拽为对话的主题引用（draggable 属性 + topic-reference-picker
     // 的委托 dragstart 读 payload：topicId / 标题 / 面板归属 agentId）。
-    return '<article class="ph-topic-card" draggable="true" data-topic-id="' + escapeHtml(group.id) + '">'
+    // 整张卡片可打开详情；拖拽仍作为输入框主题引用源。
+    const conversationCount = Number.isFinite(Number(group.memberCount))
+      ? Number(group.memberCount)
+      : threads.length;
+    return '<article class="ph-topic-card" draggable="true" data-topic-id="' + escapeHtml(group.id) + '"'
+      + ' tabindex="0" data-action="phSessions.openTopic" data-event="click keydown" data-key-activate>'
       + '<div class="ph-topic-card-head"><div class="ph-topic-card-title">' + escapeHtml(title) + '</div>'
-      + '<div class="ph-topic-card-meta">' + escapeHtml(String(group.memberCount || threads.length || 0)) + ' ' + escapeHtml(isZh ? '个对话' : 'conversations') + ' · ' + escapeHtml(formatWorkspaceDate(group.updatedAt)) + '</div></div>'
+      + renderTopicConversationStatHtml('ph-topic-card-count', conversationCount, isZh) + '</div>'
       + '<p class="ph-topic-summary' + (summary ? '' : ' ph-topic-summary-empty') + '">' + escapeHtml(summary || (isZh ? '暂无简介' : 'No summary yet')) + '</p>'
-      + anchorField(isZh ? '参考文档' : 'Docs', docs)
-      + anchorField(isZh ? '相关提交' : 'Commits', commits)
-      + (threads.length ? '<details class="ph-topic-details"><summary class="ph-topic-details-toggle">' + escapeHtml(isZh ? '对话列表' : 'Conversations') + ' (' + threads.length + ')</summary>'
-        + '<div class="ph-topic-thread-list">' + rows + '</div></details>' : '')
+      + '<div class="ph-topic-card-footer"><span>' + escapeHtml(formatWorkspaceDate(group.updatedAt)) + '</span>'
+      + '<span class="ph-topic-card-open">' + escapeHtml(isZh ? '查看主题详情' : 'View topic') + '</span></div>'
       + '</article>';
   }).join('') + '</div>').join('') + '</div>';
 }
@@ -121,10 +117,23 @@ function _phTopicHtmlByKey(key) {
 /** 把某身份键的状态渲染进「当前挂在 DOM 里」的面板。
  * 面板元素不能作为渲染目标被捕获跨 await 使用：切回工作空间时加载在途、
  * 会话数据到达触发工作区 innerHTML 重建，捕获的旧面板已被替换，数据写进
- * 脱离 DOM 的元素，新面板停在占位文案（真实缺陷：回放加载「未修复」）。 */
+ * 脱离 DOM 的元素，新面板停在占位文案（真实缺陷：回放加载「未修复」）。
+ *
+ * 重绘会换掉面板里的全部卡片元素。焦点正落在本面板的某张卡片上时（从主题
+ * 详情页返回，焦点刚回到来源卡片；随后首页的记忆回放又刷新了一次面板），
+ * 按主题号把焦点接到新卡片上，不然焦点会掉到页面上。焦点不在卡片上时不动。
+ */
 function _phTopicRenderKey(key) {
   document.querySelectorAll('.ph-topic-panel').forEach((el) => {
-    if (_phTopicKey(el) === key) el.innerHTML = _phTopicHtmlByKey(key);
+    if (_phTopicKey(el) !== key) return;
+    const active = document.activeElement;
+    const focusedTopicId = active?.classList?.contains('ph-topic-card') && el.contains(active)
+      ? String(active.dataset?.topicId || '')
+      : '';
+    el.innerHTML = _phTopicHtmlByKey(key);
+    if (!focusedTopicId) return;
+    const card = [...el.querySelectorAll('.ph-topic-card')].find((node) => node.dataset?.topicId === focusedTopicId);
+    card?.focus?.({ preventScroll: true });
   });
 }
 
@@ -658,6 +667,25 @@ export const phShowSessionCtxMenu = (event, button, agentId, sessionId, variant)
   closeProjectContextMenu();
   window.showCtxMenu(rect.right, rect.bottom, items, { role: 'session', ns: agentId, id: sessionId, variant, sessionId });
 };
+
+// ── 话题看板动作（data-action="phSessions.openTopic"）──────────
+// 卡片主体 → 主题详情页（替换整个工作空间首页的二级页）。数据取本模块按身份键缓存的主题簇（与卡片同一份），
+// 范围取面板声明（决定关系图里哪些成员算范围内）。
+window.ClawFW.actions.registerMany({
+  'phSessions.openTopic': (card, event) => {
+    if (_phTopicCardClickHitsInnerControl(card, event)) return;
+    const panel = typeof card.closest === 'function' ? card.closest('.ph-topic-panel') : null;
+    const scope = {
+      agentId: panel?.dataset?.topicAgentId || 'programming-helper',
+      projectId: panel?.dataset?.topicProjectId || '',
+      openDirectory: panel?.dataset?.topicDirectory || '',
+    };
+    const state = _phTopicStateByKey(_phTopicKeyFromAttrs(scope.agentId, scope.projectId, scope.openDirectory));
+    const topicId = String(card.dataset?.topicId || '');
+    const group = state.groups.find((entry) => entry && entry.id === topicId);
+    if (group) openPhTopicDetail(group, scope);
+  },
+});
 
 // ── 搜索面板动作（data-action="phSessions.*"）───────────────
 // 搜索结果片段按钮的内联事件收编。handler 直接调用本模块导出（同批消费方

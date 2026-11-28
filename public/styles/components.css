@@ -2378,8 +2378,8 @@ body[data-theme="light"] .workspace-docset-row {
 }
 
 /* ── 分页加载更多（PH 会话列表，服务端项目切片）── */
-/* Topic 看板（PH 会话列表「主题」tab）：卡片主体 = 主题 + 简介，
-   对话明细折叠在 details 中，不与主题争夺视觉。规格：列表内卡片档
+/* Topic 看板（PH 会话列表「主题」tab）：卡片突出主题与对话数量，
+   参考文档 / 相关提交 / 对话明细仅在主题详情页展示。规格：列表内卡片档
    radius 12 / padding 16×18（design-system 节奏表）。卡片按服务端新旧顺序
    交错分入两列，各列独立纵向堆叠。 */
 .ph-topic-panel { padding: 14px 0 4px; }
@@ -2387,35 +2387,120 @@ body[data-theme="light"] .workspace-docset-row {
 .ph-topic-error { color: var(--danger, #d66); }
 .ph-topic-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; align-items: start; }
 .ph-topic-column { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.ph-topic-card { border: 1px solid var(--border-subtle, rgba(128, 140, 170, .22)); border-radius: 12px; padding: 15px 18px 13px; background: var(--surface-raised, rgba(255,255,255,.025)); transition: border-color .15s ease, background .15s ease; cursor: grab; }
-.ph-topic-card:active { cursor: grabbing; }
-.ph-topic-card:hover { border-color: var(--border-color, rgba(128, 140, 170, .4)); }
-.ph-topic-card-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
-.ph-topic-card-title { flex: 1; min-width: 0; font-weight: 600; font-size: 15px; color: var(--text-primary, inherit); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ph-topic-card-meta, .ph-topic-thread-time { color: var(--text-muted, #8b92a3); font-size: 12px; white-space: nowrap; }
-.ph-topic-card-meta { flex-shrink: 0; }
-.ph-topic-summary { margin: 7px 0 0; font-size: 13px; line-height: 1.6; color: var(--text-secondary, rgba(220, 226, 240, .78)); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.ph-topic-card { border: 1px solid var(--border-subtle, rgba(128, 140, 170, .22)); border-radius: 12px; padding: 15px 18px 13px; background: var(--surface-raised, rgba(255,255,255,.025)); transition: border-color .15s ease, background .15s ease, transform .15s ease; cursor: pointer; }
+.ph-topic-card:active { transform: translateY(1px); }
+.ph-topic-card:hover { border-color: var(--border-color, rgba(128, 140, 170, .4)); background: var(--hover-bg); }
+.ph-topic-card-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.ph-topic-card-title { flex: 1; min-width: 0; font-weight: 600; font-size: 15px; line-height: 1.5; color: var(--text-primary, inherit); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 对话数：气泡线稿 + 与正文同基线的数字 + 次级单位，不套边框与底色。
+   数字仅用字重与主文字色强调，卡片和详情页头共用这组规则。 */
+.ph-topic-card-count, .ph-topic-detail-stat { display: inline-flex; align-items: baseline; gap: 5px; flex-shrink: 0; white-space: nowrap; font-size: 13px; line-height: 1.4; color: var(--text-secondary); }
+.ph-topic-card-count strong, .ph-topic-detail-stat strong { font-size: inherit; line-height: inherit; font-weight: 650; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.ph-topic-card-count span, .ph-topic-detail-stat span { font-size: inherit; line-height: inherit; font-weight: 400; color: inherit; }
+.ph-topic-stat-icon { flex-shrink: 0; margin-right: 2px; }
+.ph-topic-card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; color: var(--text-muted); font-size: 12px; }
+.ph-topic-card-open { color: var(--accent-text); font-weight: 500; }
+.ph-topic-summary { margin: 10px 0 0; font-size: 13px; line-height: 1.6; color: var(--text-secondary, rgba(220, 226, 240, .78)); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .ph-topic-summary-empty { color: var(--text-muted, #8b92a3); font-style: italic; -webkit-line-clamp: 1; }
-/* 锚点条带（agent 经工具维护的参考文档 / 相关提交，只读展示）：
-   小字标签 + 单行省略条目，与卡片次级文本同档，不与主题争夺视觉。 */
-.ph-topic-field { margin-top: 8px; }
-.ph-topic-field-label { display: block; font-size: 11px; color: var(--text-muted, #8b92a3); }
-.ph-topic-field-items { display: grid; gap: 3px; margin-top: 3px; min-width: 0; }
-.ph-topic-anchor-item { font-size: 12px; line-height: 1.5; color: var(--text-secondary, rgba(220, 226, 240, .78)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-a.ph-topic-anchor-item { color: var(--accent-text, var(--accent, #5b8def)); text-decoration: none; }
-a.ph-topic-anchor-item:hover { text-decoration: underline; }
-.ph-topic-details { margin-top: 4px; }
-.ph-topic-details-toggle { display: inline-block; color: var(--text-muted, #8b92a3); font-size: 12px; cursor: pointer; user-select: none; padding: 4px 0; list-style: none; transition: color .15s ease; }
-.ph-topic-details-toggle::-webkit-details-marker { display: none; }
-.ph-topic-details-toggle::before { content: '▸'; margin-right: 5px; display: inline-block; transition: transform .15s ease; }
-.ph-topic-details[open] > .ph-topic-details-toggle::before { transform: rotate(90deg); }
-.ph-topic-details-toggle:hover { color: var(--text-secondary, rgba(220, 226, 240, .78)); }
-.ph-topic-thread-list { display: grid; gap: 5px; padding: 2px 0 6px; }
-.ph-topic-thread { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 0; }
-.ph-topic-thread-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .ph-topic-open { padding: 2px 8px; font-size: 12px; }
 @media (max-width: 720px) { .ph-topic-list { grid-template-columns: 1fr; } .ph-topic-column + .ph-topic-column { margin-top: 12px; } }
-@media (max-width: 640px) { .ph-topic-card-head { display: block; } .ph-topic-card-meta { margin-top: 4px; } .ph-topic-thread-time { display: none; } }
+@media (max-width: 640px) { .ph-topic-thread-time { display: none; } }
+/* 卡片点击进入详情页；拖拽引用不受影响。 */
+.ph-topic-card:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+
+/* ── Topic 详情页：替换工作空间主区域，正文采用连续阅读流 ────────────────
+   层级是「工作空间首页 → 主题详情」；打开后只保留详情内容，左侧导航与右侧功能栏照常可用。
+   页面不额外建立固定标题栏：返回、标题、更新时间和对话数都属于正文首段，
+   页面统一滚动；概览、关系图、对话列表是三张并列卡片，卡片内不再嵌套卡片。
+   对话关系图：带文字的图不能用 viewBox 等比缩放（§6.1），所以节点是 HTML
+   绝对定位层、SVG 只画连线；图比图区宽时先收窄列间距与节点宽，收到下限仍
+   放不下就把列换行成多带，画布不超宽，文字始终不缩放。
+   颜色只用 token，深浅主题成对生效。 */
+.workspace-surface:has(.ph-topic-detail-page) { flex: 1 1 0; min-height: 0; height: auto; max-width: none; overflow: hidden; padding: 0; gap: 0; box-sizing: border-box; }
+#chat-container:has(.ph-topic-detail-page) { flex: 1 1 0; min-height: 0; height: auto; overflow: hidden; padding: 0; }
+.ph-topic-detail-page { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.ph-topic-detail-page.is-entering { animation: fadeUp 0.25s ease-out; }
+@media (prefers-reduced-motion: reduce) { .ph-topic-detail-page.is-entering { animation: none; } }
+/* 返回、标题和元信息是正文首段的普通布局，不创建单独的表面容器。 */
+.ph-topic-detail-intro { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 0 16px; }
+.ph-topic-detail-page-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+.ph-topic-detail-body-inner { width: 100%; max-width: 1200px; margin: 0 auto; padding: 24px 40px 40px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; }
+.ph-topic-detail-card { padding: 20px 22px; border: 1px solid var(--border-color); border-radius: 12px; background: var(--panel-bg); }
+.ph-topic-detail-page .ph-topic-detail-card > .ph-topic-detail-section-head { margin-bottom: 14px; }
+.ph-topic-detail-intro .feature-detail-close { grid-column: 1; grid-row: 1; margin-top: 2px; }
+/* 返回按钮里的箭头图标要在 32px 圆钮正中：按行内盒排布时 SVG 贴文本基线，
+   会偏上偏左。flex 居中并清掉内边距，图标落到几何中心。 */
+.ph-topic-detail-intro .feature-detail-close { display: inline-flex; align-items: center; justify-content: center; padding: 0; line-height: 0; }
+.ph-topic-detail-heading { grid-column: 2; min-width: 0; }
+.ph-topic-detail-heading .feature-detail-title { margin: 0; font-size: 26px; line-height: 1.3; font-weight: 650; color: var(--text-primary); overflow-wrap: anywhere; }
+/* 页标题是程序聚焦的落点，取消默认轮廓，保留稳定布局。 */
+.ph-topic-detail-heading .feature-detail-title:focus { outline: none; }
+.ph-topic-detail-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 8px; }
+.ph-topic-detail-heading .feature-detail-subtitle { line-height: 1.4; }
+.ph-topic-detail-stat { display: inline-flex; align-items: baseline; flex: none; margin: 0; gap: 5px; font-size: 13px; line-height: 1.4; color: var(--text-secondary); }
+.ph-topic-detail-stat strong { font-size: inherit; line-height: inherit; font-weight: 650; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.ph-topic-detail-stat span { font-size: inherit; line-height: inherit; font-weight: 400; color: inherit; }
+.ph-topic-detail-stat .ph-topic-stat-icon { width: 14px; height: 14px; margin-right: 1px; transform: translateY(2px); color: var(--text-muted); }
+.ph-topic-detail-section { min-width: 0; }
+.ph-topic-detail-section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 20px; margin-bottom: 14px; }
+.ph-topic-detail-section-title { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 650; color: var(--text-primary); }
+.ph-topic-detail-page[data-lang="en"] .ph-topic-detail-section-title { font-size: 15px; }
+.ph-topic-detail-overview-main .ph-topic-detail-section-title { margin-bottom: 10px; }
+.ph-topic-detail-summary { max-width: 860px; margin: 0; font-size: 14px; line-height: 1.75; color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ph-topic-detail-summary-empty { color: var(--text-muted); font-style: italic; }
+/* 资料以连续文本组显示，不套第二层卡片；简介与资料自然组成同一概览。 */
+.ph-topic-detail-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); align-items: start; gap: 36px; }
+.ph-topic-detail-overview-main { min-width: 0; }
+.ph-topic-detail-anchors { display: grid; gap: 18px; min-width: 0; padding-top: 2px; }
+.ph-topic-detail-anchor-group { display: grid; gap: 6px; min-width: 0; }
+.ph-topic-detail-anchor-label { font-size: 13px; line-height: 1.4; font-weight: 600; color: var(--text-primary); }
+.ph-topic-detail-anchor-list { display: grid; gap: 5px; min-width: 0; }
+.ph-topic-detail-anchor-item { font-size: 13px; line-height: 1.55; color: var(--text-secondary); overflow-wrap: anywhere; }
+a.ph-topic-detail-anchor-item { color: var(--accent-text); text-decoration: none; }
+a.ph-topic-detail-anchor-item:hover { text-decoration: underline; }
+@container main-content (max-width: 1100px) { .ph-topic-detail-body-inner { padding-inline: 20px; } }
+@container main-content (max-width: 960px) { .ph-topic-detail-overview { grid-template-columns: minmax(0, 1fr); gap: 20px; } .ph-topic-detail-anchors { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; } }
+@container main-content (max-width: 700px) { .ph-topic-detail-body-inner { padding: 22px 14px 32px; gap: 16px; } .ph-topic-detail-card { padding: 16px; } .ph-topic-detail-intro { grid-template-columns: 32px minmax(0, 1fr); gap: 0 12px; } .ph-topic-detail-heading .feature-detail-title { font-size: 21px; } .ph-topic-detail-section-title { font-size: 17px; } }
+@container main-content (max-width: 480px) { .ph-topic-detail-body-inner { padding-inline: 8px; } .ph-topic-detail-intro { grid-template-columns: 30px minmax(0, 1fr); gap: 0 8px; } .ph-topic-detail-anchors { grid-template-columns: minmax(0, 1fr); } .ph-topic-detail-meta { gap: 4px 10px; } }
+/* 图例：连线样式用同款小样 SVG（只画图形），文字说明在旁。 */
+.ph-topic-detail-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; line-height: 1.6; color: var(--text-secondary); }
+.ph-topic-detail-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.ph-topic-legend-glyph { flex-shrink: 0; overflow: visible; }
+.ph-topic-legend-line { fill: none; stroke: var(--text-secondary); stroke-width: 1.5; }
+.ph-topic-legend-line.is-backward { stroke-dasharray: 5 4; }
+.ph-topic-legend-node { fill: none; stroke: var(--text-secondary); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.6; }
+.ph-topic-graph-scroll { overflow-x: auto; border: 0; border-radius: 0; background: transparent; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+[data-topic-graph] { min-width: 0; }
+.ph-topic-graph-canvas { position: relative; }
+.ph-topic-graph-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
+.ph-topic-edge { fill: none; stroke: var(--text-secondary); stroke-width: 1.5; marker-end: url(#ph-topic-graph-arrow); transition: opacity .15s ease; }
+.ph-topic-edge.is-backward { stroke-dasharray: 5 4; }
+.ph-topic-edge.is-active { stroke: var(--accent-text); stroke-width: 2; marker-end: url(#ph-topic-graph-arrow-active); }
+.ph-topic-edge.is-dimmed { opacity: 0.25; }
+.ph-topic-graph-arrow { fill: var(--text-secondary); }
+.ph-topic-graph-arrow-active { fill: var(--accent-text); }
+/* 节点：图里没有同类控件可复用，是一个可点选的对话小卡（新形态，理由见
+   区块头注）。规格取弹窗内卡片档：radius 10 / 13px 标题 + 12px 次级信息；
+   标签复用 feature-cap-badge。 */
+.ph-topic-node { position: absolute; display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; padding: 0 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--input-card-bg); color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; appearance: none; transition: border-color .15s ease, background .15s ease, opacity .15s ease; }
+.ph-topic-node:hover { border-color: var(--text-secondary); background: var(--hover-bg); }
+.ph-topic-node:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.ph-topic-node-title { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-topic-node-meta { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+/* 信息行（代数 / 紧凑日期 / 来源标签）的每一项都允许变窄并省略：节点宽度固定，窗口窄时还会收窄，任何语言下文字都不能压到节点边框上 */
+.ph-topic-node-meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ph-topic-node.is-outside { border-style: dashed; opacity: 0.6; }
+.ph-topic-node.is-selected { border-color: var(--accent-text); background: var(--accent-bg); opacity: 1; }
+.ph-topic-node.is-dimmed { opacity: 0.35; }
+/* 对话列表：点行 = 在图里选中该对话；时间与「打开」沿用看板卡片的同款。 */
+.ph-topic-detail-list { display: grid; gap: 2px; }
+.ph-topic-detail-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+.ph-topic-detail-row:hover { background: var(--hover-bg); }
+.ph-topic-detail-row.is-selected { background: var(--accent-bg); }
+.ph-topic-detail-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text-primary); }
+.ph-topic-detail-row.is-outside .ph-topic-detail-row-title { color: var(--text-secondary); }
+.ph-topic-detail-row .feature-cap-badge { flex-shrink: 0; }
+.ph-topic-thread-time { flex-shrink: 0; font-size: 12px; color: var(--text-muted); }
 
 .ph-load-more-wrap {
   display: flex;

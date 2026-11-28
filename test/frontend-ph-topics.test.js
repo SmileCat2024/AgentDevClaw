@@ -114,8 +114,38 @@ async function setup({ livePanels = [] } = {}, probe) {
       livePanels,
       // classic 顶层 let：经沙箱求值读真实绑定（不是副本）
       savedPhTabState: c.read('savedPhTabState'),
+      document,
     });
   });
+}
+
+/**
+ * 带浏览器元素语义的面板桩：写入 innerHTML 时按卡片生成元素（旧卡片脱离面板），
+ * 卡片 focus() 改 document.activeElement。给「重绘时焦点在哪」这类断言用。
+ */
+function makeLiveTopicPanel(document) {
+  let html = '';
+  let cards = [];
+  const panel = {
+    dataset: { topicAgentId: 'programming-helper', topicProjectId: '', topicDirectory: 'D:/project' },
+    get innerHTML() { return html; },
+    set innerHTML(value) {
+      html = String(value);
+      for (const card of cards) card.parentNode = null;
+      cards = [...html.matchAll(/data-topic-id="([^"]+)"/g)].map((match) => {
+        const card = {
+          dataset: { topicId: match[1] },
+          parentNode: panel,
+          classList: { contains: (name) => name === 'ph-topic-card' },
+          focus() { document.activeElement = card; },
+        };
+        return card;
+      });
+    },
+    contains(node) { return cards.includes(node); },
+    querySelectorAll(selector) { return selector === '.ph-topic-card' ? cards.slice() : []; },
+  };
+  return panel;
 }
 
 function makeTopicPanel() {
@@ -149,7 +179,7 @@ function makeTabGroup(panel) {
 }
 
 describe('programming-helper Topic board', () => {
-  it('loads recent groups from topic_groups with title+summary as the card body, conversations folded', async () => {
+  it('loads recent groups from topic_groups with a prominent conversation count and no detail-only entries in cards', async () => {
     const panel = makeTopicPanel();
     await setup({ livePanels: [panel] }, async ({ list, requests }) => {
       const pending = list.ensurePhTopicGroups(panel);
@@ -168,7 +198,7 @@ describe('programming-helper Topic board', () => {
           { id: 'relation-older', title: '较早主题', customTitle: false, summary: '', updatedAt: '2026-11-14T10:00:00Z', memberCount: 1, threads: [
             { threadId: 'wt-old', title: '较早主题', updatedAt: '2026-11-14T10:00:00Z', sessionIds: ['s-old'] },
           ] },
-          { id: 'relation-third', title: '第三新主题', summary: '第三条简介', updatedAt: '2026-11-13T10:00:00Z', memberCount: 1, threads: [] },
+          { id: 'relation-third', title: '第三新主题', summary: '第三条简介', updatedAt: '2026-11-13T10:00:00Z', memberCount: 1, commits: ['c0ffee12 只有提交没有文档'], threads: [] },
           { id: 'relation-fourth', title: '第四新主题', summary: '第四条简介', updatedAt: '2026-11-12T10:00:00Z', memberCount: 1, threads: [] },
         ],
       }) });
@@ -186,20 +216,14 @@ describe('programming-helper Topic board', () => {
       assert.match(html, /class="ph-topic-summary">一句话简介</);
       // 无简介的主题显示弱化占位，不渲染空段落噪音。
       assert.match(html, /ph-topic-summary-empty">暂无简介</);
-      // 锚点条带：docs / commits 条目跟在简介后；URL 条目渲染为外链，
-      // 其余为纯文本；无条目的卡片不渲染条带（不占位）。
-      const recentCard = html.slice(html.indexOf('data-topic-id="relation_recent"'), html.indexOf('data-topic-id="relation-older"'));
-      assert.match(recentCard, /ph-topic-field-label">参考文档</);
-      assert.match(recentCard, /<span class="ph-topic-anchor-item" title="docs\/adr\/0047-lease\.md — 租约决策">/);
-      assert.match(recentCard, /<a class="ph-topic-anchor-item" href="https:\/\/example\.com\/topic-plan" target="_blank" rel="noopener noreferrer"/);
-      assert.match(recentCard, /ph-topic-field-label">相关提交</);
-      assert.match(recentCard, /55f981a6 主题标注风格落成技能/);
-      const olderCard = html.slice(html.indexOf('data-topic-id="relation-older"'));
-      assert.ok(!olderCard.includes('ph-topic-field'), 'cards without anchor entries render no anchor block');
-      // 对话明细折叠在 details 中：默认收起，标记主题的对话仍可打开。
-      assert.match(html, /<details class="ph-topic-details">/);
-      assert.match(html, /ph-topic-details-toggle">对话列表 \(1\)</);
-      assert.match(html, /data-workspace-action="\{&quot;type&quot;:&quot;open_session&quot;,&quot;sessionId&quot;:&quot;s-new&quot;\}"/);
+      // 列表仅呈现主题摘要与对话数；详细资料只在主题详情页出现。
+      const cardHtml = (id, nextId) => html.slice(html.indexOf('data-topic-id="' + id + '"'), nextId ? html.indexOf('data-topic-id="' + nextId + '"') : html.length);
+      const recentCard = cardHtml('relation_recent', 'relation-third');
+      assert.match(recentCard, /ph-topic-card-count/);
+      // 对话数 = 气泡线稿 + 数字 + 单位（与详情页头同一套标记）
+      assert.match(recentCard, /<div class=\"ph-topic-card-count\"><svg[^>]*aria-hidden=\"true\"[^>]*>.*?<\/svg><strong>2<\/strong><span>个对话<\/span><\/div>/);
+      assert.doesNotMatch(recentCard, /参考文档|相关提交|对话列表|最近主题/);
+      assert.match(cardHtml('relation-older', 'relation-fourth'), /<strong>1<\/strong><span>个对话<\/span>/);
     });
   });
 
@@ -255,6 +279,57 @@ describe('programming-helper Topic board', () => {
       await pending;
       // 已加载且为空：空态文案（不得回退成占位）
       assert.match(list.phTopicPanelInnerHtml(agentId, '', dir), /暂无关联主题/);
+    });
+  });
+
+  it('re-rendering the panel keeps focus on the card that had it; focus elsewhere is left alone', async () => {
+    // 真实缺陷（正式服务浏览器复现）：从主题详情页返回后焦点已回到来源卡片；随后
+    // 首页记忆回放触发的懒加载刷新面板，卡片元素被整体换掉，焦点掉到页面上，
+    // 键盘用户得从页面开头重新 Tab。重绘只换元素不换内容：焦点在本面板的卡片上
+    // 时按主题号接回；焦点在面板之外时不动它。
+    const livePanels = [];
+    await setup({ livePanels }, async ({ list, requests, document }) => {
+      const panel = makeLiveTopicPanel(document);
+      livePanels.push(panel);
+      const group = (id) => ({ id, title: id, updatedAt: '2026-11-16T02:00:00Z', memberCount: 1, threads: [] });
+      /** 触发一次面板加载并让请求完成。返回加载完成后的状态。 */
+      const load = async (groups) => {
+        const pending = list.ensurePhTopicGroups(panel);
+        // 请求发出时面板先按缓存重绘一次（已加载过的话）
+        const rightAfterStart = { active: document.activeElement, inPanel: panel.contains(document.activeElement) };
+        await new Promise(setImmediate);
+        requests[requests.length - 1].resolve({ ok: true, status: 200, json: async () => ({ groups }) });
+        await pending;
+        return rightAfterStart;
+      };
+      await load([group('g-a'), group('g-b')]);
+      const [, sourceCard] = panel.querySelectorAll('.ph-topic-card');
+      sourceCard.focus();
+      assert.equal(document.activeElement, sourceCard);
+
+      // 刷新面板：请求发出时与完成时各重绘一次，两次之后焦点都应落在当前面板里
+      // 同一主题的卡片上——是换了新元素之后的「g-b」，不是那张已被移出的旧卡片。
+      const afterStart = await load([group('g-a'), group('g-b')]);
+      const focused = (where) => {
+        const active = document.activeElement;
+        assert.ok(panel.contains(active), `focus is on a card of the panel ${where}`);
+        assert.equal(active.dataset.topicId, 'g-b', `focus is still on the same topic ${where}`);
+        assert.notEqual(active, sourceCard, `the card was re-created ${where}`);
+      };
+      focused('right after the refresh starts');
+      focused('once the refresh completes');
+      assert.equal(afterStart.inPanel, true, 'focus is kept across the synchronous re-render too');
+
+      // 焦点在面板之外（比如左侧导航、搜索框）：刷新不抢焦点
+      const elsewhere = {};
+      document.activeElement = elsewhere;
+      await load([group('g-a'), group('g-b')]);
+      assert.equal(document.activeElement, elsewhere, 'a refresh never pulls focus into the panel');
+
+      // 来源主题在刷新后不在列表里了：不把焦点硬挪到别的卡片上
+      panel.querySelectorAll('.ph-topic-card')[1].focus();
+      await load([group('g-a')]);
+      assert.equal(panel.contains(document.activeElement), false, 'focus is not moved onto another topic');
     });
   });
 

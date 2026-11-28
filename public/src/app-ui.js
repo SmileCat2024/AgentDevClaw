@@ -129,6 +129,12 @@ import { getWorkspaceSessions } from './modules/session-ui.js';
 import { canEnterWorkspaceChat, getAgentWorkspaceState } from './modules/project-data.js';
 import { renderWorkspaceSessionList } from './modules/session-list-render.js';
 import { renderProjectDocsetBlock, renderWorkspaceArtifactsBlock } from './modules/p2-w2-10-workspace-docset.js';
+import {
+  isPhTopicDetailOpenFor,
+  renderOpenPhTopicDetailPage,
+  closePhTopicDetail,
+  mountPhTopicDetailPage,
+} from './modules/ph-topic-detail.js';
 import { renderAgentList } from './modules/sidebar-render.js';
 import {
   fwRerender,
@@ -379,7 +385,9 @@ function getWorkspaceSurfaceScrollKey(agent = window.getCurrentAgentRecord(), mo
     assemblyForm.env_dir,
   ].map((value) => String(value || '').trim()).filter(Boolean);
   const scope = scopeParts.join('|').replace(/\\/g, '/').toLowerCase();
-  return [key, safeMode, scope].join('|');
+  // 二级页（主题详情）与首页是两个滚动面，滚动位置各记各的：进出二级页时首页的
+  // 滚动位置不被覆盖——二级页撑满内容区、外层不滚，记进去的只会是 0。
+  return [key, safeMode, scope].join('|') + (isPhTopicDetailOpenFor(agent) ? '|topic-detail' : '');
 }
 
 export function saveCurrentWorkspaceSurfaceScroll() {
@@ -1395,6 +1403,16 @@ export function renderWorkspaceSurface(agent = window.getCurrentAgentRecord()) {
     return window.renderHomeDashboard();
   }
 
+  // 工作空间二级页（主题详情）：打开时替换整个首页——横幅、项目栏、会话分页都
+  // 不渲染。它不需要首页的 blocks，所以排在懒装载与插件逻辑之前。
+  const subPageHtml = renderOpenPhTopicDetailPage();
+  if (subPageHtml) {
+    // 动画标志是「渲染前取用、渲染后清零」的一次性标记：二级页同样消费掉，
+    // 否则会留到下一次首页渲染时才意外播放。
+    setShouldAnimateWorkspaceSurface(false);
+    return '<div class="workspace-surface">' + subPageHtml + '</div>';
+  }
+
   const ui = window.getCurrentUnitUi(agent);
   if (!agent || !ui) {
     return window.getEmptyStateHtml();
@@ -1538,7 +1556,11 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
   // 结构性时机（主视图渲染）：保留显式调用，但必须走唯一声明入口（工单 037）。
   notifyInputSurfaceChanged(viewState.inputRequests);
   syncAppChatInputSlot(agent); // 全路径（含各早退分支）统一维护快记输入框槽位
-  if (shouldRenderWorkspaceSurface(agent)) {
+  const onWorkspaceSurface = shouldRenderWorkspaceSurface(agent);
+  // 工作空间二级页（主题详情）只属于打开它的那个工作空间首页：主视图切到对话或
+  // 别的空间，二级页随之关闭——回到首页看到的是首页本身，而不是上次的二级页。
+  if (!onWorkspaceSurface || !isPhTopicDetailOpenFor(agent)) closePhTopicDetail({ rerender: false });
+  if (onWorkspaceSurface) {
     cancelChatScrollSettlement();
     // Capture before renderWorkspaceSurface consumes and resets it
     const isNewWorkspaceSurface = shouldAnimateWorkspaceSurface;
@@ -1601,6 +1623,9 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
         domRefs.container.scrollTop = savedWsScrollTop;
         domRefs.container.style.visibility = '';
         domRefs.container.style.scrollBehavior = prevScrollBehavior;
+        // 工作空间二级页（主题详情）挂载后置逻辑：关系图按图区实际宽度定稿、
+        // 刚打开时焦点落到页标题。页面不在时是空操作。
+        mountPhTopicDetailPage();
         requestAnimationFrame(() => {
           if (lastRenderedWorkspaceScrollKey === workspaceScrollKey && shouldRenderWorkspaceSurface(agent)) {
             domRefs.container.scrollTop = savedWsScrollTop;
