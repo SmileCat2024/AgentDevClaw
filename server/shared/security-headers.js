@@ -4,9 +4,12 @@
 // 与字体不再有外部来源；聊天 Markdown 中的外链图片保持可见（img-src 放开
 // http(s)）；远程 Claw 连接经本服务代理转发，因此 connect-src 收紧为
 // 'self' 即可。
+// 'wasm-unsafe-eval'：基于 WebAssembly 内核的插件面板（如 PDFium 阅读器）要编译
+// WebAssembly，Chromium 把这一步归 script-src 管，缺少该关键字时编译被拒；
+// 它只放行 WebAssembly 编译，不放行 JS eval。这是宿主级放行，对所有页面生效。
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:",
   "img-src 'self' data: blob: https: http:",

@@ -41,6 +41,11 @@ describe('security headers middleware', () => {
     // 防误收紧回归：blob Worker（desktop-notify）与聊天外链图片
     assert.ok(csp.includes("worker-src 'self' blob:"));
     assert.ok(/img-src [^;]*https:/.test(csp));
-    assert.ok(!csp.includes('unsafe-eval'));
+    // JS eval 与 WebAssembly 编译都归 script-src 管，按完整关键字判断：不放行 JS eval；
+    // 'wasm-unsafe-eval' 只放行 WebAssembly 编译（字面含 unsafe-eval）
+    const scriptSrc = csp.split('; ').find((directive) => directive.startsWith('script-src ')) ?? '';
+    assert.ok(!scriptSrc.includes("'unsafe-eval'"));
+    // 防误收紧回归：基于 WebAssembly 内核的插件面板需要编译 WebAssembly
+    assert.ok(scriptSrc.includes("'wasm-unsafe-eval'"));
   });
 });
