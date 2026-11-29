@@ -9,7 +9,9 @@ import { join } from 'path';
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { createLLM } from '@agentdevjs/llm';
-import { buildCodexOAuthHeaders, resolveAccessTokenSync } from './oauth-codex.js';
+import { buildCodexOAuthHeaders, DEFAULT_CLIENT_ID, DEFAULT_CODEX_BASE_URL, resolveAccessTokenSync } from './oauth-codex.js';
+import { resolveOpenCodeBaseUrl } from './zen-helpers.js';
+import { readRemoteModelConnection, REMOTE_MODEL_PROVIDER, MODEL_API_PATH } from './shared/model-relay-config.js';
 import { resolveActiveCodexProviderName } from './codex-accounts.js';
 import { MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, MODEL_CONNECTIONS_PATH, AGENT_USER_CONFIG_PATH } from './shared/constants.js';
 import { normalizeProviderOptions, normalizeCodexProviderOptions } from './shared/provider-options.js';
@@ -70,13 +72,32 @@ function pickPresetCallPolicy(preset) {
  * @returns {{ llm: import('@agentdevjs/llm').LLMClient, modelName: string, presetName: string, providerName: string, provider: string, protocol: string, apiSurface?: string, baseUrl: string } | null}
  */
 export function resolveModelPresetLLM(presetName, overrides, options = {}) {
-  const configPath = options.configPath || MODEL_PRESETS_PATH;
-  if (!presetName || !existsSync(configPath)) return null;
+  const target = resolveModelPresetConfig(presetName, overrides, options);
+  if (!target) return null;
+  const { config, meta } = target;
   try {
-    const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+    const llm = createLLM(config);
+    console.log(`[ModelPreset] Resolved preset "${presetName}" => ${meta.modelName} (${meta.protocol}${meta.authType ? ' / OAuth' : ''})`);
+    return { llm, ...meta };
+  } catch (error) {
+    console.warn(`[ModelPreset] Failed to create model for "${presetName}":`, error.message);
+    return null;
+  }
+}
+
+export function readModelPresetData(configPath = MODEL_PRESETS_PATH) {
+  if (!existsSync(configPath)) return {};
+  return JSON.parse(readFileSync(configPath, 'utf8'));
+}
+
+// Private connection material for trusted host callers; never serialize this to a client.
+export function resolveModelPresetConfig(presetName, overrides, options = {}) {
+  if (!presetName) return null;
+  try {
+    const raw = options.presetData ?? readModelPresetData(options.configPath);
     const presets = Array.isArray(raw?.presets) ? raw.presets : [];
     const providers = Array.isArray(raw?.providers) ? raw.providers : [];
-    const preset = presets.find((p) => p.name === presetName);
+    const preset = presets.find((p) => p?.name === presetName);
     if (!preset) {
       console.warn(`[ModelPreset] Preset "${presetName}" not found in Claw user data presets.json`);
       return null;
@@ -87,6 +108,22 @@ export function resolveModelPresetLLM(presetName, overrides, options = {}) {
     const catalogProvider = preset.catalogProvider === 'codex' || preset.catalogProvider === 'opencode'
       ? preset.catalogProvider
       : (preset.providerName && OPENCODE_LEGACY_PROVIDER_NAMES.includes(preset.providerName) ? 'opencode' : '');
+    if (preset.catalogProvider === REMOTE_MODEL_PROVIDER) {
+      const remote = readRemoteModelConnection(options.relayConfigPath);
+      if (!remote.apiKey || !remote.origin || preset.remoteOrigin !== remote.origin || !preset.model) return null;
+      const baseUrl = remote.origin + MODEL_API_PATH;
+      const protocol = preset.protocol;
+      const config = { provider: protocol, model: preset.model, apiKey: remote.apiKey, baseUrl,
+        apiSurface: preset.apiSurface, responsesProfile: preset.responsesProfile,
+        thinkingEffort: overrides && 'thinkingEffort' in overrides ? overrides.thinkingEffort : preset.thinkingEffort,
+        thinkingBudgetTokens: preset.thinkingBudgetTokens ?? undefined, maxTokens: preset.maxTokens ?? undefined,
+        providerOptions: normalizeProviderOptions(preset.providerOptions, protocol, preset.apiSurface),
+        vision: preset.vision === true, ...pickPresetCallPolicy(preset) };
+      const meta = { modelName: preset.model, presetName, providerName: 'ADV Claw', provider: protocol, protocol,
+        apiSurface: preset.apiSurface, baseUrl, vision: config.vision, thinkingEffort: config.thinkingEffort ?? null,
+        contextLength: preset.contextLength || null, compressRatio: preset.compressRatio || 80 };
+      return { config, meta, preset };
+    }
     const isCatalogProvider = !!catalogProvider;
     const connectionsPath = options.connectionsPath || MODEL_CONNECTIONS_PATH;
     let connection = {};
@@ -99,7 +136,7 @@ export function resolveModelPresetLLM(presetName, overrides, options = {}) {
     }
     const protocol = preset.protocol || 'anthropic';
     const baseUrl = isCatalogProvider
-      ? (catalogProvider === 'codex' ? 'https://chatgpt.com/backend-api/codex' : (connection.tier === 'go' ? 'https://opencode.ai/zen/go/v1' : 'https://opencode.ai/zen/v1'))
+      ? (catalogProvider === 'codex' ? DEFAULT_CODEX_BASE_URL : resolveOpenCodeBaseUrl(connection.tier))
       : (provider.endpoints?.[protocol] || '');
 
     // thinkingEffort: runtime override takes priority, then preset default.
@@ -114,8 +151,8 @@ export function resolveModelPresetLLM(presetName, overrides, options = {}) {
     const usesCodexAccountBook = catalogProvider === 'codex' || (!isCatalogProvider && isOAuth);
     let apiKey;
     let tokenProviderName = '';
+    const clientId = isOAuth ? (isCatalogProvider ? DEFAULT_CLIENT_ID : provider.clientId) : undefined;
     if (isOAuth) {
-      const clientId = isCatalogProvider ? 'app_EMoamEEZ73f0CkXaXp7hrann' : provider.clientId;
       const resolveToken = options.resolveAccessToken || resolveAccessTokenSync;
       // 多账号（codex-accounts.js 账号簿）：当前账号（activeProvider，读路径懒
       // 回退到第一个有 token 的槽位）优先于一切静态引用；无账号簿数据时返回
@@ -159,7 +196,7 @@ export function resolveModelPresetLLM(presetName, overrides, options = {}) {
       : (catalogProvider === 'opencode'
         ? ensureOpenCodeSessionHeader(preset.customHeaders, preset.name || presetName)
         : preset.customHeaders);
-    const llm = createLLM({
+    const config = {
       provider: protocol,
       model: preset.model,
       apiKey,
@@ -175,10 +212,8 @@ export function resolveModelPresetLLM(presetName, overrides, options = {}) {
         ? { customHeaders }
         : {}),
       ...pickPresetCallPolicy(preset),
-    });
-    console.log(`[ModelPreset] Resolved preset "${presetName}" => ${preset.model} (${protocol}${isOAuth ? ' / OAuth' : ''})`);
-    return {
-      llm,
+    };
+    const meta = {
       modelName: preset.model,
       presetName: preset.name || presetName,
       thinkingEffort: effectiveThinkingEffort || null,
@@ -198,6 +233,7 @@ export function resolveModelPresetLLM(presetName, overrides, options = {}) {
       ...(apiSurface ? { apiSurface } : {}),
       baseUrl,
     };
+    return { config, meta, preset, oauth: isOAuth ? { providerName: tokenProviderName, clientId } : null };
   } catch (error) {
     console.warn(`[ModelPreset] Failed to resolve preset "${presetName}":`, error.message);
     return null;
@@ -293,6 +329,10 @@ export function resolveGlobalDefaultLLM(overrides, options = {}) {
   try {
     const raw = JSON.parse(readFileSync(configPath, 'utf8'));
     const dm = raw?.defaultModel;
+    if (dm?.catalogProvider === REMOTE_MODEL_PROVIDER) {
+      const resolved = resolveModelPresetLLM(dm.presetName, overrides, { configPath: options.presetsPath });
+      return resolved && { ...resolved, presetName: GLOBAL_DEFAULT_PRESET_NAME };
+    }
     if (dm?.model && dm?.baseUrl && dm?.apiKey) {
       // dm 本身是完整 ModelConfig；摊平传入以支持 thinkingEffort 运行时覆盖。
       const effectiveThinkingEffort = (overrides && 'thinkingEffort' in overrides)

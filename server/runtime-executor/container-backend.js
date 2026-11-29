@@ -24,6 +24,7 @@ import { existsSync, mkdirSync } from 'fs';
 import { basename, join } from 'path';
 import Docker from 'dockerode';
 import { USER_DATA_ROOT } from '../shared/constants.js';
+import { REMOTE_MODEL_CONNECTION_DIR } from '../shared/model-relay-config.js';
 import { isSessionBundleAgent, resolveSessionStoreDir } from '../shared/session-storage.js';
 import { cleanSessionText, sanitizeSessionFragment, log } from '../shared/string-helpers.js';
 import { issueManagedSpawnTicket } from '../shared/runtime-spawn-tickets.js';
@@ -135,6 +136,11 @@ export function buildDataMounts(agentId, specEnv, dataRoot = USER_DATA_ROOT) {
     const host = join(dataRoot, file);
     if (existsSync(host)) binds.push(toBind(host, `${CONTAINER_DATA_ROOT}/${file}`, 'ro'));
   }
+  // Mount the directory so atomic key replacement stays visible to a running container.
+  // This directory holds only the outgoing connection, never the host's sharing key.
+  const remoteModelDir = join(dataRoot, REMOTE_MODEL_CONNECTION_DIR);
+  mkdirSync(remoteModelDir, { recursive: true });
+  binds.push(toBind(remoteModelDir, `${CONTAINER_DATA_ROOT}/${REMOTE_MODEL_CONNECTION_DIR}`, 'ro'));
   const agentConfig = join(dataRoot, 'agent-configs', `${agentId}.json`);
   if (existsSync(agentConfig)) {
     binds.push(toBind(agentConfig, `${CONTAINER_DATA_ROOT}/agent-configs/${agentId}.json`, 'ro'));

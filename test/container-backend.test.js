@@ -31,6 +31,7 @@ test('Coder container mounts only its required data and workspace, with settings
     `${rootPosix}/default.json:/data/default.json:ro`,
     `${rootPosix}/presets.json:/data/presets.json:ro`,
     `${rootPosix}/model-connections.json:/data/model-connections.json:ro`,
+    `${rootPosix}/model-relay-client:/data/model-relay-client:ro`,
     `${rootPosix}/agent-configs/coder.json:/data/agent-configs/coder.json:ro`,
     `${rootPosix}/images:/data/images`,
     `${rootPosix}/oauth-tokens:/data/oauth-tokens`,

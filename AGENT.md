@@ -40,6 +40,8 @@
 
 全局 Feature 参数配置已并入前端设置菜单（多作用域三态编辑器），不再是独立工作空间。
 
+模型配置的「ADV Claw 远程」支持同端口模型共享和远程模型导入。共享 Key 只用于模型 API，不能管理工作台；目录标明原生调用格式，中转不翻译响应流。契约与入口见 [Claw 模型共享](docs/protocols/model-relay.md)。
+
 工作空间内 Agent 通过 `metadata.agents` / `defaultAgentId` 声明名字，`agent.js` 的 `agents` 导出声明装配；会话索引 `workspaceAgentId` 固定绑定，恢复、分支及接续继承。欢迎页显示当前会话 Agent 名，不用工作空间名或标题猜测；该字段不参与 OS 寻址与侧栏层级，也不同于群聊 `identities[]`。权威契约见 [工作空间内 Agent 声明与会话绑定](docs/protocols/workspace-agents.md)。
 
 ## 启动与依赖模式
