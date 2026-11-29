@@ -150,7 +150,9 @@ describe('chat-scroll: native wheel and resume recovery', () => {
  *   - 跟随退出后，只有向下滚回底部附近才恢复跟随——向上滚（含离开
  *     底部一点点）不得恢复；
  *   - 无位移的重复 scroll 事件沿用上次方向；suppress 期间的程序滚动
- *     更新基准但不参与判定。
+ *     更新基准但不参与判定；
+ *   - 跟随开启时，位移向上但视口仍贴在底部（距底 ≤1px）的事件是内容收缩后
+ *     的浏览器钳制，不是用户上滚，不得退出跟随。
  * isNearBottom 注入真实阈值语义（chat-viewport.js：距底 ≤ 48px）。
  */
 async function withFollowScroll(opts, fn) {
@@ -239,6 +241,39 @@ describe('chat-scroll: follow-latest scroll direction guard', () => {
         container.scrollTop = 380; dispatchScroll(container);
         assert.deepEqual(setCalls, []);
       });
+  });
+
+  // ── 内容收缩后的钳制事件（贴底时收起工具块 / 思考块）────────────────
+  // 贴底时收起内容：scrollHeight 变小，浏览器把 scrollTop 钳制到新底部——
+  // scroll 事件的位移方向是"向上"，但视口仍停在底部。点击收起按钮的
+  // pointerdown 已登记手动意图，这类事件不得被当成用户上滚而退出跟随。
+
+  it('follow on — 收起后浏览器钳制 scrollTop（向上位移但仍贴底）不退出跟随', async () => {
+    await withFollowScroll({ followLatest: true }, ({ container, surface, setCalls }) => {
+      establishScrollBaseline({ container, surface }, 400); // 贴底
+      container.scrollHeight = 700;                          // 内容收缩 300px
+      container.scrollTop = 100; dispatchScroll(container); // 浏览器钳制到新底部
+      assert.deepEqual(setCalls, []);
+    });
+  });
+
+  it('follow on — 钳制后距底残留 ≤1px 的取整误差同样不退出跟随', async () => {
+    await withFollowScroll({ followLatest: true }, ({ container, surface, setCalls }) => {
+      establishScrollBaseline({ container, surface }, 400);
+      container.scrollHeight = 700;
+      container.scrollTop = 99.6; dispatchScroll(container); // 距底 0.4px
+      assert.deepEqual(setCalls, []);
+    });
+  });
+
+  it('follow on — 钳制之后用户真实向上滚动（离开底部）仍立即退出跟随', async () => {
+    await withFollowScroll({ followLatest: true }, ({ container, surface, setCalls }) => {
+      establishScrollBaseline({ container, surface }, 400);
+      container.scrollHeight = 700;
+      container.scrollTop = 100; dispatchScroll(container); // 钳制：不退出
+      container.scrollTop = 96; dispatchScroll(container);  // 用户上滚 4px
+      assert.deepEqual(setCalls, [false]);
+    });
   });
 });
 

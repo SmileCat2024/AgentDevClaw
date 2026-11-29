@@ -139,6 +139,14 @@ container.addEventListener('keydown', (event) => {
 // 发、程序补发）沿用上次方向，避免一次滚动拆成两次事件时第二次丢失方
 // 向、被误判为"已滚回底部"而恢复跟随。suppress 期间是程序写 scrollTop，
 // 同样更新基准但不做判定，防止后续真实滚动事件与过期基准比较。
+// 例外：位移向上、但位移之后视口仍贴在底部的事件不是用户滚动，而是内容
+// 收缩（收起工具块 / 思考块）后浏览器把 scrollTop 钳制到新底部。点击按钮
+// 的 pointerdown 已登记手动意图，而 scroll 事件异步派发、晚于 suppress 窗口，
+// 不豁免就会把这次钳制当成上滚而关掉跟随（展开只增高、无此位移，所以无感）。
+function isViewportAtBottom() {
+  // scrollHeight / clientHeight 是取整值，钳制后距底可能残留亚像素误差。
+  return container.scrollHeight - container.scrollTop - container.clientHeight <= 1;
+}
 (() => {
   let prevTop = container.scrollTop;
   let direction = 0; // -1 = 向上, 1 = 向下
@@ -156,8 +164,11 @@ container.addEventListener('keydown', (event) => {
     if (chatSurface.followLatestEnabled) {
       // Follow is on — cancel if user scrolled away from bottom; an upward
       // scroll cancels immediately even within the bottom threshold, since
-      // following means staying pinned to the very bottom.
-      if ((!window.isNearBottom() || scrolledUp) && window.hasRecentManualScrollIntent()) {
+      // following means staying pinned to the very bottom. An upward event
+      // that still leaves the viewport at the very bottom is a layout clamp,
+      // not a user scroll (see the note above isViewportAtBottom).
+      const scrolledAway = !isViewportAtBottom();
+      if ((!window.isNearBottom() || (scrolledUp && scrolledAway)) && window.hasRecentManualScrollIntent()) {
         window.setFollowLatest(false);
       }
     } else {
