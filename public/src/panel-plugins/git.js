@@ -755,21 +755,98 @@
   let commitHoverCloseTimer = null;
   let commitHover = null;
   let activeCommitHoverRow = null;
+  // 移入走廊：指针离开当前弹窗对应的提交行之前最后所在的位置（顶点），与
+  // 弹窗朝向指针那一侧的上、下角围成的三角区域。指针在区域内时不计时关闭，
+  // 途经其他提交行也不切换弹窗——从提交行斜向移向弹窗角点必然越过相邻行。
+  let commitHoverCorridor = null;        // { x, y } 三角形顶点；null 表示不在移入途中
+  let commitHoverCorridorListening = false;
+  let commitHoverSuppressedRow = null;   // 区域内被忽略 pointerover 的提交行
+  let commitHoverAnchor = null;          // 指针在提交行上的最后位置 { row, x, y }
+  function endCommitHoverCorridor() {
+    commitHoverCorridor = null;
+    commitHoverSuppressedRow = null;
+    if (commitHoverCorridorListening) {
+      document.removeEventListener('pointermove', onCommitHoverPointerMove);
+      commitHoverCorridorListening = false;
+    }
+  }
   function closeCommitHover() {
     if (commitHoverTimer) { clearTimeout(commitHoverTimer); commitHoverTimer = null; }
     if (commitHoverCloseTimer) { clearTimeout(commitHoverCloseTimer); commitHoverCloseTimer = null; }
     if (commitHover) { commitHover.remove(); commitHover = null; }
+    endCommitHoverCorridor();
     if (activeCommitHoverRow) {
       activeCommitHoverRow.removeAttribute?.('aria-describedby');
       activeCommitHoverRow = null;
     }
   }
-  function scheduleCommitHoverClose() {
+  function onCommitRowPointerMove(e) {
+    const row = e.target.closest?.('[data-gp-commit]');
+    if (row && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+      commitHoverAnchor = { row, x: e.clientX, y: e.clientY };
+    }
+  }
+  function pointInTriangle(point, a, b, c) {
+    const cross = (p1, p2, p3) => (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+    // 边线算在区域内；插值产生的浮点误差不应把贴边移动判成出界。
+    const epsilon = 1e-6;
+    const d1 = cross(point, a, b);
+    const d2 = cross(point, b, c);
+    const d3 = cross(point, c, a);
+    const hasNegative = d1 < -epsilon || d2 < -epsilon || d3 < -epsilon;
+    const hasPositive = d1 > epsilon || d2 > epsilon || d3 > epsilon;
+    return !(hasNegative && hasPositive);
+  }
+  // 三角形的底边取弹窗靠近指针那一侧的边缘：弹窗在行左侧时是右边缘，反之是左边缘。
+  function inCommitHoverCorridor(x, y) {
+    if (!commitHoverCorridor || !commitHover || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const rect = commitHover.getBoundingClientRect();
+    const edgeX = rect.left >= commitHoverCorridor.x ? rect.left : rect.right;
+    return pointInTriangle(
+      { x, y },
+      commitHoverCorridor,
+      { x: edgeX, y: rect.top },
+      { x: edgeX, y: rect.bottom },
+    );
+  }
+  function clearCommitHoverClose() {
+    if (commitHoverCloseTimer) { clearTimeout(commitHoverCloseTimer); commitHoverCloseTimer = null; }
+  }
+  // 指针（或焦点）回到弹窗 / 弹窗对应的提交行上：取消关闭计时，结束移入走廊。
+  function keepCommitHoverOpen() {
+    clearCommitHoverClose();
+    endCommitHoverCorridor();
+  }
+  function onCommitHoverPointerMove(e) {
+    if (!commitHoverCorridor || !commitHover) return;
+    if (inCommitHoverCorridor(e.clientX, e.clientY)) {
+      clearCommitHoverClose();
+      return;
+    }
+    const suppressedRow = commitHoverSuppressedRow;
+    if (suppressedRow && typeof suppressedRow.matches === 'function' && suppressedRow.matches(':hover')) {
+      // 指针离开区域时停在途经的提交行上：按悬停该行处理，弹窗切换过去。
+      closeCommitHover();
+      showCommitHover(suppressedRow, false);
+      return;
+    }
+    // 区域内取消过关闭计时：离开区域后从此刻重新计时。
+    if (!commitHoverCloseTimer) scheduleCommitHoverClose();
+  }
+  // apex：移入走廊的顶点；不给（离开弹窗本身、焦点离开）时只按宽限计时关闭。
+  function scheduleCommitHoverClose(apex) {
+    if (apex) {
+      commitHoverCorridor = { x: apex.x, y: apex.y };
+      if (!commitHoverCorridorListening) {
+        document.addEventListener('pointermove', onCommitHoverPointerMove);
+        commitHoverCorridorListening = true;
+      }
+    }
     if (commitHoverCloseTimer) clearTimeout(commitHoverCloseTimer);
     commitHoverCloseTimer = setTimeout(() => {
       commitHoverCloseTimer = null;
       closeCommitHover();
-    }, 350);
+    }, 900);
   }
   function showCommitHover(row, immediate) {
     closeCommitHover();
@@ -786,13 +863,10 @@
       activeCommitHoverRow = row;
       popup.setAttribute('role', 'group');
       popup.setAttribute('aria-label', zh('提交详情', 'Commit details'));
-      const keepHoverOpen = () => {
-        if (commitHoverCloseTimer) { clearTimeout(commitHoverCloseTimer); commitHoverCloseTimer = null; }
-      };
-      popup.addEventListener('pointerenter', keepHoverOpen);
-      popup.addEventListener('pointerleave', scheduleCommitHoverClose);
-      popup.addEventListener('focusin', keepHoverOpen);
-      popup.addEventListener('focusout', scheduleCommitHoverClose);
+      popup.addEventListener('pointerenter', keepCommitHoverOpen);
+      popup.addEventListener('pointerleave', () => scheduleCommitHoverClose());
+      popup.addEventListener('focusin', keepCommitHoverOpen);
+      popup.addEventListener('focusout', () => scheduleCommitHoverClose());
       popup.addEventListener('click', async (event) => {
         const button = event.target.closest?.('[data-gp-copy-hash]');
         if (!button) return;
@@ -870,11 +944,36 @@
   function onCommitHoverIn(e) {
     const row = e.target.closest?.('[data-gp-commit]');
     if (!row || (e.relatedTarget && row.contains(e.relatedTarget))) return;
+    if (commitHover && row === activeCommitHoverRow) {
+      // 指针回到弹窗对应的提交行：保持弹窗，本次移入结束。
+      keepCommitHoverOpen();
+      return;
+    }
+    if (commitHover && inCommitHoverCorridor(e.clientX, e.clientY)) {
+      // 指针在移入走廊内途经其他提交行：不切换弹窗。
+      commitHoverSuppressedRow = row;
+      clearCommitHoverClose();
+      return;
+    }
     showCommitHover(row, e.type === 'focusin');
   }
   function onCommitHoverOut(e) {
     const row = e.target.closest?.('[data-gp-commit]');
-    if (row && !row.contains(e.relatedTarget)) scheduleCommitHoverClose();
+    if (!row || row.contains(e.relatedTarget)) return;
+    // 弹窗打开期间，离开途经的其他提交行不影响弹窗：去留由移入走廊决定。
+    if (commitHover && row !== activeCommitHoverRow) return;
+    if (!commitHover) {
+      // 弹窗尚未打开就离开行：直接取消待打开。触屏点按后 :hover 会停留在行上，打开
+      // 前的悬停检查拦不住；关闭宽限又长于打开延迟，不能指望关闭计时先到。
+      closeCommitHover();
+      return;
+    }
+    // 移入走廊只跟随指针离开行：键盘焦点离开没有指针轨迹，只按宽限计时关闭。
+    // 顶点取指针在该行上的最后位置；没有记录（如指针未在行上移动过就离开）时
+    // 退到离开事件的位置。
+    const anchor = e.type === 'pointerout' && commitHoverAnchor?.row === row ? commitHoverAnchor : null;
+    scheduleCommitHoverClose(anchor || (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+      ? { x: e.clientX, y: e.clientY } : null));
   }
 
   async function ensureCommitFiles(hash) {
@@ -1712,6 +1811,7 @@
     featurePanelBody.addEventListener('click', onPanelBodyClick);
     featurePanelBody.addEventListener('keydown', onCommitRowKeydown);
     featurePanelBody.addEventListener('pointerover', onCommitHoverIn);
+    featurePanelBody.addEventListener('pointermove', onCommitRowPointerMove);
     featurePanelBody.addEventListener('pointerout', onCommitHoverOut);
     featurePanelBody.addEventListener('focusin', onCommitHoverIn);
     featurePanelBody.addEventListener('focusout', onCommitHoverOut);
@@ -1723,10 +1823,12 @@
       featurePanelBody.removeEventListener('click', onPanelBodyClick);
       featurePanelBody.removeEventListener('keydown', onCommitRowKeydown);
       featurePanelBody.removeEventListener('pointerover', onCommitHoverIn);
+      featurePanelBody.removeEventListener('pointermove', onCommitRowPointerMove);
       featurePanelBody.removeEventListener('pointerout', onCommitHoverOut);
       featurePanelBody.removeEventListener('focusin', onCommitHoverIn);
       featurePanelBody.removeEventListener('focusout', onCommitHoverOut);
       closeCommitHover();
+      commitHoverAnchor = null;
       document.body.removeEventListener('click', onBranchMenuClick);
       document.body.removeEventListener('click', onRepoMenuClick);
     });

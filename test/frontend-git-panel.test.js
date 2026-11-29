@@ -57,6 +57,7 @@ const record = { workspace_sessions: { sessions: [{ id: 'sess-1', openDirectory:
 async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) {
   const timers = new Map();
   const bodyListeners = {};
+  const docListeners = {};
   const docBodyListeners = {};
   const appendedBodyNodes = [];
   let autoTickFn = null;
@@ -103,8 +104,8 @@ async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) 
       isConnected: true,
       getBoundingClientRect() { return { top: 30, left: 20, right: 220, bottom: 56 }; },
     }),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { docListeners[type] = (docListeners[type] || []).filter((item) => item !== fn); },
     body: {
       addEventListener(type, fn) { (docBodyListeners[type] = docBodyListeners[type] || []).push(fn); },
       appendChild(node) { appendedBodyNodes.push(node); },
@@ -142,6 +143,7 @@ async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) 
   ctx.__appendedBodyNodes = appendedBodyNodes;
   ctx.__autoTick = () => { if (autoTickFn) autoTickFn(); };
   ctx.__fireBody = (type, event) => (bodyListeners[type] || []).forEach((fn) => fn(event));
+  ctx.__fireDocument = (type, event) => (docListeners[type] || []).forEach((fn) => fn(event));
   ctx.__fireDocBody = (type, event) => (docBodyListeners[type] || []).forEach((fn) => fn(event));
   ctx.loadSource('public/src/modules/claw-host.js');
   await loadGitGraphInto(ctx);
@@ -151,9 +153,9 @@ async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) 
   return ctx;
 }
 
-const goodFetch = () => async (url) => {
+const goodFetch = (graph = okGraph) => async (url) => {
   const op = url.split('/').pop();
-  const body = { status: okStatus('/repo'), graph: okGraph, branches: okBranches }[op];
+  const body = { status: okStatus('/repo'), graph, branches: okBranches }[op];
   if (!body) throw new Error('unknown op ' + op);
   return { ok: true, json: async () => body };
 };
@@ -221,6 +223,74 @@ describe('git-panel 刷新链路稳定性', () => {
     }
   });
 
+  // 真实浏览器里的事件序列（test/git-hover-browser-check.mjs 首次抓到）：弹窗在
+  // 提交行左侧打开后，指针斜向移向弹窗会越进相邻提交行。离开行前指针在行上的
+  // 最后位置，与弹窗朝向指针一侧的上、下角围成「移入走廊」：指针在走廊内时不
+  // 计时关闭、不切换到途经的行；离开走廊停在别的行上才让位。
+  it('移入走廊内越过相邻提交行时不关闭弹窗，离开走廊才切换', async () => {
+    const first = okGraph.commits[0];
+    const second = {
+      ...first,
+      hash: 'b2c3d4e5f6a7', fullHash: 'b2c3d4e5f6a7b2c3d4e5f6a7b2c3d4e5f6a7b2c',
+      parents: [first.fullHash], subject: 'second', refs: [],
+    };
+    const ctx = await makeSandbox({ fetchImpl: goodFetch({ ...okGraph, commits: [second, first] }) });
+    const makeRow = (hash) => ({
+      isConnected: true, isHovered: false, dataset: { gpCommit: hash }, attributes: {},
+      matches(selector) { return selector === ':hover' && this.isHovered; },
+      contains: () => false,
+      setAttribute(name, value) { this.attributes[name] = value; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      getBoundingClientRect: () => ({ top: 180, left: 240, right: 900, bottom: 206 }),
+    });
+    const popups = () => ctx.__appendedBodyNodes.filter((node) => node.className === 'git-commit-hover');
+    const pointer = (type, row, relatedTarget, x, y) => ctx.__fireBody(type, {
+      type, target: { closest: () => row }, relatedTarget, clientX: x, clientY: y,
+    });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const row = makeRow(second.hash);
+      const neighbor = makeRow(first.hash);
+      row.isHovered = true;
+      pointer('pointerover', row, null, 800, 200);
+      ctx.__advanceTimers(450);
+      const popup = popups()[0];
+      assert.ok(popup, '悬停后弹窗打开');
+      // 行左侧的高弹窗：顶点 (800,200) 到右边缘 (220,0)、(220,400) 构成走廊，
+      // 纵向覆盖相邻行；(600,215) 在走廊内，(600,300) 在走廊外。
+      popup.getBoundingClientRect = () => ({ top: 0, left: 20, right: 220, bottom: 400 });
+      pointer('pointermove', row, null, 800, 200);
+      pointer('pointerout', row, neighbor, 760, 207);
+      pointer('pointerover', neighbor, row, 760, 207);
+      ctx.__fireDocument('pointermove', { clientX: 600, clientY: 215 });
+      ctx.__advanceTimers(2000);
+      assert.equal(popup.isConnected, true, '走廊内越过相邻行并停留超过关闭宽限：弹窗保持');
+
+      // 从走廊回到原行：同一个弹窗保持，不重开。
+      pointer('pointerover', row, neighbor, 800, 200);
+      ctx.__advanceTimers(2000);
+      assert.equal(popups().length, 1, '回到原行不重新创建弹窗');
+      assert.equal(popup.isConnected, true, '回到原行后弹窗保持');
+
+      // 再次进入走廊并越过相邻行，然后离开走廊停在该行上：当前弹窗立即让位，
+      // 相邻行的弹窗按原有延迟打开。
+      neighbor.isHovered = true; row.isHovered = false;
+      pointer('pointermove', row, null, 800, 200);
+      pointer('pointerout', row, neighbor, 760, 207);
+      pointer('pointerover', neighbor, row, 760, 207);
+      ctx.__fireDocument('pointermove', { clientX: 600, clientY: 215 });
+      assert.equal(popup.isConnected, true, '仍在走廊内：弹窗保持');
+      ctx.__fireDocument('pointermove', { clientX: 600, clientY: 300 });
+      assert.equal(popup.isConnected, false, '离开走廊停在相邻行上：当前弹窗立即让位');
+      ctx.__advanceTimers(450);
+      assert.equal(popups().length, 2, '相邻行的弹窗按原有延迟打开');
+      assert.equal(neighbor.attributes['aria-describedby'], 'git-commit-hover', '新弹窗属于相邻行');
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
   it('延迟期间指针已离开提交行时，不在旧行位置打开悬浮卡', async () => {
     const ctx = await makeSandbox({ fetchImpl: goodFetch() });
     try {
@@ -254,6 +324,46 @@ describe('git-panel 刷新链路稳定性', () => {
         ctx.__appendedBodyNodes.some((node) => node.className === 'git-commit-hover'),
         false,
         '指针离开提交行后，延迟打开不应在之前的坐标创建卡片',
+      );
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
+  // 触屏点按：pointerover / pointerout 连续发出（手指抬起即离开），而 :hover 会停留在
+  // 被点按的行上，打开前的悬停检查拦不住。弹窗尚未打开就离开行，必须取消待打开；
+  // 关闭宽限长于打开延迟时，这一点不能再靠关闭计时先到来实现。
+  it('弹窗打开前指针已离开提交行：取消待打开，即使该行仍报告悬停', async () => {
+    const ctx = await makeSandbox({ fetchImpl: goodFetch() });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const tappedRow = {
+        isConnected: true,
+        isHovered: true,
+        matches(selector) { return selector === ':hover' && this.isHovered; },
+        contains: () => false,
+        setAttribute() {},
+        removeAttribute() {},
+        getBoundingClientRect: () => ({ top: 30, left: 20, right: 220, bottom: 56 }),
+        dataset: { gpCommit: 'a1b2c3d4e5f6' },
+      };
+      ctx.__fireBody('pointerover', {
+        type: 'pointerover',
+        target: { closest: () => tappedRow },
+        relatedTarget: null,
+      });
+      // 手指抬起：离开事件已到，行仍报告 :hover。
+      ctx.__fireBody('pointerout', {
+        type: 'pointerout',
+        target: { closest: () => tappedRow },
+        relatedTarget: null,
+      });
+      ctx.__advanceTimers(450);
+      assert.equal(
+        ctx.__appendedBodyNodes.some((node) => node.className === 'git-commit-hover'),
+        false,
+        '指针已离开提交行，弹窗不应在延迟后出现',
       );
     } finally {
       ctx.__disposeTimers();
