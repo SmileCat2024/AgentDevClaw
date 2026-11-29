@@ -549,7 +549,7 @@ function renderRelayConnection(isZh) {
   return '<div class="settings-section settings-connection-card">'
     + '<div class="settings-connection-row"><div>'
     + '<div class="settings-connection-title">' + label('远程Claw模型', 'Remote Claw models') + '</div>'
-    + '<div class="settings-connection-description">' + label('填写远端工作台地址及该主机的模型 API Key，输入完成后自动连接并加载模型；仅使用远端模型无需开启本机访问保护。', 'Enter the remote workbench address and its model API key. It connects automatically once you stop typing. Local access protection is not required to use remote models.') + '</div>'
+    + '<div class="settings-connection-description">' + label('输入服务地址与API Key，获取由远程Advclaw共享的模型', 'Enter the service address and API key to load models shared by a remote Advclaw') + '</div>'
     + '</div>'
     + '<button class="settings-btn settings-btn-secondary" type="button" data-action="modelSettings.openRelaySharing">' + label('配置模型共享', 'Model sharing') + '</button>'
     + '</div>'
