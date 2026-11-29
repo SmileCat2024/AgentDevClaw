@@ -640,8 +640,6 @@ setupSessionRoutes(app, express, {
 
 // 线程关联查询（session-reference 关联注入的数据面，只读派生投影）
 setupSessionRelationsRoutes(app);
-// 投影后台预热：首建分钟级，不阻塞启动；请求侧超时降级，预热完成后命中
-warmRelationsProjection();
 
 // ── Open Sessions Recovery → open-sessions-tracker ──────────────────────────
 app.get('/protoclaw/open_sessions', async (req, res, next) => {
@@ -2217,6 +2215,10 @@ async function main() {
   };
   restartRemoteClawConnector();
   fireBootSchedules();
+  // 投影后台预热：服务就绪（markReady）后再触发，避免首建/增量刷新与启动
+  // 步骤共享事件循环拖慢就绪（真实数据上全量首建分钟级）。请求侧超时降级，
+  // 预热完成后自然命中；失败只在函数内记日志，不影响启动。
+  warmRelationsProjection();
   // memo boot 自启（工单 039）：定时器住 runtime，是提醒刚性的前提。
   // 内部自捕获失败（尽力而为，不阻断服务就绪）。
   memoAppController.bootMemoAppOnServerReady();

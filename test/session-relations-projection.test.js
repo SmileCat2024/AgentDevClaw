@@ -17,6 +17,7 @@ import {
   buildRelationsSnapshot,
   getThreadRelations,
   getTopicGroups,
+  warmRelationsProjection,
   resetRelationsMemo,
 } from '../server/session-relations/projection.js';
 import { saveTopicNote } from '../server/session-relations/topic-notes.js';
@@ -601,6 +602,62 @@ describe('getThreadRelations cold-start disk seed', () => {
       resetRelationsMemo();
       await new Promise(resolve => setTimeout(resolve, 50));
       await fs.rm(emptyRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('warmRelationsProjection cold-start seed', () => {
+  // 模拟重启：备忘清空、磁盘缓存保留后调用预热。预热必须走与请求路径相同
+  // 的种子逻辑——先种备忘再做增量刷新（水位复用），不得弃掉磁盘缓存做
+  // 全量重扫（真实数据上全量首建枚举全部存储目录分钟级，曾把服务就绪时间
+  // 从约 3 秒拖到 30 秒以上）。
+  it('seeds from the disk cache and refreshes incrementally without rescanning unchanged sessions', async () => {
+    const warmRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-relations-warm-'));
+    try {
+      await writeThreads(warmRoot, [
+        { threadId: 'wt-a', workspaceId: 'programming-helper', title: 'A', sessionIds: ['s-a'] },
+        { threadId: 'wt-b', workspaceId: 'programming-helper', title: 'B', sessionIds: ['s-b'] },
+      ]);
+      await writeIndex(warmRoot, [
+        { id: 's-a', updatedAt: '2026-11-14T10:00:00.000Z' },
+        { id: 's-b', updatedAt: '2026-11-14T09:00:00.000Z' },
+      ]);
+      await writeSnapshot(warmRoot, 's-a', [refReminder(['- s-b「下游」 — agentId: programming-helper（身份: main）'])]);
+      await writeSnapshot(warmRoot, 's-b', []);
+      // 基线：force 强建落盘（count 1）后清备忘模拟重启。
+      const baseline = await buildRelationsSnapshot({ dataRoot: warmRoot, force: true });
+      resetRelationsMemo();
+
+      // 水位不变但快照内容变化（追加一条引用）：若预热走了全量重扫，s-a 的
+      // 快照会被重新读取、观察变 2 条；走种子 + 增量（水位复用）则保持基线。
+      await writeSnapshot(warmRoot, 's-a', [
+        refReminder([
+          '- s-b「下游」 — agentId: programming-helper（身份: main）',
+          '- s-b「再次引用」 — agentId: programming-helper（身份: main）',
+        ]),
+      ]);
+
+      warmRelationsProjection(warmRoot);
+
+      // 预热是后台任务：轮询等增量刷新落盘（builtAt 推进）。builtAt 推进同时
+      // 证明刷新确实发生（而非预热整个被跳过）。
+      let refreshed = null;
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        const cached = JSON.parse(await fs.readFile(path.join(warmRoot, 'session-relations', 'cache.json'), 'utf8'));
+        if (String(cached.builtAt) > String(baseline.builtAt)) { refreshed = cached; break; }
+      }
+      assert.ok(refreshed, '预热触发的增量刷新应在预算内落盘');
+      assert.equal(
+        refreshed.sessions['programming-helper/s-a'].refs.length, 1,
+        '水位未变的会话必须复用磁盘缓存（重读快照会得 2 条观察）',
+      );
+      assert.equal(refreshed.edges.find(e => e.source === 'wt-a' && e.target === 'wt-b').count, 1);
+    } finally {
+      resetRelationsMemo();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await fs.rm(warmRoot, { recursive: true, force: true });
     }
   });
 });

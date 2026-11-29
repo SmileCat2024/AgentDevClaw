@@ -293,6 +293,22 @@ async function ensureSnapshot(dataRoot, { force = false, freshnessMs = REFRESH_M
 }
 
 /**
+ * 冷启动种子：进程内无快照而磁盘上有上次投影时，先把磁盘快照种进备忘并
+ * 返回它；否则返回 null（调用方保持全量构建路径）。先种再刷新的意义：
+ * ensureSnapshot 看到 cached 已存在即走增量（force 保持 false）——水位未变
+ * 的会话复用磁盘缓存、只有变化的会话重扫；没有种子就会弃掉磁盘缓存做
+ * 全量重扫（枚举全部存储目录，真实数据上分钟级）。请求路径（waitSnapshot /
+ * getTopicGroups）与启动预热共用本函数。
+ */
+async function seedMemoFromDiskCache(dataRoot) {
+  if (_memo.get(dataRoot)?.snapshot) return null;
+  const diskSnapshot = await loadCache(dataRoot).catch(() => null);
+  if (!diskSnapshot?.builtAt) return null;
+  _memo.set(dataRoot, { snapshot: diskSnapshot, builtAtMs: 0, refreshPromise: null });
+  return diskSnapshot;
+}
+
+/**
  * 从投影快照计算一条线程的一跳邻居与所在关联群（无向连通分量）。
  * 边仅显式引用口径；计数是重建观察值（含跨代重复观察），作相对权重
  * 提示而非精确账本。
@@ -493,11 +509,8 @@ async function waitSnapshot(dataRoot, force, freshnessMs) {
       ensureSnapshot(dataRoot, { freshnessMs }).catch(() => {}); // 后台刷新，共享同一 promise
       return Promise.resolve(cached.snapshot);
     }
-    const diskSnapshot = await loadCache(dataRoot);
-    if (diskSnapshot.builtAt) {
-      // 先种备忘再触发刷新：ensureSnapshot 看到 cached 存在即走增量（force
-      // 保持 false），而不是把磁盘缓存弃掉做全量重扫。
-      _memo.set(dataRoot, { snapshot: diskSnapshot, builtAtMs: 0, refreshPromise: null });
+    const diskSnapshot = await seedMemoFromDiskCache(dataRoot);
+    if (diskSnapshot) {
       ensureSnapshot(dataRoot, { freshnessMs }).catch(() => {}); // 后台增量刷新
       return diskSnapshot;
     }
@@ -520,15 +533,10 @@ export async function getTopicGroups({ agentId = 'programming-helper', projectId
   // Topic 看板的契约是“当前近期主题”，不能像单线程详情那样先返回陈旧快照。
   // 仍走增量水位复用：未变化会话不重扫，变化会话完成后才返回。
   // 冷启动种子（与 waitSnapshot 同策略）：进程内无快照而磁盘有上次投影时先
-  // 种进备忘——ensureSnapshot 因此走增量（只有水位变化的会话重扫）而不是
-  // 从零全量。没有种子的话，服务重启后的首次看板查询要等分钟级全量枚举，
+  // 种进备忘，让下面的 ensureSnapshot 走增量（只有水位变化的会话重扫）而不
+  // 是从零全量——无种子的话服务重启后的首次看板查询要等分钟级全量枚举，
   // 窗口内看板空白（与关联群历史事故同构）。
-  if (!force && !_memo.get(dataRoot)?.snapshot) {
-    const diskSnapshot = await loadCache(dataRoot).catch(() => null);
-    if (diskSnapshot?.builtAt) {
-      _memo.set(dataRoot, { snapshot: diskSnapshot, builtAtMs: 0, refreshPromise: null });
-    }
-  }
+  if (!force) await seedMemoFromDiskCache(dataRoot);
   const snapshot = await ensureSnapshot(dataRoot, {
     force,
     freshnessMs: force ? freshnessMs : 0,
@@ -598,11 +606,17 @@ export async function getThreadRelations({ threadId = '', agentId = '', sessionI
 /**
  * 启动预热：后台构建投影（首建分钟级），不阻塞启动与请求；请求侧超时
  * 降级，预热完成后自然命中。失败只记日志，下次请求重试。
+ *
+ * 与请求路径同策略：磁盘上有上次投影时先种备忘再做增量刷新。直接
+ * ensureSnapshot 会在进程刚启动（备忘为空）时 force 全量重扫，枚举全部
+ * 存储目录分钟级，把服务就绪时间拖长一个量级。磁盘无缓存时保持全量首建。
  */
 export function warmRelationsProjection(dataRoot = USER_DATA_ROOT) {
-  ensureSnapshot(dataRoot).catch(error => {
-    console.error('[session-relations] warm-up failed:', error?.message || error);
-  });
+  seedMemoFromDiskCache(dataRoot)
+    .then(() => ensureSnapshot(dataRoot))
+    .catch(error => {
+      console.error('[session-relations] warm-up failed:', error?.message || error);
+    });
 }
 
 /** 测试辅助：清空进程内备忘（隔离用例间的 dataRoot 状态）。 */
