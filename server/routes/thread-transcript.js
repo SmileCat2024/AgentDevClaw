@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 
 function clean(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -246,7 +247,8 @@ export function setupThreadTranscriptRoute(app, { threadsRoot, getSessionFilePat
           if (handoffId) handoff = await readHandoff(agentId, handoffId);
         }
         try {
-          const snapshot = JSON.parse(await fs.readFile(getSessionFilePath(agentId, sessionId), 'utf8'));
+          // 统一解码展开（2.2 差量形态）
+          const snapshot = await readSessionSnapshotFile(getSessionFilePath(agentId, sessionId));
           const context = snapshot?.runtime?.context || {};
           const messages = Array.isArray(context.messages) ? context.messages : [];
           const enriched = Array.isArray(context.enrichedMessages) ? context.enrichedMessages : [];

@@ -27,6 +27,7 @@ import { resolveSessionModelInfo } from './model-config.js';
 import { removeOpenSession } from '../shared/open-sessions-tracker.js';
 import { createSessionHandoffHelpers } from './session-handoff-helpers.js';
 import { recordSidebarDiagnosticEvent } from '../shared/sidebar-diagnostics.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { resolveNewSessionAgent } from '../shared/workspace-agents.js';
 import { supportsSessionRuntimeMode } from '../shared/coder-runtime-policy.js';
 import { getPhProject, getPhSessionGateInfo } from './ph-projects.js';
@@ -289,8 +290,8 @@ async function findSessionSummaryPath(agentId, sessionId) {
 
 async function readSessionSnapshotForContinuity(agentId, sessionId) {
   try {
-    const raw = await fs.readFile(getPrebuiltSessionFilePath(agentId, sessionId), 'utf8');
-    return JSON.parse(raw);
+    // 统一助手解码展开（2.2 差量形态），快照交给框架摘要/连续性变换
+    return await readSessionSnapshotFile(getPrebuiltSessionFilePath(agentId, sessionId));
   } catch {
     return null;
   }
@@ -389,8 +390,7 @@ async function summarizePrebuiltSession(agentId, record, summaryMap, modelInfoMa
       };
     }
 
-    const raw = await fs.readFile(sessionPath, 'utf8');
-    const parsed = JSON.parse(raw);
+    const parsed = await readSessionSnapshotFile(sessionPath);
     const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
     const preview = extractLastMessagePreview(messages);
     const summaryInfo = summaryMap ? summaryMap.get(record.id) : null;
@@ -507,8 +507,7 @@ async function cleanupEmptySessions(agentId) {
     if (!isPlaceholderTitledSession(record)) continue;
     const sessionPath = getPrebuiltSessionFilePath(agentId, record.id);
     try {
-      const raw = await fs.readFile(sessionPath, 'utf8');
-      const parsed = JSON.parse(raw);
+      const parsed = await readSessionSnapshotFile(sessionPath);
       const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
       sessionMessageCounts.set(record.id, { messageCount: messages.length, fileExists: true });
     } catch {

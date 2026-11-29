@@ -22,6 +22,7 @@ import {
   getPrebuiltSessionFilePath,
   getPrebuiltAgentSessionDir,
 } from '../shared/session-access.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 
 // In-memory cache: agentId → Map<sessionId, { sessionId, title, ..., msgs }>
 //
@@ -141,8 +142,7 @@ export async function savePersistentSearchIndex(agentId, entriesMap) {
 }
 
 export async function extractSessionSearchText(sessionPath) {
-  const raw = await fs.readFile(sessionPath, 'utf8');
-  const parsed = JSON.parse(raw);
+  const parsed = await readSessionSnapshotFile(sessionPath);
   const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
   const parts = [];
   for (const m of messages) {
@@ -162,8 +162,7 @@ export async function extractSessionSearchText(sessionPath) {
  * internal tags into user-visible text.
  */
 export async function extractSessionSearchMessages(sessionPath) {
-  const raw = await fs.readFile(sessionPath, 'utf8');
-  const parsed = JSON.parse(raw);
+  const parsed = await readSessionSnapshotFile(sessionPath);
   const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
   const msgs = [];
   for (let i = 0; i < messages.length; i++) {

@@ -10,13 +10,14 @@
  */
 
 import path from 'path';
-import { promises as fs } from 'fs';
 
 import { sanitizeSessionFragment } from '../shared/string-helpers.js';
 import {
   readSessionIndex,
   getPrebuiltAgentSessionDir,
 } from '../shared/session-access.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { FileSessionStore } from '@agentdevjs/core';
 import {
   readModelPresets,
   resolveSessionModelInfo,
@@ -127,12 +128,12 @@ export function setupTokenRefreshRoute(app, express) {
       // 构建 count tokens API URL
       const countTokensUrl = baseUrl.replace(/\/+$/, '') + countTokenPath;
 
-      // 读取会话文件中的实际消息
+      // 读取会话文件中的实际消息（统一助手解码展开，2.2 差量形态）
       const sessionPath = path.join(getPrebuiltAgentSessionDir(agentId), `${sanitizeSessionFragment(sessionId)}.json`);
       let sessionData = {};
       let actualMessages = [];
       try {
-        sessionData = JSON.parse(await fs.readFile(sessionPath, 'utf8'));
+        sessionData = await readSessionSnapshotFile(sessionPath);
         const rawMessages = sessionData?.runtime?.context?.messages || [];
         actualMessages = transformMessagesForTokenCount(rawMessages);
       } catch {}
@@ -188,9 +189,12 @@ export function setupTokenRefreshRoute(app, express) {
         sessionData.modelName = modelName;
         sessionData.updatedAt = new Date().toISOString();
 
-        // 紧凑序列化：与会话文件 v2.1 格式保持一致（v1/v2 原样保留 version 字段，
-        // 仅去掉缩进空白；JSON.parse 对空白不敏感，读取端兼容）
-        await fs.writeFile(sessionPath, JSON.stringify(sessionData));
+        // 落盘走框架 FileSessionStore：与 runtime 保存路径同一形状（2.2 编码
+        // + 紧凑序列化 + 原子写）。被本路由碰过的 v1/v2 会话会直接转成 2.2，
+        // 与分支路由行为一致。写回 ID 必须与读取路径同用 sanitizeSessionFragment
+        // 清洗——FileSessionStore.resolvePath 不做清洗，两者才能在代码上指向
+        // 同一个文件，而不依赖「请求 ID 与索引记录完全相等」的隐含前提。
+        await new FileSessionStore(path.dirname(sessionPath)).save(sanitizeSessionFragment(sessionId), sessionData);
 
         res.json({
           success: true,

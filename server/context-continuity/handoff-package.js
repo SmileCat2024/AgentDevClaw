@@ -12,6 +12,7 @@ import {
   applyContinuityToolPolicy,
   exportFeatureContinuity,
 } from './feature-continuity.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 
 // Trim 策略引擎（DEFAULT_EXPORT_POLICY / normalizeExportPolicy / buildTrimmedSeedMessages）
 // 已上移框架（AgentDev src/core/continuity/transforms/trim-transcript.ts），
@@ -186,7 +187,8 @@ export async function exportHistoryOnlyHandoffPackage({
   sourceRecord = {},
   policy: rawPolicy = {},
 }) {
-  const sessionSnapshot = await readJson(path.resolve(String(sessionPath || '').trim()));
+  // 会话文件经统一助手解码展开（2.2 起落盘形态差量化），再读消息与时间投影
+  const sessionSnapshot = await readSessionSnapshotFile(path.resolve(String(sessionPath || '').trim()));
   const featureContinuity = exportFeatureContinuity(sessionSnapshot, { mode: 'trim-transcript' });
   const rawMessages = Array.isArray(sessionSnapshot?.runtime?.context?.messages)
     ? sessionSnapshot.runtime.context.messages

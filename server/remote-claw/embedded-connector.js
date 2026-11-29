@@ -10,6 +10,7 @@ import {
 } from '../shared/session-access.js';
 import { viewerFetch } from '../shared/viewer-fetch.js';
 import { submitUserTurn } from '../shared/user-turn.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { getThreadIntegration, isThreadHostSession } from '../thread-control/thread-integration.js';
 import { deliverThreadInput } from '../thread-control/input-gateway.js';
 
@@ -458,9 +459,9 @@ class EmbeddedRemoteClawConnector {
 }
 
 async function readSessionMessages(agentId, sessionId) {
-  const raw = await fs.readFile(getPrebuiltSessionFilePath(agentId, sessionId), 'utf8');
-  const parsed = JSON.parse(raw);
-  return Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
+  // 统一解码展开（2.2 差量形态），再取转写消息
+  const snapshot = await readSessionSnapshotFile(getPrebuiltSessionFilePath(agentId, sessionId));
+  return Array.isArray(snapshot?.runtime?.context?.messages) ? snapshot.runtime.context.messages : [];
 }
 
 function normalizeMessage(remoteSessionId, message, index) {

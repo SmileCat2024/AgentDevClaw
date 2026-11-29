@@ -5,6 +5,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { decodeSessionSnapshot } from '@agentdevjs/core';
 
 const SESSIONS_DIR = 'C:/Users/zty20/.agentdev/AgentDevClaw/workspaces/programming-helper/sessions';
 
@@ -73,7 +74,8 @@ for (let fi = 0; fi < files.length; fi++) {
   const filepath = path.join(SESSIONS_DIR, file);
   try {
     const raw = fs.readFileSync(filepath, 'utf8');
-    const d = JSON.parse(raw);
+    // 解码展开（2.2 差量形态）后再统计，口径与内存形态一致
+    const d = decodeSessionSnapshot(JSON.parse(raw));
 
     const rt = d.runtime || {};
     const ctx = rt.context || {};
@@ -201,7 +203,8 @@ for (let fi = 0; fi < files.length; fi++) {
 const toolResultLensByName = {};
 for (let fi = 0; fi < files.length; fi++) {
   try {
-    const d = JSON.parse(fs.readFileSync(path.join(SESSIONS_DIR, files[fi]), 'utf8'));
+    // 解码展开（2.2 差量形态）后再统计
+    const d = decodeSessionSnapshot(JSON.parse(fs.readFileSync(path.join(SESSIONS_DIR, files[fi]), 'utf8')));
     const msgs = (d.runtime?.context?.messages) || [];
     // 建立 id->name 映射
     const idMap = {};

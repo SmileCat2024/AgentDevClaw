@@ -24,6 +24,7 @@ import {
 import { resolveAgentModelLLM } from '../model-preset-resolver.js';
 import { tuneMirrorLLM } from '../shared/llm-tuning.js';
 import { getPrebuiltSessionFilePath } from '../shared/session-access.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { SESSION_TRANSFORMATION_TIMEOUT_MS } from '../shared/constants.js';
 
 const SUMMARY_MAX_TOKENS = 16000;
@@ -47,8 +48,9 @@ export function buildSummaryPromptForSession({ trimAppended, additionalInstructi
 
 export async function loadSessionSnapshot(agentId, sessionId) {
   try {
-    const raw = await fs.readFile(getPrebuiltSessionFilePath(agentId, sessionId), 'utf8');
-    return JSON.parse(raw);
+    // 统一助手解码展开：快照喂给框架 trim/summary 变换（消费 enriched 时间投影），
+    // 2.2 差量形态必须先还原成内存形态
+    return await readSessionSnapshotFile(getPrebuiltSessionFilePath(agentId, sessionId));
   } catch {
     return null;
   }

@@ -63,6 +63,8 @@ import { exportFeatureContinuity, hasFeatureContinuity } from '../context-contin
 import { getContextHandoffFilePath } from '../context-continuity/handoff-package.js';
 import { withSessionOperation } from '../shared/session-operation.js';
 import { readWorkspaceResourcePolicies } from './workspace-settings.js';
+import { readSessionSnapshotFile, decodeSessionSnapshotRaw } from '../shared/session-file-reader.js';
+import { FileSessionStore } from '@agentdevjs/core';
 import { getThreadIntegration, isSuccessionGateFailure } from '../thread-control/thread-integration.js';
 import { getInternalAuthToken } from '../auth.js';
 import {
@@ -566,7 +568,8 @@ app.get('/protoclaw/session_record', async (req, res, next) => {
       }
       throw error;
     }
-    const parsed = JSON.parse(raw);
+    // 2.2 起统一经解码展开（enrichedMessages 差量 / 思考文本去重），下同
+    const parsed = decodeSessionSnapshotRaw(raw);
     const allMessages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
     // 只读浏览与存活 runtime 的 /messages 必须同形：前端聊天渲染器消费
     // display（diff 等富数据）/ images / thinkingBlocks / source 等字段，
@@ -628,8 +631,7 @@ app.post('/protoclaw/render_conversation', express.json(), async (req, res, next
     const { agentId: resolvedAgentId, sessionId } = resolveSessionTarget(req.body);
     const { lastNCalls, format, includeDetails, returnContent, title } = req.body || {};
     const sessionPath = getPrebuiltSessionFilePath(resolvedAgentId, sessionId);
-    const raw = await fs.readFile(sessionPath, 'utf8');
-    const parsed = JSON.parse(raw);
+    const parsed = await readSessionSnapshotFile(sessionPath);
     const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
     if (messages.length === 0) {
       res.status(404).json({ error: 'Session has no messages to render' });
@@ -710,7 +712,7 @@ app.get('/protoclaw/session_trim_preview', async (req, res, next) => {
     }
     const sessionPath = getPrebuiltSessionFilePath(agentId, sessionId);
     const raw = await fs.readFile(sessionPath, 'utf8');
-    const parsed = JSON.parse(raw);
+    const parsed = decodeSessionSnapshotRaw(raw);
     const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
     const rounds = buildSessionTrimPreview(messages);
     const messagePreviews = buildSessionTrimMessagePreview(messages);
@@ -781,7 +783,7 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
 
     const sourcePath = getPrebuiltSessionFilePath(agentId, sourceSessionId);
     const sourceRaw = await fs.readFile(sourcePath, 'utf8');
-    const sourceSnapshot = JSON.parse(sourceRaw);
+    const sourceSnapshot = decodeSessionSnapshotRaw(sourceRaw);
     if (req.body.snapshotRevision && req.body.snapshotRevision !== sessionSnapshotRevision(sourceRaw)) {
       return res.status(409).json({ code: 'branch_preview_stale', error: '会话快照已变化，请重新打开分支预览。' });
     }
@@ -858,7 +860,9 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
     }
 
     const branchSessionPath = getPrebuiltSessionFilePath(agentId, newSessionId);
-    await fs.writeFile(branchSessionPath, JSON.stringify(branchSnapshot, null, 2), 'utf8');
+    // 分支落盘走框架 FileSessionStore：2.2 编码（enrichedMessages 差量化等）+
+    // 紧凑序列化 + 原子写，与 runtime 保存路径同一形状。
+    await new FileSessionStore(path.dirname(branchSessionPath)).save(newSessionId, branchSnapshot);
 
     const sourceTitle = sourceRecord?.title || '';
     // 分支保留「（分支）」前缀（ADR-0041 决策 4），标题来源状态原样继承：

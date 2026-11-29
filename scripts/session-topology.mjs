@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { resolveUserDataDir } from '../server/shared/constants.js';
 import { registerSessionBundleAgentsFromScan, isSessionBundleAgent } from '../server/shared/session-storage.js';
+import { decodeSessionSnapshot } from '@agentdevjs/core';
 import { renderTopology } from './session-topology/render.mjs';
 
 // 会话存储分区按 prebuilt-agents 的 sessionBundle 声明接线（与 server 派生同源；
@@ -144,7 +145,9 @@ export async function collectTopology({ dataRoot, onProgress = () => {} }) {
         target: sessionKey(metadata.branchSourceAgentId || store.agentId, metadata.branchSourceSessionId), kind: 'branch', evidence: 'index.metadata.branchSourceSessionId' });
       const snapshot = await readJson(file);
       if (!snapshot) { excluded.missingSnapshots++; continue; }
-      const messages = snapshot.runtime?.context?.messages;
+      // 会话文件解码展开（2.2 差量形态）后再统计；其余 json（index/threads）不经此路径
+      const decoded = decodeSessionSnapshot(snapshot);
+      const messages = decoded.runtime?.context?.messages;
       if (!Array.isArray(messages)) { excluded.unsupportedSnapshots++; warnings.push({ kind: 'unsupported-snapshot', file: node.file, version: snapshot.version }); continue; }
       node.available = true;
       node.messageCount = messages.length;

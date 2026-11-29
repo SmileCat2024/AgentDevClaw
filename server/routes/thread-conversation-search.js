@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { segmentGeneration } from './thread-transcript.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 
 const INDEX_VERSION = 3;
 const MAX_RESULTS = 50;
@@ -218,7 +219,8 @@ async function buildThreadConversationIndex(options, charBudgets, { agentId, ind
     const cached = previous?.[sessionId];
     const base = cached && mtime > 0 && cached.fileMtimeMs === mtime && cached.fileSize === fileSize ? cached : await (async () => {
       try {
-        const snapshot = await readJson(getSessionFilePath(agentId, sessionId));
+        // 会话文件经统一解码展开（2.2 差量/思考去重形态），再取搜索语料
+        const snapshot = await readSessionSnapshotFile(getSessionFilePath(agentId, sessionId));
         const context = snapshot?.runtime?.context || {};
         const messages = Array.isArray(context.messages) ? context.messages : [];
         const enriched = Array.isArray(context.enrichedMessages) ? context.enrichedMessages : [];

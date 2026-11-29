@@ -3,6 +3,7 @@ import { promises as fs } from 'fs';
 
 import { cleanSessionText, log } from '../../shared/string-helpers.js';
 import { readSessionIndex, readSessionIndexSync, getPrebuiltSessionFilePath } from '../../shared/session-access.js';
+import { readSessionSnapshotFile } from '../../shared/session-file-reader.js';
 import { resolveSessionModelInfo } from '../model-config.js';
 import { getRuntimeExecutionState } from '../../runtime-call-envelope.js';
 import {
@@ -328,8 +329,7 @@ export function createAwarenessModule(deps) {
   async function readThreadHeadOperationalData(workspaceId, sessionId) {
     let session = null;
     try {
-      const raw = await fs.readFile(getPrebuiltSessionFilePath(workspaceId, sessionId), 'utf8');
-      session = JSON.parse(raw);
+      session = await readSessionSnapshotFile(getPrebuiltSessionFilePath(workspaceId, sessionId));
     } catch {}
   
     const featureStates = session?.runtime?.featureStates;

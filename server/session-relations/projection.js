@@ -21,6 +21,7 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { USER_DATA_ROOT } from '../shared/constants.js';
 import { resolveSessionStoreDir } from '../shared/session-storage.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { loadTopicNotes, resolveTopicNote } from './topic-notes.js';
 
 const CACHE_SCHEMA_VERSION = 2;
@@ -184,7 +185,8 @@ async function loadCache(dataRoot) {
 
 async function scanSessionObservations(record) {
   try {
-    const parsed = JSON.parse(await fs.readFile(path.join(record.dir, `${record.sessionId}.json`), 'utf8'));
+    // 统一解码展开（2.2 差量形态）后取消息
+    const parsed = await readSessionSnapshotFile(path.join(record.dir, `${record.sessionId}.json`));
     return extractReferenceObservations(parsed?.runtime?.context?.messages);
   } catch {
     return []; // 快照缺失 / 不可解析：该会话无观察（水位照记，避免每次重试）

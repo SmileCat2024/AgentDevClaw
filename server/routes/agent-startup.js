@@ -25,6 +25,7 @@ import {
 import {
   getPrebuiltSessionFilePath, updateSessionIndex, findPrebuiltSessionRecordShared,
 } from '../shared/session-access.js';
+import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { notifyRuntimeReady } from '../shared/runtime-hooks.js';
 import { resolveDesktopWorkspace } from '../shared/desktop-workspace.js';
 import { WORKSPACE_SESSION_AGENT_IDS } from '../shared/constants.js';
@@ -304,8 +305,7 @@ export function createAgentStartupFns(deps) {
           if (!handoffIsBranch) {
             try {
               const sessionPath = getPrebuiltSessionFilePath(agent.id, resolvedSessionId);
-              const raw = await fs.readFile(sessionPath, 'utf8');
-              const snapshot = JSON.parse(raw);
+              const snapshot = await readSessionSnapshotFile(sessionPath);
               const messages = snapshot?.runtime?.context?.messages;
               if (Array.isArray(messages) && messages.length > 0) {
                 shouldInjectHandoff = false;

@@ -13,6 +13,7 @@ import {
 } from './string-helpers.js';
 import { isSessionBundleAgent } from './session-storage.js';
 import { ensureDir } from './fs-helpers.js';
+import { readSessionSnapshotFile } from './session-file-reader.js';
 
 // ── Path helpers ──────────────────────────────────────────────────
 
@@ -762,7 +763,7 @@ export async function resolvePrebuiltSessionType(agentId, sessionId) {
 
   try {
     const sessionPath = getPrebuiltSessionFilePath(agentId, normalizedSessionId);
-    const sessionRecord = await fs.readFile(sessionPath, 'utf8').then(JSON.parse).catch(() => null);
+    const sessionRecord = await readSessionSnapshotFile(sessionPath).catch(() => null);
     const fileType = cleanSessionText(sessionRecord?.sessionType);
     if (fileType) {
       return fileType;

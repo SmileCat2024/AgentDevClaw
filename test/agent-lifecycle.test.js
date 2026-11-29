@@ -405,7 +405,12 @@ describe('agent-lifecycle', () => {
         assert.equal((await stopping).status, 'stopped');
         assert.deepEqual((await autoResults).map(result => result.status), Array(16).fill('fulfilled'));
         const saved = JSON.parse(readFileSync(path.join(sessionDir, 'concurrent-save-session.json'), 'utf8'));
-        assert.deepEqual(saved, snapshot(16), 'the acknowledged closing snapshot must remain on disk');
+        // 存储入口经编码器统一盖 version=2.2（会话格式 2.2），不再继承输入快照
+        // 的 version；其余字段必须与关闭确认的快照一致（不被自动保存覆盖）
+        assert.equal(saved.version, 2.2);
+        const { version: _v, ...savedRest } = saved;
+        const { version: _ev, ...expectedRest } = snapshot(16);
+        assert.deepEqual(savedRest, expectedRest, 'the acknowledged closing snapshot must remain on disk');
       } finally {
         await Promise.allSettled([autoResults, closing, stopping]);
       }
