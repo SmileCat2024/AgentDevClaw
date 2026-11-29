@@ -1,16 +1,21 @@
 /**
- * feature-assets.js — 插件 UI 面资产通道（ADR-0045 P1）
+ * feature-assets.js — 插件 UI 面资产通道（ADR-0045 P1 / ADR-0052 §7）
  *
- * 插件包（tgz）的 client/ 面在导入确认时解出到用户数据区，经
- * `GET /protoclaw/feature-assets/:package/:version/*file` 版本化 URL 供
- * 浏览器装载。纪律与 tgz 仓库一致：
+ * 插件包（tgz）的 client/ 面在导入确认时解出到用户数据区，经版本化 URL 供
+ * 浏览器装载。URL 形态只在 clientAssetUrlPath 一处定义：
+ *   - 全局库存：/protoclaw/feature-assets/<package>/<version>/<file>
+ *   - 空间私有：/protoclaw/feature-assets/workspaces/<agentId>/<package>/<version>/<file>
+ * 对插件作者的保证：client/ 面内的文件一律相对入口模块引用（Web 标准写法
+ * new URL('assets/x', import.meta.url)）即可，不必感知包的安装来源。来源放在
+ * 路径前缀而不是查询串，正是因为相对解析会丢弃基址的查询串、只保留路径。
+ * 纪律与 tgz 仓库一致：
  *   - 资产目录按 <package>/<version> 寻址，目录内 `.digest` 记录来源 tgz
  *     的 sha256；同版本重导入时 digest 一致幂等跳过、不一致拒绝（同版本
  *     不同字节不允许并存，与仓库 digest 纪律同构）。
  *   - 解出失败（tgz 损坏 / ui 面声明了却无 client/）抛错，由调用方决定
  *     导入回滚。
- *   - 路由解析侧防路径穿越（resolveClientAsset 白名单化拼接 + realpath
- *     校验），MIME 按扩展名白名单。
+ *   - 路由解析侧防路径穿越（resolveClientAsset 对 package / version / file
+ *     三段做白名单校验，再 realpath 核对落在版本目录内），MIME 按扩展名白名单。
  *
  * tar 读取/解出走 shared/tgz-archive 的纯 Node 实现（Windows 双 tar 并存，
  * spawn tar CLI 的 PATH 解析因启动环境而异，见该模块头注）。
@@ -21,7 +26,8 @@ import { existsSync, promises as fs, readdirSync, createReadStream, realpathSync
 
 import { USER_DATA_ROOT, USER_FEATURE_REPOSITORY_ROOT } from '../shared/constants.js';
 import { gunzipFileToBuffer, listTarEntryNames, untarBufferToDir } from '../shared/tgz-archive.js';
-import { scanFeatureCatalog, resolveCatalogPackage } from './catalog.js';
+import { scanFeatureCatalog } from './catalog.js';
+import { isValidPackageName } from './schemas.js';
 
 /**
  * 空间私有包的解出根：<base>/workspaces/<agentId>/{feature-assets,feature-server}。
@@ -47,7 +53,7 @@ export function serverEnvRoot(root, scopeAgentId) {
 
 /** 包目录名：@scope/name → scope!name（避免嵌套目录与 Windows 非法字符；@ 不保留）。 */
 function packageDirName(packageName) {
-  return String(packageName).replace(/^@([^\/]+)\//, '$1!');
+  return String(packageName).replace(/^@([^/]+)\//, '$1!');
 }
 
 export function versionAssetDir({ packageName, version, scopeAgentId }, assetsRoot) {
@@ -56,6 +62,18 @@ export function versionAssetDir({ packageName, version, scopeAgentId }, assetsRo
 
 export function versionServerDir({ packageName, version, scopeAgentId }, root) {
   return path.join(serverEnvRoot(root, scopeAgentId), packageDirName(packageName), String(version));
+}
+
+/**
+ * 资产 URL 路径——声明合成（面板入口）与资产路由的共同契约，形态只在这里定义：
+ *   - 全局库存包：/protoclaw/feature-assets/<package>/<version>/<file>
+ *   - 空间私有包：/protoclaw/feature-assets/workspaces/<agentId>/<package>/<version>/<file>
+ * <package> 是包目录段形态。来源必须是路径前缀：浏览器相对解析丢弃查询串，
+ * 插件按 Web 标准相对入口模块引用同包子资源时，只有路径前缀会跟着走。
+ */
+export function clientAssetUrlPath({ packageName, version, file, scopeAgentId }) {
+  const scope = scopeAgentId ? `workspaces/${scopeAgentId}/` : '';
+  return `/protoclaw/feature-assets/${scope}${packageDirName(packageName)}/${version}/${file}`;
 }
 
 function countFiles(dir) {
@@ -191,8 +209,13 @@ export function assetMimeFor(fileName) {
 }
 
 /**
- * 解析资产请求路径（防穿越）。成功返回绝对文件路径；包版本目录不存在、
- * 路径逃逸、指向 .digest、版本号含非法字符一律返回 null（调用方 404）。
+ * 解析资产请求路径（防穿越）。成功返回绝对文件路径；包名 / 版本不合法、
+ * 路径逃逸、指向 .digest、版本目录不存在一律返回 null（调用方 404）。
+ *
+ * packageName 接受规范名（@scope/name）或 URL 目录段名（scope!name），两种形态
+ * 同一把尺：必须是合法包名（schemas.js 的 PACKAGE_NAME_RE）。`..`、路径分隔符
+ * 等在这一步就被拒掉，进不到后面的路径拼接——否则 realpath 校验的基准本身
+ * 就是逃逸后的目录，校验形同虚设。
  */
 export function resolveClientAsset({ packageName, version, file, scopeAgentId }, assetsRoot) {
   const raw = String(file || '');
@@ -200,7 +223,10 @@ export function resolveClientAsset({ packageName, version, file, scopeAgentId },
   const segments = raw.split('/').filter((segment) => segment !== '' && segment !== '.');
   if (segments.length === 0) return null;
   if (segments.includes('.digest')) return null;
-  if (!/^[\w.]+$/.test(String(version))) return null;
+  // 版本段：字母数字与点，但整体不能是 `.` / `..`（它们能通过字符类）
+  if (!/^(?!\.+$)[\w.]+$/.test(String(version))) return null;
+  const dirName = packageDirName(packageName);
+  if (!isValidPackageName(dirName.includes('!') ? packageNameFromDirName(dirName) : dirName)) return null;
   const base = versionAssetDir({ packageName, version, scopeAgentId }, assetsRoot);
   let resolvedBase;
   try { resolvedBase = realpathSync(base); } catch { return null; }
@@ -283,7 +309,14 @@ export async function ensureFacetExtracted({ packageName, version, facet, scopeA
     let archive;
     try {
       const resolvedCatalog = catalog || await scanFeatureCatalog(catalogRoots);
-      archive = resolveCatalogPackage(resolvedCatalog, { packageName: canonicalName, version });
+      // 只认同来源归档：全局坐标从全局条目解出，空间坐标从该空间的私有条目解出
+      //（同名同版本多来源并存时按来源各取各的）。目录本身不按来源设防——不加这道
+      // 核对，请求一个不存在的全局坐标就会把空间私有包解进全局资产目录：来源分区
+      // 被穿透，且日后导入同名同版本的全局包会撞 digest 冲突。
+      const sourceAgentId = scopeAgentId || null;
+      archive = (resolvedCatalog.packages.get(canonicalName) || [])
+        .find((entry) => entry.version === version && (entry.scopeAgentId || null) === sourceAgentId);
+      if (!archive) throw new Error(`Feature 仓库中不存在 ${canonicalName}@${version}（来源 ${sourceAgentId || 'global'}）`);
     } catch {
       healMissCache.set(key, Date.now());
       return { healed: false, reason: 'not-in-catalog' };

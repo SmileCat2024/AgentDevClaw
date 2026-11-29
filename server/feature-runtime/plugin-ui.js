@@ -24,7 +24,7 @@ import path from 'path';
 
 import { catalogRootsWithWorkspaceRepositories, isCatalogEntryVisibleTo, scanFeatureCatalog } from './catalog.js';
 import { IDENTITY_SCOPES, readDeclaredMounts, readGlobalDeclaredMounts, readEffectiveMounts } from './install-service.js';
-import { versionAssetDir, ensureFacetExtracted } from './feature-assets.js';
+import { versionAssetDir, ensureFacetExtracted, clientAssetUrlPath } from './feature-assets.js';
 
 const SCOPE_VALUES = new Set(['global', 'assembly']);
 
@@ -54,11 +54,6 @@ function normalizePanelBinding(raw, packageName, version, panelId) {
     return { error: `${packageName}@${version} 面板 ${panelId} binding pin 非法（须为布尔值）` };
   }
   return { binding: { level, pin: level === 'conversation' ? raw.pin === true : false } };
-}
-
-/** URL / 资产目录共用的包目录段（@scope/name → scope!name，避免路径分隔；@ 不保留）。 */
-function packageDirName(packageName) {
-  return String(packageName).replace(/^@([^\/]+)\//, '$1!');
 }
 
 /** 宽容提取 manifest 面板声明；非法项返回 { error }（调用方收集 warning）。 */
@@ -260,8 +255,13 @@ export async function composePanelDeclarations({ catalogRoots, resolvers, assets
         pluginId: panel.pluginId,
         package: packageName,
         version: versionChoice.version,
-        url: `/protoclaw/feature-assets/${packageDirName(packageName)}/${versionChoice.version}/${panel.entry}`
-          + (assetScope ? `?ws=${encodeURIComponent(assetScope)}` : ''),
+        // 资产按包来源定位目录与 URL 前缀：空间私有包走 workspaces/<agentId>/ 形态（ADR-0052 §7）
+        url: clientAssetUrlPath({
+          packageName,
+          version: versionChoice.version,
+          file: panel.entry,
+          scopeAgentId: assetScope,
+        }),
         meta: {
           ...(versionChoice.pluginSettings ? { pluginSettings: { packageName, digest: versionChoice.archiveDigest } } : {}),
           ...(panel.label ? { label: panel.label } : {}),

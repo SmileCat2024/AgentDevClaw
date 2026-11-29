@@ -9,6 +9,10 @@
  * 3. streamClientAsset — MIME 白名单与 immutable 缓存头
  * 4. composePanelDeclarations — scope=global/assembly 换算 when、装配过滤、
  *    资产就绪检查、非法声明 warning、面板 id 冲突
+ * 5. clientAssetUrlPath — 资产 URL 形态（来源是路径前缀，不是查询串）
+ * 6. setupFeatureAssetRoutes — 真实 Express 上验证资产 URL 契约：插件按
+ *    Web 标准相对入口模块解析同包子资源，对全局库存包与空间私有包都必须可达；
+ *    空间私有资产不跨来源寻址；package / version / 空间段不逃出资产根
  *
  * 全部使用临时目录构造 fixture（真实 tgz 经系统 tar 打包，与导入链路同一
  * 归档形态），不读真实用户数据目录。
@@ -33,10 +37,14 @@ import {
   resetAssetHealCachesForTest,
   assetMimeFor,
   streamClientAsset,
+  clientAssetUrlPath,
   versionAssetDir,
   versionServerDir,
 } from '../server/feature-runtime/feature-assets.js';
 import { composePanelDeclarations } from '../server/feature-runtime/plugin-ui.js';
+import { setupFeatureAssetRoutes } from '../server/routes/feature-assets.js';
+import http from 'node:http';
+import express from 'express';
 
 let root;
 
@@ -193,6 +201,11 @@ describe('resolveClientAsset', async () => {
       { packageName: 'demo-plugin', version: '1.0.0/x', file: 'index.js' },
       { packageName: 'demo-plugin', version: '1.0.0', file: '' },
       { packageName: 'demo-plugin', version: '9.9.9', file: 'index.js' },
+      // package / version 两段同样按段白名单校验：`..`、分隔符、非包名形态一律不解析
+      { packageName: '..', version: '..', file: 'index.js' },
+      { packageName: '../other', version: '1.0.0', file: 'index.js' },
+      { packageName: 'demo-plugin', version: '..', file: 'index.js' },
+      { packageName: 'demo plugin', version: '1.0.0', file: 'index.js' },
     ];
     for (const item of cases) {
       assert.equal(resolveClientAsset(item, assetsRoot), null, JSON.stringify(item));
@@ -890,5 +903,178 @@ describe('空间私有包资产分区', () => {
     );
     assert.equal(readFileSync(globalHit, 'utf8'), 'global');
     assert.equal(readFileSync(privateHit, 'utf8'), 'private');
+  });
+});
+
+// ── 资产 URL 形态（声明合成与资产路由的共同契约）────────────────────
+
+describe('clientAssetUrlPath', () => {
+  it('全局库存包不带来源前缀；空间私有包带 workspaces/<agentId>/ 前缀；npm scope 写成目录段形态 "!"', () => {
+    assert.equal(
+      clientAssetUrlPath({ packageName: 'demo-plugin', version: '1.0.0', file: 'index.js' }),
+      '/protoclaw/feature-assets/demo-plugin/1.0.0/index.js',
+    );
+    assert.equal(
+      clientAssetUrlPath({ packageName: '@adv/demo', version: '0.2.0', file: 'panels/x.js', scopeAgentId: 'programming-helper' }),
+      '/protoclaw/feature-assets/workspaces/programming-helper/adv!demo/0.2.0/panels/x.js',
+    );
+  });
+});
+
+// ── 资产路由（真实 Express + 随机端口）─────────────────────────────
+
+/** 真实 Express app + 随机端口，只挂资产路由（隔离注入，不读真实用户目录）。 */
+async function startAssetServer(options) {
+  const app = express();
+  setupFeatureAssetRoutes(app, options);
+  const server = http.createServer(app);
+  const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+  return {
+    base: `http://127.0.0.1:${port}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+const PLUGIN_WITH_SUB_ASSET = {
+  packageName: 'demo-ui',
+  clientFiles: { 'index.js': 'export default {}', 'assets/worker.mjs': 'self.onmessage = () => {}' },
+};
+
+/** 空间私有 fixture：tgz 放进 programming-helper 的私有仓并装配给该身份，返回路由的隔离注入参数。 */
+function makePrivateInstall({ packageName, clientFiles }) {
+  const made = makePluginTgz({
+    packageName,
+    manifest: uiManifest([{ id: `${packageName}-panel`, entry: 'index.js' }]),
+    clientFiles,
+  });
+  const workspaceRoot = join(root, 'ws-repo');
+  mkdirSync(workspaceRoot, { recursive: true });
+  renameSync(made.archivePath, join(workspaceRoot, `${packageName}-1.0.0.tgz`));
+  return {
+    catalogRoots: {
+      userRoot: join(root, 'user-empty'),
+      officialRoot: join(root, 'official-empty'),
+      workspaceRoots: { 'programming-helper': workspaceRoot },
+    },
+    resolvers: makeLayerTable({
+      'programming-helper': { [packageName]: { $mount: { package: packageName, version: '1.0.0' } } },
+    }),
+    assetsRoot: join(root, 'assets'),
+  };
+}
+
+/** 经声明接口取面板入口 URL（声明合成同时完成 client 面解出）。 */
+async function fetchPanelEntryUrl(server, panelId) {
+  const body = await (await fetch(`${server.base}/api/feature-ui/declarations`)).json();
+  const panel = body.declarations.find((d) => d.panelId === panelId);
+  assert.ok(panel, `面板应下发：warnings=${JSON.stringify(body.warnings)}`);
+  return panel.url;
+}
+
+describe('资产路由：插件相对入口模块引用同包子资源', () => {
+  beforeEach(() => {
+    resetAssetHealCachesForTest();
+  });
+
+  it('空间私有包：入口 URL 经浏览器相对解析得到的子资源 URL 返回 200 且内容正确', async () => {
+    // 契约（ADR-0052 §7）：插件只管相对自己的入口模块引用同包文件（Web 标准写法
+    // new URL('assets/x', import.meta.url)），不感知、也不该感知包的安装来源。
+    // 相对解析会丢弃基址的查询串，来源因此必须留在路径里。
+    const server = await startAssetServer(makePrivateInstall(PLUGIN_WITH_SUB_ASSET));
+    try {
+      const entryUrl = await fetchPanelEntryUrl(server, 'demo-ui-panel');
+      assert.equal((await fetch(`${server.base}${entryUrl}`)).status, 200, '面板入口本身应可达');
+      const workerUrl = new URL('assets/worker.mjs', `${server.base}${entryUrl}`);
+      const res = await fetch(workerUrl);
+      assert.equal(res.status, 200, `入口 ${entryUrl} 相对解析出的 ${workerUrl.pathname} 应可达`);
+      assert.equal(await res.text(), 'self.onmessage = () => {}');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('全局库存包：同一条规则成立（入口不带来源前缀，子资源相对可达）', async () => {
+    makePluginTgz({
+      packageName: 'demo-ui',
+      manifest: uiManifest([{ id: 'demo-ui-panel', entry: 'index.js' }]),
+      clientFiles: PLUGIN_WITH_SUB_ASSET.clientFiles,
+    });
+    const server = await startAssetServer({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      resolvers: makeLayerTable({
+        'programming-helper': { 'demo-ui': { $mount: { package: 'demo-ui', version: '1.0.0' } } },
+      }),
+      assetsRoot: join(root, 'assets'),
+    });
+    try {
+      const entryUrl = await fetchPanelEntryUrl(server, 'demo-ui-panel');
+      assert.equal(entryUrl, '/protoclaw/feature-assets/demo-ui/1.0.0/index.js');
+      const res = await fetch(new URL('assets/worker.mjs', `${server.base}${entryUrl}`));
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), 'self.onmessage = () => {}');
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe('资产路由：空间私有资产不跨来源寻址', () => {
+  beforeEach(() => {
+    resetAssetHealCachesForTest();
+  });
+
+  it('去掉来源前缀、换成别的空间、或改用查询串都拿不到私有包资产，且不留下越界解出物', async () => {
+    const options = makePrivateInstall(PLUGIN_WITH_SUB_ASSET);
+    const server = await startAssetServer(options);
+    try {
+      await fetchPanelEntryUrl(server, 'demo-ui-panel'); // 先经声明完成空间目录解出
+      const unreached = [
+        '/protoclaw/feature-assets/demo-ui/1.0.0/assets/worker.mjs',
+        '/protoclaw/feature-assets/demo-ui/1.0.0/assets/worker.mjs?ws=programming-helper',
+        '/protoclaw/feature-assets/workspaces/coder/demo-ui/1.0.0/assets/worker.mjs',
+      ];
+      for (const path of unreached) {
+        const res = await fetch(`${server.base}${path}`);
+        const body = await res.text();
+        assert.equal(res.status, 404, `${path} 不应可达（实际 ${res.status}：${body.slice(0, 80)}）`);
+      }
+      // 自愈只认同来源归档：请求不存在的全局/别的空间坐标，不得把私有包解到那两个来源目录
+      //（否则日后导入同名同版本的全局包会撞 digest 冲突）
+      assert.equal(existsSync(join(options.assetsRoot, 'demo-ui')), false, '全局资产目录不应出现空间私有包');
+      assert.equal(existsSync(join(options.assetsRoot, 'workspaces', 'coder')), false, '别的空间目录不应被写入');
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe('资产路由：路径穿越防护覆盖 package / version / 空间段', () => {
+  beforeEach(() => {
+    resetAssetHealCachesForTest();
+  });
+
+  it('任一路径段带编码 .. 都读不到资产根之外的文件', async () => {
+    // 资产根 = <root>/assets；在资产根之外放一个可读文件作靶子
+    mkdirSync(join(root, 'outside', 'inner'), { recursive: true });
+    writeFileSync(join(root, 'outside', 'inner', 'secret.txt'), 'outside-the-assets-root');
+    const server = await startAssetServer({
+      catalogRoots: { userRoot: join(root, 'user-empty'), officialRoot: join(root, 'official-empty') },
+      assetsRoot: join(root, 'assets'),
+    });
+    try {
+      const attempts = [
+        '/protoclaw/feature-assets/%2E%2E/outside/inner/secret.txt', // package = ..
+        '/protoclaw/feature-assets/..%2Foutside/inner/secret.txt', // package = ../outside
+        '/protoclaw/feature-assets/demo-ui/%2E%2E/outside/inner/secret.txt', // version = ..
+        '/protoclaw/feature-assets/workspaces/%2E%2E/demo-ui/1.0.0/secret.txt', // 空间段 = ..
+      ];
+      for (const path of attempts) {
+        const res = await fetch(`${server.base}${path}`);
+        const body = await res.text();
+        assert.equal(res.status, 404, `${path} 不应读到资产根之外的文件（实际 ${res.status}：${body.slice(0, 80)}）`);
+      }
+    } finally {
+      await server.close();
+    }
   });
 });

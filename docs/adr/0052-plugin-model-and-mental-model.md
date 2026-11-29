@@ -241,15 +241,25 @@ manifest（v3 扩展，向后兼容）新增可选数组：
 | 来源 | UI 资产目录 | 数据面目录 | URL |
 |---|---|---|---|
 | 全局库存 | `user-features/assets/<pkg>/<ver>/` | `user-features/server-env/<pkg>/<ver>/` | `/protoclaw/feature-assets/<pkg>/<ver>/<file>` |
-| 空间私有 | `workspaces/<agentId>/feature-assets/<pkg>/<ver>/` | `workspaces/<agentId>/feature-server/<pkg>/<ver>/` | 同上 + `?ws=<agentId>` |
+| 空间私有 | `workspaces/<agentId>/feature-assets/<pkg>/<ver>/` | `workspaces/<agentId>/feature-server/<pkg>/<ver>/` | `/protoclaw/feature-assets/workspaces/<agentId>/<pkg>/<ver>/<file>` |
 
 - digest 纪律在各自目录内生效，同名同版本不同字节可跨来源并存。
+- **来源是 URL 路径前缀，不是查询串**（2026-11-29 修订，原为「同上 + `?ws=<agentId>`」）。
+  对插件作者的保证：`client/` 面内的文件一律相对入口模块引用（`new URL('assets/x', import.meta.url)`、
+  相对 `import()`），就能到达同包同版本的资产，不必感知包的安装来源。查询串做不到这一点：
+  浏览器相对解析会丢弃基址的查询串，子资源请求因此丢掉来源、落到全局库存而 404
+  （实例：agentero 的 PDF worker 在包为空间私有时 404，同一版本全局安装则可用）。
+- 来源分区在路由上闭合：空间私有资产只能经该空间的路径前缀取到——去掉前缀、换成别的
+  空间或改用查询串都是 404。URL 的空间段 / 包段 / 版本段先做白名单校验再进路径拼接，
+  最后 realpath 核对落在版本目录内。只校验 file 段不够：包段里的编码 `..` 会让 realpath
+  核对的基准本身落在资产根之外，校验形同虚设。
 - 面板声明按"包 + 装配版本"下发的 URL 必须指向该版本实际来源目录；同一
   panelId 仍全局唯一，多来源并存时取最高装配版本并给出 warning。
 - 数据面加载路径按装配事实解析来源目录；`context.getConfig()` 按请求上下文
   的工作空间合成配置（现状取第一个装配身份，属待收敛项，见 §10）。
 - 资产自愈（解出物缺失时从仓库 tgz 现场解出）按来源目录执行，负缓存键带
-  来源身份。
+  来源身份，且只认同来源的归档条目——否则请求一个不存在的全局坐标，会把空间
+  私有包解进全局资产目录，来源分区被穿透。
 
 ### 8. 用户心智模型与信息架构
 
