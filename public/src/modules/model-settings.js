@@ -97,10 +97,20 @@ let modelCatalogs = null;
 let modelCatalogSelection = null;
 let modelCatalogMulti = false;
 let modelCatalogAvailable = [];
+const REMOTE_TAB = 'claw-remote';
+const MODEL_TABS = ['overview', 'custom', 'codex', 'opencode', REMOTE_TAB, 'speech'];
+const RELAY_SETTINGS = '/protoclaw/model_relay';
+let relaySettings = null;
+let relayBusy = false;
+let relayError = '';
+
+const remoteFormat = (model) => model.protocol === 'anthropic' || model.provider === 'anthropic' ? 'Anthropic Messages'
+  : model.responsesProfile === 'codex' ? 'Codex Responses'
+    : model.apiSurface === 'responses' ? 'OpenAI Responses' : 'OpenAI Chat Completions';
 
 async function openSettings() {
   window.ClawFW.settingsOpen = true;
-  if (!['overview', 'custom', 'codex', 'opencode', 'speech'].includes(window.ClawFW.settingsTab)) window.ClawFW.settingsTab = 'overview';
+  if (!MODEL_TABS.includes(window.ClawFW.settingsTab)) window.ClawFW.settingsTab = 'overview';
   settingsEditing = null;
   codexConnectionView = false;
   codexLoginTarget = null;
@@ -129,6 +139,7 @@ async function openSettings() {
       refreshModelCatalog('codex');
     }
     if (window.ClawFW.settingsTab === 'opencode') refreshModelCatalog('opencode');
+    if (window.ClawFW.settingsTab === REMOTE_TAB) loadRelaySettings();
   } catch (error) {
     console.error('Failed to load model config:', error);
   }
@@ -143,6 +154,9 @@ function closeSettings() {
   codexConnectionView = false;
   codexLoginTarget = null;
   settingsData = null;
+  relaySettings = null;
+  relayError = '';
+  if (modelCatalogs) delete modelCatalogs[REMOTE_TAB];
   setSpeechEditing(null);
   setClawSpeechPresets([]);
   const host = document.getElementById('settings-overlay-host');
@@ -188,6 +202,7 @@ function getCodexServiceTiers(preset, catalogModel) {
 
 function presetSourceLabel(preset) {
   if (!preset) return '—';
+  if (preset.catalogProvider === REMOTE_TAB) return 'ADV Claw';
   if (preset.catalogProvider === 'codex' || preset.authType === 'oauth-codex') return 'Codex';
   if (preset.catalogProvider === 'opencode' || ['OpenCode Zen', 'OpenCode Go'].includes(preset.providerName)) return 'OpenCode';
   return preset.provider || 'Custom';
@@ -266,12 +281,12 @@ function renderModelCatalogSettingsOverlay(host, data) {
   const presets = Array.isArray(data.presets) ? data.presets : [];
   const connections = data.connections || { opencode: { hasApiKey: false, tier: 'zen' } };
   const catalog = modelCatalogs?.[tab] || { models: [], loaded: false, loading: false, error: '' };
-  const labels = { overview: isZh ? '总览' : 'Overview', custom: isZh ? '自定义模型' : 'Custom', codex: 'Codex', opencode: 'OpenCode', speech: isZh ? '语音识别' : 'Speech' };
+  const labels = { overview: isZh ? '总览' : 'Overview', custom: isZh ? '自定义模型' : 'Custom', codex: 'Codex', opencode: 'OpenCode', [REMOTE_TAB]: isZh ? 'ADV Claw 远程' : 'Remote ADV Claw', speech: isZh ? '语音识别' : 'Speech' };
   // 侧栏分组：核心四项直排，「其他」之下放语音识别
   const tabButton = (key) =>
     '<button class="ph-settings-tab' + (tab === key ? ' active' : '') + '" type="button" data-action="modelSettings.switchTab" data-tab="' + escapeHtml(key) + '">'
     + '<span class="ph-settings-tab-label">' + labels[key] + '</span></button>';
-  const nav = ['overview', 'codex', 'opencode', 'custom'].map(tabButton).join('')
+  const nav = ['overview', 'codex', 'opencode', REMOTE_TAB, 'custom'].map(tabButton).join('')
     + '<div class="ph-settings-tab-group">' + (isZh ? '其他' : 'Other') + '</div>'
     + tabButton('speech');
   const dm = data.config?.defaultModel || {};
@@ -296,10 +311,11 @@ function renderModelCatalogSettingsOverlay(host, data) {
       + '</div>';
   } else {
     const isCodex = tab === 'codex';
+    const isRemote = tab === REMOTE_TAB;
     const selected = modelCatalogSelection || {};
     const multi = modelCatalogMulti === true;
-    const providerPresets = presets.map((p, idx) => ({ p, idx })).filter(({ p }) => p.catalogProvider === tab || (isCodex && p.authType === 'oauth-codex') || (!isCodex && ['OpenCode Zen', 'OpenCode Go'].includes(p.providerName)));
-    const addedIds = new Set(providerPresets.map(({ p }) => p.model));
+    const providerPresets = presets.map((p, idx) => ({ p, idx })).filter(({ p }) => p.catalogProvider === tab || (isCodex && p.authType === 'oauth-codex') || (tab === 'opencode' && ['OpenCode Zen', 'OpenCode Go'].includes(p.providerName)));
+    const addedIds = new Set(providerPresets.filter(({ p }) => !isRemote || p.remoteOrigin === relaySettings?.remote?.origin).map(({ p }) => p.model));
     const available = catalog.models.filter((model) => !addedIds.has(model.id));
     const statusHtml = catalog.error
       ? '<div class="settings-catalog-status error">' + escapeHtml(catalog.error) + '</div>'
@@ -351,17 +367,21 @@ function renderModelCatalogSettingsOverlay(host, data) {
           + '<button class="settings-btn settings-btn-secondary" type="button" data-action="modelSettings.openCodexConnections">' + (isZh ? '管理账号' : 'Manage Accounts') + '</button>'
           + '</div></div>';
       }
+    } else if (isRemote) {
+      connectionArea = renderRelayConnection(isZh);
     } else {
       // OpenCode 连接：标题与 API Key 输入同行，输入即自动保存；不做状态徽章提升，保存失败反馈走目录状态区
       connectionArea = '<div class="settings-section settings-connection-card"><div class="settings-connection-row"><div><div class="settings-connection-title">OpenCode</div><div class="settings-connection-description">' + (isZh ? '配置 API Key 连接以发现可用模型，输入后自动保存' : 'Configure an API key to discover models; it saves as you type') + '</div></div><div class="settings-field settings-connection-inline"><label>API Key</label><div class="settings-key-field"><input class="settings-input" id="settings-opencode-key" type="password" autocomplete="new-password" value="' + escapeHtml(connections.opencode?.apiKey || '') + '" placeholder="' + (connections.opencode?.hasApiKey ? (isZh ? '已保存，留空保持不变' : 'Saved; leave blank to keep') : 'sk-…') + '" data-action="modelSettings.openCodeKeyField"><button class="settings-key-visibility" type="button" aria-label="' + (isZh ? '显示或隐藏 API Key' : 'Show or hide API key') + '" title="' + (isZh ? '显示或隐藏' : 'Show or hide') + '" data-action="modelSettings.toggleOpenCodeKeyVisibility"><svg id="opencode-eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg><svg id="opencode-eye-off-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div></div></div></div>';
     }
     const addedGrid = providerPresets.length
-      ? '<div class="settings-presets-grid">' + providerPresets.map(({ p, idx }) => modelCatalogPresetCard(p, idx, isZh, catalog.loaded && !catalog.models.some((m) => m.id === p.model), modelConfigMatchesPreset(dm, p))).join('') + '</div>'
+      ? '<div class="settings-presets-grid">' + providerPresets.map(({ p, idx }) => modelCatalogPresetCard(p, idx, isZh,
+        (isRemote && relaySettings?.remote?.origin && p.remoteOrigin !== relaySettings.remote.origin)
+          || (catalog.loaded && !catalog.models.some((m) => m.id === p.model)), modelConfigMatchesPreset(dm, p))).join('') + '</div>'
       : renderCatalogEmptyState(isZh ? '尚未添加模型' : 'No models added', isZh ? '从下方可添加列表中选择模型加入' : 'Pick models from the available list below');
     // 可添加行索引寻址（inline onclick 传索引而非模型 id，避免注入与转义问题）
     modelCatalogAvailable = available.map((m) => m.id);
     const selectedCount = available.filter((m) => selected[m.id]).length;
-    const modelInfoSpan = (m) => '<span class="settings-catalog-info"><strong>' + escapeHtml(m.displayName || m.id) + '</strong></span>';
+    const modelInfoSpan = (m) => '<span class="settings-catalog-info"><strong>' + escapeHtml(m.displayName || m.id) + '</strong>' + (isRemote ? ' <span class="preset-tag">' + remoteFormat(m) + '</span>' : '') + '</span>';
     const availableHtml = available.length ? '<div class="settings-catalog-list">' + available.map((m, i) => multi
       ? '<label class="settings-catalog-model"><input type="checkbox" value="' + escapeHtml(m.id) + '" data-action="modelSettings.catalogModelSelection" ' + (selected[m.id] ? 'checked' : '') + '>' + modelInfoSpan(m) + '</label>'
       : '<div class="settings-catalog-model" data-action="modelSettings.addCatalogModel" data-provider="' + escapeHtml(tab) + '" data-row="' + i + '">' + modelInfoSpan(m) + '<span class="settings-catalog-add"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></span></div>'
@@ -370,7 +390,7 @@ function renderModelCatalogSettingsOverlay(host, data) {
           catalog.loading ? (isZh ? '正在刷新模型目录…' : 'Refreshing catalog…') : catalog.loaded ? (isZh ? '没有可添加的模型' : 'Nothing to add') : (isZh ? '目录尚未加载' : 'Catalog not loaded'),
           catalog.loading ? '' : catalog.loaded ? (isZh ? '目录中的模型均已添加' : 'All catalog models are already added') : (isZh ? '点击上方刷新获取可添加的模型' : 'Use Refresh above to discover models'));
     const tierSelect = '<select class="settings-input settings-catalog-tier" id="settings-opencode-tier" data-claw-select data-claw-compact="true" data-action="modelSettings.onOpenCodeServiceChange"><option value="zen"' + (connections.opencode?.tier !== 'go' ? ' selected' : '') + '>Zen</option><option value="go"' + (connections.opencode?.tier === 'go' ? ' selected' : '') + '>Go</option></select>';
-    const toolbarActions = (!isCodex ? tierSelect : '')
+    const toolbarActions = (tab === 'opencode' ? tierSelect : '')
       + '<button class="settings-btn settings-btn-secondary" type="button" data-action="modelSettings.toggleCatalogMultiSelect">' + (multi ? (isZh ? '退出多选' : 'Exit multi-select') : (isZh ? '多选' : 'Multi-select')) + '</button>'
       + (multi ? '<button class="settings-btn settings-btn-primary" type="button" id="settings-catalog-add-selected" data-action="modelSettings.addSelectedCatalogModels" data-provider="' + escapeHtml(tab) + '">' + (isZh ? '添加所选' + (selectedCount ? '（' + selectedCount + '）' : '') : 'Add selected' + (selectedCount ? ' (' + selectedCount + ')' : '')) + '</button>' : '')
       + '<button class="settings-btn settings-btn-secondary" type="button" data-action="modelSettings.refreshCatalog" data-provider="' + escapeHtml(tab) + '">' + (isZh ? '刷新' : 'Refresh') + '</button>';
@@ -395,6 +415,11 @@ function renderModelCatalogSettingsOverlay(host, data) {
     ? '<button class="settings-fab" type="button" data-action="' + fabAction.action + '"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>' + fabAction.label + '</button>'
     : '';
   // 连接卡片输入状态跨渲染保留：自动保存/目录刷新等重渲染不打断正在输入的 API Key
+  const remoteDraft = ['claw-relay-origin', 'claw-relay-remote-key'].flatMap((id) => {
+    const input = document.getElementById(id);
+    return input?.dataset.dirty ? [{ id, value: input.value, focused: document.activeElement === input,
+      start: input.selectionStart, end: input.selectionEnd }] : [];
+  });
   const opencodeKeyEl = document.getElementById('settings-opencode-key');
   const opencodeKeySnapshot = opencodeKeyEl ? {
     value: opencodeKeyEl.value,
@@ -421,6 +446,16 @@ function renderModelCatalogSettingsOverlay(host, data) {
     + footer
     + fab
     + '</div></div>';
+  for (const { id, value, focused, start, end } of remoteDraft) {
+    const input = document.getElementById(id);
+    if (!input) continue;
+    input.value = value;
+    input.dataset.dirty = 'true';
+    if (focused) {
+      input.focus();
+      if (start !== null) input.setSelectionRange(start, end);
+    }
+  }
   // API Key 失焦即落盘：blur 不冒泡且委托 focusout 会与 innerHTML 替换的
   // 移除时序冲突（重入渲染抛 NotFoundError），故用元素级监听。元素随每次
   // innerHTML 重建，监听随之消亡，无累积。
@@ -469,19 +504,119 @@ function renderModelCatalogSettingsOverlay(host, data) {
   }
 }
 
+function renderRelayConnection(isZh) {
+  const label = (zh, en) => isZh ? zh : en;
+  const { remote = {}, sharing = {}, authEnabled } = relaySettings || {};
+  const disabled = relayBusy ? ' disabled' : '';
+  const button = (action, title, extra = '') => '<button type="button" class="settings-btn settings-btn-secondary" data-action="modelSettings.' + action + '"' + disabled + extra + '>' + title + '</button>';
+  const card = (title, detail, controls) => '<div class="settings-section settings-connection-card"><div><div class="settings-connection-title">' + title + '</div><div class="settings-connection-description">' + detail + '</div></div>' + controls + '</div>';
+  return card(label('连接远端 Claw', 'Connect to a remote Claw'), label('填写远端工作台地址及该主机的模型 API Key。', 'Enter the remote workbench address and its model API key.'),
+    '<div class="settings-row"><div class="settings-field"><label for="claw-relay-origin">' + label('远端工作台地址', 'Remote workbench address') + '</label>'
+    + '<input class="settings-input" id="claw-relay-origin" type="url" data-action="modelSettings.markRelayDraft" data-event="input" placeholder="https://claw.example.com" value="' + escapeHtml(remote.origin || '') + '"></div>'
+    + '<div class="settings-field"><label for="claw-relay-remote-key">' + label('远端 API Key', 'Remote API key') + '</label>'
+    + '<input class="settings-input" id="claw-relay-remote-key" type="password" data-action="modelSettings.markRelayDraft" data-event="input" autocomplete="new-password" placeholder="' + (remote.hasApiKey ? label('已保存，留空保持不变', 'Saved; leave blank to keep') : 'claw_…') + '"></div></div>'
+    + '<div class="settings-actions">' + button('connectRelay', label('连接并加载模型', 'Connect and load models'), authEnabled ? '' : ' disabled') + '</div>')
+    + card(label('共享本机模型', 'Share models from this Claw'), !relaySettings ? label('正在加载…', 'Loading…') : !authEnabled
+      ? label('请先开启工作台登录保护，并登录后再配置。', 'Enable workbench login protection and sign in to configure this feature.')
+      : label('开启后，持有本机 Key 的设备可以调用本机所有受支持的模型。', 'Devices with this key can call all supported models configured on this Claw.'),
+    authEnabled ? '<div class="settings-row"><div class="settings-field"><label for="claw-relay-local-key">' + label('本机 API Key', 'This Claw’s API key') + '</label>'
+      + '<input class="settings-input" id="claw-relay-local-key" type="password" readonly value="' + escapeHtml(sharing.apiKey || '') + '"></div></div>'
+      + '<div class="oauth-action-row">' + button('toggleRelaySharing', sharing.enabled ? label('关闭共享', 'Stop sharing') : label('开启共享', 'Start sharing'))
+      + button('showRelayKey', label('显示／隐藏', 'Show / hide'), sharing.apiKey ? '' : ' disabled')
+      + button('copyRelayKey', label('复制 Key', 'Copy key'), sharing.apiKey ? '' : ' disabled')
+      + button('copyRelayAddress', label('复制工作台地址', 'Copy workbench address'))
+      + button('resetRelayKey', label('重置 Key', 'Reset key'), sharing.apiKey ? '' : ' disabled') + '</div>' : '')
+    + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '');
+}
+
+async function relayRequest(suffix, method = 'GET', payload) {
+  const response = await fetch(RELAY_SETTINGS + suffix, { method,
+    ...(payload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {}) });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || 'HTTP ' + response.status);
+  return data;
+}
+
+async function loadRelaySettings() {
+  const owner = settingsData;
+  try {
+    const loaded = await relayRequest('');
+    if (settingsData !== owner || relayBusy) return;
+    relaySettings = loaded;
+    relayError = '';
+    renderSettingsOverlay();
+    if (relaySettings.remote?.hasApiKey) await refreshModelCatalog(REMOTE_TAB);
+  } catch (error) {
+    if (settingsData !== owner) return;
+    relayError = error.message;
+    renderSettingsOverlay();
+  }
+}
+
+async function updateRelay(suffix, payload) {
+  if (relayBusy) return;
+  const owner = settingsData;
+  relayBusy = true;
+  try {
+    const result = await relayRequest(suffix, 'PUT', payload);
+    if (settingsData !== owner) return;
+    relayError = '';
+    if (suffix === '/remote') {
+      relaySettings = { ...relaySettings, remote: result.remote };
+      (modelCatalogs ||= {})[REMOTE_TAB] = { models: result.models, loaded: true, loading: false, error: '' };
+      modelCatalogSelection = {};
+      for (const id of ['claw-relay-origin', 'claw-relay-remote-key']) {
+        const input = document.getElementById(id);
+        if (input) delete input.dataset.dirty;
+      }
+    } else {
+      relaySettings = result;
+    }
+  } catch (error) {
+    if (settingsData === owner) relayError = error.message;
+  } finally {
+    relayBusy = false;
+    if (settingsData === owner) renderSettingsOverlay();
+  }
+}
+
+function connectRelay() {
+  const origin = document.getElementById('claw-relay-origin')?.value.trim();
+  const apiKey = document.getElementById('claw-relay-remote-key')?.value.trim();
+  let changedHost = false;
+  try { changedHost = !!relaySettings?.remote?.origin && new URL(origin).origin !== relaySettings.remote.origin; } catch {}
+  const isZh = getCurrentLanguage() === 'zh';
+  if (changedHost && !confirm(isZh ? '更换主机后，原主机的模型将不可用，不会自动改连新主机。继续？' : 'Models from the previous host will become unavailable and will not be redirected. Continue?')) return;
+  return updateRelay('/remote', { origin, apiKey });
+}
+
+async function copyRelayValue(value) {
+  if (!value) return;
+  try { await navigator.clipboard.writeText(value); }
+  catch { window.prompt(getCurrentLanguage() === 'zh' ? '请复制以下内容' : 'Copy the value below', value); }
+}
+
 async function refreshModelCatalog(provider) {
   const catalogs = modelCatalogs || (modelCatalogs = {});
   const current = catalogs[provider] || { models: [], loaded: false, loading: false, error: '' };
   if (current.loading) return;
-  catalogs[provider] = { ...current, loading: true, error: '' };
+  const pending = { ...current, loading: true, error: '' };
+  catalogs[provider] = pending;
   renderSettingsOverlay();
   try {
-    const response = await fetch('/protoclaw/model_catalog/' + encodeURIComponent(provider), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+    let data;
+    if (provider === REMOTE_TAB) {
+      data = await relayRequest('/catalog', 'POST');
+      if (catalogs[provider] !== pending) return;
+    } else {
+      const response = await fetch('/protoclaw/model_catalog/' + encodeURIComponent(provider), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+    }
     catalogs[provider] = { models: Array.isArray(data.models) ? data.models : [], loaded: true, loading: false, error: '' };
   } catch (error) {
-    catalogs[provider] = { ...current, loading: false, error: error.message || String(error) };
+    if (catalogs[provider] !== pending) return;
+    catalogs[provider] = { ...(provider === REMOTE_TAB ? { models: [], loaded: false } : current), loading: false, error: error.message || String(error) };
   }
   renderSettingsOverlay();
 }
@@ -528,6 +663,19 @@ async function addCatalogModels(provider, ids) {
   const chosen = new Set(ids);
   for (const model of catalog.models) {
     if (!chosen.has(model.id)) continue;
+    if (provider === REMOTE_TAB) {
+      const origin = relaySettings?.remote?.origin;
+      if (!origin || data.presets.some((p) => p.catalogProvider === REMOTE_TAB && p.remoteOrigin === origin && p.model === model.id)) continue;
+      const baseName = 'ADV Claw · ' + (model.displayName || model.id);
+      let name = baseName;
+      for (let n = 2; data.presets.some((p) => p.name === name); n++) name = baseName + ' (' + n + ')';
+      data.presets.push({ ...newPresetGenerationDefaults(), name, providerName: 'ADV Claw',
+        catalogProvider: REMOTE_TAB, remoteOrigin: origin, provider: model.protocol,
+        model: model.id, apiSurface: model.apiSurface, responsesProfile: model.responsesProfile,
+        vision: model.vision, contextLength: model.contextLength, compressRatio: model.compressRatio,
+        thinkingEffort: model.thinkingEffort, thinkingBudgetTokens: model.thinkingBudgetTokens, maxTokens: model.maxTokens });
+      continue;
+    }
     const isCodex = provider === 'codex';
     const protocolInfo = isCodex ? { protocol: 'openai', apiSurface: 'responses' } : resolveOpenCodeProtocolClient(model.id);
     const name = (isCodex ? 'Codex ' : 'OpenCode ') + model.id;
@@ -687,7 +835,7 @@ function startCodexLoginFromPage() {
 }
 
 function modelCatalogPresetCard(preset, idx, isZh, missing, isActive) {
-  const providerLabel = preset.catalogProvider === 'codex' || preset.authType === 'oauth-codex' ? 'Codex' : (preset.catalogProvider === 'opencode' || ['OpenCode Zen', 'OpenCode Go'].includes(preset.providerName) ? 'OpenCode' : (preset.provider || 'Custom'));
+  const providerLabel = preset.catalogProvider === REMOTE_TAB ? 'ADV Claw · ' + remoteFormat(preset) : presetSourceLabel(preset);
   // 与总览/语音预设卡同构：圆点 + 名称/详情 + 编辑/删除图标按钮，整卡点击应用
   const tier = isCodexPreset(preset) ? selectedCodexTier(preset) : '';
   const tierMeta = Array.isArray(preset.serviceTiers) ? preset.serviceTiers.find((item) => item.id === tier) : null;
@@ -940,7 +1088,8 @@ function renderSettingsEditForm(editIdx, presets, isZh) {
   if (isCodex) delete providerOptions.service_tier;
   const resolvedBaseUrl = preset.baseUrl || (isOAuthMode ? 'https://chatgpt.com/backend-api/codex' : (isOpenCodeMode ? (openCodeTier === 'go' ? OPENCODE_GO_BASE_URL : OPENCODE_ZEN_BASE_URL) : ''));
   // 目录来源（Codex / OpenCode）预设：连接身份只读展示，不提供 API 类型切换
-  const isCatalogPreset = preset.catalogProvider === 'codex' || preset.catalogProvider === 'opencode' || isOAuthMode || isOpenCodePreset;
+  const isRemote = preset.catalogProvider === REMOTE_TAB;
+  const isCatalogPreset = isRemote || preset.catalogProvider === 'codex' || preset.catalogProvider === 'opencode' || isOAuthMode || isOpenCodePreset;
   const connectionHtml = isCatalogPreset ? [
     '<div class="settings-field">',
     '<label>' + (isZh ? '名称' : 'Name') + '</label>',
@@ -949,7 +1098,7 @@ function renderSettingsEditForm(editIdx, presets, isZh) {
     '<div class="settings-row">',
     '<div class="settings-field">',
     '<label>' + (isZh ? '来源' : 'Source') + '</label>',
-    '<div class="settings-static-value">' + escapeHtml(preset.catalogProvider === 'codex' || preset.authType === 'oauth-codex' ? 'Codex · OpenAI OAuth' : 'OpenCode · ' + (openCodeTier === 'go' ? 'Go' : 'Zen')) + '</div>',
+    '<div class="settings-static-value">' + escapeHtml(isRemote ? 'ADV Claw · ' + remoteFormat(preset) : preset.catalogProvider === 'codex' || preset.authType === 'oauth-codex' ? 'Codex · OpenAI OAuth' : 'OpenCode · ' + (openCodeTier === 'go' ? 'Go' : 'Zen')) + '</div>',
     '</div>',
     '<div class="settings-field">',
     '<label>Model</label>',
@@ -1323,7 +1472,7 @@ async function saveSettingsPreset(idx, opts) {
     });
   }
   const existing = presets[idx] || {};
-  const isCatalogPreset = existing.catalogProvider === 'codex' || existing.catalogProvider === 'opencode'
+  const isCatalogPreset = existing.catalogProvider === REMOTE_TAB || existing.catalogProvider === 'codex' || existing.catalogProvider === 'opencode'
     || existing.authType === 'oauth-codex' || existing.providerName === 'OpenCode Zen' || existing.providerName === 'OpenCode Go';
   const rawProviderOptions = el('settings-preset-provider-options')?.value;
   const protocolForOptions = isCatalogPreset
@@ -1394,6 +1543,7 @@ async function saveSettingsPreset(idx, opts) {
       baseUrl: existing.baseUrl || '',
       apiKey: existing.apiKey || '',
       catalogProvider: existing.catalogProvider || '',
+      ...(existing.catalogProvider === REMOTE_TAB ? { remoteOrigin: existing.remoteOrigin, responsesProfile: existing.responsesProfile } : {}),
       providerOptions,
       ...(isCodexPreset(existing) ? {
         serviceTiers: modelCatalog?.serviceTiers || existing.serviceTiers || [],
@@ -1459,6 +1609,7 @@ async function applySettingsPreset(idx) {
     baseUrl: preset.baseUrl || '',
     apiKey: preset.apiKey || '',
      authType: preset.authType || '',
+     ...(preset.catalogProvider === REMOTE_TAB ? { catalogProvider: REMOTE_TAB } : {}),
      providerOptions: { ...(preset.providerOptions || {}) },
   };
   if (preset.thinkingEffort) {
@@ -1570,7 +1721,7 @@ async function saveSettingsConfig() {
 const switchSettingsTab = function(tab) {
   // 重渲染前先落盘输入中的 OpenCode API Key（同步捕获 DOM 值后再替换）
   flushOpenCodeKeySave();
-  window.ClawFW.settingsTab = ['overview', 'custom', 'codex', 'opencode', 'speech'].includes(tab) ? tab : 'overview';
+  window.ClawFW.settingsTab = MODEL_TABS.includes(tab) ? tab : 'overview';
   settingsEditing = null;
   codexConnectionView = false;
   codexLoginTarget = null;
@@ -1581,6 +1732,8 @@ const switchSettingsTab = function(tab) {
     refreshModelCatalog('codex');
   } else if (tab === 'opencode') {
     refreshModelCatalog('opencode');
+  } else if (tab === REMOTE_TAB) {
+    loadRelaySettings();
   }
 };
 
@@ -1608,6 +1761,18 @@ window.ClawFW.actions.registerMany({
   'modelSettings.toggleCatalogMultiSelect': () => toggleCatalogMultiSelect(),
   'modelSettings.addSelectedCatalogModels': (el) => addSelectedCatalogModels(el.dataset.provider),
   'modelSettings.refreshCatalog': (el) => refreshModelCatalog(el.dataset.provider),
+  'modelSettings.markRelayDraft': (el) => { el.dataset.dirty = 'true'; },
+  'modelSettings.connectRelay': () => connectRelay(),
+  'modelSettings.toggleRelaySharing': () => updateRelay('/sharing', { enabled: !relaySettings?.sharing?.enabled }),
+  'modelSettings.showRelayKey': () => {
+    const input = document.getElementById('claw-relay-local-key');
+    if (input) input.type = input.type === 'password' ? 'text' : 'password';
+  },
+  'modelSettings.copyRelayKey': () => copyRelayValue(relaySettings?.sharing?.apiKey),
+  'modelSettings.copyRelayAddress': () => copyRelayValue(window.location.origin),
+  'modelSettings.resetRelayKey': () => {
+    if (confirm(getCurrentLanguage() === 'zh' ? '重置后旧 Key 立即不能发起新请求，所有使用它的设备都要更新。继续？' : 'The old key will stop working for new requests immediately. All connected devices must update it. Continue?')) return updateRelay('/sharing', { reset: true });
+  },
   'modelSettings.cancelEdit': () => cancelSettingsEdit(),
   'modelSettings.savePreset': (el, event, idx) => saveSettingsPreset(idx),
   'modelSettings.cancelSpeechEdit': () => cancelSpeechPresetEdit(),

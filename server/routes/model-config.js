@@ -14,6 +14,7 @@ import { fetchWithRetry } from '../shared/fetch-retry.js';
 import { resolveAccessTokenSync, buildCodexOAuthHeaders, DEFAULT_CLIENT_ID, DEFAULT_CODEX_BASE_URL } from '../oauth-codex.js';
 import { resolveActiveCodexProviderName } from '../codex-accounts.js';
 import { normalizeProviderOptions, normalizeCodexProviderOptions, validateProviderOptions } from '../shared/provider-options.js';
+import { MODEL_API_PATH, REMOTE_MODEL_PROVIDER, normalizeRemoteModelOrigin } from '../shared/model-relay-config.js';
 
 export { normalizeProgrammingHelperProcessMode } from '../shared/process-mode.js';
 
@@ -178,7 +179,9 @@ function flattenModelPresets(data) {
     );
     const authType = catalogProvider === 'codex' ? 'oauth-codex' : (cleanSessionText(provider?.authType || preset?.authType) || '');
     const apiKey = catalogProvider ? '' : cleanSessionText(provider?.apiKey || preset?.apiKey);
-    const baseUrl = catalogProvider === 'codex'
+    const baseUrl = catalogProvider === REMOTE_MODEL_PROVIDER
+      ? (preset.remoteOrigin ? preset.remoteOrigin + MODEL_API_PATH : '')
+      : catalogProvider === 'codex'
       ? 'https://chatgpt.com/backend-api/codex'
       : catalogProvider === 'opencode'
         ? 'https://opencode.ai/zen/v1'
@@ -187,7 +190,8 @@ function flattenModelPresets(data) {
       name: cleanSessionText(preset?.name) || cleanSessionText(preset?.model) || `Preset ${index + 1}`,
       provider: protocol,
       providerName,
-      catalogProvider: cleanSessionText(preset?.catalogProvider) || '',
+      catalogProvider,
+      ...(catalogProvider === REMOTE_MODEL_PROVIDER ? { remoteOrigin: preset.remoteOrigin, responsesProfile: preset.responsesProfile } : {}),
       model: cleanSessionText(preset?.model),
       baseUrl,
       apiKey,
@@ -260,9 +264,11 @@ function buildStructuredModelPresets(flatPresets, existingData = null) {
     const model = cleanSessionText(rawPreset.model);
     const requestedName = cleanSessionText(rawPreset.providerName);
     let baseUrl = cleanSessionText(rawPreset.baseUrl);
-    const apiKey = cleanSessionText(rawPreset.apiKey);
-    const authType = cleanSessionText(rawPreset.authType) || '';
-    const clientId = cleanSessionText(rawPreset.clientId) || '';
+    const catalogProvider = cleanSessionText(rawPreset.catalogProvider);
+    const isRemote = catalogProvider === REMOTE_MODEL_PROVIDER;
+    const apiKey = isRemote ? '' : cleanSessionText(rawPreset.apiKey);
+    const authType = isRemote ? '' : cleanSessionText(rawPreset.authType);
+    const clientId = isRemote ? '' : cleanSessionText(rawPreset.clientId);
     const providerOptions = normalizeProviderOptions(
       rawPreset.catalogProvider === 'codex' ? normalizeCodexProviderOptions(rawPreset.providerOptions) : rawPreset.providerOptions,
       rawPreset.catalogProvider === 'codex' ? 'openai-oauth' : protocol,
@@ -309,8 +315,12 @@ function buildStructuredModelPresets(flatPresets, existingData = null) {
     const presetRecord = {
       name,
       providerName,
-      ...(cleanSessionText(rawPreset.catalogProvider) ? { catalogProvider: cleanSessionText(rawPreset.catalogProvider) } : {}),
-      ...(cleanSessionText(rawPreset.catalogProvider) ? { baseUrl, apiKey, authType, clientId } : {}),
+      ...(catalogProvider ? { catalogProvider } : {}),
+      ...(catalogProvider && catalogProvider !== REMOTE_MODEL_PROVIDER ? { baseUrl, apiKey, authType, clientId } : {}),
+      ...(catalogProvider === REMOTE_MODEL_PROVIDER ? {
+        remoteOrigin: normalizeRemoteModelOrigin(rawPreset.remoteOrigin),
+        ...(protocol === 'openai' && apiSurface === 'responses' && rawPreset.responsesProfile === 'codex' ? { responsesProfile: 'codex' } : {}),
+      } : {}),
       protocol,
       apiSurface,
       vision: rawPreset?.vision === true,

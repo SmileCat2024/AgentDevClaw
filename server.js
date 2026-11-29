@@ -126,6 +126,7 @@ import { setupSidebarDiagnosticsRoutes } from './server/routes/sidebar-diagnosti
 import { setupCapabilityRoutes } from './server/routes/capability.js';
 import { setupContainerImagesRoutes } from './server/routes/container-images.js';
 import { setupOAuthCodexRoutes } from './server/routes/oauth-codex.js';
+import { setupModelRelayRoutes } from './server/routes/model-relay.js';
 import { setupProxyConfigRoutes } from './server/routes/proxy-config.js';
 import { setupWorkspaceSettingsRoutes, readWorkspaceResourcePolicies } from './server/routes/workspace-settings.js';
 import { setupToolStateRoutes } from './server/routes/tool-state.js';
@@ -758,6 +759,7 @@ app.post('/protoclaw/shutdown', async (req, res) => {
 // ── Model Config / Speech / ASR / Agent Presets → server/routes/model-config.js ──
 setupModelConfigRoutes(app, express);
 setupOAuthCodexRoutes(app, express);
+setupModelRelayRoutes(app, express);
 setupProxyConfigRoutes(app, express);
 setupWorkspaceSettingsRoutes(app, express, {
   // runtime 并发上限的现状投影（ADR-0027 修订二）：设置面板「当前 N」与
