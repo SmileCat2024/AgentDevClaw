@@ -758,16 +758,19 @@
   // 移入走廊：指针离开当前弹窗对应的提交行之前最后所在的位置（顶点），与
   // 弹窗朝向指针那一侧的上、下角围成的三角区域。指针在区域内时不计时关闭，
   // 途经其他提交行也不切换弹窗——从提交行斜向移向弹窗角点必然越过相邻行。
-  let commitHoverCorridor = null;        // { x, y } 三角形顶点；null 表示不在移入途中
-  let commitHoverCorridorListening = false;
+  let commitHoverCorridor = null;        // { x, y } 三角形顶点；null 表示没有走廊（如离开弹窗本身）
+  let commitHoverPointerListening = false; // 指针离开行 / 弹窗后，文档级 pointermove 跟踪是否挂载
   let commitHoverSuppressedRow = null;   // 区域内被忽略 pointerover 的提交行
   let commitHoverAnchor = null;          // 指针在提交行上的最后位置 { row, x, y }
+  // 弹窗紧贴提交行列表块放置（间隔 2px），行还带 4px 负外边距：指针从一个跨到另一个
+  // 时采样点可能落在缝里。判断指针是否已离开两者时，把两块各向外放宽这么多再比较。
+  const COMMIT_HOVER_EDGE_TOLERANCE = 8;
   function endCommitHoverCorridor() {
     commitHoverCorridor = null;
     commitHoverSuppressedRow = null;
-    if (commitHoverCorridorListening) {
+    if (commitHoverPointerListening) {
       document.removeEventListener('pointermove', onCommitHoverPointerMove);
-      commitHoverCorridorListening = false;
+      commitHoverPointerListening = false;
     }
   }
   function closeCommitHover() {
@@ -812,13 +815,28 @@
   function clearCommitHoverClose() {
     if (commitHoverCloseTimer) { clearTimeout(commitHoverCloseTimer); commitHoverCloseTimer = null; }
   }
+  function pointNearElement(element, x, y) {
+    if (typeof element?.getBoundingClientRect !== 'function') return false;
+    const rect = element.getBoundingClientRect();
+    return x >= rect.left - COMMIT_HOVER_EDGE_TOLERANCE && x <= rect.right + COMMIT_HOVER_EDGE_TOLERANCE
+      && y >= rect.top - COMMIT_HOVER_EDGE_TOLERANCE && y <= rect.bottom + COMMIT_HOVER_EDGE_TOLERANCE;
+  }
+  // 指针是否已经离开「提交行列表块 + 弹窗」这一整块：既不在弹窗旁边，也不在当前提交行
+  // 及其所在行列表的旁边。列表块用当前行和它的父容器表示：行带负外边距，父容器只盖住
+  // 行内侧 4px，两者取并集才是完整的列表范围。
+  function commitHoverPointerLeft(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (pointNearElement(commitHover, x, y)) return false;
+    if (pointNearElement(activeCommitHoverRow, x, y)) return false;
+    return !pointNearElement(activeCommitHoverRow?.parentElement, x, y);
+  }
   // 指针（或焦点）回到弹窗 / 弹窗对应的提交行上：取消关闭计时，结束移入走廊。
   function keepCommitHoverOpen() {
     clearCommitHoverClose();
     endCommitHoverCorridor();
   }
   function onCommitHoverPointerMove(e) {
-    if (!commitHoverCorridor || !commitHover) return;
+    if (!commitHoverPointerListening || !commitHover) return;
     if (inCommitHoverCorridor(e.clientX, e.clientY)) {
       clearCommitHoverClose();
       return;
@@ -830,18 +848,25 @@
       showCommitHover(suppressedRow, false);
       return;
     }
-    // 区域内取消过关闭计时：离开区域后从此刻重新计时。
-    if (!commitHoverCloseTimer) scheduleCommitHoverClose();
-  }
-  // apex：移入走廊的顶点；不给（离开弹窗本身、焦点离开）时只按宽限计时关闭。
-  function scheduleCommitHoverClose(apex) {
-    if (apex) {
-      commitHoverCorridor = { x: apex.x, y: apex.y };
-      if (!commitHoverCorridorListening) {
-        document.addEventListener('pointermove', onCommitHoverPointerMove);
-        commitHoverCorridorListening = true;
-      }
+    // 既不在提交行列表块旁边，也不在弹窗旁边（回到聊天区、移出面板、移到面板的
+    // 其他区域）：立即关闭，不等宽限。
+    if (commitHoverPointerLeft(e.clientX, e.clientY)) {
+      closeCommitHover();
+      return;
     }
+    // 仍在列表块与弹窗之间：区域内取消过关闭计时，离开区域后从此刻重新计时。
+    if (!commitHoverCloseTimer) armCommitHoverClose();
+  }
+  // 指针离开提交行或弹窗后开始跟踪指针轨迹。apex 是移入走廊的顶点；离开弹窗本身
+  // 没有走廊，传 null。
+  function beginCommitHoverTracking(apex) {
+    commitHoverCorridor = apex ? { x: apex.x, y: apex.y } : null;
+    if (!commitHoverPointerListening) {
+      document.addEventListener('pointermove', onCommitHoverPointerMove);
+      commitHoverPointerListening = true;
+    }
+  }
+  function armCommitHoverClose() {
     if (commitHoverCloseTimer) clearTimeout(commitHoverCloseTimer);
     commitHoverCloseTimer = setTimeout(() => {
       commitHoverCloseTimer = null;
@@ -864,9 +889,10 @@
       popup.setAttribute('role', 'group');
       popup.setAttribute('aria-label', zh('提交详情', 'Commit details'));
       popup.addEventListener('pointerenter', keepCommitHoverOpen);
-      popup.addEventListener('pointerleave', () => scheduleCommitHoverClose());
+      // 离开弹窗同样跟踪指针：去往列表块方向则等行决定去留，移到别处立即关闭。
+      popup.addEventListener('pointerleave', () => { beginCommitHoverTracking(null); armCommitHoverClose(); });
       popup.addEventListener('focusin', keepCommitHoverOpen);
-      popup.addEventListener('focusout', () => scheduleCommitHoverClose());
+      popup.addEventListener('focusout', armCommitHoverClose);
       popup.addEventListener('click', async (event) => {
         const button = event.target.closest?.('[data-gp-copy-hash]');
         if (!button) return;
@@ -968,12 +994,17 @@
       closeCommitHover();
       return;
     }
-    // 移入走廊只跟随指针离开行：键盘焦点离开没有指针轨迹，只按宽限计时关闭。
-    // 顶点取指针在该行上的最后位置；没有记录（如指针未在行上移动过就离开）时
-    // 退到离开事件的位置。
-    const anchor = e.type === 'pointerout' && commitHoverAnchor?.row === row ? commitHoverAnchor : null;
-    scheduleCommitHoverClose(anchor || (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+    if (e.type !== 'pointerout') {
+      // 键盘焦点离开行：没有指针轨迹，只按宽限计时关闭。
+      armCommitHoverClose();
+      return;
+    }
+    // 移入走廊只跟随指针离开行。顶点取指针在该行上的最后位置；没有记录（如指针
+    // 未在行上移动过就离开）时退到离开事件的位置。
+    const anchor = commitHoverAnchor?.row === row ? commitHoverAnchor : null;
+    beginCommitHoverTracking(anchor || (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
       ? { x: e.clientX, y: e.clientY } : null));
+    armCommitHoverClose();
   }
 
   async function ensureCommitFiles(hash) {

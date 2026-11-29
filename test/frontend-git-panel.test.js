@@ -223,6 +223,33 @@ describe('git-panel 刷新链路稳定性', () => {
     }
   });
 
+  // 提交行 / 弹窗的沙箱替身与事件触发工具（悬停相关用例共用）。
+  const makeHoverRow = (hash, rect = { top: 180, left: 240, right: 900, bottom: 206 }) => ({
+    isConnected: true, isHovered: false, dataset: { gpCommit: hash }, attributes: {},
+    matches(selector) { return selector === ':hover' && this.isHovered; },
+    contains: () => false,
+    setAttribute(name, value) { this.attributes[name] = value; },
+    removeAttribute(name) { delete this.attributes[name]; },
+    getBoundingClientRect: () => rect,
+  });
+  // 行左侧的高弹窗：顶点 (800,200) 到右边缘 (220,0)、(220,400) 构成走廊，
+  // 纵向覆盖相邻行；(600,215) 在走廊内，(600,300) 在走廊外。
+  const TALL_POPUP_RECT = { top: 0, left: 20, right: 220, bottom: 400 };
+  const popupsOf = (ctx) => ctx.__appendedBodyNodes.filter((node) => node.className === 'git-commit-hover');
+  const firePointer = (ctx, type, row, relatedTarget, x, y) => ctx.__fireBody(type, {
+    type, target: { closest: () => row }, relatedTarget, clientX: x, clientY: y,
+  });
+  // 悬停提交行直到弹窗打开，并让弹窗使用指定矩形。
+  const openHoverPopup = async (ctx, row, rect = TALL_POPUP_RECT) => {
+    row.isHovered = true;
+    firePointer(ctx, 'pointerover', row, null, 600, 193);
+    ctx.__advanceTimers(450);
+    const popup = popupsOf(ctx).at(-1);
+    assert.ok(popup, '悬停后弹窗打开');
+    popup.getBoundingClientRect = () => rect;
+    return popup;
+  };
+
   // 真实浏览器里的事件序列（test/git-hover-browser-check.mjs 首次抓到）：弹窗在
   // 提交行左侧打开后，指针斜向移向弹窗会越进相邻提交行。离开行前指针在行上的
   // 最后位置，与弹窗朝向指针一侧的上、下角围成「移入走廊」：指针在走廊内时不
@@ -235,31 +262,14 @@ describe('git-panel 刷新链路稳定性', () => {
       parents: [first.fullHash], subject: 'second', refs: [],
     };
     const ctx = await makeSandbox({ fetchImpl: goodFetch({ ...okGraph, commits: [second, first] }) });
-    const makeRow = (hash) => ({
-      isConnected: true, isHovered: false, dataset: { gpCommit: hash }, attributes: {},
-      matches(selector) { return selector === ':hover' && this.isHovered; },
-      contains: () => false,
-      setAttribute(name, value) { this.attributes[name] = value; },
-      removeAttribute(name) { delete this.attributes[name]; },
-      getBoundingClientRect: () => ({ top: 180, left: 240, right: 900, bottom: 206 }),
-    });
-    const popups = () => ctx.__appendedBodyNodes.filter((node) => node.className === 'git-commit-hover');
-    const pointer = (type, row, relatedTarget, x, y) => ctx.__fireBody(type, {
-      type, target: { closest: () => row }, relatedTarget, clientX: x, clientY: y,
-    });
+    const popups = () => popupsOf(ctx);
+    const pointer = (...args) => firePointer(ctx, ...args);
     try {
       ctx.__gitPanel.onOpen();
       await tick(); await tick();
-      const row = makeRow(second.hash);
-      const neighbor = makeRow(first.hash);
-      row.isHovered = true;
-      pointer('pointerover', row, null, 800, 200);
-      ctx.__advanceTimers(450);
-      const popup = popups()[0];
-      assert.ok(popup, '悬停后弹窗打开');
-      // 行左侧的高弹窗：顶点 (800,200) 到右边缘 (220,0)、(220,400) 构成走廊，
-      // 纵向覆盖相邻行；(600,215) 在走廊内，(600,300) 在走廊外。
-      popup.getBoundingClientRect = () => ({ top: 0, left: 20, right: 220, bottom: 400 });
+      const row = makeHoverRow(second.hash);
+      const neighbor = makeHoverRow(first.hash);
+      const popup = await openHoverPopup(ctx, row);
       pointer('pointermove', row, null, 800, 200);
       pointer('pointerout', row, neighbor, 760, 207);
       pointer('pointerover', neighbor, row, 760, 207);
@@ -365,6 +375,52 @@ describe('git-panel 刷新链路稳定性', () => {
         false,
         '指针已离开提交行，弹窗不应在延迟后出现',
       );
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
+  // 弹窗打开后，指针既不在提交行列表块旁边、也不在弹窗旁边（回到聊天区、移出面板、
+  // 移到面板上方的工具栏），弹窗立即关闭，不等宽限。列表块与弹窗之间只隔 2px
+  // （行还带 4px 负外边距），指针采样落在缝里不算离开。
+  it('指针移到列表块与弹窗之外时弹窗立即关闭；落在两者之间的缝里不关闭', async () => {
+    const ctx = await makeSandbox({ fetchImpl: goodFetch() });
+    const popupRect = { top: 0, left: 20, right: 220, bottom: 400 };
+    // 列表块 x∈[222,900]，弹窗 x∈[20,220]：缝宽 2px。
+    const row = makeHoverRow(okGraph.commits[0].hash, { top: 180, left: 222, right: 900, bottom: 206 });
+    const enterPopup = async (index) => {
+      const popup = await openHoverPopup(ctx, row, popupRect);
+      assert.equal(popupsOf(ctx).length, index, `第 ${index} 个弹窗`);
+      popup.listeners.pointerenter[0]();
+      return popup;
+    };
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+
+      // 从提交行向右移出面板。
+      const leftList = await openHoverPopup(ctx, row, popupRect);
+      firePointer(ctx, 'pointermove', row, null, 600, 193);
+      firePointer(ctx, 'pointerout', row, null, 900, 193);
+      ctx.__fireDocument('pointermove', { clientX: 1100, clientY: 193 });
+      assert.equal(leftList.isConnected, false, '指针移出列表块且不在弹窗旁：立即关闭');
+
+      // 从弹窗向左移出到弹窗外侧。
+      const leftPopup = await enterPopup(2);
+      leftPopup.listeners.pointerleave[0]();
+      ctx.__fireDocument('pointermove', { clientX: 0, clientY: 200 });
+      assert.equal(leftPopup.isConnected, false, '指针离开弹窗到外部：立即关闭');
+
+      // 落在缝里（距弹窗右缘 1px、距列表块左缘 1px）：不算离开。
+      const inSeam = await enterPopup(3);
+      inSeam.listeners.pointerleave[0]();
+      ctx.__fireDocument('pointermove', { clientX: 221, clientY: 193 });
+      assert.equal(inSeam.isConnected, true, '指针落在列表块与弹窗之间的缝里：不关闭');
+      ctx.__advanceTimers(500);
+      assert.equal(inSeam.isConnected, true, '在缝里停留：宽限内保持');
+      firePointer(ctx, 'pointerover', row, null, 600, 193);
+      ctx.__advanceTimers(2000);
+      assert.equal(inSeam.isConnected, true, '从缝回到提交行：弹窗保持');
     } finally {
       ctx.__disposeTimers();
     }

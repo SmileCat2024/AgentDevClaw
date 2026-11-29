@@ -207,6 +207,7 @@ try {
     const row = element?.closest?.('[data-gp-commit]');
     return {
       insidePopup: !!element?.closest?.('#git-commit-hover'),
+      overRow: !!row,
       overOtherRow: !!row && row.dataset.gpCommit !== hash,
     };
   }, { ...point, hash });
@@ -280,22 +281,46 @@ try {
     assert.equal(state?.row, (await page.locator('[data-gp-commit]').nth(ROW_INDEX + 1).getAttribute('data-gp-commit')).slice(0, 4), '下一行的弹窗按原有延迟出现');
   }
 
-  // 4) 离开弹窗后按宽限关闭；宽限内回到弹窗则保持同一个。
+  // 4) 指针移到「提交行列表块 + 弹窗」之外：立即关闭，不等宽限。落在两者之间的缝里
+  //    不算离开——弹窗右缘与行左缘只隔 2px，行还带 4px 负外边距，指针采样会落在缝里。
+  const IMMEDIATE_MS = 400; // 远小于关闭宽限，用来区分「立即」与「按宽限」
+  const assertClosedSoon = async (what, closedAfter) => {
+    assert.ok(closedAfter >= 0, `${what}：弹窗未关闭`);
+    assert.ok(closedAfter < IMMEDIATE_MS, `${what}：应在关闭宽限前立即关闭，实际 ${closedAfter}ms`);
+  };
   {
+    // 4a) 从提交行向右移出面板。
+    const { start } = await openPopupOnRow(ROW_INDEX);
+    await page.mouse.move(VIEWPORT.width - 2, start.y);
+    await assertClosedSoon('从提交行移出面板', await waitPopupGone(CLOSE_GRACE_MS + 800));
+  }
+  {
+    // 4b) 从弹窗向左移出到弹窗外侧。
     const { start, popup } = await openPopupOnRow(ROW_INDEX);
     const inside = { x: popup.rect.left + 30, y: start.y };
     await glide(start, inside, popup.tag);
-    const outside = { x: popup.rect.left - 80, y: start.y };
-    await page.mouse.move(outside.x, outside.y);
-    await page.waitForTimeout(CLOSE_GRACE_MS - 350);
-    assert.equal((await popupState())?.tag, popup.tag, '离开弹窗后的宽限内保持打开');
-    await page.mouse.move(inside.x, inside.y);
     await page.waitForTimeout(CLOSE_GRACE_MS + 200);
-    assert.equal((await popupState())?.tag, popup.tag, '宽限内回到弹窗：同一个弹窗保持');
-    await page.mouse.move(outside.x, outside.y);
-    const closedAfter = await waitPopupGone(CLOSE_GRACE_MS + 800);
-    assert.ok(closedAfter >= 0, '离开弹窗并停留后应关闭');
-    await page.mouse.move(4, 4);
+    assert.equal((await popupState())?.tag, popup.tag, '停在弹窗内时保持打开');
+    await page.mouse.move(popup.rect.left - 80, start.y);
+    await assertClosedSoon('从弹窗移出到外部', await waitPopupGone(CLOSE_GRACE_MS + 800));
+  }
+  {
+    // 4c) 从弹窗移到弹窗与列表块之间的缝里：不算离开；回到提交行保持同一个弹窗。
+    const { start, popup, hash } = await openPopupOnRow(ROW_INDEX);
+    const inside = { x: popup.rect.left + 30, y: start.y };
+    await glide(start, inside, popup.tag);
+    await page.waitForTimeout(CLOSE_GRACE_MS + 200);
+    assert.equal((await popupState())?.tag, popup.tag, '停在弹窗内时保持打开');
+    const seam = { x: popup.rect.right + 1, y: start.y };
+    const hit = await pointHit(seam, hash);
+    assert.equal(hit.insidePopup, false, '夹具前提：缝里的点不在弹窗内');
+    assert.equal(hit.overRow, false, '夹具前提：缝里的点不在任何提交行上');
+    await page.mouse.move(seam.x, seam.y);
+    await page.waitForTimeout(IMMEDIATE_MS);
+    assert.equal((await popupState())?.tag, popup.tag, '指针落在列表块与弹窗之间的缝里：弹窗保持');
+    await page.mouse.move(start.x, start.y);
+    await page.waitForTimeout(CLOSE_GRACE_MS + 200);
+    assert.equal((await popupState())?.tag, popup.tag, '从缝回到提交行：同一个弹窗保持');
   }
 
   // 5) 快速扫过多行后移出列表：延迟打开前指针已不在行上，不在旧位置弹窗。
@@ -317,7 +342,7 @@ try {
   }
 
   assert.deepEqual(errors, []);
-  console.log('PASS: 斜向弹窗两个角点越过上下相邻行时保持同一弹窗且区域内不计时、回到原行不闪烁、纵向浏览立即让位、离开弹窗按宽限关闭、快速扫过不误弹。');
+  console.log('PASS: 斜向弹窗两个角点越过上下相邻行时保持同一弹窗且区域内不计时、回到原行不闪烁、纵向浏览立即让位、移出列表块或弹窗立即关闭、缝里不关闭、快速扫过不误弹。');
 } finally {
   await browser.close();
 }
