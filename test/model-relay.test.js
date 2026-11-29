@@ -105,6 +105,16 @@ test('shares native formats on the workbench port and rotates only the model API
     assert.equal(captured.headers['x-untrusted'], undefined);
     if (model === b) assert.equal(captured.headers['x-codex-routing-hint'], 'model=same-upstream-name;tier=priority');
   }
+  // 显示名放在 model 字段，目录 ID 走请求头：共享端按 ID 寻址并替换上游模型名，
+  // 请求头本身不转发给上游。
+  const byHeader = await json(MODEL_API_PATH + '/chat/completions', { model: a.displayName }, { ...auth(key), 'X-Claw-Model-Id': a.id });
+  assert.equal(byHeader.status, 200);
+  assert.deepEqual(await byHeader.json(), { ok: true });
+  assert.equal(captured.body.model, 'same-upstream-name');
+  assert.equal(captured.headers['x-claw-model-id'], undefined);
+  const badHeader = await json(MODEL_API_PATH + '/chat/completions', { model: a.displayName }, { ...auth(key), 'X-Claw-Model-Id': 'not-a-catalog-id' });
+  assert.equal(badHeader.status, 400);
+  assert.equal((await badHeader.json()).error.code, 'invalid_model_id');
   const res = await json(MODEL_API_PATH + '/responses', { model: b.id, stream: true }, auth(key));
   const reader = res.body.getReader();
   assert.equal(Buffer.from((await reader.read()).value).toString(), 'event: custom\ndata: first\n\n');
@@ -128,4 +138,40 @@ test('shares native formats on the workbench port and rotates only the model API
   assert.equal((await fetch(base + MODEL_API_PATH + '/models', { headers: auth(next) })).status, 403);
   const settings = await fetch(base + management);
   assert.equal((await settings.json()).sharing.apiKey, '');
+});
+
+test('connecting a remote Claw works without access protection; sharing still requires it', async () => {
+  // 访问保护关闭：上一用例末尾已关闭；这里显式确保，单独运行该用例也成立。
+  assert.equal((await json('/protoclaw/auth/config', { enabled: false }, { Origin: base }, 'PUT')).status, 200);
+  const initial = await fetch(base + management);
+  assert.equal(initial.status, 200);
+  assert.equal((await initial.json()).authEnabled, false);
+  const remote = express();
+  remote.get(MODEL_API_PATH + '/models', (_req, res) => res.json({ object: 'list', data: [
+    { id: 'claw-' + 'a'.repeat(64), object: 'model', displayName: 'Remote A', protocol: 'openai', apiSurface: 'chat' }] }));
+  const listener = remote.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const origin = 'http://127.0.0.1:' + listener.address().port;
+  try {
+    const key = 'claw_' + 'b'.repeat(64);
+    const crossSite = await json(management + '/remote', { origin, apiKey: key }, {}, 'PUT');
+    assert.equal(crossSite.status, 403);
+    assert.equal((await crossSite.json()).error.code, 'origin_required');
+    const connected = await json(management + '/remote', { origin, apiKey: key }, { Origin: base }, 'PUT');
+    assert.equal(connected.status, 200);
+    const body = await connected.json();
+    assert.equal(body.models[0].displayName, 'Remote A');
+    assert.deepEqual(body.remote, { origin, hasApiKey: true });
+    const after = await (await fetch(base + management)).json();
+    assert.deepEqual(after.remote, { origin, hasApiKey: true });
+    assert.equal(after.sharing.apiKey, '');
+    const sharing = await json(management + '/sharing', { enabled: true }, { Origin: base }, 'PUT');
+    assert.equal(sharing.status, 403);
+    assert.equal((await fetch(base + MODEL_API_PATH + '/models', { headers: auth(key) })).status, 403);
+  } finally {
+    const closed = once(listener, 'close');
+    listener.close();
+    listener.closeAllConnections();
+    await closed;
+  }
 });

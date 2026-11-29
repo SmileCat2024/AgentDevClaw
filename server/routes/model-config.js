@@ -191,7 +191,11 @@ function flattenModelPresets(data) {
       provider: protocol,
       providerName,
       catalogProvider,
-      ...(catalogProvider === REMOTE_MODEL_PROVIDER ? { remoteOrigin: preset.remoteOrigin, responsesProfile: preset.responsesProfile } : {}),
+      ...(catalogProvider === REMOTE_MODEL_PROVIDER ? {
+        remoteOrigin: preset.remoteOrigin,
+        remoteModelId: cleanSessionText(preset.remoteModelId),
+        responsesProfile: preset.responsesProfile,
+      } : {}),
       model: cleanSessionText(preset?.model),
       baseUrl,
       apiKey,
@@ -319,6 +323,7 @@ function buildStructuredModelPresets(flatPresets, existingData = null) {
       ...(catalogProvider && catalogProvider !== REMOTE_MODEL_PROVIDER ? { baseUrl, apiKey, authType, clientId } : {}),
       ...(catalogProvider === REMOTE_MODEL_PROVIDER ? {
         remoteOrigin: normalizeRemoteModelOrigin(rawPreset.remoteOrigin),
+        ...(cleanSessionText(rawPreset.remoteModelId) ? { remoteModelId: cleanSessionText(rawPreset.remoteModelId) } : {}),
         ...(protocol === 'openai' && apiSurface === 'responses' && rawPreset.responsesProfile === 'codex' ? { responsesProfile: 'codex' } : {}),
       } : {}),
       protocol,

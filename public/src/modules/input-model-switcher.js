@@ -412,20 +412,27 @@ export function toggleInputModelDropdown(event) {
     dropdown.className = 'ccb-model-dropdown';
 
      let selectedSource = 'all';
+     // 远程预设来自远端 Claw 目录，与本地自定义 / Codex / OpenCode 并列为独立来源分页。
      const sourceLabel = function(p) {
+       if (p.catalogProvider === 'claw-remote') return 'remote';
        if (p.catalogProvider === 'codex' || p.authType === 'oauth-codex') return 'codex';
        if (p.catalogProvider === 'opencode' || ['OpenCode Zen', 'OpenCode Go'].includes(p.providerName)) return 'opencode';
        return 'custom';
      };
+     const sourceLabels = { all: menuIsZh ? '全部' : 'All', custom: menuIsZh ? '自定义' : 'Custom',
+       codex: 'Codex', opencode: 'OpenCode', remote: menuIsZh ? '远程Claw' : 'Remote Claw' };
      const sourceTabs = '<div class="ccb-model-source-tabs">'
-       + ['all', 'custom', 'codex', 'opencode'].map(function(source) {
-         const label = source === 'all' ? (menuIsZh ? '全部' : 'All') : source === 'custom' ? (menuIsZh ? '自定义' : 'Custom') : source === 'codex' ? 'Codex' : 'OpenCode';
-         return '<button type="button" class="ccb-model-source-tab' + (source === 'all' ? ' active' : '') + '" data-source="' + source + '">' + label + '</button>';
+       + ['all', 'custom', 'codex', 'opencode', 'remote'].map(function(source) {
+         return '<button type="button" class="ccb-model-source-tab' + (source === 'all' ? ' active' : '') + '" data-source="' + source + '">' + sourceLabels[source] + '</button>';
        }).join('') + '</div>';
       let html = '<div class="ccb-model-dropdown-card">' + sourceTabs + '<div class="ccb-model-dropdown-list">';
      presets.forEach(function(p) {
       let name = p.name || p.model || '';
       let isActive = name === currentPreset;
+      // 远程模型标记：来源不在本机，用云朵图标与本地模型区分。
+      let remoteIcon = p.catalogProvider === 'claw-remote'
+        ? '<svg class="ccb-md-remote" title="' + (menuIsZh ? '远程模型' : 'Remote model') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>'
+        : '';
       let visionIcon = p.vision === true
         ? '<svg class="ccb-md-vision" title="' + (menuIsZh ? '支持视觉' : 'Vision') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>'
         : '';
@@ -435,6 +442,7 @@ export function toggleInputModelDropdown(event) {
       html += '<div class="ccb-md-item' + (isActive ? ' active' : '') + '" data-source="' + sourceLabel(p) + '" data-preset="' + escapeHtml(name) + '">'
         + '<span class="ccb-md-left">'
         + '<span class="ccb-md-name">' + escapeHtml(name) + '</span>'
+        + remoteIcon
         + visionIcon
         + '</span>'
         + '<span class="ccb-md-right">'

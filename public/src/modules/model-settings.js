@@ -202,7 +202,7 @@ function getCodexServiceTiers(preset, catalogModel) {
 
 function presetSourceLabel(preset) {
   if (!preset) return '—';
-  if (preset.catalogProvider === REMOTE_TAB) return 'ADV Claw';
+  if (preset.catalogProvider === REMOTE_TAB) return '远程Claw';
   if (preset.catalogProvider === 'codex' || preset.authType === 'oauth-codex') return 'Codex';
   if (preset.catalogProvider === 'opencode' || ['OpenCode Zen', 'OpenCode Go'].includes(preset.providerName)) return 'OpenCode';
   return preset.provider || 'Custom';
@@ -239,7 +239,7 @@ function renderOverviewContent(presets, dm, isZh) {
       '<div class="settings-preset-dot"></div>',
       '<div class="settings-preset-info">',
       '<div class="settings-preset-name">' + escapeHtml(p.name || p.model || ('Preset ' + (idx + 1))) + '</div>',
-      '<div class="settings-preset-detail">' + escapeHtml(presetSourceLabel(p) + ' · ' + (p.model || '—'))
+      '<div class="settings-preset-detail">' + escapeHtml(p.catalogProvider === REMOTE_TAB ? presetSourceLabel(p) + ' · ' + remoteFormat(p) : presetSourceLabel(p) + ' · ' + (p.model || '—'))
         + (p.vision ? ' <span class="preset-tag preset-tag-vision">' + (isZh ? '视觉' : 'Vision') + '</span>' : '')
         + (p.authType === 'oauth-codex' ? ' <span class="preset-tag preset-tag-oauth">OAuth</span>' : '')
         + (p.providerName === 'OpenCode Zen' || p.providerName === 'OpenCode Go' ? ' <span class="preset-tag preset-tag-opencode">' + (p.providerName === 'OpenCode Go' ? 'Go' : 'OpenCode') + '</span>' : '')
@@ -281,7 +281,7 @@ function renderModelCatalogSettingsOverlay(host, data) {
   const presets = Array.isArray(data.presets) ? data.presets : [];
   const connections = data.connections || { opencode: { hasApiKey: false, tier: 'zen' } };
   const catalog = modelCatalogs?.[tab] || { models: [], loaded: false, loading: false, error: '' };
-  const labels = { overview: isZh ? '总览' : 'Overview', custom: isZh ? '自定义模型' : 'Custom', codex: 'Codex', opencode: 'OpenCode', [REMOTE_TAB]: isZh ? 'ADV Claw 远程' : 'Remote ADV Claw', speech: isZh ? '语音识别' : 'Speech' };
+  const labels = { overview: isZh ? '总览' : 'Overview', custom: isZh ? '自定义模型' : 'Custom', codex: 'Codex', opencode: 'OpenCode', [REMOTE_TAB]: isZh ? '远程Claw' : 'Remote Claw', speech: isZh ? '语音识别' : 'Speech' };
   // 侧栏分组：核心四项直排，「其他」之下放语音识别
   const tabButton = (key) =>
     '<button class="ph-settings-tab' + (tab === key ? ' active' : '') + '" type="button" data-action="modelSettings.switchTab" data-tab="' + escapeHtml(key) + '">'
@@ -315,7 +315,8 @@ function renderModelCatalogSettingsOverlay(host, data) {
     const selected = modelCatalogSelection || {};
     const multi = modelCatalogMulti === true;
     const providerPresets = presets.map((p, idx) => ({ p, idx })).filter(({ p }) => p.catalogProvider === tab || (isCodex && p.authType === 'oauth-codex') || (tab === 'opencode' && ['OpenCode Zen', 'OpenCode Go'].includes(p.providerName)));
-    const addedIds = new Set(providerPresets.filter(({ p }) => !isRemote || p.remoteOrigin === relaySettings?.remote?.origin).map(({ p }) => p.model));
+    const addedIds = new Set(providerPresets.filter(({ p }) => !isRemote || p.remoteOrigin === relaySettings?.remote?.origin)
+      .map(({ p }) => isRemote ? (p.remoteModelId || p.model) : p.model));
     const available = catalog.models.filter((model) => !addedIds.has(model.id));
     const statusHtml = catalog.error
       ? '<div class="settings-catalog-status error">' + escapeHtml(catalog.error) + '</div>'
@@ -376,7 +377,7 @@ function renderModelCatalogSettingsOverlay(host, data) {
     const addedGrid = providerPresets.length
       ? '<div class="settings-presets-grid">' + providerPresets.map(({ p, idx }) => modelCatalogPresetCard(p, idx, isZh,
         (isRemote && relaySettings?.remote?.origin && p.remoteOrigin !== relaySettings.remote.origin)
-          || (catalog.loaded && !catalog.models.some((m) => m.id === p.model)), modelConfigMatchesPreset(dm, p))).join('') + '</div>'
+          || (catalog.loaded && !catalog.models.some((m) => m.id === (isRemote ? (p.remoteModelId || p.model) : p.model))), modelConfigMatchesPreset(dm, p))).join('') + '</div>'
       : renderCatalogEmptyState(isZh ? '尚未添加模型' : 'No models added', isZh ? '从下方可添加列表中选择模型加入' : 'Pick models from the available list below');
     // 可添加行索引寻址（inline onclick 传索引而非模型 id，避免注入与转义问题）
     modelCatalogAvailable = available.map((m) => m.id);
@@ -510,14 +511,14 @@ function renderRelayConnection(isZh) {
   const disabled = relayBusy ? ' disabled' : '';
   const button = (action, title, extra = '') => '<button type="button" class="settings-btn settings-btn-secondary" data-action="modelSettings.' + action + '"' + disabled + extra + '>' + title + '</button>';
   const card = (title, detail, controls) => '<div class="settings-section settings-connection-card"><div><div class="settings-connection-title">' + title + '</div><div class="settings-connection-description">' + detail + '</div></div>' + controls + '</div>';
-  return card(label('连接远端 Claw', 'Connect to a remote Claw'), label('填写远端工作台地址及该主机的模型 API Key。', 'Enter the remote workbench address and its model API key.'),
+  return card(label('连接远端 Claw', 'Connect to a remote Claw'), label('填写远端工作台地址及该主机的模型 API Key；仅使用远端模型无需开启本机访问保护。', 'Enter the remote workbench address and its model API key. Local access protection is not required to use remote models.'),
     '<div class="settings-row"><div class="settings-field"><label for="claw-relay-origin">' + label('远端工作台地址', 'Remote workbench address') + '</label>'
     + '<input class="settings-input" id="claw-relay-origin" type="url" data-action="modelSettings.markRelayDraft" data-event="input" placeholder="https://claw.example.com" value="' + escapeHtml(remote.origin || '') + '"></div>'
     + '<div class="settings-field"><label for="claw-relay-remote-key">' + label('远端 API Key', 'Remote API key') + '</label>'
     + '<input class="settings-input" id="claw-relay-remote-key" type="password" data-action="modelSettings.markRelayDraft" data-event="input" autocomplete="new-password" placeholder="' + (remote.hasApiKey ? label('已保存，留空保持不变', 'Saved; leave blank to keep') : 'claw_…') + '"></div></div>'
-    + '<div class="settings-actions">' + button('connectRelay', label('连接并加载模型', 'Connect and load models'), authEnabled ? '' : ' disabled') + '</div>')
+    + '<div class="settings-actions">' + button('connectRelay', label('连接并加载模型', 'Connect and load models')) + '</div>')
     + card(label('共享本机模型', 'Share models from this Claw'), !relaySettings ? label('正在加载…', 'Loading…') : !authEnabled
-      ? label('请先开启工作台登录保护，并登录后再配置。', 'Enable workbench login protection and sign in to configure this feature.')
+      ? label('共享需要先开启工作台访问保护并登录；仅连接远端 Claw 不需要。', 'Sharing requires workbench access protection and signing in. Connecting to a remote Claw does not.')
       : label('开启后，持有本机 Key 的设备可以调用本机所有受支持的模型。', 'Devices with this key can call all supported models configured on this Claw.'),
     authEnabled ? '<div class="settings-row"><div class="settings-field"><label for="claw-relay-local-key">' + label('本机 API Key', 'This Claw’s API key') + '</label>'
       + '<input class="settings-input" id="claw-relay-local-key" type="password" readonly value="' + escapeHtml(sharing.apiKey || '') + '"></div></div>'
@@ -665,13 +666,15 @@ async function addCatalogModels(provider, ids) {
     if (!chosen.has(model.id)) continue;
     if (provider === REMOTE_TAB) {
       const origin = relaySettings?.remote?.origin;
-      if (!origin || data.presets.some((p) => p.catalogProvider === REMOTE_TAB && p.remoteOrigin === origin && p.model === model.id)) continue;
-      const baseName = 'ADV Claw · ' + (model.displayName || model.id);
+      if (!origin || data.presets.some((p) => p.catalogProvider === REMOTE_TAB && p.remoteOrigin === origin
+        && (p.remoteModelId || p.model) === model.id)) continue;
+      // 名称与模型名原样继承共享端预设名；目录 ID 只用于寻址，不进展示面。
+      const baseName = model.displayName || model.id;
       let name = baseName;
       for (let n = 2; data.presets.some((p) => p.name === name); n++) name = baseName + ' (' + n + ')';
-      data.presets.push({ ...newPresetGenerationDefaults(), name, providerName: 'ADV Claw',
-        catalogProvider: REMOTE_TAB, remoteOrigin: origin, provider: model.protocol,
-        model: model.id, apiSurface: model.apiSurface, responsesProfile: model.responsesProfile,
+      data.presets.push({ ...newPresetGenerationDefaults(), name, providerName: '远程Claw',
+        catalogProvider: REMOTE_TAB, remoteOrigin: origin, remoteModelId: model.id, provider: model.protocol,
+        model: baseName, apiSurface: model.apiSurface, responsesProfile: model.responsesProfile,
         vision: model.vision, contextLength: model.contextLength, compressRatio: model.compressRatio,
         thinkingEffort: model.thinkingEffort, thinkingBudgetTokens: model.thinkingBudgetTokens, maxTokens: model.maxTokens });
       continue;
@@ -835,7 +838,8 @@ function startCodexLoginFromPage() {
 }
 
 function modelCatalogPresetCard(preset, idx, isZh, missing, isActive) {
-  const providerLabel = preset.catalogProvider === REMOTE_TAB ? 'ADV Claw · ' + remoteFormat(preset) : presetSourceLabel(preset);
+  const providerLabel = preset.catalogProvider === REMOTE_TAB ? '远程Claw · ' + remoteFormat(preset) : presetSourceLabel(preset);
+  const detailLabel = preset.catalogProvider === REMOTE_TAB ? providerLabel : providerLabel + ' · ' + (preset.model || '—');
   // 与总览/语音预设卡同构：圆点 + 名称/详情 + 编辑/删除图标按钮，整卡点击应用
   const tier = isCodexPreset(preset) ? selectedCodexTier(preset) : '';
   const tierMeta = Array.isArray(preset.serviceTiers) ? preset.serviceTiers.find((item) => item.id === tier) : null;
@@ -844,7 +848,7 @@ function modelCatalogPresetCard(preset, idx, isZh, missing, isActive) {
     + '<div class="settings-preset-dot"></div>'
     + '<div class="settings-preset-info">'
     + '<div class="settings-preset-name">' + escapeHtml(preset.name || preset.model) + '</div>'
-    + '<div class="settings-preset-detail">' + escapeHtml(providerLabel + ' · ' + preset.model) + (tier ? ' · ' + escapeHtml(tierLabel) : '') + (missing ? ' <span class="preset-tag">' + (isZh ? '目录中不存在' : 'Not in catalog') + '</span>' : '') + '</div>'
+    + '<div class="settings-preset-detail">' + escapeHtml(detailLabel) + (tier ? ' · ' + escapeHtml(tierLabel) : '') + (missing ? ' <span class="preset-tag">' + (isZh ? '目录中不存在' : 'Not in catalog') + '</span>' : '') + '</div>'
     + '</div>'
     + '<div class="settings-preset-actions">'
     + '<button class="settings-icon-btn" type="button" title="' + (isZh ? '编辑' : 'Edit') + '" data-action="modelSettings.editPreset" data-args="[' + idx + ']"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></button>'
@@ -1098,11 +1102,11 @@ function renderSettingsEditForm(editIdx, presets, isZh) {
     '<div class="settings-row">',
     '<div class="settings-field">',
     '<label>' + (isZh ? '来源' : 'Source') + '</label>',
-    '<div class="settings-static-value">' + escapeHtml(isRemote ? 'ADV Claw · ' + remoteFormat(preset) : preset.catalogProvider === 'codex' || preset.authType === 'oauth-codex' ? 'Codex · OpenAI OAuth' : 'OpenCode · ' + (openCodeTier === 'go' ? 'Go' : 'Zen')) + '</div>',
+    '<div class="settings-static-value">' + escapeHtml(isRemote ? '远程Claw · ' + remoteFormat(preset) : preset.catalogProvider === 'codex' || preset.authType === 'oauth-codex' ? 'Codex · OpenAI OAuth' : 'OpenCode · ' + (openCodeTier === 'go' ? 'Go' : 'Zen')) + '</div>',
     '</div>',
     '<div class="settings-field">',
     '<label>Model</label>',
-    '<div class="settings-static-value">' + escapeHtml(preset.model || '—') + '</div>',
+    '<div class="settings-static-value">' + escapeHtml(isRemote ? (preset.name || '—') : (preset.model || '—')) + '</div>',
     '</div>',
     ...(isCodex ? [
       '<div class="settings-field settings-service-tier-field">',
@@ -1543,7 +1547,7 @@ async function saveSettingsPreset(idx, opts) {
       baseUrl: existing.baseUrl || '',
       apiKey: existing.apiKey || '',
       catalogProvider: existing.catalogProvider || '',
-      ...(existing.catalogProvider === REMOTE_TAB ? { remoteOrigin: existing.remoteOrigin, responsesProfile: existing.responsesProfile } : {}),
+      ...(existing.catalogProvider === REMOTE_TAB ? { remoteOrigin: existing.remoteOrigin, remoteModelId: existing.remoteModelId, responsesProfile: existing.responsesProfile } : {}),
       providerOptions,
       ...(isCodexPreset(existing) ? {
         serviceTiers: modelCatalog?.serviceTiers || existing.serviceTiers || [],

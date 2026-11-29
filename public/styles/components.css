@@ -7482,7 +7482,8 @@ body[data-theme="light"] .user-choice-card:focus-within {
 }
 .settings-preset-info { cursor: pointer; }
 /* 模型弹窗来源分页：与智能编码空间 ph-session-tab 同款下划线分页器形态 */
-.ccb-model-source-tabs { display: flex; align-items: flex-end; gap: 0; padding: 8px 10px 0; border-bottom: 1px solid var(--border-color); }
+.ccb-model-source-tabs { display: flex; align-items: flex-end; gap: 0; padding: 8px 10px 0; border-bottom: 1px solid var(--border-color); overflow-x: auto; scrollbar-width: none; }
+.ccb-model-source-tabs::-webkit-scrollbar { display: none; }
 .ccb-model-source-tab { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 5px 10px; font: inherit; font-size: 12px; font-weight: 600; color: var(--text-muted); background: none; cursor: pointer; white-space: nowrap; transition: color 0.15s, border-color 0.15s; }
 .ccb-model-source-tab:hover { color: var(--text-primary); }
 .ccb-model-source-tab.active { color: var(--accent-color); border-bottom-color: var(--accent-color); }
@@ -8249,6 +8250,7 @@ body[data-theme="light"] .cex-format-btn.active {
   transition: opacity 0.15s, visibility 0.15s;
   pointer-events: none;
   min-width: 240px;
+  max-width: calc(100vw - 24px);
 }
 .ccb-model-dropdown.visible {
   opacity: 1;
@@ -8343,6 +8345,13 @@ body[data-theme="light"] .ccb-model-dropdown-list {
   color: var(--accent-color, #a6a8e7);
   flex-shrink: 0;
   opacity: 0.7;
+}
+.ccb-md-remote {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  opacity: 0.8;
 }
 
 /* ── Trim dialog ── */

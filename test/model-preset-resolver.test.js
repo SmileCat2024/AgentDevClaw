@@ -1,6 +1,9 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'fs';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
@@ -11,6 +14,7 @@ const DATA_DIR = mkdtempSync(join(tmpdir(), 'claw-resolver-fixture-'));
 process.env.AGENTDEV_DATA_DIR = DATA_DIR;
 
 const {
+  resolveModelPresetConfig,
   resolveModelPresetLLM,
   resolveAgentModelLLM,
   resolveGlobalDefaultLLM,
@@ -524,5 +528,130 @@ describe('model-preset-resolver', () => {
         assert.equal(result.compressRatio, 80);
       });
     });
+  });
+});
+
+describe('remote Claw preset resolution', () => {
+  const relayPath = join(DATA_DIR, 'remote-relay-connection.json');
+  const origin = 'https://claw.example.com';
+
+  before(() => {
+    writeFileSync(relayPath, JSON.stringify({ origin, apiKey: 'claw_' + 'd'.repeat(64) }));
+  });
+
+  const presetData = (extra = {}) => ({
+    providers: [],
+    presets: [{
+      name: 'Shared GLM',
+      catalogProvider: 'claw-remote',
+      remoteOrigin: origin,
+      provider: 'openai',
+      model: 'GLM-5',
+      apiSurface: 'chat',
+      ...extra,
+    }],
+  });
+
+  it('sends the catalog id in X-Claw-Model-Id and keeps the display name as model', () => {
+    const id = 'claw-' + 'e'.repeat(64);
+    const resolved = resolveModelPresetConfig('Shared GLM', undefined, {
+      presetData: presetData({ remoteModelId: id }), relayConfigPath: relayPath,
+    });
+    assert.equal(resolved.config.model, 'GLM-5');
+    assert.equal(resolved.config.baseUrl, origin + '/model-api/v1');
+    assert.deepEqual(resolved.config.customHeaders.at(-1), { key: 'X-Claw-Model-Id', value: id, valueMode: 'static' });
+  });
+
+  it('uses the model field as the catalog id for presets saved before remoteModelId existed', () => {
+    const legacyId = 'claw-' + 'f'.repeat(64);
+    const resolved = resolveModelPresetConfig('Shared GLM', undefined, {
+      presetData: presetData({ model: legacyId }), relayConfigPath: relayPath,
+    });
+    assert.equal(resolved.config.model, legacyId);
+    assert.deepEqual(resolved.config.customHeaders.at(-1), { key: 'X-Claw-Model-Id', value: legacyId, valueMode: 'static' });
+  });
+
+  it('does not duplicate a user-supplied X-Claw-Model-Id header', () => {
+    const id = 'claw-' + 'a'.repeat(64);
+    const resolved = resolveModelPresetConfig('Shared GLM', undefined, {
+      presetData: presetData({ remoteModelId: id, customHeaders: [
+        { key: 'x-claw-model-id', value: 'stale', valueMode: 'static' },
+        { key: 'X-Custom', value: 'yes', valueMode: 'static' },
+      ] }), relayConfigPath: relayPath,
+    });
+    const ids = resolved.config.customHeaders.filter((header) => header.key.toLowerCase() === 'x-claw-model-id');
+    assert.deepEqual(ids, [{ key: 'X-Claw-Model-Id', value: id, valueMode: 'static' }]);
+    assert.ok(resolved.config.customHeaders.some((header) => header.key === 'X-Custom'));
+  });
+});
+
+describe('remote Claw model calls', () => {
+  it('sends the catalog id header and the display name on a real request', async () => {
+    const received = [];
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => { raw += chunk; });
+      req.on('end', () => {
+        received.push({ headers: req.headers, body: raw ? JSON.parse(raw) : {} });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'close' });
+        res.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1,
+          model: 'GLM-5', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] })
+          + '\n\ndata: [DONE]\n\n');
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const relayFile = join(DATA_DIR, 'remote-relay-local.json');
+    writeFileSync(relayFile, JSON.stringify({ origin, apiKey: 'claw_' + 'c'.repeat(64) }));
+    const id = 'claw-' + 'b'.repeat(64);
+    const resultFile = join(DATA_DIR, 'remote-call-result.json');
+    // 框架 HTTP 客户端持有 keep-alive 定时器，用例进程内不会自然退出；子进程显式 exit。
+    const script = `
+      import { writeFileSync } from 'node:fs';
+      import { resolveModelPresetLLM } from ${JSON.stringify(new URL('../server/model-preset-resolver.js', import.meta.url).href)};
+      const fixture = JSON.parse(process.env.RELAY_FIXTURE);
+      const resolved = resolveModelPresetLLM('Shared GLM', undefined, {
+        presetData: fixture.presetData, relayConfigPath: fixture.relayConfigPath,
+      });
+      const reply = await resolved.llm.chat([{ role: 'user', content: 'hi' }], [], {});
+      writeFileSync(process.env.RELAY_RESULT, JSON.stringify({ content: reply.content }));
+      process.exit(0);
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      env: {
+        ...process.env,
+        AGENTDEV_DATA_DIR: DATA_DIR,
+        RELAY_RESULT: resultFile,
+        RELAY_FIXTURE: JSON.stringify({
+          relayConfigPath: relayFile,
+          presetData: {
+            providers: [],
+            presets: [{
+              name: 'Shared GLM', catalogProvider: 'claw-remote', remoteOrigin: origin,
+              provider: 'openai', protocol: 'openai', model: 'GLM-5', remoteModelId: id, apiSurface: 'chat',
+            }],
+          },
+        }),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    try {
+      const [code] = await once(child, 'close');
+      assert.equal(code, 0, stderr);
+      assert.equal(JSON.parse(readFileSync(resultFile, 'utf8')).content, 'ok');
+      assert.equal(received[0].headers['x-claw-model-id'], id);
+      assert.equal(received[0].body.model, 'GLM-5');
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      const closed = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      await closed;
+    }
   });
 });

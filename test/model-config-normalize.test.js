@@ -161,6 +161,26 @@ describe('flattenModelPresets', () => {
     assert.deepEqual(flattened[0].additionalSpeedTiers, ['fast']);
   });
 
+  it('keeps the remote catalog model id separate from the display name', () => {
+    const id = 'claw-' + 'c'.repeat(64);
+    const structured = buildStructuredModelPresets([{
+      name: 'GLM-5',
+      providerName: '远程Claw',
+      catalogProvider: 'claw-remote',
+      remoteOrigin: 'https://claw.example.com',
+      remoteModelId: id,
+      provider: 'openai',
+      model: 'GLM-5',
+      apiSurface: 'chat',
+    }]);
+    assert.equal(structured.presets[0].remoteModelId, id);
+    assert.equal(structured.presets[0].model, 'GLM-5');
+    const flat = flattenModelPresets(structured);
+    assert.equal(flat[0].remoteModelId, id);
+    assert.equal(flat[0].model, 'GLM-5');
+    assert.equal(flat[0].baseUrl, 'https://claw.example.com/model-api/v1');
+  });
+
   it('flattens structured presets with provider endpoint lookup', () => {
     const flat = flattenModelPresets({
       providers: [

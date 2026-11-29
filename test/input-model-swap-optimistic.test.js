@@ -285,6 +285,28 @@ function assertLogs({ logs, expectedLogs }) {
 }
 
 describe('模型状态统一提交与呈现', () => {
+  it('远程 Claw 预设进入独立来源分页，并带远程图标', async () => {
+    const presets = [
+      { name: 'Local A', thinkingEffort: 'low' },
+      { name: 'Remote GLM', provider: 'openai', protocol: 'openai', providerName: '远程Claw',
+        catalogProvider: 'claw-remote', thinkingEffort: 'low' },
+    ];
+    await withSandbox(async (s) => {
+      await s.mod.toggleInputModelDropdown();
+      const menu = s.doc.menus().at(-1);
+      assert.ok(menu, '下拉菜单应已挂载到 body');
+      assert.match(menu.innerHTML, /ccb-model-source-tab[^>]*data-source="remote"[^>]*>远程Claw</);
+      const remoteIndex = menu.innerHTML.indexOf('data-preset="Remote GLM"');
+      assert.notEqual(remoteIndex, -1);
+      assert.match(menu.innerHTML, /data-source="remote" data-preset="Remote GLM"/);
+      assert.match(menu.innerHTML.slice(remoteIndex), /ccb-md-remote/);
+      const localIndex = menu.innerHTML.indexOf('data-preset="Local A"');
+      assert.notEqual(localIndex, -1);
+      assert.doesNotMatch(menu.innerHTML.slice(localIndex, remoteIndex), /ccb-md-remote/);
+      assertLogs(s);
+    }, { presets });
+  });
+
   it('桥键：四个跨文件键经 KernelState 访问器暴露同一实现', async () => {
     await withSandbox(async (s) => {
       for (const [key, fn] of [

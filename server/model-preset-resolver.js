@@ -113,11 +113,24 @@ export function resolveModelPresetConfig(presetName, overrides, options = {}) {
       if (!remote.apiKey || !remote.origin || preset.remoteOrigin !== remote.origin || !preset.model) return null;
       const baseUrl = remote.origin + MODEL_API_PATH;
       const protocol = preset.protocol;
+      // model 字段保存共享端的预设名（显示名），目录 ID 只用于寻址：
+      // 通过 X-Claw-Model-Id 头带给共享端，避免界面出现不可读的哈希。
+      // 存量预设没有 remoteModelId，此时 model 字段本身就是目录 ID。
+      const remoteModelId = typeof preset.remoteModelId === 'string' && preset.remoteModelId
+        ? preset.remoteModelId : preset.model;
+      const customHeaders = [
+        ...(Array.isArray(preset.customHeaders)
+          ? preset.customHeaders.filter((header) => header && typeof header === 'object'
+            && String(header.key || '').trim().toLowerCase() !== 'x-claw-model-id')
+          : []),
+        { key: 'X-Claw-Model-Id', value: remoteModelId, valueMode: 'static' },
+      ];
       const config = { provider: protocol, model: preset.model, apiKey: remote.apiKey, baseUrl,
         apiSurface: preset.apiSurface, responsesProfile: preset.responsesProfile,
         thinkingEffort: overrides && 'thinkingEffort' in overrides ? overrides.thinkingEffort : preset.thinkingEffort,
         thinkingBudgetTokens: preset.thinkingBudgetTokens ?? undefined, maxTokens: preset.maxTokens ?? undefined,
         providerOptions: normalizeProviderOptions(preset.providerOptions, protocol, preset.apiSurface),
+        customHeaders,
         vision: preset.vision === true, ...pickPresetCallPolicy(preset) };
       const meta = { modelName: preset.model, presetName, providerName: 'ADV Claw', provider: protocol, protocol,
         apiSurface: preset.apiSurface, baseUrl, vision: config.vision, thinkingEffort: config.thinkingEffort ?? null,

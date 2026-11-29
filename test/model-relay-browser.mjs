@@ -120,10 +120,12 @@ test('two Claws discover native formats, add a preset and keep it after rotating
   });
   const consuming = await start('consuming', {});
   browser = await chromium.launch();
-  async function open({ origin }, colorScheme) {
+  async function open({ origin }, colorScheme, { enableAuth = true } = {}) {
     const context = await browser.newContext({ colorScheme, permissions: ['clipboard-read', 'clipboard-write'] });
-    const auth = await context.request.put(origin + '/protoclaw/auth/config', { headers: { Origin: origin }, data: { enabled: true, password: 'fixture-pass' } });
-    assert.equal(auth.status(), 200);
+    if (enableAuth) {
+      const auth = await context.request.put(origin + '/protoclaw/auth/config', { headers: { Origin: origin }, data: { enabled: true, password: 'fixture-pass' } });
+      assert.equal(auth.status(), 200);
+    }
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(origin);
@@ -133,7 +135,8 @@ test('two Claws discover native formats, add a preset and keep it after rotating
     return page;
   }
   const owner = await open(sharing, 'dark');
-  const consumer = await open(consuming, 'light');
+  // 使用端不开启访问保护：连接与调用远端模型不以此为前提。
+  const consumer = await open(consuming, 'light', { enableAuth: false });
   await owner.bringToFront();
   const localKey = owner.locator('#claw-relay-local-key');
   await owner.locator('[data-action="modelSettings.toggleRelaySharing"]').click();
@@ -154,14 +157,14 @@ test('two Claws discover native formats, add a preset and keep it after rotating
   }
   await connect(key);
   async function select(name, format) {
-    const added = consumer.locator('.settings-preset-card').filter({ hasText: 'ADV Claw · ' + name });
+    const added = consumer.locator('.settings-preset-card').filter({ hasText: name });
     if (format) {
       const available = consumer.locator('.settings-catalog-model').filter({ hasText: name });
       await available.getByText(format, { exact: true }).waitFor({ state: 'visible' });
       await available.click();
     }
     await added.click();
-    await consumer.locator('.settings-preset-card.active').filter({ hasText: 'ADV Claw · ' + name }).waitFor();
+    await consumer.locator('.settings-preset-card.active').filter({ hasText: name }).waitFor();
   }
   async function callDefault() {
     const env = { ...process.env, AGENTDEV_DATA_DIR: consuming.dir, HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '' };

@@ -22,10 +22,21 @@ function validKey(value) {
   return typeof value === 'string' && /^claw_[a-f0-9]{64}$/.test(value);
 }
 
+const MODEL_ID_PATTERN = /^claw-[a-f0-9]{64}$/;
+
 function modelId(name) {
   // Existing presets are identified by name; opaque aliases avoid collisions between
   // providers carrying the same upstream model ID (and work with SDKs that expect an ID).
   return 'claw-' + createHash('sha256').update(name).digest('hex');
+}
+
+// 目录 ID 是寻址键，显示名可以重复或改名。使用端把 ID 放在 X-Claw-Model-Id 头里，
+// model 字段只承载显示名；没有该头时（第三方按目录 ID 直接调用）沿用 model 字段。
+function modelLookup(req) {
+  return {
+    headerId: String(req.get('x-claw-model-id') || '').trim(),
+    bodyModel: typeof req.body?.model === 'string' ? req.body.model.trim() : '',
+  };
 }
 
 function sharedPresets(presetData) {
@@ -56,7 +67,7 @@ function toPublicModel(target) {
 
 function filterRemoteCatalog(data) {
   if (data?.object !== 'list' || !Array.isArray(data.data)) throw new Error('Invalid Claw model catalog');
-  return data.data.filter((m) => typeof m?.id === 'string' && /^claw-[a-f0-9]{64}$/.test(m.id)
+  return data.data.filter((m) => typeof m?.id === 'string' && MODEL_ID_PATTERN.test(m.id)
     && (m.protocol === 'anthropic' || (m.protocol === 'openai' && ['chat', 'responses'].includes(m.apiSurface)))).map((m) => ({
     id: m.id, displayName: typeof m.displayName === 'string' ? m.displayName : m.id,
     protocol: m.protocol, apiSurface: m.protocol === 'openai' ? m.apiSurface : undefined,
@@ -143,6 +154,15 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
     if (!requestHasSameOrigin(req)) return error(res, 403, 'origin_required', 'Same-origin request required');
     next();
   };
+  // 远端连接只配置本机的出站调用，不对外提供服务，因此不要求预置工作台访问保护
+  // （与本地单机下的其它模型配置接口一致）。写操作仍要求同源，避免跨站页面改写连接。
+  const connectionSession = (req, res, next) => {
+    if (isAuthEnabled()) return session(req, res, next);
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !requestHasSameOrigin(req)) {
+      return error(res, 403, 'origin_required', 'Same-origin request required');
+    }
+    next();
+  };
   const sharedKey = (req, res, next) => {
     const sharing = readConfig().sharing;
     if (!isAuthEnabled() || !sharing?.enabled || !validKey(sharing.apiKey)) {
@@ -156,9 +176,12 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
   };
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   app.get(MANAGEMENT, noStore, (req, res) => {
-    if (!isAuthEnabled()) return res.json(publicSettings({}, false));
-    if (resolveRequestAuth(req)?.kind !== 'session') return error(res, 403, 'login_required', 'Sign in to manage model relay');
-    res.json(publicSettings(readConfig(), true, readRemote()));
+    const authEnabled = isAuthEnabled();
+    if (authEnabled && resolveRequestAuth(req)?.kind !== 'session') {
+      return error(res, 403, 'login_required', 'Sign in to manage model relay');
+    }
+    // 访问保护关闭时共享信息由 publicSettings 置空，只回显远端连接，供页面回填地址。
+    res.json(publicSettings(readConfig(), authEnabled, readRemote()));
   });
   app.put(MANAGEMENT + '/sharing', noStore, session, json, run(async (req, res) => {
     const { enabled, reset } = req.body || {};
@@ -196,14 +219,14 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
     }
     res.json({ models: catalog.models, remote: { origin: connection.origin, hasApiKey: true } });
   }
-  app.put(MANAGEMENT + '/remote', noStore, session, json, run(async (req, res) => {
+  app.put(MANAGEMENT + '/remote', noStore, connectionSession, json, run(async (req, res) => {
     const origin = normalizeRemoteModelOrigin(req.body?.origin);
     const existing = readRemote();
     const apiKey = req.body?.apiKey || (origin === existing?.origin ? existing?.apiKey : '');
     if (!origin || !validKey(apiKey)) return error(res, 400, 'invalid_connection', 'Enter the remote workbench address and its model API Key');
     return connect(res, { origin, apiKey }, true);
   }));
-  app.post(MANAGEMENT + '/catalog', noStore, session, run(async (_req, res) => {
+  app.post(MANAGEMENT + '/catalog', noStore, connectionSession, run(async (_req, res) => {
     const remote = readRemote();
     if (!remote?.origin || !remote?.apiKey) return res.json({ models: [] });
     return connect(res, remote, false);
@@ -218,10 +241,17 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
   });
   for (const [surface, path] of Object.entries(paths)) {
     app.post(MODEL_API_PATH + path, noStore, sharedKey, requestJson, run(async (req, res) => {
-      const id = req.body?.model;
-      if (typeof id !== 'string' || !id) return error(res, 400, 'model_required', 'A shared model ID is required');
+      const { headerId, bodyModel } = modelLookup(req);
+      if (headerId && !MODEL_ID_PATTERN.test(headerId)) {
+        return error(res, 400, 'invalid_model_id', 'The X-Claw-Model-Id header must be a model ID returned by the catalog');
+      }
+      if (!headerId && !bodyModel) return error(res, 400, 'model_required', 'A shared model ID is required');
       const presetData = readPresets();
-      const preset = sharedPresets(presetData).find(({ name }) => modelId(name) === id);
+      const shared = sharedPresets(presetData);
+      const lookup = headerId || bodyModel;
+      let preset = shared.find(({ name }) => modelId(name) === lookup);
+      // 头存在时以 ID 为准，不按显示名回退；无头时兼容 model 字段直接传预设名。
+      if (!preset && !headerId) preset = shared.find(({ name }) => name === lookup);
       let target = preset && resolveShared(preset.name, presetData, (provider) => getTokens(provider)?.access_token);
       if (!target) return error(res, 404, 'model_unavailable', 'This model is not available for sharing');
       if (surfaceOf(target.config) !== surface) return error(res, 400, 'wrong_model_format', 'Use the request format listed for this model');
