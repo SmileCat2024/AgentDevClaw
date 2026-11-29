@@ -555,6 +555,12 @@ export const phOnSearchInput = (value) => {
     _phSearchResetResults();
     const tabsContainer = document.querySelector('.ph-session-tabs');
     if (tabsContainer) tabsContainer.classList.remove('searching');
+    // 面板与投影同步（工单 004）：删空输入与清除按钮（phClearSearch）是两条
+    // 等价的清空路径，都必须清掉面板里的旧结果——否则渲染入口的容器一致性
+    // 守卫会把「隐藏的旧结果 vs 空投影」判成不一致，回退整页重建并抢走焦点。
+    // 空查询时 _buildPhSearchPanelHtml() 返回空串，可见行为不变（面板本就被
+    // searching 类的移除隐藏）。
+    _updatePhSearchPanelDom();
     return;
   }
 

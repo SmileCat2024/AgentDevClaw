@@ -158,6 +158,20 @@ describe('history search UI', () => {
     });
   });
 
+  it('clears the search panel when the query is emptied by typing (工单 004)', async () => {
+    await setup({}, async ({ panel, input, resolve }) => {
+      // 先有结果落在面板里，再在输入框里把文字删空。
+      input('Needle');
+      await resolve(0, { results: [row], total: 1 });
+      assert.notEqual(panel.innerHTML, '');
+      // 删空输入（phOnSearchInput 空查询分支）必须与清除按钮（phClearSearch）
+      // 同为「面板清空」：渲染入口的容器一致性守卫逐字节比较面板，残留旧
+      // 结果会被判不一致而回退整页重建、抢走搜索框焦点。
+      input('');
+      assert.equal(panel.innerHTML, '', 'empty query must clear the panel in place');
+    });
+  });
+
   it('expands adjacent hits once each without losing the richer matched excerpt', async () => {
     await setup({}, async ({ list, panel, input, resolve }) => {
       input('Needle');

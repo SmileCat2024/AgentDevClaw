@@ -49,6 +49,7 @@ import {
   renderSessionTodoBadge,
   renderSessionTitleAiButton,
   renderSessionTokenBar,
+  sessionTokenBarSig,
   phLoadOpenSessionsCard,
   handleSessionTitleDoubleClick,
   _phOpenSessionsCache,
@@ -57,6 +58,7 @@ import { renderActionButton } from './workspace-blocks.js';
 import { getClawModelPresets } from './model-preset-cache.js';
 import { isAssemblySession } from './assembly-data.js';
 import { setLastRenderedWorkspaceHtml } from './render-entry-state.js';
+import { publishPhHomeProjectionRecord, resetPhHomeProjectionRecord } from './ph-home-projection-record.js';
 import { SESSION_REF_MIME, setDragSource } from './session-reference-picker.js';
 import { setReferenceDragImage } from './reference-drop-targets.js';
 import { openThreadHistory } from './ph-thread-history.js';
@@ -113,6 +115,10 @@ const t = (...args) => window.t(...args);
 
 // ── Workspace Session List ───────────────────────────────────────
 
+// PH 首页投影记录的发布走 ph-home-projection-record.js 的槽（工单 002）：
+// 本模块在每次列表渲染开始时重置、PH 首页分支产出主列表 HTML 时发布，
+// 渲染入口取走裁决 / 采纳（槽模块头注有完整协议）。
+
 // ── 视图能力查询（R2-03）──────────────────────────────────────────
 // UI 守卫统一经 window.RemoteConnections.capabilityFor 契约查询：
 // ('write' | 'sessionOps' | 'workspaceCreate') → boolean；本地身份恒 true、
@@ -168,6 +174,10 @@ function onPhSessionDragStart(event, el) {
 }
 
 function renderWorkspaceSessionList(agent, block) {
+  // 投影记录槽随每次列表渲染重置（工单 002）：PH 首页分支在产出主列表
+  // HTML 时发布记录，其余 agent 类型留 null（渲染入口采纳到 null 即清
+  // 快照，走保守整页重建）。
+  resetPhHomeProjectionRecord();
   const sessionFilters = block?.sessionList || {};
   const allowedFormIds = Array.isArray(sessionFilters.formIds)
     ? new Set(sessionFilters.formIds.map((item) => String(item || '').trim()).filter(Boolean))
@@ -481,6 +491,34 @@ function phPartitionSessions(agentId, sessions) {
     else main.push(session);
   }
   return { main, archived };
+}
+
+/**
+ * 单条会话的易变字段签名（工单 002）：覆盖 renderPhSessionItemHtml 主列
+ * （workspace-history-main）从 title-row 起的全部易变输出——时间指示器、
+ * 标题、resume / 线程历史 / todo / 归档徽标、元信息行、预览与 token bar。
+ * 结构字段（分区、身份、多选框）不进这里，归投影记录的 structureSig。
+ * 字段清单与渲染读取面一一对应；改 renderPhSessionItemHtml 时同步维护。
+ */
+function _phSessionVolatileSig(agent, session) {
+  const threadArchiveCount = phThreadArchiveCount(agent.id, session?.id);
+  const thread = threadArchiveCount > 0 && typeof window.getThreadForSession === 'function'
+    ? window.getThreadForSession(agent.id, session?.id)
+    : null;
+  return JSON.stringify([
+    session.preview || '',
+    session.title || '',
+    session.updatedAt || '',
+    session.messageCount ?? 0,
+    session.todo === true,
+    phConversationArchived(agent.id, session),
+    threadArchiveCount > 0 ? [thread?.threadId || '', threadArchiveCount] : null,
+    session.metadata?.resumeMode || '',
+    !session.remoteHostNsId && collectOpenSessionIds(allAgents, agent.id).has(String(session.id || '')),
+    getSessionShortTime(session.updatedAt) || '',
+    getSessionRecencyClass(session.updatedAt) || '',
+    sessionTokenBarSig(session, agent),
+  ]);
 }
 
 function renderPhSessionItemHtml(agent, session, opts = {}) {
@@ -941,12 +979,26 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
   if (selectModeOn) {
     phSessionMoveSyncScope(agent.id, currentProject.id, currentProject.sessions.map((s) => s.id));
   }
-  const renderPhSessionItem = (session, type) =>
-    renderPhSessionItemHtml(agent, session, {
+  // 条目渲染统一过记录包装（工单 002）：除产出 HTML 外，把该条的寻址、
+  // 渲染选项与易变签名记入本轮投影记录，供渲染入口的就地更新裁决。
+  const phRecordItems = [];
+  const renderPhSessionItem = (session, type) => {
+    const opts = {
       type,
       selectMode: selectModeOn && !session.remoteHostNsId,
       selected: selectModeOn && moveState.selected.has(session.id),
+    };
+    phRecordItems.push({
+      id: String(session.id || ''),
+      nsId: String(session.remoteHostNsId || agent.id),
+      type,
+      group: getTimeGroupLabel(session.updatedAt) || '',
+      opts,
+      session,
+      volatileSig: _phSessionVolatileSig(agent, session),
     });
+    return renderPhSessionItemHtml(agent, session, opts);
+  };
 
   // Render sessions with time-based group headers (今天 / 昨天 / 本周 / 更早)
   const renderPhSessionsWithGroups = (sessions, type) => {
@@ -1048,6 +1100,61 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     sessionsHtml += _buildPhSearchPanelHtml(searchIdentity);
     sessionsHtml += '</div>';
     sessionsHtml += '</div>';
+
+    // ── 发布本轮投影记录（工单 002）──────────────────────────────
+    // 与返回 HTML 的同一同步块内发布，渲染入口（renderCurrentMainView
+    // 工作空间分支）取走裁决。structureSig 覆盖整页结构面——任何一项变化
+    // 都判「结构变化」，回退整页重建；items 只带逐条易变签名，易变变化
+    // 走就地换卡内节点。字段清单与上方 HTML 装配一一对应，改装配时同步。
+    publishPhHomeProjectionRecord({
+      kind: 'ph-home',
+      agentId: agent.id,
+      lang: getCurrentLanguage(),
+      // searchSig（工单 003）：查询词独立于 structureSig。搜索链路用 DOM 局部
+      // 更新维护面板（ph-session-list，不经过渲染入口），渲染缓存与快照不实时
+      // 反映查询词——若留在结构签名里，查询词每变一次之后的第一份数据更新都
+      // 会被误判成结构变化整页重建，抢走搜索框焦点。搜索面的一致性由
+      // ph-home-live-update 的容器守卫兜底（面板不一致 → 回退重建）。
+      // 注意 sortMode 不进 searchSig：它的可见形态（排序按钮标签）只由整页
+      // 投影渲染、链路不维护，零写入采纳会让标签卡死——留在结构面，切换排序
+      // 两次即两次诚实重建（验收 O5=2）。
+      searchSig: JSON.stringify(phSessionUi.phSearchQuery || ''),
+      structureSig: JSON.stringify({
+        v: 1,
+        lang: getCurrentLanguage(),
+        target: String(currentProject?.id || ''),
+        desc: String(desc || ''),
+        dirNav: dirNavEntries.map((entry) => [entry.id, entry.name, entry.openDirectory || '']),
+        dirContext: [
+          currentDirId || '',
+          currentDirPath || '',
+          dirEntryActive ? (dirEntryActive.openDirectory || '') : '',
+          dirTriggerName || '',
+          viewingProject ? 'project' : 'dir',
+        ],
+        orgProjects: sameDirProjects.map((p) => [
+          p.id,
+          getProgrammingHelperProjectDisplayName(p) || '',
+          p.directorySource || '',
+          p.openDirectory || '',
+        ]),
+        orgState: [isOrgProject ? 'project' : 'dir', orgTriggerName || ''],
+        model: [modelDisplayName || '', hasSecondary ? 1 : 0, canWorkspaceCreate ? 1 : 0],
+        move: [selectModeOn ? 1 : 0, selectModeOn ? Array.from(moveState.selected).sort() : []],
+        sort: phSessionUi.phSessionSortMode || '',
+        counts: [mainTabCount, archivedTabCount, loadedCount, Number.isFinite(sessionTotal) ? sessionTotal : -1, hasMore ? 1 : 0],
+        topics: topicPanelInner || '',
+        openSessionsCard: _phOpenSessionsCache.html || '',
+        items: phRecordItems.map((item) => [
+          item.id,
+          item.nsId,
+          item.type,
+          item.group,
+          item.opts.selectMode ? (item.opts.selected ? 1 : 0) : 0,
+        ]),
+      }),
+      items: phRecordItems,
+    });
   } else {
     const emptyNote = '<div class="feature-project-empty-note">' + escapeHtml(t('workspace_feature_no_sessions')) + '</div><div class="feature-project-empty-actions"><button class="workspace-action" type="button" data-workspace-action="' + newChatAction + '" data-action="sessions.workspaceActionEvent">' + escapeHtml(t('workspace_new_chat')) + '</button></div>';
     sessionsHtml = '<div class="feature-project-session-group"><div class="feature-project-session-list">' + (mainSessions.length > 0 ? renderPhSessionsWithGroups(mainSessions, 'main') : emptyNote) + '</div></div>';

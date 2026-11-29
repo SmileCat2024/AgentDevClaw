@@ -4,7 +4,7 @@
 > 每次遇到渲染层的新问题或提炼出新结论时，请更新对应章节，或在文末追加新章节。
 > 保持每个条目简短、有代码示例、有判断依据，便于后续 agent 直接复用。
 >
-> 最后更新：2026-10-29（模型切换：请求目标与回执绑定同一视图身份，拒绝宿主 active 串线与过期菜单）
+> 最后更新：2026-11-29（首页易变字段就地更新 + 悬浮条挂载即定型，两类状态 / R1–R3 / searchSig 与容器一致性守卫 / 缓存不变量见 §12k；工作空间表面挂载后恢复唯一入口与 DOM 派生态幂等同步见 §12j）
 
 
 ---
@@ -1122,13 +1122,56 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - **边界**：走廊只跟随指针离开行（`pointerout`）；键盘焦点离开行或弹窗没有指针轨迹可跟，只按宽限计时关闭。顶点没有采样记录时（指针未在行上移动过就离开）退到离开事件的位置。弹窗尚未打开时指针离开行，直接取消待打开：触屏点按后 `:hover` 会停留在行上，打开前的悬停检查拦不住；而关闭宽限（900ms）长于打开延迟（450ms），不能指望关闭计时先于打开执行。
 - **回归**：`test/frontend-git-panel.test.js` 用沙箱覆盖状态机（区域内越过相邻行不关闭且不计时、回到原行不重开、离开区域停在其他行才切换、移到列表块与弹窗之外立即关闭而落在缝里不关闭、弹窗打开前离开行则取消待打开）；`test/git-hover-browser-check.mjs` 在真实浏览器里装载真实 `index.html` 骨架与模块（只有 git 接口是假数据），用真实指针轨迹验证斜向弹窗两个角点（分别越过下方与上方的相邻行）全程保持同一弹窗、走廊内静止超过关闭宽限仍保持、纵向浏览立即让位、从提交行移出面板与从弹窗移到外部都立即关闭、落在弹窗与列表块之间的缝里不关闭、快速扫过不误弹。沙箱用例只模拟人工构造的单行事件序列，测不出真实命中与几何问题，改动悬停逻辑后必须跑浏览器检查。脚本对轨迹上的停驻点断言了几何前提（尚未进入弹窗、已越过相邻行、落在弹窗两个角点之间），调整轨迹时保留这些断言。
 
+## 12j. 工作空间表面挂载后恢复：唯一同步入口与 DOM 派生态幂等同步（2026-11-29）
+
+工作空间表面的 HTML 是整块写入容器的（`renderCurrentMainView` 工作空间分支 `innerHTML` 替换 + HTML 去重跳过同内容重建）。写入即重建：滚动位置、悬浮导航条的 `.is-pinned`、项目卡片展开态、分页选中、分页哨兵等「只存在于 DOM 上」的视图状态全部丢失。所有恢复动作收拢在 `app-ui.js` 的 `restoreWorkspaceSurfaceAfterMount()`，由写 HTML 的那一处调用一次；渲染函数保持纯投影，DOM 派生态的恢复只有一个答案。新增「挂载后才成立」的视图状态时，把恢复逻辑加进这个函数，不要在渲染分支里零散补写。
+
+**派生态必须幂等同步，不能只靠事件驱动。** 典型事故：编程小助手首页悬浮导航条 `.ph-project-bar` 的吸顶放大（`.is-pinned`）原本只在 `scroll` 事件里计算，且把容器 `padding-top` 缓存进永久变量——从会话切回首页时， scrollTop 恢复不派发 scroll 事件，条卡在未吸顶（最小尺寸）形态，直到用户手动滚动才恢复（2026-11-29 修复）。教训拆开是三条：
+
+1. **派生态收敛到单一幂等函数**：`chat-scroll.js` 的 `syncProjectBarPinned()` 由几何唯一决定 `.is-pinned`，scroll 事件、挂载后恢复、`ResizeObserver` 都只是它的输入，任何输入得到同一结果，重复调用无副作用。
+2. **判定输入实时读取，不缓存**：旧实现把 `padding-top` 只算一次永久缓存，表面换代或响应式断点切换后就是错的。几何判定的输入每次现读。
+3. **挂载后必须显式同步一次**：恢复 scrollTop 不产生 scroll 事件，事件驱动模型在挂载时天然缺席第一次输入。`restoreWorkspaceSurfaceAfterMount` 在恢复 visibility **之前**调用同步函数——重建后第一帧就是正确形态，无「未吸顶 → 吸顶」跳变。工单 002 起该同步前移到恢复入口的同一同步块（首个 rAF 之前），并置于定型窗口内不播过渡（见 §12k R1）。
+
+**几何判定要扣除呈现层位移。** `getBoundingClientRect` 含 transform：表面入场动画 `fadeUp` 的 `translateY(10px→0)` 会让挂载窗口内读到的条位置整体偏移 +10px。sticky 与否是布局事实，比较前把条到滚动容器之间祖先的计算 `translateY` 逐级扣除（`syncProjectBarPinned` 的实现）。反之，给挂载期几何判定写「等动画结束再测」的延时补偿是错误方向——同一几何可能被多个消费方读取，延时各有不同，唯有扣除位移才是唯一正确答案。
+
+**尺寸变化的输入缺口用 `ResizeObserver` 补**：窗口缩放、侧栏拖宽、右栏开关改变容器尺寸；列表增减、字体或图片加载改变表面内容高度。这些都不派发 scroll 事件，但都可能跨越吸顶阈值。表面每次重建都是新节点，观察目标随同步换绑（旧节点解除观察），观察器本身模块级单例。
+
+**重建触发有双重短路，空闲不会周期重建**（排查结论，2026-11-29）：poll 的 `refreshWorkspace` 先被服务端 `sinceRevision` 短路（无变化返回 `unchanged`），再做客户端 JSON 比对，数据真变才重渲染，且限频 3s；`loadAgents` 只重绘侧栏与右栏，不重建主视图。因此列表项里的相对时间标签（分钟粒度）只会在某次真实数据变化触发的重建中被顺带刷新，不会自己制造重建。
+
+**不要用清渲染缓存的方式强制重建**（返修 001，2026-11-29）：需要界面变化就改数据或状态，让 HTML 自然不同。相同的状态输入不应产生 DOM 写入，这是 HTML 去重得以成立的前提，清缓存（`setLastRenderedWorkspaceHtml('')`）等于把它关掉。两个实证：`phLoadProjectSessions` 拉取切片后无条件清缓存，左栏再进首页（数据没变）也整块重建一次（实测与上一帧逐字节相同），表现为内容闪烁一帧、悬浮条放大动画被打断重来；`selectWorkspaceSurface` 经 `resetRuntimeBackedSurfaceState` 清同一份缓存，「已在首页再点一次」从必要的 0 次变成 2 次原样重建。修复后两者都交由去重裁决：membership 换新、浏览目标切换时 HTML 自然不同必写，未变时 0 次。实测遍数（隔离实例逐帧采样）：冷启动进入、从对话切回、从别的工作空间切回各恰好 1 次完整内容写入；已在首页再点左栏条目 0 次；排序切换 2 次（列表顺序真变，必要）。仓库里多数清缓存调用紧跟真实数据变更（创建/切换/移动/删除后），HTML 本来就会不同，不属本禁令约束的对象。
+
+**已知不恢复的瞬态态（固有重建语义，非缺陷）**：下拉菜单 `.open`、输入框焦点（`.ph-search-input` 不在 `isEditingWorkspaceForm` 保护范围）、文本选区。整页重建会清掉它们；返修 003 之后，停在首页时的数据更新走易变就地更新、不再整页重建，搜索框焦点在后台落盘期间不再被抢走——只有真正的整页重建（结构变化、切回首页、搜索模式出入且守卫不放行）仍会丢，重击一下即恢复。搜索链路本身走 DOM 局部更新不触发重建（`ph-session-list.js` 的 `phOnSearchInput`，注释 "no full re-render"），正常打字不受影响。为这些瞬态态做捕获/重放的复杂度高于收益，除非有实证伤害。
+
+**滚动位置记忆的钳制污染未被复现**：位置缓存按 `workspaceScrollKey`（workspace + mode + scope）隔离，恢复时内容比记忆位置短会被浏览器钳制并经 scroll 监听回写缓存——数据真实收缩（如会话归档）时这是诚实记忆。返修 001 实测（滚到底后从对话切回 2 轮、从别的工作空间切回 2 轮）位置全部精确恢复，未复现恢复路径上的钳制污染。主题详情二级页有独立 key 且外层容器不滚（见 §12 长会话滚动），不污染首页记忆。唯一实测到的钳制来自搜索模式：`.ph-session-tabs.searching` 把列表面板 `display:none`、内容骤短，scrollTop 被浏览器钳到近 0，清空搜索后内容恢复但滚动不会自动回位——代码无任何 scrollTop 写入（`phOnSearchInput` / `phClearSearch` 均纯 DOM 局部更新），属内容变短的诚实钳制，非缺陷。
+
+## 12k. 编程小助手首页易变字段就地更新：条挂载即定型（2026-11-29）
+
+**两类状态的心智模型。** 首页投影里的每样东西要么是**结构态**（分区、浏览目标、目录/项目选择器、页签与计数、多选、加载更多进度、条目序列），要么是**易变态**（单条会话卡内的预览、标题、徽标、时间指示器、token bar、元信息行）。结构态变一次，整页换血是诚实的；易变态每几秒随后台对话落盘变化一次，走整页重建就是灾难——悬浮吸顶条会跟着换节点、重放放大动画（conversation-export 实时预览放大了可见成本）。易错点：不要把结构信息塞进易变签名、也不要把易变字段漏进结构签名——前者让结构变化被误判成「可以就地更新」，后者让易变变化被误判成「要重建」。搜索状态（查询词与结果面板）不属这两类：搜索面板是唯一的「DOM 局部更新维护、同时又出现在整页 HTML 里」区域，见下方 searchSig 与容器一致性守卫。
+
+**三条行为规则（裁决点在 `renderCurrentMainView` 工作空间分支）：**
+
+- **R1 条挂载即定型**：悬浮条的形态由挂载后的滚动位置直接确定。整页重建后的恢复入口（`restoreWorkspaceSurfaceAfterMount`）开启「定型窗口」，并在 innerHTML 写入后的同一同步块内先做一次 pinned 同步——条 class 第一次应用就落在定型形态（首帧即 `-16px | is-pinned`），窗口内 class 应用先关过渡、强制排版再恢复，不播放大过渡；窗口外的真实吸顶变化照常播动画（不能把动画修没了）。
+- **R2 易变字段就地更新**：仅易变态变化时，只把对应会话卡 `workspace-history-main` 里从 `title-row` 起的易变尾部换成新投影产物，结构前缀（多选框）不动，卡节点身份保留；渲染缓存推进为新 HTML。
+- **R3 结构变化才整页重建**：结构面任一变化（或就地裁决不成立：容器守卫不过、条寻址不到、焦点在卡内、节点形状不符）回退既有整页重建路径，行为与历史一致。
+
+**searchSig 与容器一致性守卫（返修 003）**：搜索面板是首页里唯一「由 DOM 局部更新维护、同时又出现在整页 HTML 里」的区域——`ph-session-list.js` 的搜索链路（`phOnSearchInput` 等，注释 "no full re-render"）直接改写面板 innerHTML 并切换搜索态 class，不经过渲染入口，因此渲染缓存与会话快照都不实时反映查询词。若把查询词留在结构签名里，查询词每变一次之后的第一份数据更新都会被误判成结构变化整页重建，把焦点从输入框抢走（002 验收实测）。所以投影记录把 `searchSig`（仅查询词）独立于 `structureSig`，diff 不因它拒绝；安全性由守卫兜底：就地应用前比较「本轮 newHtml 的 `.ph-search-panel`」与「容器里当前的」innerHTML（双方都缺失视为一致），不一致 → 拒绝就地、回退整页重建自愈。守卫是必须的：就地更新会把缓存推进为 newHtml，面板不一致时缓存就替容器说谎，之后的去重会让过期面板无法自愈。稳态下搜索链路与整页渲染用同一个面板构造函数，两者逐字节相等，守卫零成本放行（每轮至多一次整页 template 解析，仅在实际走裁决路径的轮次发生）。**列表排序模式（`phSessionSortMode`）不进 searchSig、留在结构面**：它的可见形态（排序按钮标签）只由整页投影渲染、搜索链路不维护——当搜索态零写入采纳会让标签卡死；排序切换两次即两次诚实重建（验收 O5=2），与搜索面板自己的结果排序（`_phSearch.sort`，链路维护、随面板更新）互不相干。搜索结果卡是查询时刻的快照（数据源是独立的搜索接口），不被就地更新改写。第三种裁决结果：数据未变而 searchSig 单独变化（输入搜索词后的空窗轮询）时，容器已由链同步到新搜索态，走**零写入采纳**——只推进缓存与快照、不写容器，让去重接管；同样过守卫，不一致仍回退重建。两条清空路径（删空输入的空查询分支、清除按钮 `phClearSearch`）都会就地清空面板——面板里残留的旧结果会被守卫判成与空查询投影不一致而回退整页重建、抢走搜索框焦点（返修 004 前删空输入分支就漏了这一步）。
+
+**裁决点与数据流**：`session-list-render` 的编程小助手分支在产出主列表 HTML 的同一同步块里，向 `ph-home-projection-record.js` 的投影记录槽发布一份记录（整体结构签名 + 独立 searchSig + 逐条易变签名）；槽在每次会话列表渲染开始时重置，非 PH 渲染留 null。渲染入口先过 HTML 去重（相同即 0 写入），HTML 不同则交 `ph-home-live-update.js` 的 `tryPhHomeVolatileUpdate` 裁决：结构签名相同且只有易变签名不同（再过容器一致性守卫）→ 就地应用；否则返回 false 走整页重建。裁决先行（peek）：记录被拒绝时留在槽内，回退重建的采纳（`adoptPhHomeRenderRecord`）消费的是同一份记录——快照簿记不因裁决失败丢轮。
+
+**缓存不变量**：`lastRenderedWorkspaceHtml` 与会话快照（`render-entry-state.lastWorkspaceSessionSnapshot`）同生命周期——`setLastRenderedWorkspaceHtml` 的每个失效点（清空或写入新值）都同步清空快照，重建 / 就地更新路径随后采纳新快照；绕过渲染入口直写容器的占位（`showLoading` / `selectLoading` 写「加载中」，带 `workspace-surface` 类）也必须走同一失效，否则「缓存恰好等于待渲染内容而容器显示占位」时去重会跳过重建、页面停在占位；快照只描述「当前容器内容」，任何让它说谎的路径（改缓存不改快照、占位写而不失效）都会让下一次裁决或去重误判。逐字节去重仍然优先：就地更新成功后容器语义上等于新 HTML，相同数据再渲染不会产生任何写入。
+
+**实现注意**：会话卡的易变签名与 `renderPhSessionItemHtml` 的读取面一一对应（含 token bar 的解析结果，`sessionTokenBarSig` 与渲染同源同序），改渲染装配时必须同步签名清单，漏字段表现为「就地更新后界面旧值」；签名多算无害（退化为重建）。解析 HTML 的就地应用只在真实 DOM 上做（`<template>` 解析），测试用可解析的最小节点树夹具（`test/helpers/ph-home-esm-fixtures.js`）。
+
 ## 13. 相关文件索引
 
 > 行号会随迭代漂移，定位时以 grep 为准，本表只给文件级归属（2026-08-23 复核）。
 
 | 职责 | 文件 |
 |---|---|
-| `renderCurrentMainView`、`renderWorkspaceSurface`、`resetRuntimeBackedSurfaceState`、`shouldRenderWorkspaceSurface`、`selectWorkspaceSurface` | `public/src/app-ui.js` |
+| `renderCurrentMainView`、`renderWorkspaceSurface`、`resetRuntimeBackedSurfaceState`、`shouldRenderWorkspaceSurface`、`selectWorkspaceSurface`、`restoreWorkspaceSurfaceAfterMount`（挂载后恢复唯一入口） | `public/src/app-ui.js` |
+| 悬浮导航条 pinned 派生态幂等同步（`syncProjectBarPinned`）、定型窗口、跟随滚动 | `modules/chat-scroll.js` |
+| 首页易变字段就地更新（diff / DOM 应用 / 裁决编排，§12k R2） | `modules/ph-home-live-update.js` |
+| PH 首页投影记录槽（发布 / 重置 / 取走 / 采纳） | `modules/ph-home-projection-record.js` |
 | `poll` 主循环（`schedulePoll`/`runPollCycle`）、`switchAgent`、`requestSwitch`/`flushPendingSwitch`、`handlePrebuiltAgentClick`、`navigateToWorkspaceSession`、`createCompactedResumeSession` | `public/src/app-main.js` |
 | `loadAgentData`、`refreshCurrentRuntimeStatus`（stale check 范例） | `modules/agent-data-loader.js` |
 | `loadAgents`、`renderAgentList`、`renderAgentGroup`、`renderSidebarChildItems`（统一投影消费）、侧边栏渲染 | `modules/sidebar-render.js` |

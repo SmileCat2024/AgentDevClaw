@@ -214,7 +214,7 @@ const CLASSIC_HOSTS = `
       window.__calls.push('surface.bindWorkspace:' + agentId + ':' + tab);
     },
     setFollowLatest: () => {},
-    resetRuntimeState: () => {},
+    resetRuntimeState: (options) => { window.__calls.push('surface.resetRuntimeState:' + JSON.stringify(options ?? null)); },
     clearPending: () => { window.__calls.push('surface.clearPending'); },
     beginPending: () => {},
     setTab: (tab) => { window.__calls.push('surface.setTab:' + tab); },
@@ -426,16 +426,19 @@ test('project-data：浏览目标、目录导航、归属参数与记录写入�
 
 test('ph-project-actions：按归属拉取切片即 membership 替换；失败不改状态（负例）', async () => {
   let failNext = false;
+  let unchangedNext = false;
   const { options, fetchStub, document } = caseOptions({
     projects: [projectEntity()],
     fetchTable: {
       '/protoclaw/prebuilt_sessions': () => (failNext
         ? { __mock: { status: 500, ok: false }, body: { error: 'boom' } }
-        : {
-          sessions: [{ id: 's-new', title: 'fresh', createdAt: '2026-11-17T00:00:00Z', updatedAt: '2026-11-17T01:00:00Z' }],
-          activeSessionId: 's-new',
-          sessionTotal: 1,
-        }),
+        : (unchangedNext
+          ? { unchanged: true }
+          : {
+            sessions: [{ id: 's-new', title: 'fresh', createdAt: '2026-11-17T00:00:00Z', updatedAt: '2026-11-17T01:00:00Z' }],
+            activeSessionId: 's-new',
+            sessionTotal: 1,
+          })),
       '/protoclaw/model_config': { presets: [] },
     },
   });
@@ -462,8 +465,22 @@ test('ph-project-actions：按归属拉取切片即 membership 替换；失败�
     const host = c.read('allAgents').find((item) => item.id === 'programming-helper');
     assert.deepEqual(host.workspace_sessions.sessions.map((s) => s.id), ['s-new']);
     assert.equal(host.active_workspace_session_id, 's-new');
-    assert.equal(entry.lastRenderedWorkspaceHtml, '', '渲染缓存失效');
+    // 返修 001 R1：数据变化也不清渲染缓存——HTML 由 membership 换新自然不同，
+    // 写不写 DOM 交给 renderCurrentMainView 的内容去重裁决。
+    assert.equal(entry.lastRenderedWorkspaceHtml, '<stale/>', '数据变化不失效渲染缓存');
     assert.ok(callsOf(c).includes('renderCurrentMainView'));
+
+    // unchanged 短路：membership 不替换、渲染缓存不失效，主视图照常调度
+    // （去重拦截原样重建——修复前这里无条件清缓存造成左栏再进首页整块重建）。
+    entry.setLastRenderedWorkspaceHtml('<kept/>');
+    unchangedNext = true;
+    const callsBeforeUnchanged = callsOf(c).length;
+    const unchanged = await actions.phLoadProjectSessions({ projectId: 'prj_1' });
+    assert.equal(unchanged, true);
+    assert.deepEqual(c.read('allAgents').find((item) => item.id === 'programming-helper').workspace_sessions.sessions.map((s) => s.id), ['s-new'],
+      'unchanged 不替换 membership');
+    assert.equal(entry.lastRenderedWorkspaceHtml, '<kept/>', 'unchanged 不失效渲染缓存');
+    assert.equal(callsOf(c).length, callsBeforeUnchanged + 1, 'unchanged 照常调度主视图渲染');
 
     // 负例：切片请求失败 → 返回 false，记录与渲染缓存都不动
     const before = c.read('allAgents').find((item) => item.id === 'programming-helper').workspace_sessions;
@@ -481,6 +498,21 @@ test('ph-project-actions：按归属拉取切片即 membership 替换；失败�
     await actions.phOpenSettings({ initialTab: 'model' });
     assert.equal(settings.getPhSettingsAgentId(), 'programming-helper');
     assert.match(document.getElementById('ph-settings-host').innerHTML, /工作空间设置/);
+  });
+});
+
+test('workspace-surface：selectWorkspaceSurface 保留渲染缓存交由内容去重（返修 001 R2）', async () => {
+  const { options } = caseOptions();
+  await withP2EsmCase(options, async (c) => {
+    await c.load(BOOTSTRAP);
+    const surfaceHost = await c.load('public/src/modules/workspace-surface-host.js');
+    // 再点左栏条目（已在目标表面）：resetRuntimeState 必须带 keepWorkspaceRenderCache，
+    // 否则清缓存会让紧随的 render 写入一份逐字节相同的 HTML（原样整块重建）。
+    // 跨目标切换 / 从对话切回不受影响：HTML 不同或容器非工作空间表面，去重必放行。
+    surfaceHost.selectWorkspaceSurface('programming-helper');
+    const resetCalls = callsOf(c).filter((call) => call.startsWith('surface.resetRuntimeState'));
+    assert.deepEqual(resetCalls, ['surface.resetRuntimeState:{"keepWorkspaceRenderCache":true}']);
+    assert.ok(callsOf(c).includes('surface.render'), '导航仍照常调度表面渲染');
   });
 });
 

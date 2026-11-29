@@ -155,6 +155,9 @@ function makeFollowLatestButton() {
     style: {},
     classList: makeClassList(),
     dataset: {},
+    // app-ui 静态依赖 chat-scroll 后，模块求值期会在按钮上注册 click 监听。
+    addEventListener() {},
+    removeEventListener() {},
     closest: () => null,
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -382,4 +385,30 @@ test('wiring: render() captures/applies the anchor and stamps the render context
 test('wiring: settle() consults manual scroll intent before writing preserveTop', () => {
   assert.ok(viewportSource.includes('hasRecentManualScrollIntent()'),
     'the settlement must skip the stale-pixel write-back when the user scrolled');
+});
+
+test('resetRuntimeBackedSurfaceState: keepWorkspaceRenderCache preserves the workspace html cache', async () => {
+  // 返修 001 R2：selectWorkspaceSurface 以 keepWorkspaceRenderCache 调用（接线
+  // 断言见 p2-w2-8-project-domain.test.js）。工作空间表面 HTML 是 agent + 浏览
+  // scope + 数据的纯投影，去重条件（HTML 相同且容器已是工作空间表面）天然精确：
+  // 同目标重入 HTML 相同被拦截，跨目标 / 从对话切回 HTML 不同必写。无条件清缓存
+  // 只会制造一次逐字节相同的整块重建。无参调用方（runtime 真换 / 会话数据加载）
+  // 语义不变。
+  await withRenderHarness({}, async (h) => {
+    const entry = await h.c.load('public/src/modules/render-entry-state.js');
+    const ui = await h.c.load('public/src/app-ui.js');
+    // inputRequests 清空会触发输入面渲染（工单 037），本 harness 的裁剪链
+    // 不含 classic 队列投影段：断开触发入口（窗口级），不逐个补渲染链桥键。
+    h.c.sandbox.notifyInputSurfaceChanged = () => {};
+    // 通知状态链的 classic 尾巴（updateNotificationStatus → 运行状态栏 →
+    // 持久操作按钮）与折叠态重置入口，同属裁剪链外的 classic 桥。
+    h.c.sandbox._syncPersistentActionButton = () => {};
+    h.c.sandbox.resetUserCollapseStateForContext = () => {};
+    entry.setLastRenderedWorkspaceHtml('<home/>');
+    ui.resetRuntimeBackedSurfaceState({ keepWorkspaceRenderCache: true });
+    assert.equal(entry.lastRenderedWorkspaceHtml, '<home/>',
+      'keepWorkspaceRenderCache must not invalidate the render cache');
+    ui.resetRuntimeBackedSurfaceState();
+    assert.equal(entry.lastRenderedWorkspaceHtml, '', 'default call still invalidates');
+  });
 });

@@ -35,6 +35,7 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 import { getClawModelPresets, setClawModelPresets } from './model-preset-cache.js';
 import { mergeWorkspaceSessionSnapshots } from './sidebar-operations.js';
 import { setLastRenderedWorkspaceHtml } from './render-entry-state.js';
+import { adoptPhHomeRenderRecord } from './ph-home-projection-record.js';
 import { ClawToast } from './toast-notify.js';
 import { phSessionUi } from './p2-bootstrap-ph-session.js';
 import { phOpenDirConfig, phOpenProjectConfig } from './dir-config-dialog.js';
@@ -510,7 +511,9 @@ export async function phLoadProjectSessions(target) {
         active_workspace_session_id: fresh?.activeSessionId || null,
       });
     }
-    setLastRenderedWorkspaceHtml('');
+    // 不清渲染缓存：membership 换新时 HTML 自然不同、去重自然放行；未变时
+    // 由 renderCurrentMainView 的内容去重拦截原样重建（左栏再进首页的多余
+    // 整块重建即来源于这里的无条件失效）。
     window.renderCurrentMainView();
     return true;
   } catch (error) {
@@ -564,6 +567,10 @@ function _phSyncSessionPanelsInPlace() {
   }
   if (synced === 0) return false;
   setLastRenderedWorkspaceHtml(newHtml);
+  // 采纳本轮投影记录为会话快照（工单 002）：上面的 renderWorkspaceSurface
+  // 已发布新记录，容器列表区与此一致——快照不采纳会让下一次就地更新裁决
+  // 因「缺上轮记录」退化为整页重建。
+  adoptPhHomeRenderRecord();
   // 哨兵节点随面板替换重建：重挂滚动自动加载观察器（与全量渲染路径一致）
   phSetupLoadMoreAutoScroll();
   return true;

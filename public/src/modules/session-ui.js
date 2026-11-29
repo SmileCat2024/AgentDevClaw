@@ -191,6 +191,23 @@ function renderSessionTokenBar(session, agent) {
 }
 
 // ── Session Token / Title Actions ─────────────────────────────────
+
+/**
+ * Token bar 输出的易变输入签名（工单 002 会话就地更新）：与
+ * renderSessionTokenBar 同源同序读取同样的输入（含 _modelInfoCache 解析
+ * 结果），供会话列表投影记录比较「该卡易变字段是否变化」。改动
+ * renderSessionTokenBar 的读取面时必须同步这里。
+ */
+function sessionTokenBarSig(session, agent) {
+  const lastRequest = session?.tokenUsage?.lastRequestUsage;
+  const used = (lastRequest?.inputTokens || session?.tokenUsage?.totalTokens || 0);
+  if (!used) return '0';
+  const max = getSessionContextLength(session, agent);
+  const pct = Math.min(100, Math.round((used / max) * 100));
+  const compressRatio = getSessionCompressRatio(session, agent);
+  return [pct, max, compressRatio, session?.modelName || '', lastRequest ? 1 : 0].join('|');
+}
+
 async function refreshSessionTokenCount(sessionId, agentId, btnElement) {
   if (!btnElement) return;
   const originalContent = btnElement.innerHTML;
@@ -674,6 +691,7 @@ export {
   getSessionContextLength,
   getSessionCompressRatio,
   renderSessionTokenBar,
+  sessionTokenBarSig,
   refreshSessionTokenCount,
   generateSessionTitle,
   handleSessionTitleDoubleClick,

@@ -477,6 +477,10 @@ function createWorkspaceEntryHost() {
     hasDetail: (id) => window.AgentLoaderHost.loadedAgentDetailIds.has(id),
     markDetailLoaded: (id) => window.AgentLoaderHost.loadedAgentDetailIds.add(id),
     showLoading: () => {
+      // 占位带 workspace-surface 类、绕过渲染入口直写容器（工单 003 R-B）：
+      // 缓存若仍持旧表面 HTML，去重会让容器停在占位。写占位即失效缓存
+      // （连带清会话快照，见 render-entry-state 的生命周期耦合）。
+      setLastRenderedWorkspaceHtml('');
       domRefs.container.innerHTML = '<div class="workspace-surface" style="display:grid;place-items:center;color:var(--text-secondary);font-size:14px;">' + escapeHtml(getCurrentLanguage() === 'zh' ? '加载中...' : 'Loading...') + '</div>';
     },
     loadDetail: (id) => window.loadAgentDetail(id),
@@ -597,6 +601,8 @@ function createWorkspaceSessionNavigationHost() {
       setLastRenderedChatSig('');
       window.resetRuntimeBackedSurfaceState();
       window.renderAgentList();
+      // 同 showLoading：占位绕过渲染入口直写容器，先失效渲染缓存（工单 003 R-B）。
+      setLastRenderedWorkspaceHtml('');
       domRefs.container.innerHTML = '<div class="workspace-surface" style="display:grid;place-items:center;color:var(--text-secondary);font-size:14px;">' + escapeHtml(getCurrentLanguage() === 'zh' ? '加载中...' : 'Loading...') + '</div>';
     },
     loadDetail: (id) => window.loadAgentDetail(id),

@@ -4,6 +4,11 @@ export let activeFeaturePanel;
 export let currentWorkspaceTab;
 export let shouldAnimateWorkspaceSurface;
 export let lastRenderedWorkspaceHtml;
+// 编程小助手首页会话快照（工单 002）：上次渲染时各会话的易变字段签名，供
+// renderCurrentMainView 工作空间分支裁决「就地更新 vs 整页重建」。生命周期与
+// lastRenderedWorkspaceHtml 完全一致——setLastRenderedWorkspaceHtml 的每一个
+// 失效点（写入新值或清空）都同步清空快照，重建 / 就地更新路径随后采纳新快照。
+export let lastWorkspaceSessionSnapshot;
 export let lastRenderedWorkspaceScrollKey;
 export let workspaceSurfaceScrollSaveRaf;
 export let _lastRenderedChatSig;
@@ -54,7 +59,13 @@ window.KernelState.claim('render-entry', {
 export const setActiveFeaturePanel = (value) => { activeFeaturePanel = value; };
 export const setCurrentWorkspaceTab = (value) => { currentWorkspaceTab = value; };
 export const setShouldAnimateWorkspaceSurface = (value) => { shouldAnimateWorkspaceSurface = value; };
-export const setLastRenderedWorkspaceHtml = (value) => { lastRenderedWorkspaceHtml = value; };
+export const setLastRenderedWorkspaceHtml = (value) => {
+  lastRenderedWorkspaceHtml = value;
+  // 缓存与会话快照同生命周期：缓存一失效（写入新值或清空）快照即作废，
+  // 由重建 / 就地更新路径重新采纳（见 ph-home-live-update.js）。
+  lastWorkspaceSessionSnapshot = null;
+};
+export const setLastWorkspaceSessionSnapshot = (value) => { lastWorkspaceSessionSnapshot = value; };
 export const setLastRenderedWorkspaceScrollKey = (value) => { lastRenderedWorkspaceScrollKey = value; };
 export const setWorkspaceSurfaceScrollSaveRaf = (value) => { workspaceSurfaceScrollSaveRaf = value; };
 export const setLastRenderedChatSig = (value) => { _lastRenderedChatSig = value; };

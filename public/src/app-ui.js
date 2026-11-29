@@ -82,6 +82,7 @@ import {
   updateFollowLatestButton,
 } from './modules/chat-viewport.js';
 import { freezeProcessWindowing, unfreezeProcessWindowing } from './modules/lazy-tool-content.js';
+import { syncProjectBarPinned, beginProjectBarSettle, endProjectBarSettle } from './modules/chat-scroll.js';
 import { domRefs } from './modules/p2-bootstrap-dom.js';
 import { callActivity } from './modules/p2-bootstrap-call-activity.js';
 import { assemblyUi } from './modules/p2-bootstrap-assembly.js';
@@ -128,6 +129,8 @@ import { getSavedAssemblyConfigs } from './modules/assembly-actions.js';
 import { getWorkspaceSessions } from './modules/session-ui.js';
 import { canEnterWorkspaceChat, getAgentWorkspaceState } from './modules/project-data.js';
 import { renderWorkspaceSessionList } from './modules/session-list-render.js';
+import { adoptPhHomeRenderRecord, takePhHomeProjectionRecord } from './modules/ph-home-projection-record.js';
+import { tryPhHomeVolatileUpdate } from './modules/ph-home-live-update.js';
 import { renderProjectDocsetBlock, renderWorkspaceArtifactsBlock } from './modules/p2-w2-10-workspace-docset.js';
 import {
   isPhTopicDetailOpenFor,
@@ -203,7 +206,7 @@ export function createWorkspaceSurfaceHost() {
       setShouldAnimateWorkspaceSurface(previousAgentId !== agentId);
     },
     setFollowLatest: (value) => setFollowLatest(value),
-    resetRuntimeState: () => resetRuntimeBackedSurfaceState(),
+    resetRuntimeState: (options) => resetRuntimeBackedSurfaceState(options),
     beginPending: (...args) => window.beginPendingSessionNavigation(...args),
     setTab: (tab) => { setCurrentWorkspaceTab(tab); },
     beginLoading: () => beginChatLoadingSession(),
@@ -1490,6 +1493,61 @@ export function syncAppChatInputSlot(agent) {
   slot.classList.toggle('hidden', !block);
 }
 
+// ── 工作空间表面挂载后恢复（唯一入口）──
+// 表面 HTML 写入容器即整块重建：滚动位置、悬浮条 pinned、项目展开态、分页
+// 选中、分页哨兵等「只存在于 DOM 上」的视图状态全部丢失。所有恢复动作收拢
+// 在这里，由写 HTML 的那一处调用一次；渲染函数本身保持纯投影，DOM 派生态
+// 的恢复只有一个答案。pinned 是派生态，由 chat-scroll 的 syncProjectBarPinned
+// 按几何幂等重算（恢复同一 scrollTop 不派发 scroll 事件，不能只靠监听）。
+// R1 挂载即定型（工单 002）：恢复入口开启定型窗口，并在 innerHTML 替换后的
+// 同一同步任务里先按「恢复后的滚动位置」做一次 pinned 同步——此刻 visibility
+// 仍 hidden、首个绘制帧未发生，条第一次应用 class 就落在定型形态，无「未吸
+// 顶 → 吸顶」跳变，也不播放放大过渡（窗口内 class 应用不带动画，见
+// chat-scroll.js）；两个 rAF 兜底同步仍在窗口内完成，窗口在末轮同步后关闭。
+function restoreWorkspaceSurfaceAfterMount(agent, workspaceScrollKey, savedWsScrollTop, prevScrollBehavior) {
+  beginProjectBarSettle();
+  try {
+    domRefs.container.scrollTop = savedWsScrollTop;
+    syncProjectBarPinned();
+    expandedProjectIds.forEach((pid) => {
+      const card = domRefs.container.querySelector(`.feature-project-card[data-prebuilt-project-id="${CSS.escape(pid)}"]`);
+      if (card) {
+        const details = card.querySelector('details.feature-project-disclosure');
+        if (details) details.open = true;
+      }
+    });
+    // 记忆回放与用户点击共享同一呈现函数（active class + tab 副作用，
+    // 含 topics 懒加载）；点击链路额外写记忆，回放不写。
+    Object.entries(phSessionUi.savedPhTabState).forEach(([group, tab]) => {
+      const tg = domRefs.container.querySelector(`.ph-session-tabs[data-tab-group="${CSS.escape(group)}"]`);
+      if (tg && typeof window.applyPhSessionTabDom === 'function') window.applyPhSessionTabDom(tg, tab);
+    });
+    requestAnimationFrame(() => {
+      domRefs.container.scrollTop = savedWsScrollTop;
+      syncProjectBarPinned();
+      domRefs.container.style.visibility = '';
+      domRefs.container.style.scrollBehavior = prevScrollBehavior;
+      // 工作空间二级页（主题详情）挂载后置逻辑：关系图按图区实际宽度定稿、
+      // 刚打开时焦点落到页标题。页面不在时是空操作。
+      mountPhTopicDetailPage();
+      requestAnimationFrame(() => {
+        if (lastRenderedWorkspaceScrollKey === workspaceScrollKey && shouldRenderWorkspaceSurface(agent)) {
+          domRefs.container.scrollTop = savedWsScrollTop;
+          syncProjectBarPinned();
+        }
+        endProjectBarSettle();
+      });
+    });
+  } catch (error) {
+    endProjectBarSettle();
+    throw error;
+  }
+  // 会话列表分页哨兵随 innerHTML 替换失效：重挂滚动自动加载观察器
+  if (typeof window.phSetupLoadMoreAutoScroll === 'function') {
+    window.phSetupLoadMoreAutoScroll();
+  }
+}
+
 export function renderCurrentMainView(viewState = readCurrentSessionViewState()) {
   // 只读浏览指示器与主视图同频刷新：视图切走（读档目标失效）自然消失。
   if (typeof window.updateReadOnlySessionIndicator === 'function') {
@@ -1570,71 +1628,54 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
     const containerIsWorkspace = !!domRefs.container.querySelector('.workspace-surface');
     if (lastRenderedWorkspaceHtml !== newHtml || !containerIsWorkspace) {
       if (isEditingWorkspaceForm()) {
+        // 表单编辑保护：容器内容不变，本轮投影记录作废（快照保持描述现状）。
+        takePhHomeProjectionRecord();
         updateProjectDocsetChrome(agent);
         updateFollowLatestButton();
         return;
       }
-      domRefs.container.querySelectorAll('details.feature-project-disclosure[open]').forEach((el) => {
-        const card = el.closest('.feature-project-card');
-        if (card?.dataset?.prebuiltProjectId) {
-          expandedProjectIds.add(card.dataset.prebuiltProjectId);
-        }
-      });
-      domRefs.container.querySelectorAll('.ph-session-tabs[data-tab-group]').forEach((tg) => {
-        const activeBtn = tg.querySelector('.ph-session-tab.active');
-        if (activeBtn?.dataset?.phTab) {
-          phSessionUi.savedPhTabState[tg.dataset.tabGroup] = activeBtn.dataset.phTab;
-        }
-      });
-      const workspaceScrollKey = getWorkspaceSurfaceScrollKey(agent);
-      const isSameWorkspaceScrollSurface =
-        containerIsWorkspace
-        && workspaceScrollKey
-        && lastRenderedWorkspaceScrollKey === workspaceScrollKey
-        && !isNewWorkspaceSurface;
-      if (containerIsWorkspace && lastRenderedWorkspaceScrollKey && !isSameWorkspaceScrollSurface) {
-        appUiState.workspaceSurfaceScrollCache.set(lastRenderedWorkspaceScrollKey, domRefs.container.scrollTop || 0);
-      }
-      const savedWsScrollTop = isSameWorkspaceScrollSurface
-        ? domRefs.container.scrollTop
-        : (workspaceScrollKey ? (appUiState.workspaceSurfaceScrollCache.get(workspaceScrollKey) || 0) : 0);
-      const prevScrollBehavior = domRefs.container.style.scrollBehavior;
-      runWithSuppressedChatViewportObservers(() => {
-        domRefs.container.style.scrollBehavior = 'auto';
-        domRefs.container.style.visibility = 'hidden';
-        domRefs.container.innerHTML = newHtml;
-      }, 220);
-      setLastRenderedWorkspaceHtml(newHtml);
-      setLastRenderedWorkspaceScrollKey(workspaceScrollKey);
-      expandedProjectIds.forEach((pid) => {
-        const card = domRefs.container.querySelector(`.feature-project-card[data-prebuilt-project-id="${CSS.escape(pid)}"]`);
-        if (card) {
-          const details = card.querySelector('details.feature-project-disclosure');
-          if (details) details.open = true;
-        }
-      });
-      // 记忆回放与用户点击共享同一呈现函数（active class + tab 副作用，
-      // 含 topics 懒加载）；点击链路额外写记忆，回放不写。
-      Object.entries(phSessionUi.savedPhTabState).forEach(([group, tab]) => {
-        const tg = domRefs.container.querySelector(`.ph-session-tabs[data-tab-group="${CSS.escape(group)}"]`);
-        if (tg && typeof window.applyPhSessionTabDom === 'function') window.applyPhSessionTabDom(tg, tab);
-      });
-      requestAnimationFrame(() => {
-        domRefs.container.scrollTop = savedWsScrollTop;
-        domRefs.container.style.visibility = '';
-        domRefs.container.style.scrollBehavior = prevScrollBehavior;
-        // 工作空间二级页（主题详情）挂载后置逻辑：关系图按图区实际宽度定稿、
-        // 刚打开时焦点落到页标题。页面不在时是空操作。
-        mountPhTopicDetailPage();
-        requestAnimationFrame(() => {
-          if (lastRenderedWorkspaceScrollKey === workspaceScrollKey && shouldRenderWorkspaceSurface(agent)) {
-            domRefs.container.scrollTop = savedWsScrollTop;
+      // ── 就地更新裁决点（工单 002 R2）──所有能触发首页重绘的路径（轮询、
+      // 后台对话落盘、加载更多、语言切换……）都经过这里。仅易变字段变化时
+      // 只替换对应会话卡的易变节点并把渲染缓存推进到新 HTML，容器不整页
+      // 重建；搜索态单独变化时零写入采纳（容器已由 DOM 局部更新链同步，
+      // 工单 003）；结构变化（R3）或裁决不成立回退下方整页重建路径。
+      if (!(containerIsWorkspace && tryPhHomeVolatileUpdate(agent, newHtml, domRefs.container))) {
+        domRefs.container.querySelectorAll('details.feature-project-disclosure[open]').forEach((el) => {
+          const card = el.closest('.feature-project-card');
+          if (card?.dataset?.prebuiltProjectId) {
+            expandedProjectIds.add(card.dataset.prebuiltProjectId);
           }
         });
-      });
-      // 会话列表分页哨兵随 innerHTML 替换失效：重挂滚动自动加载观察器
-      if (typeof window.phSetupLoadMoreAutoScroll === 'function') {
-        window.phSetupLoadMoreAutoScroll();
+        domRefs.container.querySelectorAll('.ph-session-tabs[data-tab-group]').forEach((tg) => {
+          const activeBtn = tg.querySelector('.ph-session-tab.active');
+          if (activeBtn?.dataset?.phTab) {
+            phSessionUi.savedPhTabState[tg.dataset.tabGroup] = activeBtn.dataset.phTab;
+          }
+        });
+        const workspaceScrollKey = getWorkspaceSurfaceScrollKey(agent);
+        const isSameWorkspaceScrollSurface =
+          containerIsWorkspace
+          && workspaceScrollKey
+          && lastRenderedWorkspaceScrollKey === workspaceScrollKey
+          && !isNewWorkspaceSurface;
+        if (containerIsWorkspace && lastRenderedWorkspaceScrollKey && !isSameWorkspaceScrollSurface) {
+          appUiState.workspaceSurfaceScrollCache.set(lastRenderedWorkspaceScrollKey, domRefs.container.scrollTop || 0);
+        }
+        const savedWsScrollTop = isSameWorkspaceScrollSurface
+          ? domRefs.container.scrollTop
+          : (workspaceScrollKey ? (appUiState.workspaceSurfaceScrollCache.get(workspaceScrollKey) || 0) : 0);
+        const prevScrollBehavior = domRefs.container.style.scrollBehavior;
+        runWithSuppressedChatViewportObservers(() => {
+          domRefs.container.style.scrollBehavior = 'auto';
+          domRefs.container.style.visibility = 'hidden';
+          domRefs.container.innerHTML = newHtml;
+        }, 220);
+        setLastRenderedWorkspaceHtml(newHtml);
+        setLastRenderedWorkspaceScrollKey(workspaceScrollKey);
+        // 采纳本轮投影记录为会话快照（工单 002）：新容器与本轮投影一一对应，
+        // 就地更新裁决从此描述容器现状。
+        adoptPhHomeRenderRecord();
+        restoreWorkspaceSurfaceAfterMount(agent, workspaceScrollKey, savedWsScrollTop, prevScrollBehavior);
       }
     }
     updateProjectDocsetChrome(agent);
@@ -1672,7 +1713,7 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
 // --- chat-viewport functions extracted to modules/chat-viewport.js ---
 //     updateAssemblySideRailPosition
 
-export function resetRuntimeBackedSurfaceState() {
+export function resetRuntimeBackedSurfaceState(options = {}) {
   // patch 写入即声明（工单 037）：inputRequests 清空自动触发输入面渲染。
   applySessionViewPatch({
     messages: [],
@@ -1685,7 +1726,11 @@ export function resetRuntimeBackedSurfaceState() {
   // 传 null（而非 {}）：updateNotificationStatus 只对 falsy 入参清空
   // _lastCallFinishTime，空对象会让上一个会话的"X 秒前"胶囊残留。
   window.updateNotificationStatus(null);
-  setLastRenderedWorkspaceHtml('');
+  // keepWorkspaceRenderCache：selectWorkspaceSurface 用。工作空间表面 HTML 是
+  // agent + 浏览 scope + 数据的纯投影，去重条件（HTML 相同且容器已是工作空间
+  // 表面）天然精确——同目标重入 HTML 相同被拦截（0 次原样重建），跨目标切换
+  // HTML 必然不同自然放行。无条件清缓存只会制造一次逐字节相同的整块重建。
+  if (!options?.keepWorkspaceRenderCache) setLastRenderedWorkspaceHtml('');
   setLastRenderedChatSig('');
   clearChatLoadingSession();
   setCurrentWorkspaceArtifactDetail(null);
