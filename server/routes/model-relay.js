@@ -82,7 +82,7 @@ function filterRemoteCatalog(data) {
 function publicSettings(config, authEnabled, remote = {}) {
   return { authEnabled, sharing: { enabled: authEnabled && config.sharing?.enabled === true,
     apiKey: authEnabled ? config.sharing?.apiKey || '' : '' },
-  remote: { origin: remote.origin || '', hasApiKey: !!remote.apiKey } };
+  remote: { origin: remote.origin || '', apiKey: remote.apiKey || '', hasApiKey: !!remote.apiKey } };
 }
 
 // The path selects a wire format, not an upstream URL. Only server-selected
@@ -219,7 +219,7 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
       await saveRemote(connection);
       refreshClients();
     }
-    res.json({ models: catalog.models, remote: { origin: connection.origin, hasApiKey: true } });
+    res.json({ models: catalog.models, remote: { origin: connection.origin, apiKey: connection.apiKey, hasApiKey: true } });
   }
   app.put(MANAGEMENT + '/remote', noStore, connectionSession, json, run(async (req, res) => {
     const origin = normalizeRemoteModelOrigin(req.body?.origin);

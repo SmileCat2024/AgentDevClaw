@@ -543,9 +543,7 @@ const RELAY_EYE_OFF_ICON = '<svg id="relay-eye-off-icon" width="18" height="18" 
 function renderRelayConnection(isZh) {
   const label = (zh, en) => isZh ? zh : en;
   const { remote = {} } = relaySettings || {};
-  const keyPlaceholder = !relaySettings
-    ? label('正在加载…', 'Loading…')
-    : remote.hasApiKey ? label('已保存，留空保持不变', 'Saved; leave blank to keep') : 'claw_…';
+  const keyPlaceholder = !relaySettings ? label('正在加载…', 'Loading…') : 'claw_…';
   return '<div class="settings-section settings-connection-card">'
     + '<div class="settings-connection-row"><div>'
     + '<div class="settings-connection-title">' + label('远程Claw模型', 'Remote Claw models') + '</div>'
@@ -557,7 +555,7 @@ function renderRelayConnection(isZh) {
     + '<div class="settings-field"><label for="claw-relay-origin">' + label('远端工作台地址', 'Remote workbench address') + '</label>'
     + '<input class="settings-input" id="claw-relay-origin" type="url" placeholder="https://claw.example.com" value="' + escapeHtml(remote.origin || '') + '" data-action="modelSettings.relayFieldChanged" data-event="input"></div>'
     + '<div class="settings-field settings-connection-inline"><label for="claw-relay-remote-key">' + label('API Key', 'API Key') + '</label>'
-    + '<div class="settings-key-field"><input class="settings-input" id="claw-relay-remote-key" type="password" autocomplete="new-password" placeholder="' + keyPlaceholder + '" data-action="modelSettings.relayFieldChanged" data-event="input">'
+    + '<div class="settings-key-field"><input class="settings-input" id="claw-relay-remote-key" type="password" autocomplete="new-password" value="' + escapeHtml(remote.apiKey || '') + '" placeholder="' + keyPlaceholder + '" data-action="modelSettings.relayFieldChanged" data-event="input">'
     + '<button class="settings-key-visibility" type="button" aria-label="' + label('显示或隐藏 API Key', 'Show or hide API key') + '" title="' + label('显示或隐藏', 'Show or hide') + '" data-action="modelSettings.toggleRelayKeyVisibility">' + RELAY_EYE_ICON + RELAY_EYE_OFF_ICON + '</button></div></div>'
     + '</div>'
     + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '')

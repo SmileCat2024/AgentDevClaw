@@ -162,9 +162,9 @@ test('connecting a remote Claw works without access protection; sharing still re
     assert.equal(connected.status, 200);
     const body = await connected.json();
     assert.equal(body.models[0].displayName, 'Remote A');
-    assert.deepEqual(body.remote, { origin, hasApiKey: true });
+    assert.deepEqual(body.remote, { origin, apiKey: key, hasApiKey: true });
     const after = await (await fetch(base + management)).json();
-    assert.deepEqual(after.remote, { origin, hasApiKey: true });
+    assert.deepEqual(after.remote, { origin, apiKey: key, hasApiKey: true });
     assert.equal(after.sharing.apiKey, '');
     const sharing = await json(management + '/sharing', { enabled: true }, { Origin: base }, 'PUT');
     assert.equal(sharing.status, 403);

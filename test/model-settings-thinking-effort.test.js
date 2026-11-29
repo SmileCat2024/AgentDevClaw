@@ -179,7 +179,7 @@ describe('模型设置编辑表单渲染', () => {
   it('远程Claw 主页面只保留自动连接卡，共享配置收进子页', async () => {
     await withSettingsHarness(async (h) => {
       h.server.relay = {
-        remote: { origin: 'https://claw.example.com', hasApiKey: true },
+        remote: { origin: 'https://claw.example.com', apiKey: 'claw_fixture', hasApiKey: true },
         sharing: { enabled: true, apiKey: 'claw_fixture' },
         authEnabled: true,
       };
@@ -192,6 +192,7 @@ describe('模型设置编辑表单渲染', () => {
       assert.ok(main.includes('远程Claw模型'), '卡片标题改为远程Claw模型');
       assert.ok(main.includes('data-action="modelSettings.openRelaySharing"'), '主页面有模型共享入口');
       assert.ok(main.includes('id="claw-relay-origin"') && main.includes('id="claw-relay-remote-key"'), '地址与 API Key 输入都在');
+      assert.ok(main.includes('value="claw_fixture"'), '已保存的 API Key 回填进输入框');
       assert.ok(!main.includes('data-action="modelSettings.connectRelay"'), '不再有显式加载按钮');
       assert.ok(!main.includes('data-action="modelSettings.toggleRelaySharing"'), '共享操作不铺在主页面');
 
