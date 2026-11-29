@@ -88,6 +88,7 @@ test('shares native formats on the workbench port and rotates only the model API
   assert.doesNotMatch(text, /upstream-secret|fake-oauth-token|127\.0\.0\.1|imported/);
   const [a, b, c] = JSON.parse(text).data;
   assert.deepEqual([a.displayName, b.displayName, c.displayName], ['A', 'B', 'C']);
+  assert.deepEqual([a.modelName, b.modelName, c.modelName], ['same-upstream-name', 'same-upstream-name', 'same-upstream-name']);
   assert.equal(new Set([a.id, b.id, c.id]).size, 3);
   assert.equal(b.responsesProfile, 'codex');
   assert.equal((await json(MODEL_API_PATH + '/messages', { model: a.id }, auth(key))).status, 400);

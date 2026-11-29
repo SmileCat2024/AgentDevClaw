@@ -4,8 +4,8 @@
 
 ## 配置
 
-1. 在共享端开启工作台访问保护并登录。在「共享本机模型」开启共享，复制工作台地址和本机 API Key。共享默认关闭；关闭工作台访问保护时，共享接口不可用。
-2. 在使用端打开同一页（不需要开启本机访问保护，也不需要登录），填写共享端的工作台地址和 API Key，点击「连接并加载模型」。从目录添加需要的模型（预设名与模型名沿用共享端的预设名，目录 ID 只用于寻址），再像普通模型预设一样使用。首版同时连接一台共享主机。
+1. 在共享端开启工作台访问保护并登录。在「远程Claw模型」卡进入「配置模型共享」，开启共享并复制工作台地址和本机 API Key。共享默认关闭；关闭工作台访问保护时，共享接口不可用。
+2. 在使用端打开同一页（不需要开启本机访问保护，也不需要登录），填写共享端的工作台地址和 API Key，停止输入后自动连接并加载目录。从目录添加需要的模型（显示名沿用共享端的预设名，模型名沿用共享端的模型名，目录 ID 只用于寻址），再像普通模型预设一样使用。首版同时连接一台共享主机。
 3. 重置本机 API Key 后，旧 Key 不能发起新的目录或模型请求，已开始的流可以正常结束。使用端更新同一主机的 Key 即可，不需要重新添加模型。换主机不会改写旧预设的主机绑定。
 
 持有共享 Key 能调用所有具备可解析连接的受支持本机预设（包括后来新增的），不能访问工作台管理接口；远程导入的预设不会再对外共享。共享端所用的上游密钥和地址不进入目录。跨不可信网络使用 HTTPS 的工作台地址。
@@ -14,7 +14,7 @@
 
 模型 API 基地址为工作台地址加 `/model-api/v1`，与工作台登录、旧的远程工作台连接协议独立。
 
-- `GET /models`：`Authorization: Bearer <共享 Key>`。返回 `object: "list"` 和 `data`。每项有 `id`（寻址 ID）、`displayName`（共享端预设名）、`protocol`；OpenAI 模型还有 `apiSurface`（`chat` 或 `responses`）。`responsesProfile: "codex"` 表示 Codex 原生 Responses 请求，不等同于通用 Responses。
+- `GET /models`：`Authorization: Bearer <共享 Key>`。返回 `object: "list"` 和 `data`。每项有 `id`（寻址 ID）、`displayName`（共享端预设名）、`modelName`（共享端预设的模型名）、`protocol`；OpenAI 模型还有 `apiSurface`（`chat` 或 `responses`）。`responsesProfile: "codex"` 表示 Codex 原生 Responses 请求，不等同于通用 Responses。
 - `POST /chat/completions`、`POST /responses`、`POST /messages`：按目录格式发送原生 JSON。寻址 ID 放在 `X-Claw-Model-Id` 请求头，头存在时只按 ID 匹配；没有该头时，`model` 可填目录 `id` 或共享端预设名。Anthropic Messages 也接受 `x-api-key`。其他路径不转发。服务端使用预设对应的上游地址和凭证，替换 `model`，正常响应按原格式返回，不转换流式事件。
 - 模型 ID 对应共享端的具名预设；重置 Key 不会改变 ID。共享端删掉或重命名预设后，旧 ID 不会回退到默认模型。凭证失效、格式不匹配和连接失败显式报错；中转端不重发模型请求。
 

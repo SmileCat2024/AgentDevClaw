@@ -103,6 +103,12 @@ const RELAY_SETTINGS = '/protoclaw/model_relay';
 let relaySettings = null;
 let relayBusy = false;
 let relayError = '';
+// 模型共享是远端连接页下的配置子页（与 Codex 账号管理同构），不在主列表铺卡片；
+// relayKeyVisible 记住远端 API Key 的明文状态，跨重渲染保持；relayCommitTimer 是
+// “输入完自动连接”的防抖句柄。
+let relaySharingView = false;
+let relayKeyVisible = false;
+let relayCommitTimer = null;
 
 const remoteFormat = (model) => model.protocol === 'anthropic' || model.provider === 'anthropic' ? 'Anthropic Messages'
   : model.responsesProfile === 'codex' ? 'Codex Responses'
@@ -114,6 +120,8 @@ async function openSettings() {
   settingsEditing = null;
   codexConnectionView = false;
   codexLoginTarget = null;
+  relaySharingView = false;
+  relayKeyVisible = false;
   settingsData = null;
   setClawSpeechModelConfig(null);
   setClawSpeechPresets([]);
@@ -156,6 +164,9 @@ function closeSettings() {
   settingsData = null;
   relaySettings = null;
   relayError = '';
+  relaySharingView = false;
+  relayKeyVisible = false;
+  if (relayCommitTimer) { clearTimeout(relayCommitTimer); relayCommitTimer = null; }
   if (modelCatalogs) delete modelCatalogs[REMOTE_TAB];
   setSpeechEditing(null);
   setClawSpeechPresets([]);
@@ -239,7 +250,7 @@ function renderOverviewContent(presets, dm, isZh) {
       '<div class="settings-preset-dot"></div>',
       '<div class="settings-preset-info">',
       '<div class="settings-preset-name">' + escapeHtml(p.name || p.model || ('Preset ' + (idx + 1))) + '</div>',
-      '<div class="settings-preset-detail">' + escapeHtml(p.catalogProvider === REMOTE_TAB ? presetSourceLabel(p) + ' · ' + remoteFormat(p) : presetSourceLabel(p) + ' · ' + (p.model || '—'))
+      '<div class="settings-preset-detail">' + escapeHtml(presetSourceLabel(p) + ' · ' + (p.model || '—'))
         + (p.vision ? ' <span class="preset-tag preset-tag-vision">' + (isZh ? '视觉' : 'Vision') + '</span>' : '')
         + (p.authType === 'oauth-codex' ? ' <span class="preset-tag preset-tag-oauth">OAuth</span>' : '')
         + (p.providerName === 'OpenCode Zen' || p.providerName === 'OpenCode Go' ? ' <span class="preset-tag preset-tag-opencode">' + (p.providerName === 'OpenCode Go' ? 'Go' : 'OpenCode') + '</span>' : '')
@@ -369,7 +380,7 @@ function renderModelCatalogSettingsOverlay(host, data) {
           + '</div></div>';
       }
     } else if (isRemote) {
-      connectionArea = renderRelayConnection(isZh);
+      connectionArea = relaySharingView ? renderRelaySharing(isZh) : renderRelayConnection(isZh);
     } else {
       // OpenCode 连接：标题与 API Key 输入同行，输入即自动保存；不做状态徽章提升，保存失败反馈走目录状态区
       connectionArea = '<div class="settings-section settings-connection-card"><div class="settings-connection-row"><div><div class="settings-connection-title">OpenCode</div><div class="settings-connection-description">' + (isZh ? '配置 API Key 连接以发现可用模型，输入后自动保存' : 'Configure an API key to discover models; it saves as you type') + '</div></div><div class="settings-field settings-connection-inline"><label>API Key</label><div class="settings-key-field"><input class="settings-input" id="settings-opencode-key" type="password" autocomplete="new-password" value="' + escapeHtml(connections.opencode?.apiKey || '') + '" placeholder="' + (connections.opencode?.hasApiKey ? (isZh ? '已保存，留空保持不变' : 'Saved; leave blank to keep') : 'sk-…') + '" data-action="modelSettings.openCodeKeyField"><button class="settings-key-visibility" type="button" aria-label="' + (isZh ? '显示或隐藏 API Key' : 'Show or hide API key') + '" title="' + (isZh ? '显示或隐藏' : 'Show or hide') + '" data-action="modelSettings.toggleOpenCodeKeyVisibility"><svg id="opencode-eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg><svg id="opencode-eye-off-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button></div></div></div></div>';
@@ -395,10 +406,11 @@ function renderModelCatalogSettingsOverlay(host, data) {
       + '<button class="settings-btn settings-btn-secondary" type="button" data-action="modelSettings.toggleCatalogMultiSelect">' + (multi ? (isZh ? '退出多选' : 'Exit multi-select') : (isZh ? '多选' : 'Multi-select')) + '</button>'
       + (multi ? '<button class="settings-btn settings-btn-primary" type="button" id="settings-catalog-add-selected" data-action="modelSettings.addSelectedCatalogModels" data-provider="' + escapeHtml(tab) + '">' + (isZh ? '添加所选' + (selectedCount ? '（' + selectedCount + '）' : '') : 'Add selected' + (selectedCount ? ' (' + selectedCount + ')' : '')) + '</button>' : '')
       + '<button class="settings-btn settings-btn-secondary" type="button" data-action="modelSettings.refreshCatalog" data-provider="' + escapeHtml(tab) + '">' + (isZh ? '刷新' : 'Refresh') + '</button>';
-    // 间距节奏由 .settings-catalog-page 统一控制：区块间 16px，标题到内容 12px
+    // 间距节奏由 .settings-catalog-page 统一控制：区块间 16px，标题到内容 12px。
+    // 子页（Codex 账号 / 模型共享）只承载配置，不铺已添加与目录列表。
+    const isSubPage = (isCodex && codexConnectionView) || (isRemote && relaySharingView);
     content = connectionArea
-      + (isCodex && codexConnectionView ? '' : ''
-        + '<div class="settings-section"><div class="settings-section-title">' + (isZh ? '已添加' : 'Added') + '</div>' + addedGrid + '</div>'
+      + (isSubPage ? '' : '<div class="settings-section"><div class="settings-section-title">' + (isZh ? '已添加' : 'Added') + '</div>' + addedGrid + '</div>'
         + '<div class="settings-section"><div class="settings-catalog-toolbar"><div class="settings-section-title">' + (isZh ? '可添加' : 'Available') + '</div><div class="settings-catalog-status">' + statusHtml + '</div><div class="settings-actions">' + toolbarActions + '</div></div>' + availableHtml + '</div>');
   }
 
@@ -432,14 +444,21 @@ function renderModelCatalogSettingsOverlay(host, data) {
   // 配置子页：head 左侧返回按钮（项目既有形态：feature-detail-close + 左箭头，同 ph-settings / feature-store）；
   // 登录子页返回账号列表页，账号列表页返回 Codex 主视图（动作按当前层级分发）
   const isCodexAuthPage = tab === 'codex' && codexConnectionView;
+  const isRelaySharingPage = tab === REMOTE_TAB && relaySharingView;
   const codexAuthHeadTitle = !isCodexAuthPage ? '' : codexLoginTarget
     ? (codexLoginTarget.providerName ? (isZh ? '设置 · 重新登录' : 'Settings · Re-login') : (isZh ? '设置 · 添加账号' : 'Settings · Add account'))
     : (isZh ? '设置 · Codex 账号' : 'Settings · Codex Accounts');
   const codexBackAction = codexLoginTarget ? 'modelSettings.backFromCodexLoginPage' : 'modelSettings.closeCodexConnections';
-  const headLeftHtml = isCodexAuthPage
+  const subPageTitle = isCodexAuthPage ? codexAuthHeadTitle
+    : isRelaySharingPage ? (isZh ? '设置 · 模型共享' : 'Settings · Model sharing') : '';
+  const subPageSubtitle = isCodexAuthPage
+    ? (isZh ? '连接 OpenAI 账户以使用 Codex 模型' : 'Connect your OpenAI account to use Codex models')
+    : (isZh ? '让其他设备使用本机配置的模型' : 'Let other devices use models configured on this Claw');
+  const subPageBackAction = isCodexAuthPage ? codexBackAction : 'modelSettings.closeRelaySharing';
+  const headLeftHtml = isCodexAuthPage || isRelaySharingPage
     ? '<div style="display:flex;align-items:center;gap:4px;">'
-      + '<button class="feature-detail-close" type="button" title="' + (isZh ? '返回' : 'Back') + '" data-action="' + codexBackAction + '" style="margin-right:8px;font-size:16px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></svg></button>'
-      + '<div><div class="feature-detail-title">' + codexAuthHeadTitle + '</div><div class="feature-detail-subtitle">' + (isZh ? '连接 OpenAI 账户以使用 Codex 模型' : 'Connect your OpenAI account to use Codex models') + '</div></div></div>'
+      + '<button class="feature-detail-close" type="button" title="' + (isZh ? '返回' : 'Back') + '" data-action="' + subPageBackAction + '" style="margin-right:8px;font-size:16px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></svg></button>'
+      + '<div><div class="feature-detail-title">' + subPageTitle + '</div><div class="feature-detail-subtitle">' + subPageSubtitle + '</div></div></div>'
     : '<div><div class="feature-detail-title">' + (isZh ? '设置' : 'Settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div>';
   host.innerHTML = '<div class="feature-detail-overlay"><div class="feature-detail-window ph-settings-window">'
     + '<div class="feature-detail-head">' + headLeftHtml + '<button class="feature-detail-close" type="button" data-action="modelSettings.close">×</button></div>'
@@ -455,6 +474,17 @@ function renderModelCatalogSettingsOverlay(host, data) {
     if (focused) {
       input.focus();
       if (start !== null) input.setSelectionRange(start, end);
+    }
+  }
+  // 远端 API Key 的明文状态跨重渲染保持（与 OpenCode 的 key 快照同理）。
+  if (relayKeyVisible) {
+    const relayKeyInput = document.getElementById('claw-relay-remote-key');
+    if (relayKeyInput) {
+      relayKeyInput.type = 'text';
+      const eyeOn = document.getElementById('relay-eye-icon');
+      const eyeOff = document.getElementById('relay-eye-off-icon');
+      if (eyeOn) eyeOn.style.display = 'none';
+      if (eyeOff) eyeOff.style.display = 'block';
     }
   }
   // API Key 失焦即落盘：blur 不冒泡且委托 focusout 会与 innerHTML 替换的
@@ -505,29 +535,62 @@ function renderModelCatalogSettingsOverlay(host, data) {
   }
 }
 
+const RELAY_EYE_ICON = '<svg id="relay-eye-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+const RELAY_EYE_OFF_ICON = '<svg id="relay-eye-off-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+// 远端连接卡：API Key 与 OpenCode 卡同构（同一套 key 框与可见性按钮），
+// 输入防抖后自动保存连接并加载目录，不设显式加载按钮。
 function renderRelayConnection(isZh) {
   const label = (zh, en) => isZh ? zh : en;
-  const { remote = {}, sharing = {}, authEnabled } = relaySettings || {};
+  const { remote = {} } = relaySettings || {};
+  const keyPlaceholder = !relaySettings
+    ? label('正在加载…', 'Loading…')
+    : remote.hasApiKey ? label('已保存，留空保持不变', 'Saved; leave blank to keep') : 'claw_…';
+  return '<div class="settings-section settings-connection-card">'
+    + '<div class="settings-connection-row"><div>'
+    + '<div class="settings-connection-title">' + label('远程Claw模型', 'Remote Claw models') + '</div>'
+    + '<div class="settings-connection-description">' + label('填写远端工作台地址及该主机的模型 API Key，输入完成后自动连接并加载模型；仅使用远端模型无需开启本机访问保护。', 'Enter the remote workbench address and its model API key. It connects automatically once you stop typing. Local access protection is not required to use remote models.') + '</div>'
+    + '</div>'
+    + '<button class="settings-btn settings-btn-secondary" type="button" data-action="modelSettings.openRelaySharing">' + label('配置模型共享', 'Model sharing') + '</button>'
+    + '</div>'
+    + '<div class="settings-row">'
+    + '<div class="settings-field"><label for="claw-relay-origin">' + label('远端工作台地址', 'Remote workbench address') + '</label>'
+    + '<input class="settings-input" id="claw-relay-origin" type="url" placeholder="https://claw.example.com" value="' + escapeHtml(remote.origin || '') + '" data-action="modelSettings.relayFieldChanged" data-event="input"></div>'
+    + '<div class="settings-field settings-connection-inline"><label for="claw-relay-remote-key">' + label('API Key', 'API Key') + '</label>'
+    + '<div class="settings-key-field"><input class="settings-input" id="claw-relay-remote-key" type="password" autocomplete="new-password" placeholder="' + keyPlaceholder + '" data-action="modelSettings.relayFieldChanged" data-event="input">'
+    + '<button class="settings-key-visibility" type="button" aria-label="' + label('显示或隐藏 API Key', 'Show or hide API key') + '" title="' + label('显示或隐藏', 'Show or hide') + '" data-action="modelSettings.toggleRelayKeyVisibility">' + RELAY_EYE_ICON + RELAY_EYE_OFF_ICON + '</button></div></div>'
+    + '</div>'
+    + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '')
+    + '</div>';
+}
+
+// 模型共享配置子页：由远端连接卡的「配置模型共享」进入，形态与 Codex 账号管理一致。
+function renderRelaySharing(isZh) {
+  const label = (zh, en) => isZh ? zh : en;
+  const { sharing = {}, authEnabled } = relaySettings || {};
   const disabled = relayBusy ? ' disabled' : '';
   const button = (action, title, extra = '') => '<button type="button" class="settings-btn settings-btn-secondary" data-action="modelSettings.' + action + '"' + disabled + extra + '>' + title + '</button>';
-  const card = (title, detail, controls) => '<div class="settings-section settings-connection-card"><div><div class="settings-connection-title">' + title + '</div><div class="settings-connection-description">' + detail + '</div></div>' + controls + '</div>';
-  return card(label('连接远端 Claw', 'Connect to a remote Claw'), label('填写远端工作台地址及该主机的模型 API Key；仅使用远端模型无需开启本机访问保护。', 'Enter the remote workbench address and its model API key. Local access protection is not required to use remote models.'),
-    '<div class="settings-row"><div class="settings-field"><label for="claw-relay-origin">' + label('远端工作台地址', 'Remote workbench address') + '</label>'
-    + '<input class="settings-input" id="claw-relay-origin" type="url" data-action="modelSettings.markRelayDraft" data-event="input" placeholder="https://claw.example.com" value="' + escapeHtml(remote.origin || '') + '"></div>'
-    + '<div class="settings-field"><label for="claw-relay-remote-key">' + label('远端 API Key', 'Remote API key') + '</label>'
-    + '<input class="settings-input" id="claw-relay-remote-key" type="password" data-action="modelSettings.markRelayDraft" data-event="input" autocomplete="new-password" placeholder="' + (remote.hasApiKey ? label('已保存，留空保持不变', 'Saved; leave blank to keep') : 'claw_…') + '"></div></div>'
-    + '<div class="settings-actions">' + button('connectRelay', label('连接并加载模型', 'Connect and load models')) + '</div>')
-    + card(label('共享本机模型', 'Share models from this Claw'), !relaySettings ? label('正在加载…', 'Loading…') : !authEnabled
-      ? label('共享需要先开启工作台访问保护并登录；仅连接远端 Claw 不需要。', 'Sharing requires workbench access protection and signing in. Connecting to a remote Claw does not.')
-      : label('开启后，持有本机 Key 的设备可以调用本机所有受支持的模型。', 'Devices with this key can call all supported models configured on this Claw.'),
-    authEnabled ? '<div class="settings-row"><div class="settings-field"><label for="claw-relay-local-key">' + label('本机 API Key', 'This Claw’s API key') + '</label>'
-      + '<input class="settings-input" id="claw-relay-local-key" type="password" readonly value="' + escapeHtml(sharing.apiKey || '') + '"></div></div>'
-      + '<div class="oauth-action-row">' + button('toggleRelaySharing', sharing.enabled ? label('关闭共享', 'Stop sharing') : label('开启共享', 'Start sharing'))
-      + button('showRelayKey', label('显示／隐藏', 'Show / hide'), sharing.apiKey ? '' : ' disabled')
-      + button('copyRelayKey', label('复制 Key', 'Copy key'), sharing.apiKey ? '' : ' disabled')
-      + button('copyRelayAddress', label('复制工作台地址', 'Copy workbench address'))
-      + button('resetRelayKey', label('重置 Key', 'Reset key'), sharing.apiKey ? '' : ' disabled') + '</div>' : '')
-    + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '');
+  if (!relaySettings) {
+    return '<div class="settings-section"><div class="settings-section-title">' + label('模型共享', 'Model sharing') + '</div>'
+      + '<div class="settings-catalog-status">' + label('正在加载…', 'Loading…') + '</div></div>';
+  }
+  if (!authEnabled) {
+    return '<div class="settings-section settings-connection-card">'
+      + '<div class="settings-connection-title">' + label('模型共享', 'Model sharing') + '</div>'
+      + '<div class="settings-connection-description">' + label('共享需要先开启工作台访问保护并登录；仅连接远端 Claw 不需要。', 'Sharing requires workbench access protection and signing in. Connecting to a remote Claw does not.') + '</div></div>';
+  }
+  return '<div class="settings-section settings-connection-card">'
+    + '<div class="settings-connection-title">' + label('共享本机模型', 'Share models from this Claw') + '</div>'
+    + '<div class="settings-connection-description">' + label('开启后，持有本机 Key 的设备可以调用本机所有受支持的模型。', 'Devices with this key can call all supported models configured on this Claw.') + '</div>'
+    + '<div class="settings-row"><div class="settings-field"><label for="claw-relay-local-key">' + label('本机 API Key', 'This Claw’s API key') + '</label>'
+    + '<input class="settings-input" id="claw-relay-local-key" type="password" readonly value="' + escapeHtml(sharing.apiKey || '') + '"></div></div>'
+    + '<div class="oauth-action-row">' + button('toggleRelaySharing', sharing.enabled ? label('关闭共享', 'Stop sharing') : label('开启共享', 'Start sharing'))
+    + button('showRelayKey', label('显示／隐藏', 'Show / hide'), sharing.apiKey ? '' : ' disabled')
+    + button('copyRelayKey', label('复制 Key', 'Copy key'), sharing.apiKey ? '' : ' disabled')
+    + button('copyRelayAddress', label('复制工作台地址', 'Copy workbench address'))
+    + button('resetRelayKey', label('重置 Key', 'Reset key'), sharing.apiKey ? '' : ' disabled') + '</div>'
+    + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '')
+    + '</div>';
 }
 
 async function relayRequest(suffix, method = 'GET', payload) {
@@ -581,14 +644,47 @@ async function updateRelay(suffix, payload) {
   }
 }
 
+// 输入即连接：地址或 Key 还在输入中时不发请求，等防抖窗口结束后再提交。
+// 已保存过 Key 时，只改地址也可以直接连接（服务端保留原 Key）。
 function connectRelay() {
-  const origin = document.getElementById('claw-relay-origin')?.value.trim();
-  const apiKey = document.getElementById('claw-relay-remote-key')?.value.trim();
+  const origin = document.getElementById('claw-relay-origin')?.value.trim() || '';
+  const apiKey = document.getElementById('claw-relay-remote-key')?.value.trim() || '';
+  if (!origin) return;
+  if (!apiKey && !relaySettings?.remote?.hasApiKey) return;
   let changedHost = false;
   try { changedHost = !!relaySettings?.remote?.origin && new URL(origin).origin !== relaySettings.remote.origin; } catch {}
   const isZh = getCurrentLanguage() === 'zh';
   if (changedHost && !confirm(isZh ? '更换主机后，原主机的模型将不可用，不会自动改连新主机。继续？' : 'Models from the previous host will become unavailable and will not be redirected. Continue?')) return;
   return updateRelay('/remote', { origin, apiKey });
+}
+
+const RELAY_COMMIT_DELAY = 800;
+function relayFieldChanged(input) {
+  input.dataset.dirty = 'true';
+  if (relayCommitTimer) clearTimeout(relayCommitTimer);
+  relayCommitTimer = setTimeout(() => { relayCommitTimer = null; connectRelay(); }, RELAY_COMMIT_DELAY);
+}
+
+function toggleRelayKeyVisibility() {
+  const input = document.getElementById('claw-relay-remote-key');
+  if (!input) return;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  relayKeyVisible = show;
+  const eyeOn = document.getElementById('relay-eye-icon');
+  const eyeOff = document.getElementById('relay-eye-off-icon');
+  if (eyeOn) eyeOn.style.display = show ? 'none' : 'block';
+  if (eyeOff) eyeOff.style.display = show ? 'block' : 'none';
+}
+
+function openRelaySharing() {
+  relaySharingView = true;
+  renderSettingsOverlay();
+}
+
+function closeRelaySharing() {
+  relaySharingView = false;
+  renderSettingsOverlay();
 }
 
 async function copyRelayValue(value) {
@@ -668,13 +764,15 @@ async function addCatalogModels(provider, ids) {
       const origin = relaySettings?.remote?.origin;
       if (!origin || data.presets.some((p) => p.catalogProvider === REMOTE_TAB && p.remoteOrigin === origin
         && (p.remoteModelId || p.model) === model.id)) continue;
-      // 名称与模型名原样继承共享端预设名；目录 ID 只用于寻址，不进展示面。
-      const baseName = model.displayName || model.id;
-      let name = baseName;
-      for (let n = 2; data.presets.some((p) => p.name === name); n++) name = baseName + ' (' + n + ')';
+      // 显示名继承共享端的 displayName，模型名继承共享端预设的模型名；
+      // 目录 ID 只用于寻址，不进展示面。
+      const displayName = model.displayName || model.id;
+      const modelName = model.modelName || displayName;
+      let name = displayName;
+      for (let n = 2; data.presets.some((p) => p.name === name); n++) name = displayName + ' (' + n + ')';
       data.presets.push({ ...newPresetGenerationDefaults(), name, providerName: '远程Claw',
         catalogProvider: REMOTE_TAB, remoteOrigin: origin, remoteModelId: model.id, provider: model.protocol,
-        model: baseName, apiSurface: model.apiSurface, responsesProfile: model.responsesProfile,
+        model: modelName, apiSurface: model.apiSurface, responsesProfile: model.responsesProfile,
         vision: model.vision, contextLength: model.contextLength, compressRatio: model.compressRatio,
         thinkingEffort: model.thinkingEffort, thinkingBudgetTokens: model.thinkingBudgetTokens, maxTokens: model.maxTokens });
       continue;
@@ -839,7 +937,7 @@ function startCodexLoginFromPage() {
 
 function modelCatalogPresetCard(preset, idx, isZh, missing, isActive) {
   const providerLabel = preset.catalogProvider === REMOTE_TAB ? '远程Claw · ' + remoteFormat(preset) : presetSourceLabel(preset);
-  const detailLabel = preset.catalogProvider === REMOTE_TAB ? providerLabel : providerLabel + ' · ' + (preset.model || '—');
+  const detailLabel = providerLabel + ' · ' + (preset.model || '—');
   // 与总览/语音预设卡同构：圆点 + 名称/详情 + 编辑/删除图标按钮，整卡点击应用
   const tier = isCodexPreset(preset) ? selectedCodexTier(preset) : '';
   const tierMeta = Array.isArray(preset.serviceTiers) ? preset.serviceTiers.find((item) => item.id === tier) : null;
@@ -1106,7 +1204,7 @@ function renderSettingsEditForm(editIdx, presets, isZh) {
     '</div>',
     '<div class="settings-field">',
     '<label>Model</label>',
-    '<div class="settings-static-value">' + escapeHtml(isRemote ? (preset.name || '—') : (preset.model || '—')) + '</div>',
+    '<div class="settings-static-value">' + escapeHtml(isRemote && /^claw-[a-f0-9]{64}$/.test(preset.model || '') ? '—' : (preset.model || '—')) + '</div>',
     '</div>',
     ...(isCodex ? [
       '<div class="settings-field settings-service-tier-field">',
@@ -1729,6 +1827,8 @@ const switchSettingsTab = function(tab) {
   settingsEditing = null;
   codexConnectionView = false;
   codexLoginTarget = null;
+  relaySharingView = false;
+  if (relayCommitTimer) { clearTimeout(relayCommitTimer); relayCommitTimer = null; }
   if (tab === 'speech') setSpeechEditing(null);
   renderSettingsOverlay();
   if (tab === 'codex') {
@@ -1765,8 +1865,10 @@ window.ClawFW.actions.registerMany({
   'modelSettings.toggleCatalogMultiSelect': () => toggleCatalogMultiSelect(),
   'modelSettings.addSelectedCatalogModels': (el) => addSelectedCatalogModels(el.dataset.provider),
   'modelSettings.refreshCatalog': (el) => refreshModelCatalog(el.dataset.provider),
-  'modelSettings.markRelayDraft': (el) => { el.dataset.dirty = 'true'; },
-  'modelSettings.connectRelay': () => connectRelay(),
+  'modelSettings.relayFieldChanged': (el) => relayFieldChanged(el),
+  'modelSettings.toggleRelayKeyVisibility': () => toggleRelayKeyVisibility(),
+  'modelSettings.openRelaySharing': () => openRelaySharing(),
+  'modelSettings.closeRelaySharing': () => closeRelaySharing(),
   'modelSettings.toggleRelaySharing': () => updateRelay('/sharing', { enabled: !relaySettings?.sharing?.enabled }),
   'modelSettings.showRelayKey': () => {
     const input = document.getElementById('claw-relay-local-key');

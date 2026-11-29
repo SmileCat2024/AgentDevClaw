@@ -58,6 +58,7 @@ function resolveShared(name, presetData, resolveAccessToken) {
 function toPublicModel(target) {
   const { config, meta, preset } = target;
   return { id: modelId(meta.presetName), object: 'model', displayName: meta.presetName,
+    modelName: config.model,
     protocol: config.provider, apiSurface: config.apiSurface,
     ...(config.responsesProfile === 'codex' ? { responsesProfile: 'codex' } : {}),
     vision: config.vision === true, contextLength: meta.contextLength, compressRatio: meta.compressRatio,
@@ -70,6 +71,7 @@ function filterRemoteCatalog(data) {
   return data.data.filter((m) => typeof m?.id === 'string' && MODEL_ID_PATTERN.test(m.id)
     && (m.protocol === 'anthropic' || (m.protocol === 'openai' && ['chat', 'responses'].includes(m.apiSurface)))).map((m) => ({
     id: m.id, displayName: typeof m.displayName === 'string' ? m.displayName : m.id,
+    modelName: typeof m.modelName === 'string' ? m.modelName : '',
     protocol: m.protocol, apiSurface: m.protocol === 'openai' ? m.apiSurface : undefined,
     ...(m.protocol === 'openai' && m.apiSurface === 'responses' && m.responsesProfile === 'codex' ? { responsesProfile: 'codex' } : {}),
     vision: m.vision === true, contextLength: m.contextLength, compressRatio: m.compressRatio,

@@ -84,13 +84,24 @@ async function withSettingsHarness(fn) {
   const trackingDocument = createTrackingDocument();
   // 服务端载荷：seedCustomPreset 只换「服务端给什么」，设置面板经 openSettings
   // 的真实读取链（GET /protoclaw/model_config）取得设置数据（不再借宿 window.ClawFW）。
-  const server = { config: { defaultModel: {}, agent: {} }, presets: [] };
+  const server = { config: { defaultModel: {}, agent: {} }, presets: [], relay: null, calls: [] };
   return withP2EsmCase({
     globals: {
       document: trackingDocument,
-      fetch: async (url) => {
-        if (String(url) === '/protoclaw/model_config') {
+      fetch: async (url, init = {}) => {
+        const target = String(url);
+        server.calls.push({ url: target, method: init.method || 'GET' });
+        if (target === '/protoclaw/model_config') {
           return { ok: true, json: async () => ({ config: server.config, presets: server.presets }) };
+        }
+        if (target === '/protoclaw/model_relay') {
+          return { ok: true, json: async () => server.relay || { remote: {}, sharing: {}, authEnabled: true } };
+        }
+        if (target === '/protoclaw/model_relay/remote') {
+          return { ok: true, json: async () => ({ remote: { origin: 'https://claw.example.com', hasApiKey: true }, models: [] }) };
+        }
+        if (target === '/protoclaw/model_relay/catalog') {
+          return { ok: true, json: async () => ({ models: [] }) };
         }
         return { ok: true, json: async () => ({}) };
       },
@@ -162,6 +173,64 @@ describe('模型设置编辑表单渲染', () => {
       assert.ok(select.innerHTML.includes('<option value="medium" selected'), '当前值 medium 选中');
       assert.ok(select.innerHTML.includes('<option value="minimal"'), 'openai 档位集合含 minimal');
       assert.ok(!select.innerHTML.includes('<option value="max"'), 'openai 档位不含 anthropic 的 max');
+    });
+  });
+
+  it('远程Claw 主页面只保留自动连接卡，共享配置收进子页', async () => {
+    await withSettingsHarness(async (h) => {
+      h.server.relay = {
+        remote: { origin: 'https://claw.example.com', hasApiKey: true },
+        sharing: { enabled: true, apiKey: 'claw_fixture' },
+        authEnabled: true,
+      };
+      window.ClawFW.settingsTab = 'claw-remote';
+      await h.module.openSettings();
+      await h.settle();
+
+      const host = h.trackingDocument.elements.get('settings-overlay-host');
+      const main = host.innerHTML;
+      assert.ok(main.includes('远程Claw模型'), '卡片标题改为远程Claw模型');
+      assert.ok(main.includes('data-action="modelSettings.openRelaySharing"'), '主页面有模型共享入口');
+      assert.ok(main.includes('id="claw-relay-origin"') && main.includes('id="claw-relay-remote-key"'), '地址与 API Key 输入都在');
+      assert.ok(!main.includes('data-action="modelSettings.connectRelay"'), '不再有显式加载按钮');
+      assert.ok(!main.includes('data-action="modelSettings.toggleRelaySharing"'), '共享操作不铺在主页面');
+
+      window.ClawFW.actions.invoke('modelSettings.openRelaySharing', {}, { type: 'click' });
+      await h.settle();
+      const sharingPage = host.innerHTML;
+      assert.ok(sharingPage.includes('设置 · 模型共享'), '进入模型共享子页');
+      assert.ok(sharingPage.includes('data-action="modelSettings.closeRelaySharing"'), '子页有返回按钮');
+      assert.ok(sharingPage.includes('data-action="modelSettings.toggleRelaySharing"'), '子页有共享开关');
+      assert.ok(sharingPage.includes('id="claw-relay-local-key"'), '子页有本机 API Key');
+      assert.ok(!sharingPage.includes('id="claw-relay-origin"'), '子页不铺远端连接表单');
+
+      window.ClawFW.actions.invoke('modelSettings.closeRelaySharing', {}, { type: 'click' });
+      await h.settle();
+      assert.ok(host.innerHTML.includes('远程Claw模型'), '返回远程连接主页面');
+    });
+  });
+
+  it('远端地址与 Key 输入完成后自动提交连接，无需按钮', async (t) => {
+    await withSettingsHarness(async (h) => {
+      h.server.relay = { remote: { origin: 'https://claw.example.com', hasApiKey: true },
+        sharing: {}, authEnabled: true, models: [] };
+      window.ClawFW.settingsTab = 'claw-remote';
+      await h.module.openSettings();
+      await h.settle();
+      const origin = h.trackingDocument.getElementById('claw-relay-origin');
+      const key = h.trackingDocument.getElementById('claw-relay-remote-key');
+      origin.value = 'https://claw.example.com';
+      key.value = 'claw_fixture';
+
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      window.ClawFW.actions.invoke('modelSettings.relayFieldChanged', origin, { type: 'input' });
+      window.ClawFW.actions.invoke('modelSettings.relayFieldChanged', key, { type: 'input' });
+      t.mock.timers.tick(1500);
+      await h.settle();
+
+      const call = h.server.calls.find((entry) => entry.url === '/protoclaw/model_relay/remote');
+      assert.ok(call, '停止输入后自动提交远端连接');
+      assert.equal(call.method, 'PUT');
     });
   });
 

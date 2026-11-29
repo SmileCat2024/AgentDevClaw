@@ -138,6 +138,9 @@ test('two Claws discover native formats, add a preset and keep it after rotating
   // 使用端不开启访问保护：连接与调用远端模型不以此为前提。
   const consumer = await open(consuming, 'light', { enableAuth: false });
   await owner.bringToFront();
+  // 共享配置收在「远程Claw模型」卡的子页里，与 Codex 账号管理同构。
+  await owner.locator('[data-action="modelSettings.openRelaySharing"]').click();
+  assert.equal(await owner.locator('[data-action="modelSettings.closeRelaySharing"]').count(), 1);
   const localKey = owner.locator('#claw-relay-local-key');
   await owner.locator('[data-action="modelSettings.toggleRelaySharing"]').click();
   await owner.waitForFunction(() => document.querySelector('#claw-relay-local-key')?.value.startsWith('claw_'));
@@ -149,10 +152,9 @@ test('two Claws discover native formats, add a preset and keep it after rotating
   await owner.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, key, { timeout: 5000 });
   async function connect(apiKey) {
     await consumer.bringToFront();
+    const done = consumer.waitForResponse((res) => res.url().endsWith('/model_relay/remote') && res.request().method() === 'PUT', { timeout: 5000 });
     await consumer.locator('#claw-relay-origin').fill(sharing.origin);
     await consumer.locator('#claw-relay-remote-key').fill(apiKey);
-    const done = consumer.waitForResponse((res) => res.url().endsWith('/model_relay/remote') && res.request().method() === 'PUT', { timeout: 5000 });
-    await consumer.locator('[data-action="modelSettings.connectRelay"]').click();
     assert.equal((await done).status(), 200);
   }
   await connect(key);
