@@ -5,7 +5,9 @@
  * GET /protoclaw/topic_groups
  *   ?agentId=programming-helper&projectId=…|openDirectory=…
  *   返回当前范围内全部显式会话引用连通分量（主题簇），按真实会话更新时间
- *   倒序，已合并簇标注（title 自定义值优先、summary）。
+ *   倒序，已合并簇标注（title 自定义值优先、summary）。threads 是当前范围
+ *   内的成员；relations 是关系图数据面（簇内全部成员 + 成员之间的有向
+ *   引用边），供主题详情展示对话之间的关系。
  *
  * PUT /protoclaw/topic_groups/:topicId
  *   body { title?, summary?, docs?, commits? }（至少其一）

@@ -401,7 +401,8 @@ function computeTopicGroupsFromSnapshot(snapshot, { agentId = '', projectId = ''
       return Math.max(...values.map(timestampOf));
     };
     const latest = filtered.reduce((best, member) => Math.max(best, latestForMember(member)), 0);
-    const sortedMembers = [...filtered].sort((a, b) => latestForMember(b) - latestForMember(a) || a.threadId.localeCompare(b.threadId));
+    const byRecency = (a, b) => latestForMember(b) - latestForMember(a) || a.threadId.localeCompare(b.threadId);
+    const sortedMembers = [...filtered].sort(byRecency);
     // 线程标题回退链：thread record 标题（近期线程普遍未维护）→ 该线程
     // 最新一代会话的标题。看板与工具面都以会话标题兜底，避免大面积
     // 「未命名」。
@@ -412,18 +413,53 @@ function computeTopicGroupsFromSnapshot(snapshot, { agentId = '', projectId = ''
       const headSessionId = Array.isArray(member.sessionIds) ? (member.sessionIds.at(-1) || '') : '';
       return text(sessionMeta[`${member.agentId}/${headSessionId}`]?.title);
     };
+    const threadEntry = (member) => ({
+      threadId: member.threadId,
+      title: threadTitle(member),
+      agentId: text(member.agentId),
+      updatedAt: new Date(latestForMember(member) || 0).toISOString(),
+      generations: member.generations || 0,
+      sessionIds: Array.isArray(member.sessionIds) ? member.sessionIds : [],
+      headSessionId: Array.isArray(member.sessionIds) ? (member.sessionIds.at(-1) || '') : '',
+    });
+    // 成员归属（projectId / openDirectory）：取最新一代带归属的会话；整条
+    // 线程的会话都没有归属时两者为空串（范围过滤对它恒不命中）。
+    const ownerScopeOf = (member) => {
+      const sessionIds = Array.isArray(member.sessionIds) ? member.sessionIds : [];
+      for (const sessionId of [...sessionIds].reverse()) {
+        const session = sessionMeta[`${member.agentId}/${sessionId}`];
+        if (session && (text(session.projectId) || text(session.openDirectory))) {
+          return { projectId: text(session.projectId), openDirectory: text(session.openDirectory) };
+        }
+      }
+      return { projectId: '', openDirectory: '' };
+    };
+    const inScope = new Set(filtered.map((member) => member.threadId));
+    const memberSet = new Set(memberThreadIds);
     groups.push({
       id: `relation_${crypto.createHash('sha1').update(memberThreadIds.join('\0')).digest('hex').slice(0, 12)}`,
       threadIds: memberThreadIds,
-      threads: sortedMembers.map((member) => ({
-        threadId: member.threadId,
-        title: threadTitle(member),
-        agentId: text(member.agentId),
-        updatedAt: new Date(latestForMember(member) || 0).toISOString(),
-        generations: member.generations || 0,
-        sessionIds: Array.isArray(member.sessionIds) ? member.sessionIds : [],
-        headSessionId: Array.isArray(member.sessionIds) ? (member.sessionIds.at(-1) || '') : '',
-      })),
+      threads: sortedMembers.map(threadEntry),
+      // 关系图数据面（主题详情的对话关系图）：threads 是簇内**全部**成员
+      //（含被当前 agent / 项目 / 目录范围过滤掉的，inScope=false，并带归属
+      // 供前端标注来源），links 是成员之间的有向引用边（source 线程里有
+      // 会话显式引用过 target）。看板卡片仍以上面的 threads（范围内成员）
+      // 为准，两者口径不同、不要互换。
+      relations: {
+        threads: [...members].sort(byRecency).map((member) => ({
+          ...threadEntry(member),
+          ...ownerScopeOf(member),
+          inScope: inScope.has(member.threadId),
+        })),
+        links: (Array.isArray(snapshot.edges) ? snapshot.edges : [])
+          .filter((edge) => memberSet.has(edge.source) && memberSet.has(edge.target))
+          .map((edge) => ({
+            source: edge.source,
+            target: edge.target,
+            count: edge.count || 1,
+            lastSeenAt: text(edge.lastSeenAt),
+          })),
+      },
       fallbackTitle: sortedMembers.map(threadTitle).find(Boolean) || '',
       updatedAt: new Date(latest || 0).toISOString(),
       memberCount: filtered.length,

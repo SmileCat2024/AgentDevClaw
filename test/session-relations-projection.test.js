@@ -309,6 +309,111 @@ describe('getTopicGroups', () => {
       await fs.rm(localRoot, { recursive: true, force: true }).catch(() => {});
     }
   });
+
+  it('exposes the relation graph per group: every cluster member with scope flags, plus directed links between members', async () => {
+    resetRelationsMemo();
+    // 独立数据根：一个簇横跨两个目录与一个项目（目录外的成员只在关系图
+    // 口径里出现），另有互不相关的第二个簇（它的边不得串入前者的关系图）。
+    const localRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-relations-graph-'));
+    try {
+      await writeThreads(localRoot, [
+        { threadId: 'wt-src', workspaceId: 'programming-helper', title: '源线程', sessionIds: ['s-src'] },
+        { threadId: 'wt-dst', workspaceId: 'programming-helper', title: '下游', sessionIds: ['s-dst'] },
+        { threadId: 'wt-bridge', workspaceId: 'programming-helper', title: '其他目录的中转', sessionIds: ['s-bridge'] },
+        { threadId: 'wt-leaf', workspaceId: 'programming-helper', title: '其他目录的叶子', sessionIds: ['s-leaf'] },
+        { threadId: 'wt-proj', workspaceId: 'programming-helper', title: '同目录项目内', sessionIds: ['s-proj'] },
+        { threadId: 'wt-x', workspaceId: 'programming-helper', title: '无关簇 X', sessionIds: ['s-x'] },
+        { threadId: 'wt-y', workspaceId: 'programming-helper', title: '无关簇 Y', sessionIds: ['s-y'] },
+      ]);
+      await writeIndex(localRoot, [
+        { id: 's-src', updatedAt: '2026-11-14T10:00:00.000Z', openDirectory: 'D:/a' },
+        { id: 's-dst', updatedAt: '2026-11-14T09:00:00.000Z', openDirectory: 'D:/a' },
+        { id: 's-bridge', updatedAt: '2026-11-14T09:50:00.000Z', openDirectory: 'D:/b' },
+        { id: 's-leaf', updatedAt: '2026-11-14T09:30:00.000Z', openDirectory: 'D:/b' },
+        { id: 's-proj', updatedAt: '2026-11-14T09:40:00.000Z', projectId: 'prj_1', openDirectory: 'D:/a' },
+        // 无关簇同属当前目录：它出现在看板里，但它的边不得串入前者的关系图。
+        { id: 's-x', updatedAt: '2026-11-14T08:30:00.000Z', openDirectory: 'D:/a' },
+        { id: 's-y', updatedAt: '2026-11-14T08:00:00.000Z', openDirectory: 'D:/a' },
+      ]);
+      const ref = (sessionId) => refReminder([`- ${sessionId}「t」 — agentId: programming-helper（身份: main）`]);
+      await writeSnapshot(localRoot, 's-src', [ref('s-dst'), ref('s-dst')]); // 重复引用 → count 2
+      await writeSnapshot(localRoot, 's-dst', [ref('s-src')]); // 与 wt-src 互引
+      await writeSnapshot(localRoot, 's-bridge', [refReminder([
+        '- s-src「t」 — agentId: programming-helper（身份: main）',
+        '- s-leaf「t」 — agentId: programming-helper（身份: main）',
+      ])]);
+      await writeSnapshot(localRoot, 's-leaf', []);
+      await writeSnapshot(localRoot, 's-proj', [ref('s-src')]);
+      await writeSnapshot(localRoot, 's-x', [ref('s-y')]);
+      await writeSnapshot(localRoot, 's-y', []);
+
+      const byDir = await getTopicGroups({
+        agentId: 'programming-helper', openDirectory: 'D:/a', dataRoot: localRoot, force: true,
+      });
+      assert.equal(byDir.groups.length, 2);
+      const main = byDir.groups.find((group) => group.threadIds.includes('wt-src'));
+      // 看板列表口径不变：只有当前目录内的成员（同目录项目内的会话也算在内）。
+      assert.deepEqual(main.threads.map((thread) => thread.threadId), ['wt-src', 'wt-proj', 'wt-dst']);
+      assert.equal(main.memberCount, 3);
+      // 关系图口径：簇内全部成员，按最近更新排序，逐个带范围标记与归属
+      //（projectId / openDirectory 取自最新一代带归属的会话）。
+      assert.deepEqual(
+        main.relations.threads.map((thread) => [thread.threadId, thread.inScope, thread.projectId, thread.openDirectory]),
+        [
+          ['wt-src', true, '', 'D:/a'],
+          ['wt-bridge', false, '', 'D:/b'],
+          ['wt-proj', true, 'prj_1', 'D:/a'],
+          ['wt-leaf', false, '', 'D:/b'],
+          ['wt-dst', true, '', 'D:/a'],
+        ],
+      );
+      assert.equal(main.relations.threads[0].title, '源线程');
+      assert.equal(main.relations.threads[0].headSessionId, 's-src');
+      // 边：成员之间的有向引用（含跨范围的），重复引用累计 count，
+      // lastSeenAt 是引用方会话的更新时间。
+      assert.deepEqual(
+        main.relations.links.map((link) => [link.source, link.target, link.count]).sort(),
+        [
+          ['wt-bridge', 'wt-leaf', 1],
+          ['wt-bridge', 'wt-src', 1],
+          ['wt-dst', 'wt-src', 1],
+          ['wt-proj', 'wt-src', 1],
+          ['wt-src', 'wt-dst', 2],
+        ],
+      );
+      assert.equal(
+        main.relations.links.find((link) => link.source === 'wt-src' && link.target === 'wt-dst').lastSeenAt,
+        '2026-11-14T10:00:00.000Z',
+      );
+      const unrelated = byDir.groups.find((group) => group.id !== main.id);
+      assert.deepEqual(
+        unrelated.relations.links.map((link) => [link.source, link.target]),
+        [['wt-x', 'wt-y']],
+        'links of an unrelated cluster never leak into this group',
+      );
+
+      // 项目范围：列表只剩项目内成员，关系图仍是整簇、仅它被标记为范围内。
+      const byProject = await getTopicGroups({
+        agentId: 'programming-helper', projectId: 'prj_1', dataRoot: localRoot, force: true,
+      });
+      assert.equal(byProject.groups.length, 1);
+      assert.deepEqual(byProject.groups[0].threads.map((thread) => thread.threadId), ['wt-proj']);
+      assert.deepEqual(
+        byProject.groups[0].relations.threads.filter((thread) => thread.inScope).map((thread) => thread.threadId),
+        ['wt-proj'],
+      );
+      assert.equal(byProject.groups[0].relations.threads.length, 5);
+
+      // 不带范围：全部成员都在范围内。
+      const all = await getTopicGroups({ agentId: 'programming-helper', dataRoot: localRoot, force: true });
+      const allMain = all.groups.find((group) => group.id === main.id);
+      assert.ok(allMain.relations.threads.every((thread) => thread.inScope === true));
+      assert.equal(allMain.relations.threads.length, allMain.relations.threads.filter((thread) => thread.inScope).length);
+    } finally {
+      resetRelationsMemo();
+      await fs.rm(localRoot, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 });
 
 describe('getThreadRelations', () => {
