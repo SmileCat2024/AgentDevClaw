@@ -7,7 +7,7 @@
  */
 import express from 'express';
 import { sendIPCtoSession, sendIPCToRuntime } from '../shared/ipc.js';
-import { getRuntimeByViewerAgentId } from '../shared/agent-access.js';
+import { getRuntimeByViewerAgentId, isManagedRuntimeRunning } from '../shared/agent-access.js';
 import { resolveRuntimeControlTarget } from '../shared/operation-target.js';
 import { bareId, resolveForwardHostTarget, forwardProtoclawRoute, readForwardTargetError } from '../shared/remote-forward.js';
 import { buildLocalFailureResponse } from '../shared/operation-contract.js';
@@ -79,7 +79,7 @@ export function setupToolStateRoutes(app) {
       // Priority 1: runtimeId (viewerAgentId)
       if (runtimeId && typeof runtimeId === 'string') {
         const rt = getRuntimeByViewerAgentId(runtimeId);
-        if (rt && rt.process && rt.process.exitCode === null && !rt.stopped) {
+        if (isManagedRuntimeRunning(rt)) {
           try {
             delivered = sendIPCToRuntime(rt, message) ? 1 : 0;
           } catch (err) {

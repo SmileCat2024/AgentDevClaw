@@ -72,7 +72,7 @@ import {
   managedAgents, assemblyRuntimeProcesses,
   getManagedRuntimeKey, listAgentRuntimes, pickPrimaryAgentRuntime,
   getAgentRuntime, getAssemblyRuntime, stopAssemblyRuntime, buildStatus,
-  isManagedRuntimeRunning, getRuntimeByViewerAgentId,
+  isChildProcessRunning, isManagedRuntimeRunning, getRuntimeByViewerAgentId,
 } from './server/shared/agent-access.js';
 import {
   getPrebuiltAgentSessionDir, getPrebuiltSessionFilePath, getPrebuiltSessionIndexPath,
@@ -1880,9 +1880,9 @@ async function shutdown(exitCode = 0) {
       // 停听但进程不死，ViewerWorker 端口持续占用）。
       const runtimes = [...managedAgents.values(), ...assemblyRuntimeProcesses.values()];
       const children = runtimes.map((runtime) => runtime.process)
-        .filter((child, index, all) => child && child.exitCode === null && all.indexOf(child) === index);
+        .filter((child, index, all) => isChildProcessRunning(child) && all.indexOf(child) === index);
       for (const runtime of runtimes) {
-        if (runtime.process && runtime.process.exitCode === null) {
+        if (isChildProcessRunning(runtime.process)) {
           // 整个宿主关闭不等于用户停止对话：保留 board=running，让下次启动
           // 的 threadRestartResume 能识别中断轮次并继续恢复。
           markRuntimeForHostShutdown(runtime);
@@ -1891,7 +1891,7 @@ async function shutdown(exitCode = 0) {
       for (const child of children) child.kill('SIGTERM');
       await Promise.all(children.map(async (child) => {
         await waitForProcessExit(child);
-        if (child.exitCode === null) child.kill('SIGKILL');
+        if (isChildProcessRunning(child)) child.kill('SIGKILL');
       }));
 
       if (httpServer?.listening) {

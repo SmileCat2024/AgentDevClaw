@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getAgentRuntime } from '../shared/agent-access.js';
+import { getAgentRuntime, isManagedRuntimeRunning } from '../shared/agent-access.js';
 import { isAuthEnabled, resolveRequestAuth } from '../auth.js';
 import { getSessionOperation } from '../shared/session-operation.js';
 import { FeatureCommunicationStore, normalizeFeatureCommunicationTarget } from '../feature-communication-store.js';
@@ -163,7 +163,7 @@ export function setupFeatureCommunicationRoutes(app, express, { communicationSto
       return res.status(409).json({ ok: false, code: 'session_operation_in_progress', error: `Session is busy with ${activeOperation}` });
     }
     const runtime = getAgentRuntime(target.agentId, target.sessionId);
-    if (!runtime || runtime.stopped || !runtime.process || runtime.process.exitCode !== null) return res.status(503).json({ ok: false, code: 'runtime_not_connected' });
+    if (!isManagedRuntimeRunning(runtime)) return res.status(503).json({ ok: false, code: 'runtime_not_connected' });
     const requestId = randomUUID();
     const pending = communicationStore.beginRequest(target, requestId, { timeoutMs: requestTimeoutMs });
     const message = { type: 'feature-comms-request', requestId, featureId: target.featureId, channelId: target.channelId, requestType: body.requestType, payload: body.payload ?? null, __targetSessionId: target.sessionId };

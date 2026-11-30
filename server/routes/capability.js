@@ -8,7 +8,7 @@
  *   POST /protoclaw/capability_invoke → invoke one session command
  */
 
-import { getAgentRuntime } from '../shared/agent-access.js';
+import { getAgentRuntime, isManagedRuntimeRunning } from '../shared/agent-access.js';
 import { deliverViaHostRequestChannel } from '../shared/viewer-host-request.js';
 import { resolveRuntimeControlTarget } from '../shared/operation-target.js';
 import { bareId, resolveForwardHostTarget, forwardProtoclawRoute, readForwardTargetError } from '../shared/remote-forward.js';
@@ -42,7 +42,7 @@ const HOST_COMMANDS = [
 async function requestCapabilityState(agentId, sessionId, message, { timeoutMs = 15000, deliverHostRequest = deliverViaHostRequestChannel } = {}) {
   const runtime = getAgentRuntime(agentId, sessionId);
   const child = runtime?.process;
-  if (!runtime || runtime.stopped || !child || child.exitCode !== null) {
+  if (!isManagedRuntimeRunning(runtime)) {
     return { ok: false, error: 'session runtime not connected' };
   }
   if (typeof child.send !== 'function' || typeof child.on !== 'function') {

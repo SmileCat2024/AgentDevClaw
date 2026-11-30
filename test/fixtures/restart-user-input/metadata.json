@@ -1,6 +1,7 @@
 {
   "id": "restart-user-input-fixture",
   "name": "Restart input fixture",
+  "sessionBundle": true,
   "defaultAgentId": "main",
   "agents": [
     { "id": "main", "displayName": "Main helper" },

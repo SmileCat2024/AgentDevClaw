@@ -219,8 +219,8 @@ export function createAgentDiscoveryModule(ctx) {
     return enrichAgent(agent);
   }
 
-  async function readViewerJson(pathname) {
-    const response = await viewerFetch(VIEWER_ORIGIN, pathname);
+  async function readViewerJson(pathname, init) {
+    const response = await viewerFetch(VIEWER_ORIGIN, pathname, init);
     if (!response.ok) {
       throw new Error(`Viewer request failed: ${pathname} ${response.status}`);
     }

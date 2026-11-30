@@ -1,4 +1,4 @@
-import { getAgentRuntime, listAgentRuntimes, managedAgents } from './agent-access.js';
+import { getAgentRuntime, isManagedRuntimeRunning, listAgentRuntimes, managedAgents } from './agent-access.js';
 import { log } from './string-helpers.js';
 
 /**
@@ -7,7 +7,7 @@ import { log } from './string-helpers.js';
  * identity, so the runtime's own selectedSessionId is authoritative.
  */
 export function sendIPCToRuntime(runtime, message) {
-  if (!runtime?.process || runtime.process.exitCode !== null || runtime.stopped) {
+  if (!isManagedRuntimeRunning(runtime)) {
     return false;
   }
   const targetSessionId = runtime.selectedSessionId;
@@ -35,7 +35,7 @@ export function sendIPCToRuntime(runtime, message) {
  */
 export function sendIPCtoSession(targetAgentId, targetSessionId, message) {
   const runtime = getAgentRuntime(targetAgentId, targetSessionId);
-  if (!runtime?.process || runtime.process.exitCode !== null || runtime.stopped) {
+  if (!isManagedRuntimeRunning(runtime)) {
     log('ProtoClaw IPC', `Target ${targetAgentId}::${targetSessionId} not running`, 'warn');
     return false;
   }
@@ -101,7 +101,7 @@ export function broadcastFeatureCommsRequest(featureId, channelId, requestType, 
 export function requestRuntimeAck(runtime, message, resultType, opts = {}) {
   return new Promise((resolve) => {
     const child = runtime?.process;
-    if (!runtime || runtime.stopped || !child || child.exitCode !== null
+    if (!isManagedRuntimeRunning(runtime)
       || typeof child.send !== 'function' || typeof child.on !== 'function') {
       resolve({ ok: false, error: 'session runtime not connected' });
       return;

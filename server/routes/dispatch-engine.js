@@ -24,6 +24,7 @@ import { cleanSessionText } from '../shared/string-helpers.js';
 import {
   getManagedRuntimeKey,
   getAgentRuntime,
+  isManagedRuntimeRunning,
   listAgentRuntimes,
 } from '../shared/agent-access.js';
 import { readSessionIndex } from '../shared/session-access.js';
@@ -94,7 +95,7 @@ async function fireSingleTarget(s, target) {
   // ── onlyActiveSessions check ──
   if (s.onlyActiveSessions && sessionId) {
     const runtime = getAgentRuntime(agentId, sessionId);
-    if (!runtime || runtime.stopped || runtime.process?.exitCode !== null) {
+    if (!isManagedRuntimeRunning(runtime)) {
       console.log(`[Dispatch] onlyActiveSessions: session ${sessionId} not running, skipping`);
       return;
     }
@@ -148,7 +149,7 @@ async function fireSingleTarget(s, target) {
       console.log(`[Dispatch] auto-started ${agentId} session=${sessionId} type=${sessionType} connected=${connected}`);
     } else {
       const runtime = getAgentRuntime(agentId, sessionId);
-      if (!runtime || runtime.stopped || runtime.process?.exitCode !== null) {
+      if (!isManagedRuntimeRunning(runtime)) {
         const agent = await _ctx.requirePrebuiltAgentForRuntime(agentId);
         await _ctx.activatePrebuiltSession(agentId, sessionId);
         await _ctx.startManagedAgent(agent, sessionId);
@@ -400,7 +401,7 @@ function restoreDispatchSchedulesOnBoot() {
     // 检查该 agent 是否有活跃 runtime
     const runtimes = listAgentRuntimes(agentId);
     for (const rt of runtimes) {
-      if (!rt.stopped && rt.process?.exitCode === null) {
+      if (isManagedRuntimeRunning(rt)) {
         const sessionId = rt.sessionId || null;
         // 检查是否匹配 targetSessionId
         if (s.targetSessionId && s.targetSessionId !== '__latest__' && s.targetSessionId !== sessionId) continue;

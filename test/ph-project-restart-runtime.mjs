@@ -9,6 +9,7 @@ import net from 'node:net';
 import express from 'express';
 import { chromium } from 'playwright';
 import { restartPage } from './helpers/ph-project-restart-page.js';
+import { shouldStripEnvKey } from '../scripts/isolated-claw-core.mjs';
 
 async function freePort() {
   const socket = net.createServer();
@@ -19,10 +20,15 @@ async function freePort() {
   return port;
 }
 
-// A real shared child process and Viewer: no model calls, real start/stop IPC,
-// real session index, real restart HTTP route and connected-agents projection.
-test('shared runtime restart preserves each sibling session and project ownership', async () => {
+// Both modes exercise a real shared child, session index, and Viewer, with no model calls.
+// One fixture per process: imported host modules bind to the isolated data root.
+const httpOnly = process.env.PH_RESTART_TEST_HTTP_ONLY === '1';
+test(httpOnly ? 'HTTP restart replaces the target runtime and preserves the shared sibling'
+  : 'browser restart preserves each sibling session and project ownership', async () => {
   const agentId = process.env.SIDEBAR_TEST_HOST || 'programming-helper';
+  for (const key of Object.keys(process.env)) {
+    if (shouldStripEnvKey(key)) delete process.env[key];
+  }
   const root = await mkdtemp(path.join(tmpdir(), 'claw-ph-restart-'));
   const viewerPort = await freePort();
   const appPort = await freePort();
@@ -35,7 +41,11 @@ test('shared runtime restart preserves each sibling session and project ownershi
   const { createAgentLifecycleModule } = await import('../server/routes/agent-lifecycle.js');
   const { createAgentDiscoveryModule } = await import('../server/routes/agent-discovery.js');
   const { buildLightPrebuiltSessionRecord } = await import('../server/routes/session-helpers-pure.js');
-  const { writeSessionIndex, readSessionIndex } = await import('../server/shared/session-access.js');
+  const { writeSessionIndex, readSessionIndex, closeAllSessionDbs } = await import('../server/shared/session-access.js');
+  const { declareSessionBundleAgent } = await import('../server/shared/session-storage.js');
+  // The route fixture bypasses server discovery. Use the same storage bundle
+  // as the child runtime's fixture metadata (including custom host ids).
+  declareSessionBundleAgent(agentId, true);
   const { managedAgents, isChildProcessRunning } = await import('../server/shared/agent-access.js');
   const projectId = 'prj_123456abcdef';
   const sessions = [
@@ -55,8 +65,8 @@ test('shared runtime restart preserves each sibling session and project ownershi
       return { ...index, sessions: index.sessions.map(s => buildLightPrebuiltSessionRecord(agent.id, s)) };
     },
   } });
-  const readViewerJson = async url => {
-    const res = await fetch(`http://127.0.0.1:${viewerPort}${url}`);
+  const readViewerJson = async (url, init) => {
+    const res = await fetch(`http://127.0.0.1:${viewerPort}${url}`, init);
     assert.ok(res.ok, `Viewer request ${url}: ${res.status}`);
     return res.json();
   };
@@ -112,7 +122,8 @@ test('shared runtime restart preserves each sibling session and project ownershi
       viewer.stdout.on('data', onData); viewer.stderr.on('data', onData);
     });
     const first = await post('start_agent', { agentId: agent.id, sessionId: 'project' });
-    assert.equal(first.agent?.project_id, projectId);
+    assert.ok(first.agent, `Expected a connected project runtime: ${JSON.stringify({ response: first, viewer: first.agent ? undefined : await readViewerJson('/api/agents') })}`);
+    assert.equal(first.agent.project_id, projectId);
     const second = await post('start_agent', { agentId: agent.id, sessionId: 'directory' });
     assert.ok(second.agent?.runtime_session_id);
     checkOwnership(await lifecycle.getConnectedAgents());
@@ -122,6 +133,21 @@ test('shared runtime restart preserves each sibling session and project ownershi
     assert.equal(ready.agent.project_id, projectId, '就绪探测不能把项目身份洗成目录对话');
     assert.equal(ready.agent.open_directory, root);
     const oldProject = first.agent.runtime_session_id;
+    if (httpOnly) {
+      const restarted = await post('restart_agent', { agentId: agent.id, sessionId: 'project' });
+      assert.equal(restarted.agent?.project_id, projectId);
+      assert.equal(restarted.agent?.connected, true);
+      assert.notEqual(restarted.agent.runtime_session_id, oldProject);
+      const afterRestart = await lifecycle.getConnectedAgents();
+      checkOwnership(afterRestart);
+      assert.equal(afterRestart.some(row => row.runtime_session_id === oldProject), false);
+      await post('stop_agent', { agentId: agent.id, sessionId: 'project' });
+      const persisted = [...managedAgents.values()].find(rt => rt.selectedSessionId === 'project');
+      assert.equal(persisted?.persistenceConfirmed, true);
+      const sibling = (await lifecycle.getConnectedAgents()).find(row => row.id === second.agent.runtime_session_id);
+      assert.equal(sibling?.connected, true);
+      return;
+    }
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
     const page = await browser.newPage();
     const errors = [];
@@ -201,6 +227,7 @@ test('shared runtime restart preserves each sibling session and project ownershi
     managedAgents.clear();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
+    closeAllSessionDbs();
     await rm(root, { recursive: true, force: true });
   }
 });

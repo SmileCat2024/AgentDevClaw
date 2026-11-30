@@ -40,6 +40,7 @@ import {
   managedAgents,
   stopAssemblyRuntime,
 } from '../shared/agent-access.js';
+import { isRuntimeSessionLoaded } from '../shared/runtime-readiness.js';
 import { renderConversationHtml, renderConversationMarkdown } from '../conversation-renderer.js';
 import { readWorkspaceState } from './workspace.js';
 import { getPhProject } from './ph-projects.js';
@@ -186,7 +187,7 @@ export async function waitForCreatedRuntimeSettled(agentId, sessionId, timeoutMs
   const start = Date.now();
   for (;;) {
     const runtime = getAgentRuntime(agentId, sessionId);
-    if (runtime?.ready && isManagedRuntimeRunning(runtime)) {
+    if (isRuntimeSessionLoaded(runtime)) {
       return { ok: true, runtime };
     }
     if (!runtime || runtime.stopped || !isChildProcessRunning(runtime?.process)) {

@@ -4,6 +4,7 @@ import {
   isManagedRuntimeRunning,
   listAgentRuntimes,
 } from '../shared/agent-access.js';
+import { isRuntimeSessionLoaded } from '../shared/runtime-readiness.js';
 import {
   sanitizeSessionFragment, cleanSessionText,
 } from '../shared/string-helpers.js';
@@ -429,14 +430,13 @@ export function createConnectedAgentsQuery(deps) {
       });
     }
 
-    // A READY successor may have registered after the Viewer list was read.
-    // Hosted readiness is direct evidence, not a placeholder inferred from a
-    // thread board. Include every ready instance, not only the host's primary.
+    // Preserve the live session's sidebar identity across a Viewer list/READY
+    // race, without presenting the session as connected on host evidence alone.
     const projectedIds = new Set(connectedAgents.filter(agent => agent.source !== 'prebuilt').map(agent => agent.runtime_session_id));
     for (const [viewerId, runtime] of managedRuntimeByViewerId) {
-      if (!runtime.ready || projectedIds.has(viewerId)) continue;
+      if (!isRuntimeSessionLoaded(runtime) || projectedIds.has(viewerId)) continue;
       const meta = await readWorkspaceSessionMeta(runtime.agentId, runtime.selectedSessionId);
-      connectedAgents.push(buildChildRuntimeAgent({ id: viewerId, connected: true,
+      connectedAgents.push(buildChildRuntimeAgent({ id: viewerId, connected: false,
         pid: runtime.process?.pid, created_at: runtime.startedAt }, {
         agentId: runtime.agentId, sessionId: runtime.selectedSessionId, sessionMeta: meta,
       }));

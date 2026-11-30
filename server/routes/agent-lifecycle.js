@@ -6,7 +6,7 @@ import {
 import { readJsonSafe } from '../shared/fs-helpers.js';
 import { sanitizeSessionFragment } from '../shared/string-helpers.js';
 import {
-  listAgentRuntimes, getAgentRuntime, getRuntimeByViewerAgentId, buildStatus, isChildProcessRunning,
+  listAgentRuntimes, getAgentRuntime, getRuntimeByViewerAgentId, buildStatus, isChildProcessRunning, isManagedRuntimeRunning,
 } from '../shared/agent-access.js';
 import { readProjectIMWorkspaceConfig } from './im.js';
 import { sendIPCtoSession, sendIPCToRuntime } from '../shared/ipc.js';
@@ -19,6 +19,7 @@ import {
 import { buildChildRuntimeAgent } from './session-helpers-pure.js';
 import { PH_STYLE_WORKSPACE_AGENT_IDS } from '../shared/constants.js';
 import { createAgentStartupFns } from './agent-startup.js';
+import { describeRuntimeReadiness, readRuntimeReadiness } from '../shared/runtime-readiness.js';
 import { releaseRuntimeState } from '../runtime-call-envelope.js';
 import { viewerFetchUrl } from '../shared/viewer-fetch.js';
 import { featureCommunicationStore } from './feature-communication.js';
@@ -109,8 +110,10 @@ export function createAgentLifecycleModule(ctx) {
   // 字段，裸下发会在前端乐观 upsert 后被侧栏渲染成"外部代理"幽灵条目）。
   async function projectStartedRuntimeAgent(connected, agentId, sessionId) {
     if (!connected) return null;
+    const runtime = getAgentRuntime(agentId, sessionId);
+    if (!describeRuntimeReadiness(runtime, connected).ready) return null;
     const sessionMeta = sessionId ? await readWorkspaceSessionMeta(agentId, sessionId) : null;
-    const runtime = sessionId ? getAgentRuntime(agentId, sessionId) : null;
+    if (getAgentRuntime(agentId, sessionId) !== runtime || !describeRuntimeReadiness(runtime, connected).ready) return null;
     return buildChildRuntimeAgent(connected, {
       agentId,
       sessionId,
@@ -491,31 +494,15 @@ export function createAgentLifecycleModule(ctx) {
           res.status(400).json({ error: 'agentId and sessionId are required' });
           return;
         }
-        const runtime = getAgentRuntime(agentId, sessionId);
+        const getRuntime = () => getAgentRuntime(agentId, sessionId);
+        let state = await readRuntimeReadiness(getRuntime, readViewerJson);
+        // Resolve metadata only for the ready response. It is a separate I/O
+        // boundary: a replacement must never inherit the old Viewer observation.
+        const meta = state.ready ? await readWorkspaceSessionMeta(agentId, sessionId) : null;
+        const current = getRuntime();
+        state = describeRuntimeReadiness(current, current === state.runtime ? state.viewerAgent : null);
+        const { runtime, viewerAgent, viewerConnected, ready, lifecycle } = state;
         const status = buildStatus(agentId, sessionId);
-        const viewerAgentId = String(runtime?.viewerAgentId || status.viewerAgentId || '').trim();
-        const viewerData = viewerAgentId
-          ? await readViewerJson('/api/agents').catch(() => ({ agents: [] }))
-          : { agents: [] };
-        const viewerAgent = Array.isArray(viewerData?.agents)
-          ? viewerData.agents.find((agent) => String(agent?.id || '') === viewerAgentId) || null
-          : null;
-        const viewerConnected = viewerAgent?.connected === true;
-        const processRunning = isChildProcessRunning(runtime?.process);
-        const ready = !!(runtime?.ready && !runtime?.stopped && !runtime?.stopping && processRunning && viewerConnected);
-        // The session index can be large. A starting/missing runtime has no
-        // agent payload to decorate, so do not reread the index on every
-        // readiness poll; resolve metadata only for the ready response.
-        const meta = ready ? await readWorkspaceSessionMeta(agentId, sessionId) : null;
-        const lifecycle = !runtime
-          ? 'missing'
-          : runtime.stopping || (runtime.stopped && processRunning)
-            ? 'stopping'
-            : !processRunning
-              ? 'stopped'
-              : ready
-                ? 'ready'
-                : 'starting';
         res.json({
           operationId: String(req.query.operationId || '').trim() || null,
           agentId,
@@ -720,7 +707,7 @@ export function createAgentLifecycleModule(ctx) {
       return new Promise((resolve) => {
         const runtime = getAgentRuntime(agentId, sessionId);
         const child = runtime?.process;
-        if (!runtime || runtime.stopped || !child || child.exitCode !== null
+        if (!isManagedRuntimeRunning(runtime)
           || typeof child.send !== 'function' || typeof child.on !== 'function') {
           resolve({ ok: false, error: 'session runtime not connected' });
           return;
@@ -1019,7 +1006,7 @@ export function createAgentLifecycleModule(ctx) {
         // tool_state IPC resolution pattern.
         if (runtimeId && typeof runtimeId === 'string') {
           const rt = getRuntimeByViewerAgentId(runtimeId);
-          if (rt && rt.process && rt.process.exitCode === null && !rt.stopped) {
+          if (isManagedRuntimeRunning(rt)) {
             try {
               if (sendIPCToRuntime(rt, { type: 'todo-control', taskId: taskId || null })) {
                 return res.json({ ok: true, agentId, via: 'runtimeId' });

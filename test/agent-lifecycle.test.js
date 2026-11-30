@@ -14,7 +14,7 @@ process.env.AGENTDEV_DATA_DIR = DATA_DIR;
 
 const { createAgentLifecycleModule } = await import('../server/routes/agent-lifecycle.js');
 const { buildSessionWorkspaceEnv, buildSharedSessionStartMessage, resolveManagedProcessPlacement } = await import('../server/routes/agent-startup.js');
-const { managedAgents, getManagedRuntimeKey } = await import('../server/shared/agent-access.js');
+const { managedAgents, assemblyRuntimeProcesses, getManagedRuntimeKey } = await import('../server/shared/agent-access.js');
 const { FileSessionStore } = await import('@agentdevjs/core');
 const { updateSessionIndex, getPrebuiltSessionFilePath } = await import('../server/shared/session-access.js');
 
@@ -1120,6 +1120,59 @@ describe('agent-lifecycle', () => {
       assert.deepEqual(responseData, { ok: false, state: 'starting', pid: responseData.pid, appPort: responseData.appPort, viewerPort: responseData.viewerPort });
     });
 
+    it('managed and assembly waits reject a disconnected Viewer entry and accept a connected one', async () => {
+      const runtime = injectRuntime('programming-helper', 'session-wait', createMockChild());
+      runtime.ready = true;
+      runtime.viewerAgentId = 'viewer-wait';
+      assemblyRuntimeProcesses.set('session-wait', runtime);
+      let connected = false;
+      const mod = createAgentLifecycleModule(createMockCtx({
+        readViewerJson: async () => ({ agents: [
+          { id: 'viewer-sibling', connected: true }, { id: 'viewer-wait', connected },
+        ] }),
+      }));
+      try {
+        const waits = () => Promise.all([
+          mod.waitForManagedRuntimeReady('programming-helper', connected ? 1000 : 25, 'session-wait'),
+          mod.waitForAssemblyRuntimeReady('session-wait', connected ? 1000 : 25),
+        ]);
+        assert.deepEqual(await waits(), [null, null]);
+        connected = true;
+        assert.deepEqual(await waits(), [
+          { id: 'viewer-wait', connected: true }, { id: 'viewer-wait', connected: true },
+        ]);
+      } finally {
+        assemblyRuntimeProcesses.delete('session-wait');
+      }
+    });
+
+    it('runtime_status does not reuse the old Viewer response after a runtime replacement', async () => {
+      const old = injectRuntime('programming-helper', 'session-replacement', createMockChild());
+      old.ready = true;
+      old.viewerAgentId = 'viewer-old';
+      const replacementPid = old.process.pid + 1;
+      const mod = createAgentLifecycleModule(createMockCtx({
+        readViewerJson: async () => {
+          const child = createMockChild();
+          child.pid = replacementPid;
+          injectRuntime('programming-helper', 'session-replacement', child);
+          return { agents: [{ id: 'viewer-old', connected: true }] };
+        },
+      }));
+      let handler;
+      mod.setupRoutes({
+        get: (path, routeHandler) => { if (path === '/protoclaw/runtime_status') handler = routeHandler; },
+        post: () => {}, put: () => {}, delete: () => {},
+      }, { json: () => () => {} });
+      let response;
+      await handler({ query: { agentId: 'programming-helper', sessionId: 'session-replacement' } },
+        { json: (data) => { response = data; } }, (error) => { throw error; });
+      assert.equal(response.ready, false);
+      assert.equal(response.lifecycle, 'starting');
+      assert.equal(response.agent, null);
+      assert.equal(response.status.pid, replacementPid);
+    });
+
     it('runtime_status returns only the requested ready runtime', async () => {
       const runtime = injectRuntime('programming-helper', 'session-target', createMockChild());
       runtime.ready = true;
@@ -1166,6 +1219,29 @@ describe('agent-lifecycle', () => {
       assert.equal(responseData.agent.sidebar_entry_id, 'programming-helper');
       assert.equal(responseData.agent.project_id, 'prj_123456abcdef');
       assert.equal(responseData.agent.open_directory, '/fixture/project');
+    });
+
+    it('reports a loaded but disconnected runtime as not ready, while keeping its process running', async () => {
+      const runtime = injectRuntime('programming-helper', 'session-disconnected', createMockChild());
+      runtime.ready = true;
+      runtime.viewerAgentId = 'viewer-disconnected';
+      const mod = createAgentLifecycleModule(createMockCtx({
+        readViewerJson: async () => ({ agents: [{ id: runtime.viewerAgentId, connected: false }] }),
+        readWorkspaceSessionMeta: async () => assert.fail('not a ready navigation target'),
+      }));
+      let handler;
+      mod.setupRoutes({
+        get: (path, routeHandler) => { if (path === '/protoclaw/runtime_status') handler = routeHandler; },
+        post: () => {}, put: () => {}, delete: () => {},
+      }, { json: () => () => {} });
+      let response;
+      await handler({ query: { agentId: 'programming-helper', sessionId: 'session-disconnected' } },
+        { json: (data) => { response = data; } }, (error) => { throw error; });
+      assert.equal(response.ready, false);
+      assert.equal(response.viewerConnected, false);
+      assert.equal(response.status.status, 'running');
+      assert.equal(response.lifecycle, 'starting');
+      assert.equal(response.agent.connected, false);
     });
 
     it('runtime_status does not scan session metadata while the Viewer runtime is still absent', async () => {

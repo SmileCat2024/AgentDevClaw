@@ -275,6 +275,23 @@ describe('isManagedRuntimeRunning with shared process', () => {
 });
 
 describe('sendIPCToRuntime', () => {
+  it('refuses a signal-exited process even before the session record is marked stopped', () => {
+    const messages = [];
+    const process = { exitCode: null, signalCode: 'SIGTERM', send: (message) => messages.push(message) };
+    assert.equal(sendIPCToRuntime(createRuntime({ process }), { type: 'control' }), false);
+    assert.deepEqual(messages, []);
+  });
+
+  it('refuses ordinary IPC to a closing session without blocking its sibling', () => {
+    const messages = [];
+    const process = { ...createFakeProcess(1000), send: (message) => messages.push(message) };
+    const closing = createRuntime({ process, selectedSessionId: 'closing', stopping: true });
+    const sibling = createRuntime({ process, selectedSessionId: 'sibling' });
+    assert.equal(sendIPCToRuntime(closing, { type: 'control' }), false);
+    assert.equal(sendIPCToRuntime(sibling, { type: 'control' }), true);
+    assert.deepEqual(messages, [{ type: 'control', __targetSessionId: 'sibling' }]);
+  });
+
   it('attaches the runtime session id before sending to a shared child', () => {
     const child = new EventEmitter();
     child.exitCode = null;

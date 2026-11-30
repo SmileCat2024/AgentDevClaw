@@ -96,7 +96,8 @@ for (const agentId of ['programming-helper', 'coder', 'memo', 'custom-thread-hos
       managedAgents.set(next.key, next);
       await frame('old'); // ready successor before head commit must not be a second leaf
       duringMeta = () => { thread = { ...thread, status: 'open', headSessionId: 'new', sessionIds: ['old', 'new'], handoffStartedAt: 0 }; };
-      await frame('new'); // query straddles commit; Viewer still only has the old runtime
+      const [newEntry] = await frame('new'); // query straddles commit; Viewer still only has the old runtime
+      assert.equal(newEntry.status, 'disconnected', 'host READY preserves the leaf but cannot prove Viewer connectivity');
       next.stopped = true;
       await frame(null); // stale thread board + stale Viewer cannot recreate a leaf
       ctx.__esmDomain.runtimeStatus._threadSidebarEntries.clear();

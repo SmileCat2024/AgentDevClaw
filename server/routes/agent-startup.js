@@ -27,6 +27,7 @@ import {
 } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { notifyRuntimeReady } from '../shared/runtime-hooks.js';
+import { waitForViewerRuntimeReady } from '../shared/runtime-readiness.js';
 import { resolveDesktopWorkspace } from '../shared/desktop-workspace.js';
 import { WORKSPACE_SESSION_AGENT_IDS } from '../shared/constants.js';
 import { getInternalAuthToken } from '../auth.js';
@@ -162,51 +163,12 @@ export function createAgentStartupFns(deps) {
     });
   }
 
-  async function waitForManagedRuntimeReady(agentId, timeoutMs = RUNTIME_READY_WAIT_MS, sessionId = undefined) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-      const runtime = getAgentRuntime(agentId, sessionId);
-      // 进程已退出（构造期崩溃等）：ready 不会再到来，立即返回而不是干等满窗口
-      if (runtime?.stopped && !isManagedRuntimeRunning(runtime)) {
-        return null;
-      }
-      const status = buildStatus(agentId, sessionId);
-      if (status.viewerAgentId && runtime?.ready) {
-        // 轻量 viewer 列表探测（与 waitForAssemblyRuntimeReady 同模式）：
-        // getConnectedAgents 每次调用都要重建富会话投影（百 ms 级），
-        // 这里只确认 viewer 是否已列出该 agent，200ms 轮询不应反复支付该成本。
-        const viewerData = await readViewerJson('/api/agents').catch(() => ({ agents: [] }));
-        const agents = Array.isArray(viewerData?.agents) ? viewerData.agents : [];
-        const viewerAgentId = cleanSessionText(status.viewerAgentId);
-        const connected = agents.find((agent) => cleanSessionText(agent.id) === viewerAgentId || cleanSessionText(agent.runtime_session_id || agent.runtimeSessionId) === viewerAgentId);
-        if (connected) {
-          return connected;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    return null;
+  function waitForManagedRuntimeReady(agentId, timeoutMs = RUNTIME_READY_WAIT_MS, sessionId = undefined) {
+    return waitForViewerRuntimeReady(() => getAgentRuntime(agentId, sessionId), readViewerJson, timeoutMs);
   }
 
-  async function waitForAssemblyRuntimeReady(sessionId, timeoutMs = RUNTIME_READY_WAIT_MS) {
-    const normalizedSessionId = sanitizeSessionFragment(sessionId);
-    const start = Date.now();
-    console.log(`[PERF] waitForAssemblyRuntimeReady BEGIN session=${normalizedSessionId} timeout=${timeoutMs}`);
-    while (Date.now() - start < timeoutMs) {
-      const runtime = getAssemblyRuntime(normalizedSessionId);
-      if (runtime?.viewerAgentId && runtime?.ready) {
-        const viewerData = await readViewerJson('/api/agents').catch(() => ({ agents: [] }));
-        const agents = Array.isArray(viewerData?.agents) ? viewerData.agents : [];
-        const connected = agents.find((agent) => agent.id === runtime.viewerAgentId);
-        if (connected) {
-          console.log(`[PERF] waitForAssemblyRuntimeReady FOUND (${Date.now() - start}ms)`);
-          return connected;
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    console.log(`[PERF] waitForAssemblyRuntimeReady TIMEOUT (${Date.now() - start}ms)`);
-    return null;
+  function waitForAssemblyRuntimeReady(sessionId, timeoutMs = RUNTIME_READY_WAIT_MS) {
+    return waitForViewerRuntimeReady(() => getAssemblyRuntime(sessionId), readViewerJson, timeoutMs);
   }
 
   async function startManagedAgent(agent, selectedSessionId = undefined, runtimeOptions = {}) {

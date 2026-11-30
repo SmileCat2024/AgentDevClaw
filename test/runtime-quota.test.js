@@ -79,6 +79,14 @@ describe('countLiveRuntimesByAgent', () => {
     assert.deepEqual(countLiveRuntimesByAgentMap(), { coder: 2, memo: 1 });
   });
 
+  it('preserves slot release for closing sessions, unless the process still hosts an active sibling', () => {
+    const shared = processOf(105);
+    installRuntime('coder::closing', 'coder', shared, { stopping: true });
+    assert.equal(countLiveRuntimesByAgent('coder'), 0);
+    installRuntime('coder::sibling', 'coder', shared);
+    assert.equal(countLiveRuntimesByAgent('coder'), 1);
+  });
+
   it('does not count stopped runtime entries left after a thread is archived', () => {
     installRuntime('coder::archived', 'coder', { pid: 105, exitCode: null, signalCode: null }, { stopped: true });
     assert.equal(countLiveRuntimesByAgent('coder'), 0);
