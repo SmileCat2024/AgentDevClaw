@@ -1155,6 +1155,10 @@ export function normalizeSessionMetadata(raw = {}) {
     handoffPath: cleanSessionText(raw.handoffPath),
     handoffCreatedAt: cleanSessionText(raw.handoffCreatedAt),
     handoffSummaryKind: cleanSessionText(raw.handoffSummaryKind),
+    branchSourceSessionId: cleanSessionText(raw.branchSourceSessionId),
+    branchCutMsgIndexEnd: Number.isInteger(raw.branchCutMsgIndexEnd) && raw.branchCutMsgIndexEnd >= 0
+      ? raw.branchCutMsgIndexEnd
+      : undefined,
     studioFeatureIds,
     // legacy 透传（ADR-0022）：存量索引的 studioProjectId 由启动迁移
     // （studio-feature-migration.js）换算为 studioFeatureIds 后删除；透传保证
@@ -1164,7 +1168,7 @@ export function normalizeSessionMetadata(raw = {}) {
   };
 
   return Object.fromEntries(
-    Object.entries(metadata).filter(([, value]) => (Array.isArray(value) ? value.length > 0 : value)),
+    Object.entries(metadata).filter(([, value]) => (Array.isArray(value) ? value.length > 0 : value === 0 || Boolean(value))),
   );
 }
 

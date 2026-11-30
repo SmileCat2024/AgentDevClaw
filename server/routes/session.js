@@ -31,6 +31,7 @@ import {
   findMissingCheckpoints,
   SESSION_TITLE_STATE,
   normalizeSessionTitleState,
+  normalizeSessionMetadata,
 } from '../shared/session-access.js';
 import {
   buildStatus,
@@ -923,14 +924,16 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
         : {}),
       sessionType: sourceRecord?.sessionType || 'main',
       workspaceAgentId: sourceRecord?.workspaceAgentId || 'main',
-      metadata: {
-        ...(sourceRecord?.metadata || {}),
+      // 分支是独立对话：只继承运行模式与 Studio 绑定，不继承来源会话的接续关系或交接包。
+      // 分支响应直接使用此记录，因此这里与索引提交使用同一套字段归一规则。
+      metadata: normalizeSessionMetadata({
+        runtimeMode: sourceRecord?.metadata?.runtimeMode,
+        studioFeatureIds: sourceRecord?.metadata?.studioFeatureIds,
         branchSourceSessionId: sourceSessionId,
         branchCutMsgIndexEnd: cutMsgIndexEnd,
-        // branch 注入文件路径（ADR-0034 §4.1）：首启消费（agent-startup 传递 →
-        // runtime 导入后删除）；会话删除时随 deletePrebuiltSession 一并清理。
-        ...(branchHandoffPath ? { handoffPath: branchHandoffPath } : {}),
-      },
+        // 仅指向本分支的注入文件（ADR-0034 §4.1），由首启 runtime 消费后删除。
+        handoffPath: branchHandoffPath,
+      }),
       // 派生展示字段由写入点同一步产出（ADR-0062 决策 3 主通道）：分支会话
       // 落盘时已知快照内容，无需等待对账即可满足记录契约。
       // 分支是新对话：没有摘要；模型沿用来源会话（分支继承其上下文，运行时

@@ -8,15 +8,18 @@ const root = await mkdtemp(path.join(tmpdir(), 'claw-lifecycle-contract-'));
 process.env.AGENTDEV_DATA_DIR = root;
 const { setupSessionRoutes } = await import('../server/routes/session.js');
 const { createSessionHelpers } = await import('../server/routes/session-helpers.js');
-const { getPrebuiltSessionFilePath, updateSessionIndex, readSessionIndex } = await import('../server/shared/session-access.js');
-const { buildSessionTrimPreview, buildSessionTrimMessagePreview, estimatePreambleCharCount } = await import('../server/routes/session-helpers-pure.js');
+const {
+  closeAllSessionDbs, getPrebuiltSessionFilePath, updateSessionIndex, readSessionIndex,
+} = await import('../server/shared/session-access.js');
+const {
+  buildSessionTrimPreview, buildSessionTrimMessagePreview, estimatePreambleCharCount, sessionRecordToWorkspaceMeta,
+} = await import('../server/routes/session-helpers-pure.js');
 const { FileSessionStore } = await import('@agentdevjs/core');
 const { createAgentStartupFns } = await import('../server/routes/agent-startup.js');
 const startup = createAgentStartupFns({});
 after(async () => {
-  const { closeAllSessionDbs } = await import('../server/shared/session-access.js');
   closeAllSessionDbs(); // Windows 下打开的 db 句柄会让 rm 报 EBUSY
-  rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 function routes(extra) {
@@ -39,13 +42,15 @@ function routes(extra) {
   };
 }
 
-async function seed(id) {
+async function seed(id, metadata, { singleMessage = false } = {}) {
   const agentId = 'lifecycle-fixture';
   const file = getPrebuiltSessionFilePath(agentId, id);
   await mkdir(path.dirname(file), { recursive: true });
-  const snapshot = { sessionId: id, runtime: { initialized: true, callIndex: 0, callState: 'idle', featureStates: [], context: { messages: [{ role: 'user', turn: 0, content: 'hello' }, { role: 'assistant', turn: 0, content: 'done' }], enrichedMessages: [] } }, rollbackHistory: [] };
+  const messages = [{ role: 'user', turn: 0, content: 'hello' }];
+  if (!singleMessage) messages.push({ role: 'assistant', turn: 0, content: 'done' });
+  const snapshot = { sessionId: id, runtime: { initialized: true, callIndex: 0, callState: 'idle', featureStates: [], context: { messages, enrichedMessages: [] } }, rollbackHistory: [] };
   await writeFile(file, JSON.stringify(snapshot));
-  await updateSessionIndex(agentId, index => ({ ...index, sessions: [...index.sessions, { id, title: id }] }));
+  await updateSessionIndex(agentId, index => ({ ...index, sessions: [...index.sessions, { id, title: id, metadata }] }));
   return { agentId, sessionId: id, file, snapshot };
 }
 
@@ -102,4 +107,36 @@ test('branch rejects a changed preview without creating a new session or stoppin
   assert.equal(result.status, 409);
   assert.equal(result.body.code, 'branch_preview_stale');
   assert.deepEqual(await readSessionIndex(source.agentId), before);
+});
+
+test('a branch of a compacted session keeps its own origin in the response and after reopening the index', async () => {
+  const continuation = {
+    resumeMode: 'compacted', sourceAgentId: 'lifecycle-fixture', sourceSessionId: 'ancestor',
+    handoffId: 'parent-handoff', handoffPath: path.join(root, 'parent-handoff.json'),
+    handoffCreatedAt: '2026-01-01T00:00:00.000Z', handoffSummaryKind: 'summary',
+  };
+  const source = await seed('compacted-head', { ...continuation, runtimeMode: 'container' }, { singleMessage: true });
+  const ready = Promise.withResolvers();
+  const invoke = routes({
+    requirePrebuiltAgentForRuntime: async id => ({ id }),
+    startManagedAgent: async () => {},
+    waitForManagedRuntimeReady: async () => { ready.resolve(); return true; },
+  });
+  const result = await invoke('post', '/protoclaw/sessions/branch', {
+    agentId: source.agentId, sourceSessionId: source.sessionId, cutMsgIndexEnd: 0,
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.ok, true);
+  await ready.promise;
+  closeAllSessionDbs();
+  const index = await readSessionIndex(source.agentId);
+  const branch = index.sessions.find(record => record.id === result.body.newSessionId);
+  const responseBranch = result.body.sessionDelta.upsert.find(record => record.id === result.body.newSessionId);
+  const parent = index.sessions.find(record => record.id === source.sessionId);
+  assert.equal(sessionRecordToWorkspaceMeta(branch).source_session_id, '', 'an independent branch is not the ancestor’s successor');
+  const expected = { branchSourceSessionId: source.sessionId, branchCutMsgIndexEnd: 0, runtimeMode: 'container' };
+  assert.deepEqual(branch.metadata, expected);
+  assert.deepEqual(responseBranch.metadata, expected);
+  assert.deepEqual(parent.metadata, { ...continuation, runtimeMode: 'container' });
+  assert.equal(sessionRecordToWorkspaceMeta(parent).source_session_id, 'ancestor');
 });
