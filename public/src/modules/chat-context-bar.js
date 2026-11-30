@@ -38,6 +38,7 @@
  *   注销条件：app-ui 渲染入口域迁 ESM 并改 import。
  */
 import { escapeHtml } from './markdown-utils.js';
+import { DEFAULT_COMPRESS_RATIO } from './model-defaults.js';
 import { formatRelativeTime, formatWorkspaceDate } from './time-format-host.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
@@ -199,7 +200,7 @@ function _formatTokens(n) {
 
 function _buildCcbPopupHtml(d) {
   let isZh = getCurrentLanguage() === 'zh';
-  let cr = (Number.isFinite(d.compressRatio) && d.compressRatio > 0) ? d.compressRatio : 80;
+  let cr = (Number.isFinite(d.compressRatio) && d.compressRatio > 0) ? d.compressRatio : DEFAULT_COMPRESS_RATIO;
   let pct = d.contextLength > 0 ? Math.min(100, Math.round((d.used / d.contextLength) * 100)) : 0;
   let tone = pct >= cr ? 'compress' : pct < 50 ? 'low' : 'high';
 

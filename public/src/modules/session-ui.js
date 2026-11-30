@@ -34,6 +34,7 @@
 import { allAgents } from './agent-store-state.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { escapeHtml } from './markdown-utils.js';
+import { DEFAULT_COMPRESS_RATIO, DEFAULT_CONTEXT_LENGTH } from './model-defaults.js';
 import { ClawToast } from './toast-notify.js';
 import { formatWorkspaceDate } from './time-format-host.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
@@ -134,7 +135,7 @@ function getSessionContextLength(session, agent) {
   if (key && _modelInfoCache[key] && Number.isFinite(_modelInfoCache[key].contextLength) && _modelInfoCache[key].contextLength > 0) {
     return _modelInfoCache[key].contextLength;
   }
-  return 200000;
+  return DEFAULT_CONTEXT_LENGTH;
 }
 
 function getSessionCompressRatio(session, agent) {
@@ -152,7 +153,7 @@ function getSessionCompressRatio(session, agent) {
   if (key && _modelInfoCache[key] && Number.isFinite(_modelInfoCache[key].compressRatio) && _modelInfoCache[key].compressRatio > 0) {
     return _modelInfoCache[key].compressRatio;
   }
-  return 80;
+  return DEFAULT_COMPRESS_RATIO;
 }
 
 function _cacheModelInfo(agent, contextLength, compressRatio) {

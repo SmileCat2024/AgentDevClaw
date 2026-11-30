@@ -2,7 +2,7 @@ import path from 'path';
 import { promises as fs } from 'fs';
 import { randomUUID } from 'crypto';
 
-import { USER_DATA_ROOT, AGENTS_ROOT, PH_STYLE_WORKSPACE_AGENT_IDS } from '../shared/constants.js';
+import { USER_DATA_ROOT, AGENTS_ROOT, PH_STYLE_WORKSPACE_AGENT_IDS, DEFAULT_COMPRESS_RATIO } from '../shared/constants.js';
 import { normalizePathCasing } from '../shared/fs-helpers.js';
 import {
   sanitizeSessionFragment, cleanSessionText, isWorkspaceSessionAgent,
@@ -432,7 +432,7 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
     activeSessionId: activeSessionId || sessions[0]?.id || null,
     ...(defaultModelInfo ? {
       contextLength: defaultModelInfo.contextLength || null,
-      compressRatio: defaultModelInfo.compressRatio || 80,
+      compressRatio: defaultModelInfo.compressRatio || DEFAULT_COMPRESS_RATIO,
     } : {}),
     ...pageMeta,
     ...(phActivity ? { phActivity } : {}),
@@ -658,7 +658,7 @@ async function createPrebuiltSession(agentId, options = {}) {
     },
     modelName: currentModelInfo.modelName || '',
     contextLength: currentModelInfo.contextLength || null,
-    compressRatio: currentModelInfo.compressRatio || 80,
+    compressRatio: currentModelInfo.compressRatio || DEFAULT_COMPRESS_RATIO,
     archived: false,
     todo: false,
     hasSummary: false,

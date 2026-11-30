@@ -8,6 +8,13 @@ import { declareContinuity } from '../../continuity-participant/src/index.js';
 const __filename = fileURLToPath(import.meta.url);
 
 /**
+ * compressRatio 缺省值。权威在 server/shared/constants.js 的 DEFAULT_COMPRESS_RATIO；
+ * local-features 不反向引用 server/（服务端自身加载 local-features/dist，反向引用会形成
+ * 跨层环），这里保留一处镜像，由 test/model-defaults-guard.test.js 钉住与权威相等。
+ */
+const DEFAULT_COMPRESS_RATIO = 80;
+
+/**
  * 接续打断的原因标识：经 Agent.interrupt(cause) → CallOutcome.interruptedBy
  * 透传到轮次终态；通知出口（server/routes/app-notification.js 的
  * isRotationHandoffFinish）据此把「接续打断」从用户关心的完成事实中排除
@@ -112,7 +119,7 @@ class ContextGuardCore {
 
   updateThreshold(contextLength: number | null, compressRatio: number | null): void {
     const cl = Number(contextLength);
-    const cr = Number(compressRatio ?? 80);
+    const cr = Number(compressRatio ?? DEFAULT_COMPRESS_RATIO);
     this.thresholdTokens = Number.isFinite(cl) && cl > 0
       && Number.isFinite(cr) && cr > 0
       ? Math.floor(cl * Math.min(100, cr) / 100)

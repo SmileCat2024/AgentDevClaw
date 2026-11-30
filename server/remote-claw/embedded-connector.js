@@ -2,6 +2,7 @@ import { existsSync, readFileSync, promises as fs } from 'fs';
 import { createHash } from 'crypto';
 import {
   APP_ORIGIN,
+  DEFAULT_COMPRESS_RATIO,
   REMOTE_CLAW_CONFIG_PATH,
   VIEWER_ORIGIN,
 } from '../shared/constants.js';
@@ -179,7 +180,7 @@ class EmbeddedRemoteClawConnector {
           preview: session.preview || '',
           tokenUsage: session.tokenUsage || null,
           contextLength: Number.isFinite(session.contextLength) ? session.contextLength : null,
-          compressRatio: Number.isFinite(session.compressRatio) ? session.compressRatio : 80,
+          compressRatio: Number.isFinite(session.compressRatio) ? session.compressRatio : DEFAULT_COMPRESS_RATIO,
           modelName: session.modelName || '',
           savedAt: toIso(session.savedAt || session.updatedAt || session.createdAt),
           fileMtimeMs: session.fileMtimeMs || null,
@@ -194,7 +195,7 @@ class EmbeddedRemoteClawConnector {
             referenceMaterials: session.referenceMaterials || '',
             tokenUsage: session.tokenUsage || null,
             contextLength: Number.isFinite(session.contextLength) ? session.contextLength : null,
-            compressRatio: Number.isFinite(session.compressRatio) ? session.compressRatio : 80,
+            compressRatio: Number.isFinite(session.compressRatio) ? session.compressRatio : DEFAULT_COMPRESS_RATIO,
             modelName: session.modelName || '',
           },
         });

@@ -7,6 +7,7 @@
  */
 
 import { cleanSessionText } from '../shared/string-helpers.js';
+import { DEFAULT_COMPRESS_RATIO } from '../shared/constants.js';
 import {
   normalizeSessionMetadata,
   getPrebuiltSessionFilePath,
@@ -168,7 +169,7 @@ export function resolveSessionModelFromRecord(record, modelInfoMap) {
   return {
     modelName: persistedModelName || fallbackModelInfo.modelName || '',
     contextLength: persistedCL || fallbackModelInfo.contextLength || null,
-    compressRatio: persistedCR || fallbackModelInfo.compressRatio || 80,
+    compressRatio: persistedCR || fallbackModelInfo.compressRatio || DEFAULT_COMPRESS_RATIO,
   };
 }
 

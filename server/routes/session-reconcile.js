@@ -20,7 +20,7 @@
 import path from 'path';
 import { promises as fs } from 'fs';
 
-import { USER_DATA_ROOT, PH_STYLE_WORKSPACE_AGENT_IDS } from '../shared/constants.js';
+import { USER_DATA_ROOT, PH_STYLE_WORKSPACE_AGENT_IDS, DEFAULT_COMPRESS_RATIO } from '../shared/constants.js';
 import {
   sanitizeSessionFragment, cleanSessionText, isWorkspaceSessionAgent,
 } from '../shared/string-helpers.js';
@@ -154,7 +154,7 @@ export async function deriveSessionDisplayRecord(agentId, record, context) {
       hasSummary: false,
       tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       contextLength: null,
-      compressRatio: 80,
+      compressRatio: DEFAULT_COMPRESS_RATIO,
       modelName: '',
     };
   }
@@ -194,7 +194,7 @@ export async function deriveSessionDisplayRecord(agentId, record, context) {
       hasSummary,
       tokenUsage: record.tokenUsage,
       contextLength: sessionModelInfo.contextLength || null,
-      compressRatio: sessionModelInfo.compressRatio || 80,
+      compressRatio: sessionModelInfo.compressRatio || DEFAULT_COMPRESS_RATIO,
       modelName: sessionModelInfo.modelName || '',
     };
   }
@@ -238,7 +238,7 @@ export async function deriveSessionDisplayRecord(agentId, record, context) {
     hasSummary,
     tokenUsage,
     contextLength: sessionModelInfo.contextLength || null,
-    compressRatio: sessionModelInfo.compressRatio || 80,
+    compressRatio: sessionModelInfo.compressRatio || DEFAULT_COMPRESS_RATIO,
     modelName: sessionModelInfo.modelName || '',
   };
   // 写回载荷非枚举，不进 API JSON 响应。
@@ -253,7 +253,7 @@ export async function deriveSessionDisplayRecord(agentId, record, context) {
       metaVersion: META_VERSION,
       modelName: sessionModelInfo.modelName || '',
       contextLength: sessionModelInfo.contextLength || null,
-      compressRatio: sessionModelInfo.compressRatio || 80,
+      compressRatio: sessionModelInfo.compressRatio || DEFAULT_COMPRESS_RATIO,
     },
     enumerable: false,
     configurable: true,

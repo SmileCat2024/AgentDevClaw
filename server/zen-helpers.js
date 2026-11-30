@@ -14,6 +14,8 @@
  * right protocol + apiSurface pair. This module centralises that mapping.
  */
 
+import { DEFAULT_COMPRESS_RATIO, DEFAULT_CONTEXT_LENGTH } from './shared/constants.js';
+
 // ── Constants ────────────────────────────────────────────────────
 
 export const ZEN_BASE_URL = 'https://opencode.ai/zen/v1';
@@ -86,8 +88,8 @@ export function buildZenPresetTemplate(modelId, apiKey) {
     maxTokens: null,
     temperature: null,
     vision: false,
-    contextLength: 200000,
-    compressRatio: 80,
+    contextLength: DEFAULT_CONTEXT_LENGTH,
+    compressRatio: DEFAULT_COMPRESS_RATIO,
     countTokenPath: null,
     customHeaders: [],
   };

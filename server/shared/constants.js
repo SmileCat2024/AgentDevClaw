@@ -127,7 +127,11 @@ export const CONTINUATION_BUDGET = {
 
 // ── LLM limits ───────────────────────────────────────────────────
 export const PREBUILT_AGENT_MAX_TOKENS_CAP = 8000; // 预制 agent / mirror runtime maxTokens 上限
+// 下面两个默认值各有一处镜像（public/src/modules/model-defaults.js、
+// local-features/context-guard/src/index.ts），由 test/model-defaults-guard.test.js
+// 钉住与这里相等，并禁止其余代码再手写这两个字面量。
 export const DEFAULT_COMPRESS_RATIO = 80;          // 上下文压缩触发比例默认值
+export const DEFAULT_CONTEXT_LENGTH = 200000;      // 上下文窗口长度默认值（模型元数据缺失时使用）
 
 // ── Dispatch defaults ────────────────────────────────────────────
 export const DISPATCH_IDLE_THRESHOLD_DEFAULT_SEC = 300; // idle 触发默认阈值（秒）

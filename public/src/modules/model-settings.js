@@ -27,6 +27,7 @@ import { escapeHtml } from './markdown-utils.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { enhanceAll } from './claw-select.js';
 import { setClawModelPresets } from './model-preset-cache.js';
+import { DEFAULT_COMPRESS_RATIO, DEFAULT_CONTEXT_LENGTH } from './model-defaults.js';
 // project-data 无反向依赖（不回指本模块），静态 import 不新增环。
 import { phFetchSessionsWithOwnership } from './project-data.js';
 // 已迁 ESM 的侧栏会话快照合并（owner：sidebar-operations，P2 W2-6）
@@ -804,7 +805,7 @@ async function addCatalogModels(provider, ids) {
       temperature: 0,
       vision: true,
       contextLength: model.contextLength || null,
-      compressRatio: 80,
+      compressRatio: DEFAULT_COMPRESS_RATIO,
       customHeaders: [],
     } : newPresetGenerationDefaults();
     data.presets.push({
@@ -1342,11 +1343,11 @@ function renderSettingsEditForm(editIdx, presets, isZh) {
     '<div class="settings-row">',
     '<div class="settings-field">',
     '<label>' + (isZh ? '上下文长度' : 'Context Length') + '</label>',
-    '<input class="settings-input" id="settings-preset-context-length" type="number" value="' + (preset.contextLength ?? '') + '" placeholder="200000">',
+    '<input class="settings-input" id="settings-preset-context-length" type="number" value="' + (preset.contextLength ?? '') + '" placeholder="' + DEFAULT_CONTEXT_LENGTH + '">',
     '</div>',
     '<div class="settings-field">',
     '<label>' + (isZh ? '压缩阈值' : 'Compress Threshold') + '</label>',
-    '<input class="settings-input" id="settings-preset-compress-ratio" type="number" min="1" max="100" value="' + (preset.compressRatio ?? 80) + '" placeholder="80">',
+    '<input class="settings-input" id="settings-preset-compress-ratio" type="number" min="1" max="100" value="' + (preset.compressRatio ?? DEFAULT_COMPRESS_RATIO) + '" placeholder="' + DEFAULT_COMPRESS_RATIO + '">',
     '</div>',
     '</div>',
     '<div class="settings-row">',
@@ -1438,7 +1439,7 @@ function newPresetGenerationDefaults() {
     temperature: null,
     vision: true,
     contextLength: 1000000,
-    compressRatio: 80,
+    compressRatio: DEFAULT_COMPRESS_RATIO,
     customHeaders: [],
   };
 }
@@ -1625,7 +1626,7 @@ async function saveSettingsPreset(idx, opts) {
     vision: el('settings-preset-vision')?.checked === true,
     starred: existing.starred === true,
     contextLength: contextLengthRaw !== '' ? parseInt(contextLengthRaw, 10) || null : null,
-    compressRatio: compressRatioRaw !== '' ? Math.max(1, Math.min(100, parseInt(compressRatioRaw, 10) || 80)) : 80,
+    compressRatio: compressRatioRaw !== '' ? Math.max(1, Math.min(100, parseInt(compressRatioRaw, 10) || DEFAULT_COMPRESS_RATIO)) : DEFAULT_COMPRESS_RATIO,
     countTokenPath: existing.countTokenPath ?? null,
     customHeaders,
   };
