@@ -335,6 +335,9 @@ setupRuntimeRegistrationRoutes(app, express, {
 // ── Workspace creators extracted to server/routes/workspace-creators.js ──
 // ── Agent Discovery + Identity → server/routes/agent-discovery.js ──
 
+// 请求期从线程删除事务取成员，列表与连接快照共用同一事实。
+const getInflightDeleteSessionIds = (agentId) => threadDelete.listInflightDeleteMemberSessions(agentId);
+
 // ── Agent Lifecycle → server/routes/agent-lifecycle.js ──
 const agentLifecycle = createAgentLifecycleModule({
   serviceLifecycle,
@@ -344,6 +347,7 @@ const agentLifecycle = createAgentLifecycleModule({
   readActiveWorkspaceSessionMeta, readWorkspaceSessionMeta,
   readViewerJson, getPendingInputCount, resolveAgentModelPresets,
   getRuntimeNotification: inProcessViewerNotification,
+  getInflightDeleteSessionIds,
 });
 const {
   getConnectedAgents, waitForProcessExit,
@@ -415,11 +419,7 @@ const sessionHelpers = createSessionHelpers({
   // 路由的 onSessionDeleted 同一事实；thread-integration 内部判定非 head /
   // 无线程为 no-op，纯会话零影响）
   onSessionDeleted: (agentId, sessionId) => getThreadIntegration().onSessionDeleted(agentId, sessionId),
-  // 删除事务进行中的线程成员过滤（幽灵重现修复）：sessionHelpers 装配先
-  // 于 threadDelete，请求期才调用，闭包引用安全。
-  getInflightDeleteSessionIds: (agentId) => (
-    threadDelete?.listInflightDeleteMemberSessions?.(agentId) || []
-  ),
+  getInflightDeleteSessionIds,
   // 启动后首次读取触发的一次性回填（ADR-0062 决策 2/4）。
   ensureAgentListReady: (agentId) => sessionReconcile.ensureAgentListReady(agentId),
 });

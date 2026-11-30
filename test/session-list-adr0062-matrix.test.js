@@ -333,8 +333,7 @@ describe('ADR-0062 触发时机', () => {
       sessions: [legacyRecord(exitedId), legacyRecord(otherId)],
     });
     const reconcile = createSessionReconcile({ readWorkspaceState: async () => FRESH_STATE });
-    reconcile.onRuntimeExit(agent, exitedId);
-    await reconcile.reconcileAgentOnce(agent);
+    await reconcile.onRuntimeExit(agent, exitedId);
     const index = await readSessionIndex(agent);
     assert.equal(isIndexRecordComplete(index.sessions.find((r) => r.id === exitedId)), true);
     assert.equal(isIndexRecordComplete(index.sessions.find((r) => r.id === otherId)), false);

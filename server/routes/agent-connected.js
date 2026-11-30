@@ -46,14 +46,16 @@ const CONNECTED_PAGE_LIMIT = 60;
  * `sliceSessionsForWire` 已删除。线程口径（ADR-0032）：只取 head 或无线程会话，
  * 历史代成员既不进切片也不进计数。
  */
-async function readWireSessionPage(agentId, { projectId = '', projectDir = '', limit = 0 } = {}) {
+async function readWireSessionPage(agentId, { projectId = '', projectDir = '', limit = 0, getInflightDeleteSessionIds } = {}) {
   // 归属过滤与分页谓词只在 SQL 里存在（ADR-0062 决策 3）：projectId 收窄到
   // 项目集合，projectDir 收窄到目录集合（排除项目会话）；两者都缺省 = 全量。
+  const threadMembership = await readThreadMembership(agentId);
   const page = await querySessionIndexPage(agentId, {
     ...(projectId ? { projectId } : {}),
     ...(!projectId && projectDir ? { projectDir } : {}),
     ...(limit > 0 ? { limit } : {}),
-    threadMembership: await readThreadMembership(agentId),
+    threadMembership,
+    excludeSessionIds: getInflightDeleteSessionIds?.(agentId),
   });
   return {
     sessions: page.slice.map((entry) => trimSessionRecordForWire({
@@ -66,14 +68,14 @@ async function readWireSessionPage(agentId, { projectId = '', projectDir = '', l
   };
 }
 
-export async function buildWireSessionsSnapshot(agentId, workspaceSessions) {
+export async function buildWireSessionsSnapshot(agentId, workspaceSessions, { getInflightDeleteSessionIds } = {}) {
   if (!PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agentId))) {
     const sessions = Array.isArray(workspaceSessions?.sessions) ? workspaceSessions.sessions : [];
     return { ...workspaceSessions, sessions: sessions.map(trimSessionRecordForWire) };
   }
   // PH 回退（workspace_state 不可读）：仍带分页元信息（全量已加载），
   // 前端据 sessionTotal 字段存在性判定分页语义，不因缺字段回退混乱。
-  const page = await readWireSessionPage(agentId);
+  const page = await readWireSessionPage(agentId, { getInflightDeleteSessionIds });
   return {
     ...workspaceSessions,
     sessionProjectDir: null,
@@ -101,9 +103,11 @@ export async function buildPhProjectScopedSnapshot(agentId, workspaceSessions, o
       projectDir = String(wsState?.openDirectory || '').trim();
     } catch { /* workspace state unavailable → unpaged trim */ }
   }
-  if (!requestedProjectId && !projectDir) return buildWireSessionsSnapshot(agentId, workspaceSessions);
+  const getInflightDeleteSessionIds = ownership?.getInflightDeleteSessionIds;
+  if (!requestedProjectId && !projectDir) return buildWireSessionsSnapshot(agentId, workspaceSessions, { getInflightDeleteSessionIds });
   const page = await readWireSessionPage(agentId, {
     ...(requestedProjectId ? { projectId: requestedProjectId } : { projectDir }),
+    getInflightDeleteSessionIds,
     limit: CONNECTED_PAGE_LIMIT,
   });
   return {
@@ -125,6 +129,7 @@ export function createConnectedAgentsQuery(deps) {
   const {
     getAgentsLight,
     readActiveWorkspaceSessionMeta,
+    getInflightDeleteSessionIds,
     readWorkspaceSessionMeta,
     readViewerJson,
     getPendingInputCount,
@@ -238,7 +243,7 @@ export function createConnectedAgentsQuery(deps) {
           };
         })() : {}),
         workspace_sessions: PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agent.id))
-          ? await buildPhProjectScopedSnapshot(agent.id, workspaceSessions, ownership)
+          ? await buildPhProjectScopedSnapshot(agent.id, workspaceSessions, { ...ownership, getInflightDeleteSessionIds })
           : await buildWireSessionsSnapshot(agent.id, workspaceSessions),
         // Thread identity and runtime presence share this read transaction.
         // Do not join this with the independently polled thread board in the UI.

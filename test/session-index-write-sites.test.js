@@ -57,6 +57,7 @@ const RAW_SQL_WRITE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE|
 export const WRITE_SITE_ALLOWLIST = new Map([
   ['server/routes/session-helpers.js', { max: 8, why: '创建 / 激活 / 删除 / 归档 / 待办 / 项目删除 / hasSummary / 空会话清理' }],
   ['server/routes/session.js', { max: 3, why: '分支落盘派生字段、studio 绑定、session_meta_sync 派生字段推送' }],
+  ['server/routes/session-token-refresh.js', { max: 1, why: '手动刷新文件用量后同步索引的 lastRequestUsage' }],
   ['server/routes/session-reconcile.js', { max: 1, why: '对账：回填 / 纠偏的唯一提交点（ADR-0062 决策 3）' }],
   ['server/routes/agent-startup.js', { max: 1, why: 'assembly 目录改写（归属字段）' }],
   ['server/routes/ph-projects.js', { max: 1, why: '会话归属转移（projectId / openDirectory）', aliases: ['updateIndex'] }],

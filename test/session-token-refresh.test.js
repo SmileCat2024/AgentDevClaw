@@ -8,13 +8,22 @@
  * 2. setupTokenRefreshRoute — route registration
  */
 
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
-import {
-  transformMessagesForTokenCount,
-  setupTokenRefreshRoute,
-} from '../server/routes/session-token-refresh.js';
+const dataRoot = mkdtempSync(join(tmpdir(), 'claw-token-refresh-'));
+process.env.AGENTDEV_DATA_DIR = dataRoot;
+const { transformMessagesForTokenCount, setupTokenRefreshRoute } = await import('../server/routes/session-token-refresh.js');
+const { MODEL_CONFIG_PATH, MODEL_PRESETS_PATH } = await import('../server/shared/constants.js');
+const { writeSessionIndex, readSessionIndex, closeAllSessionDbs, getPrebuiltSessionFilePath } = await import('../server/shared/session-access.js');
+const { readSessionSnapshotFile } = await import('../server/shared/session-file-reader.js');
+after(() => {
+  closeAllSessionDbs();
+  rmSync(dataRoot, { recursive: true, force: true });
+});
 
 // ─── Mock helpers ──────────────────────────────────────────────────
 
@@ -196,6 +205,39 @@ describe('setupTokenRefreshRoute', () => {
     setupTokenRefreshRoute(app, { json: () => (req, res, next) => next() });
     assert.equal(app._routes.length, 1);
     assert.ok(app._routes.includes('POST /protoclaw/refresh_session_token_count'));
+  });
+
+  it('刷新不在运行的会话后，文件和索引都反映新用量，且 revision 推进', async (t) => {
+    const agentId = 'token-refresh-agent';
+    const sessionId = 'offline-session';
+    writeFileSync(MODEL_CONFIG_PATH, JSON.stringify({ defaultModel: { provider: 'anthropic', model: 'fixture' } }));
+    writeFileSync(MODEL_PRESETS_PATH, JSON.stringify({
+      providers: [{ name: 'mock', endpoints: { anthropic: 'https://example.invalid' } }],
+      presets: [{ name: 'mock-preset', protocol: 'anthropic', providerName: 'mock', model: 'fixture' }],
+    }));
+    const filePath = getPrebuiltSessionFilePath(agentId, sessionId);
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, JSON.stringify({ runtime: { context: { messages: [{ role: 'user', content: 'hi' }] } } }));
+    const { mtimeMs, size } = statSync(filePath);
+    const date = '2026-01-01T00:00:00.000Z';
+    await writeSessionIndex(agentId, { revision: 7, sessions: [{
+      id: sessionId, title: 'Offline', updatedAt: date, fileMtimeMs: mtimeMs, fileSize: size,
+      tokenUsage: { inputTokens: 12, outputTokens: 0, totalTokens: 12, lastRequestUsage: { inputTokens: 12 } },
+    }] });
+    t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ input_tokens: 42 })));
+    let handler;
+    setupTokenRefreshRoute({ post: (_path, _middleware, fn) => { handler = fn; } }, { json: () => null });
+    let payload;
+    await handler({ body: { agentId, sessionId } }, {
+      status() { return this; }, json(value) { payload = value; },
+    }, (error) => { throw error; });
+    assert.deepEqual(payload, { success: true, tokenCount: 42 });
+    assert.equal((await readSessionSnapshotFile(filePath)).runtime.usageStats.lastRequestUsage.inputTokens, 42);
+    const index = await readSessionIndex(agentId);
+    assert.equal(index.sessions[0].tokenUsage.lastRequestUsage.inputTokens, 42);
+    assert.equal(index.sessions[0].tokenUsage.totalTokens, 12, '手动刷新不应清除既有累计用量');
+    assert.equal(index.sessions[0].updatedAt, date, '刷新计数不是新的对话活动');
+    assert.equal(index.revision, 8);
   });
 
   it('should be a function', () => {

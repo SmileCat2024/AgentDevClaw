@@ -13,7 +13,7 @@
 
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, statSync, promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -101,6 +101,21 @@ describe('对账：回填', () => {
     assert.equal(record.preview, 'world');
     assert.equal(record.tokenUsage.inputTokens, 7);
     assert.ok(index.revision > 3, '修复提交应推进 revision');
+  });
+
+  it('升级回填不改写未变化会话的历史模型和上下文配置', async () => {
+    const id = 'legacy-model';
+    const filePath = transcriptFile(id, { messages: [{ role: 'user', content: 'legacy text' }] });
+    const { mtimeMs, size } = statSync(filePath);
+    const model = { modelName: 'saved-model', contextLength: 123456, compressRatio: 72 };
+    await writeSessionIndex(AGENT, { revision: 7, sessions: [legacyRecord(id, {
+      ...model, metaVersion: META_VERSION - 1, fileMtimeMs: mtimeMs, fileSize: size,
+    })] });
+    await createSessionReconcile({}).ensureAgentListReady(AGENT);
+    const record = (await readSessionIndex(AGENT)).sessions[0];
+    assert.equal(record.metaVersion, META_VERSION);
+    assert.equal(record.preview, 'legacy text');
+    for (const [key, value] of Object.entries(model)) assert.equal(record[key], value, key);
   });
 
   it('已满足契约且文件未变：不做任何写入', async () => {
@@ -200,15 +215,37 @@ describe('对账：并发保护与去重', () => {
     assert.equal(index.sessions[0].updatedAt, '2030-01-01T00:00:00.000Z', '并发写入不得被对账覆盖');
   });
 
-  it('同一 agent 的并发对账复用同一个进行中的 Promise', async () => {
-    const reconcile = createSessionReconcile({ readWorkspaceState: async () => ({ forms: {}, openDirectory: '' }) });
-    const a = reconcile.reconcileAgentOnce(AGENT);
-    const b = reconcile.reconcileAgentOnce(AGENT);
-    assert.equal(a, b, '按 agent 去重');
-    await a;
-    const c = reconcile.reconcileAgentOnce(AGENT);
-    assert.notEqual(a, c, '上一轮完成后允许新的一轮');
-    await c;
+  it('同一 agent 接连退出不同会话：正在对账的会话不吞掉后续退出', async () => {
+    const ids = ['concurrent-exit-a', 'concurrent-exit-b'];
+    for (const id of ids) transcriptFile(id, { messages: [{ role: 'user', content: id }] });
+    await writeSessionIndex(AGENT, { revision: 24, sessions: ids.map((id) => legacyRecord(id)) });
+    const reconcile = createSessionReconcile({ readWorkspaceState: async () => ({}) });
+    const exits = ids.map((id) => reconcile.onRuntimeExit(AGENT, id));
+    await Promise.all(exits);
+    const index = await readSessionIndex(AGENT);
+    for (const id of ids) assert.equal(index.sessions.find((record) => record.id === id).preview, id);
+  });
+
+  it('回填不能把对账期间刚写入的摘要状态写回旧值', async (t) => {
+    const id = 'summary-during-backfill';
+    transcriptFile(id, { messages: [{ role: 'user', content: 'new preview' }] });
+    const handoffDir = join(DATA_ROOT, 'context-handoffs', AGENT);
+    mkdirSync(handoffDir, { recursive: true });
+    await writeSessionIndex(AGENT, { revision: 26, sessions: [legacyRecord(id, { hasSummary: false })] });
+    const { setSessionHasSummary } = createSessionHelpers({});
+    const readdir = fs.readdir;
+    t.mock.method(fs, 'readdir', async (dir, ...args) => {
+      const files = await readdir(dir, ...args);
+      if (dir === handoffDir) {
+        writeFileSync(join(handoffDir, 'handoff-during-backfill.json'), JSON.stringify({ sourceSessionId: id }));
+        await setSessionHasSummary(AGENT, id, true);
+      }
+      return files;
+    });
+    await createSessionReconcile({}).reconcileAgent(AGENT);
+    const record = (await readSessionIndex(AGENT)).sessions[0];
+    assert.equal(record.hasSummary, true);
+    assert.equal(record.preview, 'new preview');
   });
 
   it('一次性回填有界：超时按占位返回，任务继续在后台跑完', async () => {
@@ -293,9 +330,7 @@ describe('触发时机（ADR-0062 决策 4：两个触发点，无常驻巡检�
     });
 
     const reconcile = createSessionReconcile({ readWorkspaceState: async () => FRESH_STATE });
-    reconcile.onRuntimeExit(AGENT, exitedId);
-    // onRuntimeExit 只触发（不返回 Promise）：等它启动的那一轮结束。
-    await reconcile.reconcileAgentOnce(AGENT);
+    await reconcile.onRuntimeExit(AGENT, exitedId);
 
     const index = await readSessionIndex(AGENT);
     const exited = index.sessions.find((record) => record.id === exitedId);

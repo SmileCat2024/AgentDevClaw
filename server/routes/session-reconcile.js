@@ -161,7 +161,7 @@ export async function deriveSessionDisplayRecord(agentId, record, context) {
 
   // 快路径：文件未变且记录契约完整 → 索引里的派生字段就是权威值。
   if (record.fileMtimeMs === stat.mtimeMs && record.fileSize === stat.size && isIndexRecordComplete(record)) {
-    const sessionModelInfo = resolveSessionModelFromRecord(record, modelInfo);
+    const sessionModelInfo = resolveSessionModelFromRecord(record, { default: modelInfo });
     return {
       id: record.id,
       title: cleanSessionText(record.title) || compactTitle || buildNamedSessionTitle(displayName, record.createdAt || stat.mtime.toISOString()),
@@ -203,12 +203,8 @@ export async function deriveSessionDisplayRecord(agentId, record, context) {
   const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
   const preview = extractLastMessagePreview(messages);
   const tokenUsage = extractTokenUsage(parsed);
-  // 文件变了 → 会话正以当前模型配置运行，用实时配置值（展示与写回同源）。
-  const sessionModelInfo = {
-    modelName: modelInfo?.modelName || '',
-    contextLength: modelInfo?.contextLength || null,
-    compressRatio: modelInfo?.compressRatio || 80,
-  };
+  // 版本升级和文件变化都不能证明会话换了模型。配置只用于填补缺失字段。
+  const sessionModelInfo = resolveSessionModelFromRecord(record, { default: modelInfo });
   const savedAt = typeof parsed?.savedAt === 'number' ? parsed.savedAt : null;
   const result = {
     id: record.id,
@@ -327,7 +323,7 @@ async function mapWithConcurrency(items, limit, worker) {
  */
 export function createSessionReconcile(deps) {
   const { readWorkspaceState } = deps;
-  // agentId → in-flight 对账 Promise（按 agent 去重，并发对账不叠加）。
+  // 同一工作空间串行；运行中的一轮不吞掉进入队列的新退出事件。
   const _inflight = new Map();
   // 已完成「首次读取触发」的 agent（之后的读取永不等待、也不重复触发）。
   const _initialized = new Set();
@@ -383,19 +379,15 @@ export function createSessionReconcile(deps) {
 
     const context = await deriveContext(agentId);
     const derived = await mapWithConcurrency(pending, RECONCILE_CONCURRENCY, async ({ record, stat }) => ({
-      beforeEach: { id: record.id, fileMtimeMs: record.fileMtimeMs, fileSize: record.fileSize, updatedAt: record.updatedAt },
       record,
       display: await deriveSessionDisplayRecord(agentId, record, { ...context, stat })
         .catch(() => null),
     }));
 
     const patches = new Map();
-    for (const entry of derived) {
-      if (!entry.display || entry.display.exists === false) continue;
-      patches.set(entry.beforeEach.id, {
-        beforeEach: entry.beforeEach,
-        patch: buildIndexPatchFromDisplay(entry.display, entry.record),
-      });
+    for (const { record, display } of derived) {
+      if (!display || display.exists === false) continue;
+      patches.set(record.id, { before: record, patch: buildIndexPatchFromDisplay(display, record) });
     }
 
     let repaired = 0;
@@ -406,16 +398,24 @@ export function createSessionReconcile(deps) {
         const sessions = index.sessions.map((record) => {
           const target = patches.get(record.id);
           if (!target) return record;
-          if (recordChangedDuringReconcile(target.beforeEach, record)) {
+          if (recordChangedDuringReconcile(target.before, record)) {
             skipped += 1;
             return record;
           }
           repaired += 1;
           changed = true;
-          return { ...record, ...target.patch };
+          const next = { ...record, ...target.patch };
+          // handoff 写入不改会话文件指纹或活动时间，摘要状态单独保护。
+          if (target.before.hasSummary !== record.hasSummary) next.hasSummary = record.hasSummary;
+          // 手动刷新用量也不推进活动时间；保留扫描开始后已提交的新计数。
+          const lastRequestUsage = record.tokenUsage?.lastRequestUsage;
+          if (JSON.stringify(target.before.tokenUsage?.lastRequestUsage) !== JSON.stringify(lastRequestUsage)) {
+            next.tokenUsage = { ...next.tokenUsage, lastRequestUsage };
+          }
+          return next;
         });
         return changed ? { ...index, sessions } : index;
-      }, { skipContentComparison: true });
+      });
     }
 
     // 修复使 revision +1（updateSessionIndex 语义），前端经 sinceRevision 刷新。
@@ -435,27 +435,48 @@ export function createSessionReconcile(deps) {
     return { repaired, missing: missingRecords.length, skipped, totalMs: Date.now() - startedAt };
   }
 
-  /** 同一 agent 的对账串行化：复用进行中的 Promise，不叠加。 */
-  function reconcileAgentOnce(agentId, options = {}) {
-    const existing = _inflight.get(agentId);
-    if (existing) return existing;
-    const task = reconcileAgent(agentId, options)
-      .catch((error) => {
-        void recordSidebarDiagnosticEvent({
-          kind: 'system',
-          operation: 'session_reconcile',
-          phase: 'failed',
-          agentId: String(agentId || '').slice(0, 128),
-          errorCode: error?.code || 'reconcile_failed',
-          result: 'failed',
-        }, { source: 'server' });
-        return { repaired: 0, missing: 0, skipped: 0, failed: true };
-      })
-      .finally(() => {
-        if (_inflight.get(agentId) === task) _inflight.delete(agentId);
-      });
-    _inflight.set(agentId, task);
-    return task;
+  async function runReconcilePass(agentId, sessionIds) {
+    try {
+      return await reconcileAgent(agentId, { sessionIds });
+    } catch (error) {
+      void recordSidebarDiagnosticEvent({
+        kind: 'system',
+        operation: 'session_reconcile',
+        phase: 'failed',
+        agentId: String(agentId || '').slice(0, 128),
+        errorCode: error?.code || 'reconcile_failed',
+        result: 'failed',
+      }, { source: 'server' });
+      return { repaired: 0, missing: 0, skipped: 0, failed: true };
+    }
+  }
+
+  /** 同一 agent 串行核对；只合并尚未开始的工作，不能拿旧扫描代替新退出事件。 */
+  function reconcileAgentOnce(agentId, { sessionIds } = {}) {
+    const key = sanitizeSessionFragment(agentId);
+    const scope = sessionIds?.length ? new Set(sessionIds) : null; // null = 全量
+    const existing = _inflight.get(key);
+    if (existing) {
+      if (!scope || existing.pending === undefined) existing.pending = scope;
+      else if (existing.pending) for (const id of scope) existing.pending.add(id);
+      return existing.task;
+    }
+    const queue = { pending: scope, task: null };
+    _inflight.set(key, queue);
+    queue.task = (async () => {
+      try {
+        let result;
+        while (queue.pending !== undefined) {
+          const next = queue.pending;
+          queue.pending = undefined;
+          result = await runReconcilePass(agentId, next ? [...next] : undefined);
+        }
+        return result;
+      } finally {
+        _inflight.delete(key);
+      }
+    })();
+    return queue.task;
   }
 
   /**
@@ -512,7 +533,7 @@ export function createSessionReconcile(deps) {
    */
   function onRuntimeExit(agentId, sessionId) {
     const ids = cleanSessionText(sessionId) ? [cleanSessionText(sessionId)] : undefined;
-    void reconcileAgentOnce(agentId, { sessionIds: ids });
+    return reconcileAgentOnce(agentId, { sessionIds: ids });
   }
 
   return {

@@ -47,7 +47,7 @@
 
 写入点是主通道：谁产生变更，谁在同一步把派生字段写进索引——runtime 保存后推送（`session_meta_sync`）、创建、改名、归档、handoff。这条已经存在，保持不变。
 
-对账任务是唯一的补救通道，按 agent 去重，只处理主通道漏掉的情况：
+对账任务是唯一的补救通道，按 agent 串行，合并尚未开始的工作。若扫描已开始，后续退出事件必须进入下一轮，不能用旧扫描替代。对账只处理主通道漏掉的情况：
 
 - **回填**：记录不满足记录契约时，用唯一的派生函数从会话文件算出展示字段并写入。派生函数由富读取的重算逻辑改造而来，此后只存在于对账模块，不再挂在读路径上。
 - **纠偏**：会话文件的修改时间或大小与索引记录的 `fileMtimeMs` / `fileSize` 不一致（保存后通知丢失）时，重新派生该记录。
@@ -131,7 +131,7 @@
 | 项 | 落点 |
 |---|---|
 | 派生函数（唯一） | `server/routes/session-reconcile.js` 的 `deriveSessionDisplayRecord` / `buildIndexPatchFromDisplay`；标题构造 `buildNamedSessionTitle` 抽到 `session-helpers-pure.js`，读路径与对账共用（回填不会让标题漂移） |
-| 对账任务 | 同模块：`reconcileAgent`（回填 / 纠偏 / 登记）、`reconcileAgentOnce`（按 agent 去重）、`ensureAgentListReady`（一次性回填，有界 10 秒；索引读取失败时撤回占位，存储恢复后的下一次读取仍会回填）、`onRuntimeExit` |
+| 对账任务 | 同模块：`reconcileAgent`（回填 / 纠偏 / 登记）、`reconcileAgentOnce`（按 agent 串行，不丢后续退出请求）、`ensureAgentListReady`（一次性回填，有界 10 秒；索引读取失败时撤回占位，存储恢复后的下一次读取仍会回填）、`onRuntimeExit` |
 | 触发点一（首次读取） | `session-helpers.js` 的 `listPrebuiltSessions` 里唯一的 `await ensureAgentListReady(agentId)`；任务体经 `createSessionHelpers` 注入 |
 | 触发点二（runtime 结束） | `server.js` 挂既有权威面 `agentLifecycle.onAgentExit(...)` → `sessionReconcile.onRuntimeExit` |
 | 单版本 / 单判定 | `META_VERSION = 3`、`isIndexRecordComplete`（`sidebarMetaVersion` 一套已删） |

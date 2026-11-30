@@ -87,6 +87,7 @@ function runIsolatedReadModelSmoke(homeDir) {
         ...process.env,
         HOME: homeDir,
         USERPROFILE: homeDir,
+        AGENTDEV_DATA_DIR: path.join(homeDir, '.agentdev', 'AgentDevClaw'),
         NODE_TEST_CONTEXT: 'sidebar-read-model-smoke',
       },
       stdio: ['ignore', 'pipe', 'pipe'],

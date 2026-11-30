@@ -6,7 +6,7 @@
  * 1. Resolves model preset + provider config
  * 2. Reads session messages and transforms them for count_tokens API
  * 3. Calls external count_tokens API
- * 4. Writes updated usage stats back to the session file
+ * 4. Persists the refreshed count in the session file and its list index
  */
 
 import path from 'path';
@@ -14,6 +14,7 @@ import path from 'path';
 import { sanitizeSessionFragment } from '../shared/string-helpers.js';
 import {
   readSessionIndex,
+  updateSessionIndex,
   getPrebuiltAgentSessionDir,
 } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
@@ -22,6 +23,7 @@ import {
   readModelPresets,
   resolveSessionModelInfo,
 } from './model-config.js';
+import { normalizeTokenUsageShape } from './session-helpers-pure.js';
 
 /**
  * Transform raw session messages into the format expected by count_tokens API.
@@ -195,6 +197,19 @@ export function setupTokenRefreshRoute(app, express) {
         // 清洗——FileSessionStore.resolvePath 不做清洗，两者才能在代码上指向
         // 同一个文件，而不依赖「请求 ID 与索引记录完全相等」的隐含前提。
         await new FileSessionStore(path.dirname(sessionPath)).save(sanitizeSessionFragment(sessionId), sessionData);
+
+        // 刷新计数只更改 usage，不推进活动时间。也不盖新文件指纹：未派生的
+        // 其他字段若先前已落后，离线对账仍须能检测到。
+        await updateSessionIndex(agentId, (index) => ({
+          ...index,
+          sessions: index.sessions.map((record) => record.id === sessionId ? {
+            ...record,
+            tokenUsage: {
+              ...normalizeTokenUsageShape(record.tokenUsage),
+              lastRequestUsage: sessionData.runtime.usageStats.lastRequestUsage,
+            },
+          } : record),
+        }));
 
         res.json({
           success: true,

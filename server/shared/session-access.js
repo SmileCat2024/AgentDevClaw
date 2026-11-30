@@ -448,6 +448,7 @@ const SQL_QUERY_PRED = `(CASE WHEN ? = '' THEN 1 ELSE (
     OR session_contains(s.open_directory, ?) = 1
   ) END) = 1`;
 const SQL_HEAD_PRED = `(m.session_id IS NULL OR m.is_head = 1)`;
+const SQL_EXCLUDE_PRED = `s.id NOT IN (SELECT value FROM json_each(?))`;
 
 function getSessionListStatements(db) {
   let statements = _sessionListStatements.get(db);
@@ -472,7 +473,7 @@ function getSessionListStatements(db) {
         SUM(CASE WHEN ${SQL_TAB_PRED} AND ${SQL_QUERY_PRED} THEN 1 ELSE 0 END) AS filtered_total
       FROM sessions s
       LEFT JOIN temp.session_thread_membership m ON m.session_id = s.id
-      WHERE ${SQL_PROJECT_PRED} AND ${SQL_HEAD_PRED}
+      WHERE ${SQL_PROJECT_PRED} AND ${SQL_HEAD_PRED} AND ${SQL_EXCLUDE_PRED}
     `),
     aggregateDir: db.prepare(`
       SELECT
@@ -481,14 +482,14 @@ function getSessionListStatements(db) {
         SUM(CASE WHEN ${SQL_TAB_PRED} AND ${SQL_QUERY_PRED} THEN 1 ELSE 0 END) AS filtered_total
       FROM sessions s
       LEFT JOIN temp.session_thread_membership m ON m.session_id = s.id
-      WHERE ${SQL_PROJECT_PRED} AND ${SQL_DIR_PLAIN} AND ${SQL_HEAD_PRED}
+      WHERE ${SQL_PROJECT_PRED} AND ${SQL_DIR_PLAIN} AND ${SQL_HEAD_PRED} AND ${SQL_EXCLUDE_PRED}
     `),
     pageNoDir: db.prepare(`
       SELECT s.record, COALESCE(m.archived, s.archived) AS archived
       FROM sessions s
       LEFT JOIN temp.session_thread_membership m ON m.session_id = s.id
       WHERE ${SQL_PROJECT_PRED} AND ${SQL_QUERY_PRED}
-        AND ${SQL_HEAD_PRED} AND ${SQL_TAB_PRED}
+        AND ${SQL_HEAD_PRED} AND ${SQL_TAB_PRED} AND ${SQL_EXCLUDE_PRED}
       ORDER BY s.updated_at COLLATE BINARY DESC, s.created_at COLLATE BINARY DESC, s.id COLLATE BINARY DESC
       LIMIT ? OFFSET ?
     `),
@@ -497,7 +498,7 @@ function getSessionListStatements(db) {
       FROM sessions s
       LEFT JOIN temp.session_thread_membership m ON m.session_id = s.id
       WHERE ${SQL_PROJECT_PRED} AND ${SQL_DIR_PLAIN} AND ${SQL_QUERY_PRED}
-        AND ${SQL_HEAD_PRED} AND ${SQL_TAB_PRED}
+        AND ${SQL_HEAD_PRED} AND ${SQL_TAB_PRED} AND ${SQL_EXCLUDE_PRED}
       ORDER BY s.updated_at COLLATE BINARY DESC, s.created_at COLLATE BINARY DESC, s.id COLLATE BINARY DESC
       LIMIT ? OFFSET ?
     `),
@@ -563,6 +564,7 @@ function sessionListPredParams(options = {}) {
   const projectDir = projectId ? '' : normalizeSessionProjectDir(options.projectDir);
   const query = String(options.query || '').trim().toLowerCase();
   const archived = options.archived === 'main' ? 0 : options.archived === 'archived' ? 1 : '';
+  const excluded = JSON.stringify((options.excludeSessionIds || []).map(cleanSessionText).filter(Boolean));
   return {
     projectId,
     projectDir,
@@ -570,10 +572,10 @@ function sessionListPredParams(options = {}) {
     // （SELECT 内）先于 WHERE 谓词出现；page 全部在 WHERE。
     // projectDir 非空时选用带目录谓词的语句变体（projectDir 单占位符，
     // DIR_PLAIN 无 CASE 守卫以保索引可用）。
-    aggregateNoDir: [archived, archived, query, query, query, projectId, projectId],
-    aggregateDir: [archived, archived, query, query, query, projectId, projectId, projectDir],
-    pageNoDir: [projectId, projectId, query, query, query, archived, archived],
-    pageDir: [projectId, projectId, projectDir, query, query, query, archived, archived],
+    aggregateNoDir: [archived, archived, query, query, query, projectId, projectId, excluded],
+    aggregateDir: [archived, archived, query, query, query, projectId, projectId, projectDir, excluded],
+    pageNoDir: [projectId, projectId, query, query, query, archived, archived, excluded],
+    pageDir: [projectId, projectId, projectDir, query, query, query, archived, archived, excluded],
   };
 }
 
