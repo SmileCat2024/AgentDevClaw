@@ -210,7 +210,9 @@ describe('setupTokenRefreshRoute', () => {
   it('刷新不在运行的会话后，文件和索引都反映新用量，且 revision 推进', async (t) => {
     const agentId = 'token-refresh-agent';
     const sessionId = 'offline-session';
-    writeFileSync(MODEL_CONFIG_PATH, JSON.stringify({ defaultModel: { provider: 'anthropic', model: 'fixture' } }));
+    writeFileSync(MODEL_CONFIG_PATH, JSON.stringify({ defaultModel: {
+      provider: 'anthropic', model: 'fixture', baseUrl: 'https://actual-model.invalid', apiKey: 'fixture-key',
+    } }));
     writeFileSync(MODEL_PRESETS_PATH, JSON.stringify({
       providers: [{ name: 'mock', endpoints: { anthropic: 'https://example.invalid' } }],
       presets: [{ name: 'mock-preset', protocol: 'anthropic', providerName: 'mock', model: 'fixture' }],
@@ -224,7 +226,8 @@ describe('setupTokenRefreshRoute', () => {
       id: sessionId, title: 'Offline', updatedAt: date, fileMtimeMs: mtimeMs, fileSize: size,
       tokenUsage: { inputTokens: 12, outputTokens: 0, totalTokens: 12, lastRequestUsage: { inputTokens: 12 } },
     }] });
-    t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ input_tokens: 42 })));
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ input_tokens: 42 })));
+
     let handler;
     setupTokenRefreshRoute({ post: (_path, _middleware, fn) => { handler = fn; } }, { json: () => null });
     let payload;
@@ -232,6 +235,11 @@ describe('setupTokenRefreshRoute', () => {
       status() { return this; }, json(value) { payload = value; },
     }, (error) => { throw error; });
     assert.deepEqual(payload, { success: true, tokenCount: 42 });
+    assert.equal(fetchMock.mock.callCount(), 1);
+    const [url, request] = fetchMock.mock.calls[0].arguments;
+    assert.equal(url, 'https://actual-model.invalid/v1/messages/count_tokens');
+    assert.equal(request.headers['x-api-key'], 'fixture-key');
+    assert.equal(JSON.parse(request.body).model, 'fixture');
     assert.equal((await readSessionSnapshotFile(filePath)).runtime.usageStats.lastRequestUsage.inputTokens, 42);
     const index = await readSessionIndex(agentId);
     assert.equal(index.sessions[0].tokenUsage.lastRequestUsage.inputTokens, 42);

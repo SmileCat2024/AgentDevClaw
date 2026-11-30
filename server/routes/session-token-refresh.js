@@ -19,10 +19,7 @@ import {
 } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { FileSessionStore } from '@agentdevjs/core';
-import {
-  readModelPresets,
-  resolveSessionModelInfo,
-} from './model-config.js';
+import { resolveSessionModelTarget } from './model-config.js';
 import { normalizeTokenUsageShape } from './session-helpers-pure.js';
 
 /**
@@ -94,38 +91,21 @@ export function setupTokenRefreshRoute(app, express) {
         return res.status(404).json({ success: false, error: 'Session not found' });
       }
 
-      // 复用 resolveSessionModelInfo 获取模型预设信息
-      const modelInfo = await resolveSessionModelInfo(agentId, 'default');
-      const presetName = modelInfo.presetName;
-      const modelName = modelInfo.modelName;
-
-      if (!presetName || !modelName) {
+      const target = await resolveSessionModelTarget(agentId);
+      if (!target) {
         return res.status(400).json({
           success: false,
-          error: `Cannot determine model preset for agent ${agentId}`,
+          error: `Cannot determine model for agent ${agentId}`,
         });
       }
-
-      // 读取模型预设配置（含 providers 和 countTokenPath）
-      const presetsData = await readModelPresets();
-      const preset = presetsData.presets.find(p => p.name === presetName);
-
-      if (!preset) {
-        return res.status(404).json({ success: false, error: `Model preset not found: ${presetName}` });
+      const { config, meta, preset } = target;
+      const modelName = meta.modelName;
+      const { baseUrl, apiKey } = config;
+      // 此端点走 API key + count_tokens，不对目录连接或 OAuth 模拟协议转换。
+      if (preset?.catalogProvider || target.oauth || config.authType === 'oauth-codex') {
+        return res.status(400).json({ success: false, error: 'Token counting is not supported for this model connection' });
       }
-
-      const countTokenPath = preset.countTokenPath || '/v1/messages/count_tokens';
-
-      // 获取 provider 信息
-      const provider = presetsData.providers.find(p => p.name === preset.providerName);
-      if (!provider) {
-        return res.status(404).json({ success: false, error: `Provider not found: ${preset.providerName}` });
-      }
-
-      const baseUrl = provider.endpoints?.[preset.protocol] || '';
-      if (!baseUrl) {
-        return res.status(400).json({ success: false, error: 'Provider base URL not configured' });
-      }
+      const countTokenPath = config.countTokenPath || preset?.countTokenPath || '/v1/messages/count_tokens';
 
       // 构建 count tokens API URL
       const countTokensUrl = baseUrl.replace(/\/+$/, '') + countTokenPath;
@@ -159,7 +139,7 @@ export function setupTokenRefreshRoute(app, express) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-api-key': provider.apiKey,
+            'x-api-key': apiKey,
           },
           body: JSON.stringify(countRequest),
         });

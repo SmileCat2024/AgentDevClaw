@@ -135,7 +135,7 @@ export function createSessionResolverModule(deps) {
             if (mem.limitMode === 'ratio') {
               // 按比例：contextTokens / contextLength > ratioLimit%
               const ratioVal = mem.ratioLimit ?? mem.limitValue ?? ADMIN_DEFAULT_RATIO_LIMIT;
-              const modelInfo = await resolveSessionModelInfo(workspaceId, 'default');
+              const modelInfo = await resolveSessionModelInfo(workspaceId);
               const contextLength = modelInfo?.contextLength || ADMIN_DEFAULT_CONTEXT_LENGTH;
               exceeded = contextTokens / contextLength > ratioVal / 100;
             } else {

@@ -18,13 +18,88 @@ const {
   resolveModelPresetLLM,
   resolveAgentModelLLM,
   resolveGlobalDefaultLLM,
+  resolveStartupModelLLM,
   modelPresetResolver,
   GLOBAL_DEFAULT_PRESET_NAME,
   ensureOpenCodeSessionHeader,
 } = await import('../server/model-preset-resolver.js');
+const { resolveSessionModelInfo } = await import('../server/routes/model-config.js');
+const { OAUTH_TOKENS_DIR, tokenFilePath, readTokensSync } = await import('../server/oauth-codex.js');
 
 after(() => {
   rmSync(DATA_DIR, { recursive: true, force: true });
+});
+
+describe('session model information follows the startup model', () => {
+  const agentId = 'fixture-agent';
+  const agentsRoot = join(DATA_DIR, 'prebuilt-agents');
+  const agentDir = join(agentsRoot, 'fixtures', 'agent-source');
+  const userConfigPath = join(DATA_DIR, 'agent-configs', `${agentId}.json`);
+  const connection = { provider: 'anthropic', apiKey: 'fixture-key', baseUrl: 'https://example.invalid' };
+  const inline = { ...connection, model: 'inline-model', contextLength: 160000, compressRatio: 70 };
+  const provider = { name: 'fixture', apiKey: connection.apiKey, endpoints: { anthropic: connection.baseUrl } };
+  const preset = { name: 'P', model: 'preset-model', providerName: provider.name, protocol: 'anthropic', contextLength: 24000, compressRatio: 80 };
+
+  before(() => {
+    mkdirSync(agentDir, { recursive: true });
+    mkdirSync(join(DATA_DIR, 'agent-configs'), { recursive: true });
+    writeFileSync(join(agentDir, 'metadata.json'), JSON.stringify({ id: agentId, modelPresets: { default: 'P' } }));
+    writeFileSync(join(DATA_DIR, 'presets.json'), JSON.stringify({ providers: [provider], presets: [preset] }));
+  });
+  after(() => {
+    rmSync(join(DATA_DIR, 'presets.json'), { force: true });
+    rmSync(join(DATA_DIR, 'default.json'), { force: true });
+  });
+
+  const fields = (model) => model && [model.presetName, model.modelName, model.contextLength, model.compressRatio];
+  const cases = [
+    ['workspace declaration', {}, inline, ['P', 'preset-model', 24000, 80]],
+    ['explicit primary', { default: { primary: 'P' } }, inline, ['P', 'preset-model', 24000, 80]],
+    ['cleared workspace default', { default: null }, inline, ['__default__', 'inline-model', 160000, 70]],
+    ['unknown nested default is not a slot', { default: { primary: null, default: 'P' } }, inline, ['__default__', 'inline-model', 160000, 70]],
+    ['missing workspace preset', { default: 'missing' }, inline, ['__default__', 'inline-model', 160000, 70]],
+    ['named global default', { default: null }, { model: preset.model, presetName: preset.name }, ['P', 'preset-model', 24000, 80]],
+    ['unknown window', { default: null }, { ...connection, model: 'inline-model' }, ['__default__', 'inline-model', null, 80]],
+    ['no usable model', { default: null }, {}, null],
+  ];
+  for (const [label, modelPresets, defaultModel, expected] of cases) {
+    it(label, async () => {
+      writeFileSync(userConfigPath, JSON.stringify({ modelPresets }));
+      writeFileSync(join(DATA_DIR, 'default.json'), JSON.stringify({ defaultModel }));
+      const startup = await resolveStartupModelLLM(agentDir, { agentId });
+      const info = await resolveSessionModelInfo(agentId, { agentsRoot });
+      assert.deepEqual(fields(startup), expected);
+      assert.deepEqual(fields(info), expected ?? [null, '', null, 80]);
+      assert.deepEqual(Object.keys(info).sort(), ['compressRatio', 'contextLength', 'modelName', 'presetName']);
+    });
+  }
+
+  it('metadata lookup does not refresh OAuth; startup awaits refresh for the selected account', async (t) => {
+    const account = 'codex-account-fixture';
+    const oldTokens = { access_token: 'old-access', refresh_token: 'old-refresh', last_refresh: '2000-01-01T00:00:00Z' };
+    mkdirSync(OAUTH_TOKENS_DIR, { recursive: true });
+    writeFileSync(tokenFilePath(account), JSON.stringify(oldTokens));
+    t.after(() => rmSync(tokenFilePath(account), { force: true }));
+    writeFileSync(join(DATA_DIR, 'presets.json'), JSON.stringify({ presets: [
+      { name: 'codex', catalogProvider: 'codex', protocol: 'openai', model: 'codex-model', contextLength: 100000 },
+    ] }));
+    writeFileSync(userConfigPath, JSON.stringify({ modelPresets: { default: 'codex' } }));
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+      access_token: 'new-access', refresh_token: 'new-refresh',
+    })));
+
+    const info = await resolveSessionModelInfo(agentId, { agentsRoot });
+    assert.deepEqual(fields(info), ['codex', 'codex-model', 100000, 80]);
+    assert.equal(fetchMock.mock.callCount(), 0);
+    assert.deepEqual(readTokensSync(account), oldTokens);
+
+    const startup = await resolveStartupModelLLM(agentDir, { agentId });
+    assert.deepEqual(fields(startup), ['codex', 'codex-model', 100000, 80]);
+    assert.equal(startup.providerName, account);
+    assert.equal(fetchMock.mock.callCount(), 1);
+    assert.equal(fetchMock.mock.calls[0].arguments[1].body.get('refresh_token'), 'old-refresh');
+    assert.equal(readTokensSync(account).access_token, 'new-access');
+  });
 });
 
 describe('model-preset-resolver', () => {

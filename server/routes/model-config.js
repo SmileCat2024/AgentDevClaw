@@ -2,7 +2,7 @@ import path from 'path';
 import { promises as fs } from 'fs';
 import { spawn } from 'child_process';
 
-import { PROJECT_ROOT, MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, MODEL_CONNECTIONS_PATH, DEFAULT_COMPRESS_RATIO, PH_STYLE_WORKSPACE_AGENT_IDS, AGENT_CONFIGS_ROOT, AGENT_USER_CONFIG_PATH } from '../shared/constants.js';
+import { AGENTS_ROOT, PROJECT_ROOT, MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, MODEL_CONNECTIONS_PATH, DEFAULT_COMPRESS_RATIO, PH_STYLE_WORKSPACE_AGENT_IDS, AGENT_CONFIGS_ROOT, AGENT_USER_CONFIG_PATH } from '../shared/constants.js';
 import { cleanSessionText } from '../shared/string-helpers.js';
 import { readJson, readJsonSafe, ensureDir } from '../shared/fs-helpers.js';
 import { broadcastFeatureCommsRequest } from '../shared/ipc.js';
@@ -15,6 +15,8 @@ import { resolveAccessTokenSync, buildCodexOAuthHeaders, DEFAULT_CLIENT_ID, DEFA
 import { resolveActiveCodexProviderName } from '../codex-accounts.js';
 import { normalizeProviderOptions, normalizeCodexProviderOptions, validateProviderOptions } from '../shared/provider-options.js';
 import { MODEL_API_PATH, REMOTE_MODEL_PROVIDER, normalizeRemoteModelOrigin } from '../shared/model-relay-config.js';
+import { discoverAgents } from './agent-discovery.js';
+import { resolveStartupModelConfig } from '../model-preset-resolver.js';
 
 export { normalizeProgrammingHelperProcessMode } from '../shared/process-mode.js';
 
@@ -400,66 +402,20 @@ async function writeModelPresets(flatPresets) {
   return flattenModelPresets(nextData);
 }
 
-async function resolveSessionModelInfo(agentId) {
-  const presets = flattenModelPresets(await readModelPresets());
-  const config = await readModelConfig();
+// Server-side callers that need connection material (e.g. token counting) share
+// the same startup target. Only resolveSessionModelInfo projects it for display.
+export async function resolveSessionModelTarget(agentId, { agentsRoot = AGENTS_ROOT } = {}) {
+  const agent = agentId ? (await discoverAgents(agentsRoot)).find((entry) => entry.id === agentId) : null;
+  return resolveStartupModelConfig(agent?.agentPath, { agentId });
+}
 
-  let presetName = null;
-  if (agentId) {
-    try {
-      const userConfigPath = AGENT_USER_CONFIG_PATH(agentId);
-      const userConfig = await readJson(userConfigPath) || {};
-      const mp = userConfig?.modelPresets;
-      if (mp && typeof mp === 'object') {
-        // modelPresets values may be either a string preset name
-        // or an object { primary, secondary } (dual-model slot format)
-        const resolvePresetName = (val) => {
-          if (typeof val === 'string') return val.trim() || null;
-          if (val && typeof val === 'object') {
-            return cleanSessionText(val.primary) || cleanSessionText(val.default) || null;
-          }
-          return null;
-        };
-        presetName = resolvePresetName(mp.default) || null;
-      }
-    } catch {}
-  }
-
-  if (!presetName && config.defaultModel?.model) {
-    const dm = config.defaultModel;
-    presetName = presets.find(p => p.model === dm.model && p.provider === (dm.provider || 'anthropic'))?.name || null;
-  }
-
-  if (presetName) {
-    const preset = presets.find(p => p.name === presetName);
-    if (preset) {
-      const cl = Number.isFinite(preset.contextLength) && preset.contextLength > 0 ? preset.contextLength : null;
-      const cr = Number.isFinite(preset.compressRatio) ? preset.compressRatio : 80;
-      return {
-        contextLength: cl,
-        compressRatio: cr,
-        modelName: preset.model || preset.name,
-        presetName: preset.name,
-      };
-    }
-  }
-
-  for (const preset of presets) {
-    if (Number.isFinite(preset.contextLength) && preset.contextLength > 0) {
-      const cr = Number.isFinite(preset.compressRatio) ? preset.compressRatio : 80;
-      return {
-        contextLength: preset.contextLength,
-        compressRatio: cr,
-        modelName: preset.model || preset.name,
-        presetName: preset.name,
-      };
-    }
-  }
+async function resolveSessionModelInfo(agentId, options) {
+  const meta = (await resolveSessionModelTarget(agentId, options))?.meta;
   return {
-    contextLength: null,
-    compressRatio: 80,
-    modelName: config.defaultModel?.model || '',
-    presetName: null,
+    contextLength: meta?.contextLength ?? null,
+    compressRatio: meta?.compressRatio ?? DEFAULT_COMPRESS_RATIO,
+    modelName: meta?.modelName ?? '',
+    presetName: meta?.presetName ?? null,
   };
 }
 
