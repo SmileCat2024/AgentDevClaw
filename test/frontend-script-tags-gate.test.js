@@ -7,7 +7,7 @@
  * 2. ratchet——src 标签总数只减不增，基线 .script-tags-baseline.json；
  *    历次迁移（插件化 + Phase C 各批）删模块时同步删标签已形成事实纪律，
  *    本防线把回潮（新增静态预载）变成测试期拦截；
- * 3. 悬置域清单——悬置工作空间（work-group / flow）与转入
+ * 3. 悬置域清单——悬置工作空间（flow）与转入
  *    大工程（qqbot 线程化 / home 小组件）的标签集合固化：只许整体删除
  *    （随各自工程重做消亡），不许以任何形式新增。
  *
@@ -39,16 +39,6 @@ const BASELINE = path.join(ROOT, '.script-tags-baseline.json');
 const VENDOR_PREFIX = 'vendor/';
 
 const SUSPENDED_TAGS = [
-  // work-group（悬置）
-  './src/modules/wg-annotations.js',
-  './src/modules/wg-context-menu.js',
-  './src/modules/wg-core.js',
-  './src/modules/wg-popover.js',
-  './src/modules/wg-settings-panel.js',
-  './src/modules/wg-state.js',
-  './src/modules/wg-threads-panel.js',
-  './src/modules/wg-voice-input.js',
-  './src/modules/resources-viewer.js', // 依赖 WorkGroupUI，随 work-group 悬置
   // qqbot（转线程化工程，界面随重做消亡）
   './src/modules/im-ui.js',
   './src/modules/im-actions.js',

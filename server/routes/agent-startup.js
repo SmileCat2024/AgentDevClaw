@@ -99,7 +99,6 @@ export function buildSharedSessionStartMessage({ sessionId, agentName, projectDi
     ...(threadHead ? { threadHead } : {}),
     runtime: {
       sessionType: runtime?.sessionType || null,
-      gcChatId: runtime?.gcChatId || null,
       modelPresetRole: runtime?.modelPresetRole || null,
     },
   };
@@ -437,7 +436,6 @@ export function createAgentStartupFns(deps) {
             selectedSessionId: resolvedSessionId || null,
             ready: false,
             sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE || null,
-            gcChatId: null,
             processGroupKey,
           };
           managedAgents.set(sharedRuntime.key, sharedRuntime);
@@ -585,7 +583,6 @@ export function createAgentStartupFns(deps) {
               threadHead,
               runtime: {
                 sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE,
-                gcChatId: runtimeOptions?.extraEnv?.PROTOCLAW_GC_CHAT_ID,
                 modelPresetRole: runtimeOptions?.extraEnv?.PROTOCLAW_MODEL_PRESET_ROLE,
               },
             }));
@@ -664,7 +661,6 @@ export function createAgentStartupFns(deps) {
       selectedSessionId: resolvedSessionId || null,
       ready: false,
       sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE || null,
-      gcChatId: runtimeOptions?.extraEnv?.PROTOCLAW_GC_CHAT_ID || null,
       processGroupKey: processGroupKey || null,
     };
 
@@ -808,6 +804,8 @@ export function createAgentStartupFns(deps) {
     const runtimeWorkdir = customWorkdir || assemblyWorkspace;
 
     if (cleanSessionText(session.openDirectory) !== assemblyWorkspace) {
+      // 目录改写只动索引（归属字段，不是派生字段），返回面由索引记录本身组装
+      // ——ADR-0062 决策 2：读路径不读会话文件。
       let updatedSession = session;
       await updateSessionIndex(agent.id, (index) => {
         const sessions = index.sessions.map((item) => item.id === session.id
@@ -816,7 +814,7 @@ export function createAgentStartupFns(deps) {
         updatedSession = sessions.find((item) => item.id === session.id) || session;
         return { ...index, sessions };
       });
-      session = await sessionApi.summarizePrebuiltSession(agent.id, updatedSession);
+      session = updatedSession;
     }
 
     await ensureAssemblyWorkspaceBase(assemblyWorkspace, runtimeDisplayName);

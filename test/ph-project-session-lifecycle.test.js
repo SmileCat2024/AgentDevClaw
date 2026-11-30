@@ -97,8 +97,6 @@ function captureHandlers(helpers) {
     startManagedAgent: async () => ({ ok: true }),
     stopManagedAgent: noop,
     waitForManagedRuntimeReady: async () => true,
-    notifySessionLineage: null,
-    notifySessionArchived: null,
     clearUISurfaces: noop,
     threadRotation: {},
     threadLifecycle: { findThreadBySession: async () => null },
@@ -357,6 +355,16 @@ describe('042 派生：分支与接续继承来源归属', () => {
     assert.ok(branch, 'branch record in index');
     assert.equal(branch.projectId, projectA.id);
     assert.equal(branch.workspaceAgentId, 'main');
+    // ADR-0062 决策 3 主通道：分支落盘时写入点一步产出派生字段，记录即刻满足
+    // 契约（不必等对账回填），并带上落盘文件的指纹用于后续纠偏。
+    const { isIndexRecordComplete, META_VERSION } = await import('../server/routes/session-helpers-pure.js');
+    assert.equal(isIndexRecordComplete(branch), true, '分支记录创建即满足记录契约');
+    assert.equal(branch.metaVersion, META_VERSION);
+    assert.ok(Number.isFinite(branch.fileMtimeMs) && branch.fileSize > 0, '写入点记录落盘指纹');
+    assert.equal(typeof branch.messageCount, 'number');
+    assert.equal(typeof branch.preview, 'string');
+    assert.equal(branch.tokenUsage && typeof branch.tokenUsage === 'object', true);
+    assert.equal(branch.hasSummary, false, '分支是新对话，不继承摘要');
     // 分支记录 openDirectory 继承来源旧记录（运行目录权威仍是项目表）
     assert.equal(
       branch.openDirectory.replace(/\\/g, '/').toLowerCase(),

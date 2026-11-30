@@ -38,7 +38,7 @@ applyLanguage();
 // 渲染链（见 bindStaticToggleButtons 的注释）。
 bindStaticToggleButtons();
 
-// 首屏渲染完成后再空闲预取悬置域脚本（work-group / IM / 编排）：它们已不在
+// 首屏渲染完成后再空闲预取悬置域脚本（IM / 编排）：它们已不在
 // index.html 的静态标签里，按需装载；预取让「进入这些界面」通常不再等脚本，
 // 而首屏本身不为它们付下载与解析成本。
 schedulePrefetch();

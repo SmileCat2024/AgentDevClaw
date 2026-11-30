@@ -21,7 +21,6 @@
 - 预制 agent runtime 宿主：[scripts/run-prebuilt-agent.js](scripts/run-prebuilt-agent.js)
 - 编程小助手：[prebuilt-agents/official/programming-helper/agent.js](prebuilt-agents/official/programming-helper/agent.js)
 - IM 门户代理：[prebuilt-agents/official/qqbot/agent.js](prebuilt-agents/official/qqbot/agent.js)
-- 群聊管理员工具集：[local-features/group-admin](local-features/group-admin)
 - 运行时信封：[server/runtime-call-envelope.js](server/runtime-call-envelope.js)
 - 桌面壳（Tauri，2a 渲染 + 2b sidecar 生命周期切片已验收）：[desktop/](desktop)，宿主契约见 [docs/protocols/service-lifecycle.md](docs/protocols/service-lifecycle.md)。端口等进程级配置支持 `.env` 文件（数据根 `~/.agentdev/AgentDevClaw/.env`，`CLAW_ENV_FILE` 可指定路径；真实环境变量优先，不覆盖），桌面壳与源码 `npm start` 的 supervisor 使用同一约定加载，语义见宿主契约文档。桌面安装包为自研 SFX 安装器（[desktop-installer/](desktop-installer)，Tauri NSIS 模板已退役）：构建入口 [scripts/build-desktop-installer.mjs](scripts/build-desktop-installer.mjs)（版本唯一来源为根 package.json），release 安装器 manifest 内嵌 requireAdministrator（[desktop-installer/build.rs](desktop-installer/build.rs)，debug 保持默认）。Windows 右键目录空白处「在编程小助手中打开/创建会话」：注册表项由 [desktop-installer/src/integrate.rs](desktop-installer/src/integrate.rs) 安装时写入 HKCU，参数链路 exe argv（`--claw-open`/`--claw-new-chat`）→ 冷启动窗口 URL query / 已运行实例 webview eval → 前端 [public/src/modules/desktop-open.js](public/src/modules/desktop-open.js) 统一消费，三处参数键名需同步修改。菜单图标直接引用 exe 内嵌 logo，无需分发独立 ico
 
@@ -33,16 +32,17 @@
 - **Coder**（`coder`）★ — 无人值守自主编码 APP：线程化执行，仅调度面创建（[ADR-0025](docs/adr/0025-coder-workspace-promotion.md)）
 - **Agent Studio**（`agent-studio`）★ — 上游制造端：对话中开发 Feature、装配 Agent，经 Test Runtime 验证闭环
 - **IM 渠道**（`qqbot`）★ — 多渠道消息门户代理与路由（QQ / 微信 / 企业微信 / 飞书等）
-- **工作群**（`work-group`，Beta）— 群聊形式指挥与协调多 Agent
 - **Memo 智能备忘录**（`memo`，壳）— 备忘录 APP：首页内容门户 + 唯一活动线程承接连续对话，新建对话即换代归档（ADR-0024）
 
 预制 agent 完整清单以 `prebuilt-agents/official/*/metadata.json` 为准；已下线工作空间（隐藏但按 ID 可寻址）清单以 `HIDDEN_PREBUILT_AGENT_IDS` 为准，代码保留但不再积极迭代，涉及这些区域时以"读懂现有代码、不引入新复杂度"为原则。
+
+站内工作群（`work-group`）已退役，旧群聊数据保留在原位置，不影响外部 IM 渠道。
 
 全局 Feature 参数配置已并入前端设置菜单（多作用域三态编辑器），不再是独立工作空间。
 
 模型配置的「远程Claw」支持同端口模型共享和远程模型导入。仅连接远端 Claw 使用其模型不要求开启工作台访问保护；共享本机模型需要预先开启访问保护并登录。共享 Key 只用于模型 API，不能管理工作台；预设名与模型名沿用共享端名称，目录 ID 经 `X-Claw-Model-Id` 头寻址；目录标明原生调用格式，中转不翻译响应流。契约与入口见 [Claw 模型共享](docs/protocols/model-relay.md)。
 
-工作空间内 Agent 通过 `metadata.agents` / `defaultAgentId` 声明名字，`agent.js` 的 `agents` 导出声明装配；会话索引 `workspaceAgentId` 固定绑定，恢复、分支及接续继承。欢迎页显示当前会话 Agent 名，不用工作空间名或标题猜测；该字段不参与 OS 寻址与侧栏层级，也不同于群聊 `identities[]`。权威契约见 [工作空间内 Agent 声明与会话绑定](docs/protocols/workspace-agents.md)。
+工作空间内 Agent 通过 `metadata.agents` / `defaultAgentId` 声明名字，`agent.js` 的 `agents` 导出声明装配；会话索引 `workspaceAgentId` 固定绑定，恢复、分支及接续继承。欢迎页显示当前会话 Agent 名，不用工作空间名或标题猜测；该字段不参与 OS 寻址与侧栏层级。权威契约见 [工作空间内 Agent 声明与会话绑定](docs/protocols/workspace-agents.md)。
 
 ## 启动与依赖模式
 
@@ -105,7 +105,7 @@ feature 三类来源（严格区分，改错层 = 白改）：
 
 ## 系统总览
 
-**服务端**（[server.js](server.js)）：托管 ViewerWorker、扫描 `prebuilt-agents/`、管理预制 agent runtime 与会话切换、代理前端到 ViewerWorker 的请求、提供 ProtoClaw API。路由按域分文件于 `server/routes/*.js`（会话与上下文连续性、IM 线路与渠道、调度、群聊、模型配置、capability、feature 配置、workspace 管理、ACP、git、feature 仓库等大类），具体接口以各路由文件的 `app.<method>` 注册为准。
+**服务端**（[server.js](server.js)）：托管 ViewerWorker、扫描 `prebuilt-agents/`、管理预制 agent runtime 与会话切换、代理前端到 ViewerWorker 的请求、提供 ProtoClaw API。路由按域分文件于 `server/routes/*.js`（会话与上下文连续性、IM 线路与渠道、调度、模型配置、capability、feature 配置、workspace 管理、ACP、git、feature 仓库等大类），具体接口以各路由文件的 `app.<method>` 注册为准。
 
 **前端壳层**：`public/index.html` 只是瘦壳。主逻辑在 `app-core.js`（会话视图 / 编排瞬态 / 渲染入口状态 + 首屏宿主工厂）、`app-ui.js`（workspace surface 渲染骨架与 block 分发）、`app-main.js`（agent 切换与轮询主循环），功能域在 `modules/` 下分模块。
 
@@ -113,7 +113,7 @@ P4 迁移后三者都是 ESM（index.html 只剩 module 入口，顺序即语义
 
 **预制 agent runtime**（[scripts/run-prebuilt-agent.js](scripts/run-prebuilt-agent.js)）：动态加载 `prebuilt-agents/*/*/agent.js`、挂到本地 ViewerWorker、管理会话恢复与附加启动逻辑（如 IM gateway）。会话数据落在用户目录（不污染仓库），位置由 metadata 声明 `sessionBundle: true` 分流（ADR-0016 修订，权威解析入口 [server/shared/session-storage.js](server/shared/session-storage.js) 的 `resolveSessionStoreDir`）：声明的 agent → `workspaces/<agentId>/sessions/`（与 feature-config 等工作空间数据同址），其余 → `prebuilt-sessions/<agentId>/`（目录名是历史遗留，实际语义是"无工作空间数据包的 agent 会话区"）。编程小助手 / coder / memo 等在声明的六加一个之列，找会话记录先查该模块。`metadata.json` 的 `ui` 声明（entry / tabs / home blocks）是首页 block 渲染的基础壳能力。
 
-**本地 feature**（[local-features](local-features)）：顶层 `index.ts` barrel 聚合导出，`npm run build:local-features` 构建。活跃域：dispatch（调度）、group-admin（群聊管理）、checkpoint、context-compaction-mirror / context-guard（上下文精简与守卫）、continuity-participant（连续性字段读写）、conversation-export（对话导出）、conversation-annotations（会话标注，前端 `modules/annotations.js` 经 ADR-0018 通道读写，存储走框架快照契约；跨接续锚位语义见 [ADR-0048](docs/adr/0048-annotation-anchor-semantics-across-continuation.md)：trim/branch live 导入，summary 系降级 dormant 前身标注）、topic-management（Topic 看板主题簇标注与管理：工具 topic_list / topic_get（单主题结构化读取，成员对话明细）/ topic_update，标注字段为标题/简介/参考文档/相关提交 + 标注风格技能；并承接输入框主题引用——Topic 看板卡片拖拽到输入框或左栏会话条目，随 user-turn metadata['topic-management'] 流动，CallStart / onTurnMetadata 双入口注入指针式主题元信息 reminder，链路对标会话引用）、time-awareness（时间感知注入，节奏可装配覆盖，状态经会话快照持久化）、craft-awareness（工程素养条目化知识注入 + grill-me 技能载具，触发规则与文案外置于 feature 源码与 knowledge/ 目录）、claw-help（使用帮助技能载具，路由与事实速查见其 SKILL.md，界面事实随 UI 演进需同步维护）、feature-wrappers（框架 feature 的 Claw 协议薄包装，含后台任务实时面板镜像 PanelShellFeature）、agent-studio、generative-ui、github、agent-dev、memo-notes（memo 便签存储：runtime 工具面 + server 便签墙数据面）。`flow` 与 `feature-dev` 已悬置。feature 行为细节以各自源码与 SKILL.md 为权威，本文件不展开。
+**本地 feature**（[local-features](local-features)）：顶层 `index.ts` barrel 聚合导出，`npm run build:local-features` 构建。活跃域：dispatch（调度）、checkpoint、context-compaction-mirror / context-guard（上下文精简与守卫）、continuity-participant（连续性字段读写）、conversation-export（对话导出）、conversation-annotations（会话标注，前端 `modules/annotations.js` 经 ADR-0018 通道读写，存储走框架快照契约；跨接续锚位语义见 [ADR-0048](docs/adr/0048-annotation-anchor-semantics-across-continuation.md)：trim/branch live 导入，summary 系降级 dormant 前身标注）、topic-management（Topic 看板主题簇标注与管理：工具 topic_list / topic_get（单主题结构化读取，成员对话明细）/ topic_update，标注字段为标题/简介/参考文档/相关提交 + 标注风格技能；并承接输入框主题引用——Topic 看板卡片拖拽到输入框或左栏会话条目，随 user-turn metadata['topic-management'] 流动，CallStart / onTurnMetadata 双入口注入指针式主题元信息 reminder，链路对标会话引用）、time-awareness（时间感知注入，节奏可装配覆盖，状态经会话快照持久化）、craft-awareness（工程素养条目化知识注入 + grill-me 技能载具，触发规则与文案外置于 feature 源码与 knowledge/ 目录）、claw-help（使用帮助技能载具，路由与事实速查见其 SKILL.md，界面事实随 UI 演进需同步维护）、feature-wrappers（框架 feature 的 Claw 协议薄包装，含后台任务实时面板镜像 PanelShellFeature）、agent-studio、generative-ui、github、agent-dev、memo-notes（memo 便签存储：runtime 工具面 + server 便签墙数据面）。`flow` 与 `feature-dev` 已悬置。feature 行为细节以各自源码与 SKILL.md 为权威，本文件不展开。
 
 app-core.js 全局状态纪律：全局状态区只减不增。新增前端状态放所属 modules 文件的局部作用域；确需跨模块共享用 `window.ClawFW` 命名空间。该纪律由 `check:frontend-globals` 门禁机器强制（见下文），不再只靠记性。
 
@@ -148,10 +148,6 @@ dev agent 注入技能：`agent-studio-workflow`（权威工作流）+ `agentdev
 多渠道消息接入与路由（渠道包以 agent.js imports 为准）。`IMOperatorFeature` 提供接线员工具（`im_overview` / `im_browse` / `im_connect_line` / `im_disconnect_line`）；线路到工作空间会话的动态路由与转接；`CallArbiter` 统一并发调用仲裁；开机自启动与渠道配置面板。
 
 配置文件：`.agentdev/qqbot.config.json`、`.agentdev/weixin-bot.config.json`、`.agentdev/im-workspace.config.json`。
-
-### 工作群（work-group）★ Beta
-
-多 Agent 协作群聊：群聊创建、Agent 身份分配、`@mention` 派发任务、管理员协调与上下文重建。工具集在 [local-features/group-admin](local-features/group-admin)。
 
 ### Memo（memo）壳
 

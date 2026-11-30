@@ -12,18 +12,53 @@ import {
   getPrebuiltSessionFilePath,
   isPlaceholderTitledSession,
   normalizeSessionTitleState,
+  buildSessionTitle,
 } from '../shared/session-access.js';
 
 /**
- * Session index metadata version. Bump when the cached fields schema changes;
- * old index records will auto-heal via the slow path on first access.
+ * 「<名称> · YYYY-MM-DD HH:mm」标题（无名称时回落通用「对话 …」）。
+ *
+ * 纯函数、无 closure 依赖，读路径与对账模块共用同一实现：对账从会话文件派生
+ * 出的标题必须与索引读路径逐字相同，否则回填会让标题漂移一次。
+ */
+export function buildFeatureSessionTitle(featureName, createdAtIso) {
+  const date = new Date(createdAtIso);
+  const parts = [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0'),
+  ];
+  const time = [
+    String(date.getHours()).padStart(2, '0'),
+    String(date.getMinutes()).padStart(2, '0'),
+  ];
+  const base = cleanSessionText(featureName);
+  return base ? `${base} · ${parts.join('-')} ${time.join(':')}` : buildSessionTitle(createdAtIso);
+}
+
+/** 具名标题（历史别名，语义与 buildFeatureSessionTitle 相同）。 */
+export function buildNamedSessionTitle(name, createdAtIso) {
+  return buildFeatureSessionTitle(name, createdAtIso);
+}
+
+/**
+ * 会话索引记录契约版本——唯一版本号（ADR-0062 决策 3：`META_VERSION` 与
+ * `sidebarMetaVersion` 合并）。
+ *
+ * 语义：索引记录里从会话文件派生出的展示字段就是这个版本。记录不满足契约
+ * （`isIndexRecordComplete`）时不在读路径重算，由对账模块回填
+ * （server/routes/session-reconcile.js）。
  *
  * v2: preview selection unified with the runtime callFinished writeback
  * (extractLastMessagePreview: last assistant text, falling back to user).
  * v1 index records may carry tool-result previews; bump invalidates them
- * so the slow path recomputes from the session file.
+ * so they are re-derived from the session file.
+ *
+ * v3: 契约合并（ADR-0062）。侧栏读模型原先另有 `sidebarMetaVersion` 一套
+ * 版本与判定，两套版本对同一份记录给出不同结论。合并后只有本版本号；
+ * 存量记录一律视为未回填，升级后每个 agent 首次列表等一次有界回填。
  */
-export const META_VERSION = 2;
+export const META_VERSION = 3;
 
 /**
  * Clean a list of studio feature ids (session ↔ feature binding, ADR-0022).
@@ -116,8 +151,8 @@ export function extractLastMessagePreview(messages) {
  * Resolve session model info from a persisted index record, prioritizing
  * persisted values and falling back to modelInfoMap when they are missing.
  *
- * Extracted from the summarizePrebuiltSession fast-path so it can be tested
- * directly without spinning up the full session helper factory.
+ * 记录已满足契约时由读模型 / 对账派生函数直接采用持久化值，此函数只做
+ * 「持久化优先、配置兜底」的解析，可独立单测。
  *
  * @param {object} record - session index record (may have modelName, contextLength, compressRatio)
  * @param {object} modelInfoMap - { default: {...} }
@@ -535,16 +570,19 @@ export function buildLightPrebuiltSessionRecord(agentId, record) {
   };
 }
 
-export const SIDEBAR_SESSION_META_VERSION = 1;
-
 /**
- * Returns whether an index entry contains the complete, versioned projection
- * required by the production sidebar read model. This deliberately validates
- * field shape rather than truthiness so legitimate empty values remain valid.
+ * 索引记录是否满足记录契约（ADR-0062 决策 3：唯一版本号 + 唯一判定）。
+ *
+ * 只在两个地方使用：对账模块判断要不要回填，以及写入点自检。读路径不做
+ * 判定——不完整记录照常以空值占位返回（决策 2）。
+ *
+ * 刻意校验字段形状而非真值，合法的空值（空预览、零消息）仍算完整。
  */
-export function isSidebarSessionReadModelReady(record) {
+export function isIndexRecordComplete(record) {
   if (!record || typeof record !== 'object') return false;
-  if (Number(record.sidebarMetaVersion) < SIDEBAR_SESSION_META_VERSION) return false;
+  // `Number(undefined)` 是 NaN，直接比较会漏判「没有版本号」的存量记录。
+  const metaVersion = Number(record.metaVersion);
+  if (!Number.isFinite(metaVersion) || metaVersion < META_VERSION) return false;
   if (record.archived !== true && record.archived !== false) return false;
   if (record.todo !== true && record.todo !== false) return false;
   if (record.hasSummary !== true && record.hasSummary !== false) return false;
@@ -575,12 +613,6 @@ export function sortSidebarSessions(sessions = []) {
 // 消费（active 会话解析、summarize 等）继续使用完整投影，裁剪只发生
 // 在响应组装层。
 
-const WIRE_SESSION_PAGE_MAX_LIMIT = 500;
-
-function normalizeProjectDirForCompare(dir) {
-  return String(dir || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
 export function trimSessionRecordForWire(record) {
   if (!record || typeof record !== 'object') return record;
   const resumeMode = String(record?.metadata?.resumeMode || '').trim();
@@ -594,151 +626,6 @@ export function trimSessionRecordForWire(record) {
     ...(studioFeatureIds.length > 0 ? { studioFeatureIds } : {}),
   };
   return next;
-}
-
-/**
- * 按分页/过滤参数从已排序的全量 light records 产出响应切片。
- *
- * 过滤顺序与语义（归属规则，ticket 044）：
- *   - projectId: 项目身份相等（非空字符串精确比较）——项目会话只属于
- *     该项目集合，同路径目录会话/其他项目不进入
- *   - projectDir: 归一化目录相等（反斜杠→斜杠、忽略大小写、去尾斜杠）
- *     且会话不带非空 projectId——目录集合排除一切项目会话，目录字段是
- *     文件环境，不承担归属（项目会话的 openDirectory 只是创建时记录）
- *   - projectId 与 projectDir 同时提供是调用方错误：按 projectId 优先
- *     收窄（项目身份是显式归属，目录此时只是物理位置），路由层已互斥校验
- *   - studioFeatureId: 会话绑定数组包含该 feature id（feature 详情页会话列表）
- *   - archived: 'main'（archived !== true）| 'archived'（=== true）| 缺省全部
- *   - threadMembership: Map<sessionId, {isHead, archived}>（可选，ADR-0032
- *     列表口径「一行 = 一段对话」）：线程会话非 head（历史代成员）不进入
- *     切片与计数；head 的分桶按线程归档状态，会话级 archived 标志仅对
- *     无线程会话生效（调用方经 shared/thread-membership.js 构造）
- *   - query: title / openDirectory 子串（大小写不敏感）
- *
- * 返回 { slice, total, mainTotal, archivedTotal }；total 为过滤后未切片
- * 总数，main/archived 计数是同一归属集合内的真实总数（前端 tab 徽标）。
- */
-export function sliceSessionsForWire(sessions, options = {}) {
-  const source = Array.isArray(sessions) ? sessions : [];
-  const projectDir = String(options.projectDir || '').trim();
-  const normalizedProject = projectDir ? normalizeProjectDirForCompare(projectDir) : '';
-  const projectIdentity = cleanSessionText(options.projectId);
-  const query = String(options.query || '').trim().toLowerCase();
-  const archivedFilter = options.archived === 'main' || options.archived === 'archived'
-    ? options.archived
-    : null;
-
-  let mainTotal = 0;
-  let archivedTotal = 0;
-  // 单会话精确查询：绕过归属过滤与线程分桶——调用方点名要这条记录，
-  // 历史代成员（非 head，ADR-0032 列表口径不进切片）同样返回，归属字段
-  // （projectId / openDirectory）以索引记录为准。
-  const exactSessionId = cleanSessionText(options.sessionId);
-  const threadMembership = options.threadMembership instanceof Map ? options.threadMembership : null;
-  const filtered = [];
-  for (const session of source) {
-    if (exactSessionId) {
-      if (cleanSessionText(session?.id) !== exactSessionId) continue;
-      filtered.push(session);
-      continue;
-    }
-    if (options.studioFeatureId !== undefined
-      && !cleanStudioFeatureIds(session?.studioFeatureIds).includes(cleanSessionText(options.studioFeatureId))) continue;
-    if (projectIdentity) {
-      if (cleanSessionText(session?.projectId) !== projectIdentity) continue;
-    } else if (normalizedProject) {
-      // 目录集合 = 目录相等且非项目会话；项目会话不因同路径混入
-      if (cleanSessionText(session?.projectId)) continue;
-      if (normalizeProjectDirForCompare(session?.openDirectory) !== normalizedProject) continue;
-    }
-    // ADR-0032 列表口径：线程历史代成员（非 head）不进入任何切片与计数
-    // （head 行的「历史 · N」入口可达）；head 的分桶按线程归档状态
-    const membership = threadMembership ? threadMembership.get(String(session?.id || '')) : null;
-    if (membership && !membership.isHead) continue;
-    const isArchived = membership ? membership.archived === true : session?.archived === true;
-    // 徽标计数：当前项目内 main/archived 真实总数，不受 tab/query 过滤影响
-    if (isArchived) archivedTotal += 1; else mainTotal += 1;
-    if (archivedFilter === 'main' && isArchived) continue;
-    if (archivedFilter === 'archived' && !isArchived) continue;
-    if (query) {
-      const title = String(session?.title || '').toLowerCase();
-      const directory = String(session?.openDirectory || '').toLowerCase();
-      if (!title.includes(query) && !directory.includes(query)) continue;
-    }
-    filtered.push(session);
-  }
-
-  const total = filtered.length;
-  const offset = Number.isFinite(Number(options.offset)) && Number(options.offset) > 0
-    ? Math.floor(Number(options.offset))
-    : 0;
-  const rawLimit = Number.isFinite(Number(options.limit)) ? Math.floor(Number(options.limit)) : 0;
-  const limit = rawLimit > 0 ? Math.min(rawLimit, WIRE_SESSION_PAGE_MAX_LIMIT) : 0;
-  const slice = limit > 0 ? filtered.slice(offset, offset + limit) : filtered.slice(offset);
-  return { slice, total, mainTotal, archivedTotal, offset };
-}
-
-const SIDEBAR_READ_MODEL_FIELDS = [
-  'title', 'titleState', 'featureName', 'agentName', 'taskTitle', 'sessionType', 'status',
-  'archived', 'todo', 'formId', 'openDirectory', 'createdAt', 'updatedAt',
-  'messageCount', 'preview', 'hasSummary', 'contextLength', 'compressRatio',
-  'modelName', 'tokenUsage',
-];
-
-function sidebarReadModelValue(value) {
-  if (value == null) return null;
-  if (typeof value === 'object') {
-    try { return JSON.stringify(value); } catch { return '[unserializable]'; }
-  }
-  return value;
-}
-
-/**
- * Compare the index-backed sidebar read model with the authoritative rich
- * session list. Only aggregate counts leave this function; session content is
- * never included in diagnostics.
- */
-export function compareSidebarSessionReadModels(lightSessions = [], authoritativeSessions = []) {
-  const lightById = new Map((Array.isArray(lightSessions) ? lightSessions : [])
-    .filter((session) => cleanSessionText(session?.id))
-    .map((session) => [cleanSessionText(session.id), session]));
-  const authoritativeById = new Map((Array.isArray(authoritativeSessions) ? authoritativeSessions : [])
-    .filter((session) => cleanSessionText(session?.id))
-    .map((session) => [cleanSessionText(session.id), session]));
-  let missingCount = 0;
-  let fieldMismatchCount = 0;
-  let mismatchedSessionCount = 0;
-  let exactSessionCount = 0;
-
-  for (const [id, authoritative] of authoritativeById) {
-    const light = lightById.get(id);
-    if (!light) {
-      missingCount += 1;
-      continue;
-    }
-    let mismatched = false;
-    for (const field of SIDEBAR_READ_MODEL_FIELDS) {
-      if (sidebarReadModelValue(light[field]) === sidebarReadModelValue(authoritative[field])) continue;
-      fieldMismatchCount += 1;
-      mismatched = true;
-    }
-    if (mismatched) mismatchedSessionCount += 1;
-    else exactSessionCount += 1;
-  }
-
-  let extraCount = 0;
-  for (const id of lightById.keys()) {
-    if (!authoritativeById.has(id)) extraCount += 1;
-  }
-  return {
-    lightCount: lightById.size,
-    authoritativeCount: authoritativeById.size,
-    missingCount,
-    extraCount,
-    exactSessionCount,
-    mismatchedSessionCount,
-    fieldMismatchCount,
-  };
 }
 
 /**

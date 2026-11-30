@@ -33,11 +33,11 @@
  *     `voice-input` 域**：该域 impl 只转发上面 6 个状态键（未知键的 set 会被
  *     静默丢弃），认领后补注册的函数键取到 undefined。消费方：
  *     input-composer.js / persistent-input.js / input-render.js /
- *     app-chat-input.js / wg-voice-input.js（悬置域，封存至重做）。
+ *     app-chat-input.js。
  *     注销条件：上述活跃域消费方迁 ESM 改 import。
  *   - 已注销（消费面归零）：`_voiceTargetBtn` / `_voiceTargetId`。原消费方
  *     app-chat-input.js 已改为 import owner 的活绑定（voiceTargetId /
- *     setVoiceTargetBtn），work-group 用的是 WgState 自有同名属性，不是本域键。
+ *     setVoiceTargetBtn）。
  *
  * 模块私有（零跨文件生产消费方）：`_voiceStarting` / `_voiceCancelled` /
  * `_voiceMediaRecorder` / `_voiceAudioChunks` / `_voiceAgentId` / `_voiceCacheKey` /
@@ -94,8 +94,7 @@ window.KernelState.defineKey('voice-input', '_voiceStopping', false);
 window.KernelState.defineKey('voice-input', '_voiceTranscribing', false);
 window.KernelState.defineKey('voice-input', '_voicePendingSend', false);   // 录音期间点了发送：停止录音后，转写完成自动发送
 
-// 以下键零跨文件生产消费方（work-group 的语音状态是 WgState 自有同名属性，
-// 不解析本文件的绑定），按配方「消费面为零 → 模块私有」留在本文件。
+// 以下状态仅由本模块使用，不向 window 暴露。
 let _voiceStarting = false;         // startVoiceRecording 进行中（含 mic 等待期），防连点重入
 let _voiceCancelled = false;
 let _voiceMediaRecorder = null;

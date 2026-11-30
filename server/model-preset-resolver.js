@@ -9,11 +9,11 @@ import { join } from 'path';
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { createLLM } from '@agentdevjs/llm';
-import { buildCodexOAuthHeaders, DEFAULT_CLIENT_ID, DEFAULT_CODEX_BASE_URL, resolveAccessTokenSync } from './oauth-codex.js';
+import { buildCodexOAuthHeaders, DEFAULT_CLIENT_ID, DEFAULT_CODEX_BASE_URL, preflightRefreshTokens, readTokensSync, resolveAccessTokenSync } from './oauth-codex.js';
 import { resolveOpenCodeBaseUrl } from './zen-helpers.js';
 import { readRemoteModelConnection, REMOTE_MODEL_PROVIDER, MODEL_API_PATH } from './shared/model-relay-config.js';
 import { resolveActiveCodexProviderName } from './codex-accounts.js';
-import { MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, MODEL_CONNECTIONS_PATH, AGENT_USER_CONFIG_PATH } from './shared/constants.js';
+import { MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, MODEL_CONNECTIONS_PATH, AGENT_USER_CONFIG_PATH, DEFAULT_COMPRESS_RATIO } from './shared/constants.js';
 import { normalizeProviderOptions, normalizeCodexProviderOptions } from './shared/provider-options.js';
 
 /**
@@ -46,12 +46,17 @@ export function ensureOpenCodeSessionHeader(customHeaders, presetName) {
  */
 export const GLOBAL_DEFAULT_PRESET_NAME = '__default__';
 
-/**
- * presets.json preset 条目上的可选调用策略字段（timeoutMs 空闲时限 / maxRetries
- * 重试上限）→ ModelConfig 字段，作为框架默认（对话首段 120s / 间隔 60s idle /
- * 5 次重试）之外的 per-preset 逃生门（timeoutMs 显式值管首段与间隔两段）。
- * 非法值不透传：落回框架默认，而不是把非法值放大成无超时保护。
- */
+function normalizeContextLength(value) {
+  const length = Number(value);
+  return Number.isFinite(length) && length > 0 ? length : null;
+}
+
+function normalizeCompressRatio(value) {
+  const ratio = Number(value ?? NaN);
+  return Number.isFinite(ratio) ? Math.max(1, Math.min(100, ratio)) : DEFAULT_COMPRESS_RATIO;
+}
+
+/** 仅将合法的预设级空闲超时和重试上限透传给框架。 */
 function pickPresetCallPolicy(preset) {
   const fields = {};
   const timeoutMs = Number(preset?.timeoutMs);
@@ -72,15 +77,18 @@ function pickPresetCallPolicy(preset) {
  * @returns {{ llm: import('@agentdevjs/llm').LLMClient, modelName: string, presetName: string, providerName: string, provider: string, protocol: string, apiSurface?: string, baseUrl: string } | null}
  */
 export function resolveModelPresetLLM(presetName, overrides, options = {}) {
-  const target = resolveModelPresetConfig(presetName, overrides, options);
+  return createResolvedLLM(resolveModelPresetConfig(presetName, overrides, options));
+}
+
+function createResolvedLLM(target) {
   if (!target) return null;
   const { config, meta } = target;
   try {
     const llm = createLLM(config);
-    console.log(`[ModelPreset] Resolved preset "${presetName}" => ${meta.modelName} (${meta.protocol}${meta.authType ? ' / OAuth' : ''})`);
+    console.log(`[ModelPreset] Resolved preset "${meta.presetName}" => ${meta.modelName} (${meta.protocol}${meta.authType ? ' / OAuth' : ''})`);
     return { llm, ...meta };
   } catch (error) {
-    console.warn(`[ModelPreset] Failed to create model for "${presetName}":`, error.message);
+    console.warn(`[ModelPreset] Failed to create model for "${meta.presetName}":`, error.message);
     return null;
   }
 }
@@ -134,7 +142,7 @@ export function resolveModelPresetConfig(presetName, overrides, options = {}) {
         vision: preset.vision === true, ...pickPresetCallPolicy(preset) };
       const meta = { modelName: preset.model, presetName, providerName: 'ADV Claw', provider: protocol, protocol,
         apiSurface: preset.apiSurface, baseUrl, vision: config.vision, thinkingEffort: config.thinkingEffort ?? null,
-        contextLength: preset.contextLength || null, compressRatio: preset.compressRatio || 80 };
+        contextLength: normalizeContextLength(preset.contextLength), compressRatio: normalizeCompressRatio(preset.compressRatio) };
       return { config, meta, preset };
     }
     const isCatalogProvider = !!catalogProvider;
@@ -239,10 +247,8 @@ export function resolveModelPresetConfig(presetName, overrides, options = {}) {
       protocol,
       authType: isOAuth ? 'oauth-codex' : '',
       vision: preset.vision === true,
-      contextLength: Number.isFinite(Number(preset.contextLength)) && Number(preset.contextLength) > 0
-        ? Number(preset.contextLength) : null,
-      compressRatio: Number.isFinite(Number(preset.compressRatio))
-        ? Math.max(1, Math.min(100, Number(preset.compressRatio))) : 80,
+      contextLength: normalizeContextLength(preset.contextLength),
+      compressRatio: normalizeCompressRatio(preset.compressRatio),
       ...(apiSurface ? { apiSurface } : {}),
       baseUrl,
     };
@@ -263,13 +269,20 @@ export function resolveModelPresetConfig(presetName, overrides, options = {}) {
  * @returns {{ llm: import('@agentdevjs/llm').LLMClient, modelName: string, presetName: string, providerName: string, provider: string, protocol: string, apiSurface?: string, baseUrl: string, presetRole: string } | null}
  */
 export function resolveAgentModelLLM(agentDir, role = 'default', options = {}) {
+  const selection = readAgentModelSelection(agentDir, role, options);
+  const resolved = createResolvedLLM(resolveAgentPresetTarget(selection, options));
+  return resolved ? { ...resolved, presetRole: role } : null;
+}
+
+function readAgentModelSelection(agentDir, role, options) {
+  if (!agentDir) return null;
   const metaPath = join(agentDir, 'metadata.json');
   if (!existsSync(metaPath)) return null;
   try {
     const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
     
-    // 从 agentDir 中提取 agentId（最后一级目录名）
-    const agentId = agentDir.split(/[\\/]/).pop();
+    // 预制宿主按注册 ID 寻址；未传 ID 的旧调用方沿用目录名。
+    const agentId = options.agentId ?? agentDir.split(/[\\/]/).pop();
     
     // 读取用户配置文件（如果存在）
     const userConfigPath = options.userConfigPath
@@ -312,12 +325,50 @@ export function resolveAgentModelLLM(agentDir, role = 'default', options = {}) {
     }
     
     if (!presetName) return null;
-    const resolved = resolveModelPresetLLM(presetName, thinkingEffort ? { thinkingEffort } : undefined, options);
-    return resolved ? { ...resolved, presetRole: role } : null;
+    return { presetName, overrides: thinkingEffort ? { thinkingEffort } : undefined };
   } catch (error) {
     console.warn(`[ModelPreset] Failed to read agent metadata from ${metaPath}:`, error.message);
     return null;
   }
+}
+
+function resolveAgentPresetTarget(selection, options) {
+  if (!selection) return null;
+  return resolveModelPresetConfig(selection.presetName, selection.overrides, options);
+}
+
+// Read-only credential lookup for consumers that do not own the LLM lifecycle.
+function readAccessToken(providerName) {
+  return readTokensSync(providerName)?.access_token ?? null;
+}
+
+function resolveStartupModel(workspaceTarget, consume, options) {
+  return consume(workspaceTarget) || consume(resolveGlobalDefaultTarget(undefined, options));
+}
+
+/** Resolve the same startup target without creating a client or refreshing OAuth. Host only: contains credentials. */
+export function resolveStartupModelConfig(agentDir, { agentId } = {}) {
+  const options = { agentId, resolveAccessToken: readAccessToken };
+  const selection = readAgentModelSelection(agentDir, 'default', options);
+  return resolveStartupModel(resolveAgentPresetTarget(selection, options), (target) => target, options);
+}
+
+/** Prebuilt startup: refresh the selected workspace preset before taking the LLM snapshot. */
+export async function resolveStartupModelLLM(agentDir, { agentId } = {}) {
+  const selection = readAgentModelSelection(agentDir, 'default', { agentId });
+  const readOnly = { resolveAccessToken: readAccessToken };
+  let target = resolveAgentPresetTarget(selection, readOnly);
+  if (target?.oauth) {
+    const { providerName, clientId } = target.oauth;
+    try {
+      if (await preflightRefreshTokens(providerName, clientId)) {
+        target = resolveAgentPresetTarget(selection, readOnly);
+      }
+    } catch (error) {
+      console.warn('[ModelPreset] Startup OAuth refresh skipped:', error.message);
+    }
+  }
+  return resolveStartupModel(target, createResolvedLLM, {});
 }
 
 /**
@@ -338,41 +389,34 @@ export function resolveAgentModelLLM(agentDir, role = 'default', options = {}) {
  * @returns {{ llm: import('@agentdevjs/llm').LLMClient, modelName: string, presetName: string, thinkingEffort: string | null, provider: string, protocol: string } | null}
  */
 export function resolveGlobalDefaultLLM(overrides, options = {}) {
+  return createResolvedLLM(resolveGlobalDefaultTarget(overrides, options));
+}
+
+function resolveGlobalDefaultTarget(overrides, options) {
   const configPath = options.configPath || MODEL_CONFIG_PATH;
+  const presetOptions = { ...options, configPath: options.presetsPath };
   try {
-    const raw = JSON.parse(readFileSync(configPath, 'utf8'));
-    const dm = raw?.defaultModel;
+    if (!existsSync(configPath)) return null;
+    const dm = JSON.parse(readFileSync(configPath, 'utf8'))?.defaultModel;
     if (dm?.catalogProvider === REMOTE_MODEL_PROVIDER) {
-      const resolved = resolveModelPresetLLM(dm.presetName, overrides, { configPath: options.presetsPath });
-      return resolved && { ...resolved, presetName: GLOBAL_DEFAULT_PRESET_NAME };
+      const target = resolveModelPresetConfig(dm.presetName, overrides, presetOptions);
+      return target && { ...target, meta: { ...target.meta, presetName: GLOBAL_DEFAULT_PRESET_NAME } };
     }
     if (dm?.model && dm?.baseUrl && dm?.apiKey) {
       // dm 本身是完整 ModelConfig；摊平传入以支持 thinkingEffort 运行时覆盖。
       const effectiveThinkingEffort = (overrides && 'thinkingEffort' in overrides)
         ? (overrides.thinkingEffort || undefined)
         : (dm.thinkingEffort || undefined);
-      const llm = createLLM({ ...dm, thinkingEffort: effectiveThinkingEffort,
+      const config = { ...dm, thinkingEffort: effectiveThinkingEffort,
         providerOptions: normalizeProviderOptions(dm.providerOptions, dm.provider, dm.apiSurface || 'chat'),
-      });
-      // inline 形态天然只携带连接字段（apiKey/baseUrl/…），窗口元数据缺失时按
-      // model 名从 presets.json 补齐——表条目是窗口元数据的权威来源。只补
-      // contextLength/compressRatio 展示元数据，不碰连接字段；查不到保持
-      // null（前端用量条不渲染，与改动前语义一致）。
-      let windowMeta = {};
-      if (!(Number.isFinite(Number(dm.contextLength)) && Number(dm.contextLength) > 0)) {
-        try {
-          const presetsPath = options.presetsPath || MODEL_PRESETS_PATH;
-          const presetsRaw = JSON.parse(readFileSync(presetsPath, 'utf8'));
-          const presets = Array.isArray(presetsRaw?.presets) ? presetsRaw.presets : [];
-          const match = presets.find((p) => p.model === dm.model);
-          if (match) windowMeta = { contextLength: match.contextLength, compressRatio: match.compressRatio };
-        } catch { /* presets 表不可读时保持无窗口元数据 */ }
-      }
-      const rawContextLength = Number(dm.contextLength ?? windowMeta.contextLength);
-      const rawCompressRatio = Number(dm.compressRatio ?? windowMeta.compressRatio);
-      console.log(`[ModelPreset] global default model (inline) => ${dm.model}`);
-      return {
-        llm,
+      };
+      // 只用同模型的预设补窗口，不用预设连接替换内联连接。
+      let preset;
+      try {
+        preset = findDefaultModelPreset(dm, readModelPresetData(options.presetsPath));
+      } catch { /* 预设表不可读不影响内联默认模型 */ }
+      const contextLength = normalizeContextLength(dm.contextLength);
+      const meta = {
         modelName: dm.model,
         presetName: GLOBAL_DEFAULT_PRESET_NAME,
         thinkingEffort: effectiveThinkingEffort || null,
@@ -381,43 +425,27 @@ export function resolveGlobalDefaultLLM(overrides, options = {}) {
         protocol: dm.provider || '',
         authType: '',
         vision: dm.vision === true,
-        contextLength: Number.isFinite(rawContextLength) && rawContextLength > 0
-          ? rawContextLength : null,
-        compressRatio: Number.isFinite(rawCompressRatio)
-          ? Math.max(1, Math.min(100, rawCompressRatio)) : 80,
+        contextLength: contextLength ?? normalizeContextLength(preset?.contextLength),
+        compressRatio: normalizeCompressRatio(dm.compressRatio ?? (contextLength === null ? preset?.compressRatio : undefined)),
         baseUrl: dm.baseUrl,
       };
+      return { config, meta, preset };
     }
+    if (!dm?.model) return null;
+    const presetData = readModelPresetData(options.presetsPath);
+    const preset = findDefaultModelPreset(dm, presetData);
+    return preset ? resolveModelPresetConfig(preset.name, overrides, { ...presetOptions, presetData }) : null;
   } catch (error) {
     console.warn(`[ModelPreset] global default model resolution skipped:`, error?.message || error);
     return null;
   }
+}
 
-  try {
-    const raw = JSON.parse(readFileSync(configPath, 'utf8'));
-    const defaultModel = raw?.defaultModel;
-    if (defaultModel?.model) {
-      const presetsPath = options.presetsPath || MODEL_PRESETS_PATH;
-      const presetsRaw = JSON.parse(readFileSync(presetsPath, 'utf8'));
-      const presets = Array.isArray(presetsRaw?.presets) ? presetsRaw.presets : [];
-      const candidates = presets.filter((p) => p.model === defaultModel.model);
-      const preset = candidates.find((p) => p.name === defaultModel.presetName)
-        || candidates.find((p) => (p.protocol || 'anthropic') === (defaultModel.protocol || defaultModel.provider || 'anthropic'))
-        || candidates[0];
-      if (preset) {
-        // 注意不透传 options：本函数的 configPath 指 default.json，
-        // resolveModelPresetLLM 的 configPath 指 presets.json，语义不同。
-        const resolved = resolveModelPresetLLM(preset.name, overrides, { configPath: presetsPath });
-        if (resolved) {
-          console.log(`[ModelPreset] global default model via preset "${preset.name}" => ${preset.model}`);
-          return resolved;
-        }
-      }
-    }
-  } catch (error) {
-    console.warn(`[ModelPreset] preset-by-model-name fallback skipped:`, error?.message || error);
-  }
-  return null;
+function findDefaultModelPreset(defaultModel, data) {
+  const candidates = (Array.isArray(data?.presets) ? data.presets : []).filter((p) => p?.model === defaultModel.model);
+  return candidates.find((p) => p.name === defaultModel.presetName)
+    || candidates.find((p) => (p.protocol || 'anthropic') === (defaultModel.protocol || defaultModel.provider || 'anthropic'))
+    || candidates[0];
 }
 
 /**

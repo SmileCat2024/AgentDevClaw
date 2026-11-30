@@ -64,6 +64,7 @@ export function createAgentLifecycleModule(ctx) {
     readActiveWorkspaceSessionMeta, readWorkspaceSessionMeta,
     readViewerJson, getPendingInputCount, resolveAgentModelPresets,
     serviceLifecycle = null,
+    getInflightDeleteSessionIds,
   } = ctx;
 
   const _exitCallbacks = [];
@@ -267,6 +268,7 @@ export function createAgentLifecycleModule(ctx) {
 
   const { getConnectedAgents } = createConnectedAgentsQuery({
     getAgentsLight,
+    getInflightDeleteSessionIds,
     readActiveWorkspaceSessionMeta,
     readWorkspaceSessionMeta,
     readViewerJson,
@@ -403,7 +405,7 @@ export function createAgentLifecycleModule(ctx) {
           // 与 get_connected_agents / agent_detail 同一 wire 投影（PH 当前
           // 项目切片 + 字段裁剪），消费方（dispatch 下拉）不读 sessions 明细。
           workspace_sessions: PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agent.id))
-            ? await buildPhProjectScopedSnapshot(agent.id, agent.workspace_sessions)
+            ? await buildPhProjectScopedSnapshot(agent.id, agent.workspace_sessions, { getInflightDeleteSessionIds })
             : await buildWireSessionsSnapshot(agent.id, agent.workspace_sessions),
           workspace_data: agent.workspace_data || {},
           workspace_state: agent.workspace_state || { forms: {}, openDirectory: '', updatedAt: null },
@@ -583,6 +585,7 @@ export function createAgentLifecycleModule(ctx) {
             ? await buildPhProjectScopedSnapshot(agentId, enriched.workspace_sessions, {
               projectId: detailProjectId,
               projectDir: detailProjectDir,
+              getInflightDeleteSessionIds,
             })
             : await buildWireSessionsSnapshot(agentId, enriched.workspace_sessions),
           agents: enriched.agents,

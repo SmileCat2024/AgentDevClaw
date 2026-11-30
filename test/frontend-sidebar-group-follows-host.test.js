@@ -11,7 +11,7 @@ function loadGrouping(ctx) {
   ctx.run(sourceBetween(source, 'function isPrebuiltAppVisible(agent)', 'function isRuntimeItemActive'));
   // VM 跨 context 数组原型不等，经 JSON 过界比较
   return (agents) => JSON.parse(ctx.run(
-    `JSON.stringify(groupConnectedAgents(${JSON.stringify(agents)}), (k, v) => k === '' ? { tool: v.tool.map(a=>a.id), workGroup: v.workGroup.map(a=>a.id), prebuilt: v.prebuilt.map(a=>a.id) } : v)`,
+    `JSON.stringify(groupConnectedAgents(${JSON.stringify(agents)}), (k, v) => k === '' ? { tool: v.tool.map(a=>a.id), prebuilt: v.prebuilt.map(a=>a.id) } : v)`,
   ));
 }
 

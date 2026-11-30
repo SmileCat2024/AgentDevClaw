@@ -71,7 +71,6 @@ const FIXTURE_PAGE = (sidebar, initialAgents) => `<!doctype html><html><head>
     window.isRuntimeItemActive = runtimeId => runtimeId === currentRuntimeAgentId;
     window.groupConnectedAgents = list => ({
       prebuilt: list.filter(agent => agent.source === 'prebuilt' && !TOOL_APP_IDS.includes(agent.id)),
-      workGroup: [],
       tool: list.filter(agent => agent.source === 'prebuilt' && TOOL_APP_IDS.includes(agent.id)),
       external: [],
     });

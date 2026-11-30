@@ -45,7 +45,7 @@ const { createSessionHelpers } = await import('../server/routes/session-helpers.
 const { setupSessionRoutes } = await import('../server/routes/session.js');
 const { readWorkspaceState, writeWorkspaceState } = await import('../server/routes/workspace.js');
 const {
-  sliceSessionsForWire,
+  META_VERSION,
   sessionRecordToWorkspaceMeta,
   buildChildRuntimeAgent,
   buildSessionDirectoryEntries,
@@ -81,7 +81,7 @@ function dirSession(id, { title = id, archived = false, updated = id } = {}) {
     messageCount: 1, preview: 'p', fileSize: 10, fileMtimeMs: 1,
     tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
     modelName: 'm', contextLength: null, compressRatio: 80, hasSummary: false,
-    sidebarMetaVersion: 1,
+    metaVersion: META_VERSION,
   };
 }
 function projectSession(id, projectId, { title = id, archived = false, updated = id } = {}) {
@@ -115,62 +115,6 @@ before(async () => {
   });
 });
 
-// ── 1. sliceSessionsForWire：D/A/B 过滤、分页、计数、搜索 ────────────────
-
-describe('044 列表归属过滤（sliceSessionsForWire）', () => {
-  test('projectDir=D 只含目录会话；projectId=A 只含 A；互不渗透', () => {
-    // archived 筛选缺省 = 全部（含归档 tab 的会话）
-    const dirPage = sliceSessionsForWire(allRecords(), { projectDir: dirD });
-    assert.deepEqual(dirPage.slice.map((s) => s.id).sort(), ['d1', 'd2', 'd3']);
-    assert.equal(dirPage.total, 3);
-    assert.deepEqual([dirPage.mainTotal, dirPage.archivedTotal], [2, 1]);
-
-    const aPage = sliceSessionsForWire(allRecords(), { projectId: projectA.id });
-    assert.deepEqual(aPage.slice.map((s) => s.id).sort(), ['a1', 'a2']);
-    assert.deepEqual([aPage.mainTotal, aPage.archivedTotal], [1, 1]);
-
-    const bPage = sliceSessionsForWire(allRecords(), { projectId: projectB.id });
-    assert.deepEqual(bPage.slice.map((s) => s.id).sort(), ['b1', 'b2']);
-    assert.deepEqual([bPage.mainTotal, bPage.archivedTotal], [2, 0]);
-  });
-
-  test('分页与计数：归属集合内切片，total/hasMore 一致', () => {
-    const all = sliceSessionsForWire(allRecords(), {});
-    assert.equal(all.total, 7);
-    const page = sliceSessionsForWire(allRecords(), { offset: 1, limit: 2 });
-    assert.equal(page.slice.length, 2);
-    assert.equal(page.total, 7);
-    const dirOnly = sliceSessionsForWire(allRecords(), { projectDir: dirD, offset: 1, limit: 1 });
-    assert.equal(dirOnly.total, 3);
-    assert.equal(dirOnly.slice.length, 1);
-    const aOnly = sliceSessionsForWire(allRecords(), { projectId: projectA.id, offset: 1, limit: 5 });
-    assert.equal(aOnly.total, 2);
-    assert.equal(aOnly.slice.length, 1);
-  });
-
-  test('标题搜索在归属集合内进行（目录搜索不搜到 A/B 标题命中）', () => {
-    const dirHit = sliceSessionsForWire(allRecords(), { projectDir: dirD, query: 'a1' });
-    assert.equal(dirHit.total, 0);
-    const aHit = sliceSessionsForWire(allRecords(), { projectId: projectA.id, query: 'a1' });
-    assert.equal(aHit.total, 1);
-    const dirSelfHit = sliceSessionsForWire(allRecords(), { projectDir: dirD, query: 'd1' });
-    assert.equal(dirSelfHit.total, 1);
-  });
-
-  test('archived tab 过滤与归属正交', () => {
-    const dirArchived = sliceSessionsForWire(allRecords(), { projectDir: dirD, archived: 'archived' });
-    assert.deepEqual(dirArchived.slice.map((s) => s.id), ['d3']);
-    const aMain = sliceSessionsForWire(allRecords(), { projectId: projectA.id, archived: 'main' });
-    assert.deepEqual(aMain.slice.map((s) => s.id), ['a1']);
-  });
-
-  test('目录过滤大小写/斜杠归一不受影响；projectId 精确比较', () => {
-    const dirAlt = sliceSessionsForWire(allRecords(), { projectDir: dirD.toUpperCase() + '\\' });
-    assert.equal(dirAlt.total, 3);
-    assert.equal(sliceSessionsForWire(allRecords(), { projectId: projectA.id.toUpperCase() }).total, 0);
-  });
-});
-
 // ── 2. 列表读模型贯通（真实 helpers + 路由层） ───────────────────────────
 
 describe('044 列表读模型与路由', () => {
@@ -197,8 +141,6 @@ describe('044 列表读模型与路由', () => {
       startManagedAgent: async () => ({ ok: true }),
       stopManagedAgent: async () => {},
       waitForManagedRuntimeReady: async () => true,
-      notifySessionLineage: null,
-      notifySessionArchived: null,
       clearUISurfaces: async () => {},
       threadRotation: {},
       threadLifecycle: { findThreadBySession: async () => null },
@@ -491,6 +433,16 @@ describe('045 切片归属（buildPhProjectScopedSnapshot）', () => {
   function wireSnapshot() {
     return { revision: 11, activeSessionId: 'd1', sessions: allRecords() };
   }
+
+  // 切片现在直接查索引（ADR-0062 决策 1/3），不再读入参快照。
+  // 前序用例会改写索引（目录批量删除），此处用自己的夹具重建。
+  before(async () => {
+    await writeSessionIndex(AGENT, {
+      revision: 11,
+      activeSessionId: 'd1',
+      sessions: [...dRecords(), ...aRecords(), ...bRecords()],
+    });
+  });
 
   test('projectId 归属：只回该项目的会话，计数同源', async () => {
     await writeWorkspaceState(AGENT, { forms: {}, openDirectory: dirD, updatedAt: null });

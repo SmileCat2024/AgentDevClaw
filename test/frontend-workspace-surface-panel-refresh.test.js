@@ -296,7 +296,6 @@ async function surfaceCase({
       sandbox.appUiState = {
         workspaceSurfaceModePreferences: sandbox.workspaceSurfaceModePreferences,
         workspaceSurfaceScrollCache: new Map(),
-        _workGroupEventsWired: false,
       };
       // callActivity / AgentLoaderHost：切片读的适配面（同一份容器引用）。
       sandbox.callActivity = { _recentlyFinishedRuntimes: sandbox._recentlyFinishedRuntimes };

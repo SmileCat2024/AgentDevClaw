@@ -333,20 +333,10 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
     const projectKey = group.projectKey || group.projectDir || group.projectName || label;
     const collapsed = _collapsedProjectGroups.has(projectKey);
     const enterLabel = getCurrentLanguage() === 'zh' ? '进入' : 'Enter';
-    const isWorkGroup = ownerAgentId === 'work-group';
-    // ph 组一律可进入（ADR-0012 决策 1）：远程目录组进入后以 remoteOnly
-    // 视图呈现其历史会话（见 phSwitchProject）；work-group 仍按本地会话判定。
-    // 项目组按稳定 projectId 进入；目录组按绑定目录进入，不能把二者身份混用。
-    const canEnter = isWorkGroup
-      ? group.items.some((entry) => entry.source !== 'remote')
-      : (ownerAgentId === 'programming-helper'
-        ? (group.projectId ? group.items.length > 0 : !!group.projectDir && group.items.length > 0)
-        : (!!group.projectDir && group.items.length > 0));
-    // For work-group: enter navigates to the group chat by chatId.
-    // For programming-helper: enter navigates to the workspace surface and
-    // scrolls to / expands the corresponding project card.
-    const enterType = isWorkGroup ? 'wg' : (group.projectId ? 'ph-project' : 'ph');
-    const enterTarget = isWorkGroup ? projectKey : (group.projectId || group.projectDir || label);
+    // 远程目录组也可进入；项目按稳定 ID 寻址，目录按绑定路径寻址。
+    const canEnter = group.items.length > 0 && (!!group.projectDir || (ownerAgentId === 'programming-helper' && !!group.projectId));
+    const enterType = group.projectId ? 'ph-project' : 'ph';
+    const enterTarget = group.projectId || group.projectDir || label;
     return `<div class="agent-runtime-project-group${collapsed ? ' collapsed' : ''}" data-project-key="${escapeHtml(projectKey)}">` +
       `<div class="agent-runtime-project-header" title="${escapeHtml(group.projectDir || label)}">` +
         `<span class="project-collapse-arrow"></span>` +
@@ -368,7 +358,6 @@ const AGENT_ICONS = {
   'qqbot': 'qqbot.svg',
   'programming-helper': 'programming-helper.svg',
   'coder': 'programming-helper.svg',
-  'work-group': 'work-group.svg',
   'memo': 'memo.svg',
 };
 
@@ -788,7 +777,7 @@ export function renderAgentList() {
 }
 
 domRefs.agentList.addEventListener('click', async (event) => {
-  // Handle category group collapse/expand toggle (系统空间, 工作群, etc.).
+  // Handle category group collapse/expand toggle (系统空间, etc.).
   const categoryHeader = event.target.closest('.agent-group-header');
   if (categoryHeader) {
     const groupEl = categoryHeader.closest('.agent-group');
@@ -801,12 +790,7 @@ domRefs.agentList.addEventListener('click', async (event) => {
   if (enterBtn) {
     const enterType = enterBtn.dataset.enterType;
     const enterTarget = enterBtn.dataset.enterTarget;
-    if (enterType === 'wg') {
-      await window.handlePrebuiltAgentClick('work-group');
-      if (window.WorkGroupUI && typeof window.WorkGroupUI.selectChat === 'function') {
-        window.WorkGroupUI.selectChat(enterTarget);
-      }
-    } else if (enterType === 'ph' || enterType === 'ph-project') {
+if (enterType === 'ph' || enterType === 'ph-project') {
       // Navigate to programming-helper workspace, then switch the selected directory/project.
       const target = enterTarget || '';
       await window.handlePrebuiltAgentClick('programming-helper');

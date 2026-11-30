@@ -16,12 +16,10 @@ import {
   buildSessionTrimMessagePreview,
   estimatePreambleCharCount,
   buildLightPrebuiltSessionRecord,
-  compareSidebarSessionReadModels,
-  SIDEBAR_SESSION_META_VERSION,
-  isSidebarSessionReadModelReady,
+  isIndexRecordComplete,
+  META_VERSION,
   sortSidebarSessions,
   trimSessionRecordForWire,
-  sliceSessionsForWire,
   buildChildRuntimeAgent,
   sessionRecordToWorkspaceMeta,
 } from '../server/routes/session-helpers-pure.js';
@@ -583,32 +581,7 @@ describe('buildLightPrebuiltSessionRecord', () => {
   });
 });
 
-describe('compareSidebarSessionReadModels', () => {
-  it('reports only aggregate compatibility counts', () => {
-    const comparison = compareSidebarSessionReadModels(
-      [
-        { id: 'same', title: 'Same', messageCount: 1 },
-        { id: 'changed', title: 'Light title', messageCount: 2 },
-        { id: 'extra', title: 'Extra' },
-      ],
-      [
-        { id: 'same', title: 'Same', messageCount: 1 },
-        { id: 'changed', title: 'Rich title', messageCount: 2 },
-        { id: 'missing', title: 'Missing' },
-      ],
-    );
-    assert.equal(comparison.lightCount, 3);
-    assert.equal(comparison.authoritativeCount, 3);
-    assert.equal(comparison.missingCount, 1);
-    assert.equal(comparison.extraCount, 1);
-    assert.equal(comparison.exactSessionCount, 1);
-    assert.equal(comparison.mismatchedSessionCount, 1);
-    assert.equal(comparison.fieldMismatchCount, 1);
-    assert.equal(JSON.stringify(comparison).includes('Light title'), false);
-  });
-});
-
-describe('sidebar production read model', () => {
+describe('isIndexRecordComplete（唯一记录契约判定）', () => {
   const completeRecord = {
     id: 'ready',
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -622,21 +595,22 @@ describe('sidebar production read model', () => {
     modelName: '',
     contextLength: null,
     compressRatio: 80,
-    sidebarMetaVersion: SIDEBAR_SESSION_META_VERSION,
+    metaVersion: META_VERSION,
   };
 
   it('requires every field that would otherwise regress sidebar presentation', () => {
-    assert.equal(isSidebarSessionReadModelReady(completeRecord), true);
-    for (const field of ['archived', 'todo', 'hasSummary', 'messageCount', 'preview', 'tokenUsage', 'modelName', 'compressRatio']) {
+    assert.equal(isIndexRecordComplete(completeRecord), true);
+    for (const field of ['archived', 'todo', 'hasSummary', 'messageCount', 'preview', 'tokenUsage', 'modelName', 'compressRatio', 'metaVersion']) {
       const incomplete = { ...completeRecord };
       delete incomplete[field];
-      assert.equal(isSidebarSessionReadModelReady(incomplete), false, `${field} must be required`);
+      assert.equal(isIndexRecordComplete(incomplete), false, `${field} must be required`);
     }
   });
 
-  it('preserves valid empty model values and rejects an old schema version', () => {
-    assert.equal(isSidebarSessionReadModelReady(completeRecord), true);
-    assert.equal(isSidebarSessionReadModelReady({ ...completeRecord, sidebarMetaVersion: 0 }), false);
+  it('preserves valid empty model values and rejects an older contract version', () => {
+    // 合法的空值（空预览、零消息、null contextLength）仍算完整。
+    assert.equal(isIndexRecordComplete({ ...completeRecord, preview: '', messageCount: 0 }), true);
+    assert.equal(isIndexRecordComplete({ ...completeRecord, metaVersion: META_VERSION - 1 }), false);
   });
 
   it('sorts by updatedAt, createdAt, then id without mutating input', () => {
@@ -699,115 +673,10 @@ describe('wire session projection', () => {
     const trimmed = trimSessionRecordForWire(record('s2', { metadata: { source: 'x' } }));
     assert.deepEqual(trimmed.metadata, {});
   });
-
-  it('filters Studio conversations by feature binding', () => {
-    const sessions = [
-      record('feature-session', { studioFeatureIds: ['feature-a', 'feature-b'], openDirectory: '/shared' }),
-      record('other-feature-session', { studioFeatureIds: ['feature-c'], openDirectory: '/shared' }),
-      record('unlinked-session', { openDirectory: '/shared' }),
-    ];
-    const page = sliceSessionsForWire(sessions, { studioFeatureId: 'feature-a' });
-    assert.deepEqual(page.slice.map((session) => session.id), ['feature-session']);
-  });
-
-  it('filters by project directory with separator and case normalization', () => {
-    const sessions = [
-      record('a', { openDirectory: 'D:\\code\\Alpha' }),
-      record('b', { openDirectory: 'd:/CODE/alpha/' }),
-      record('c', { openDirectory: 'D:\\code\\Beta' }),
-    ];
-    const page = sliceSessionsForWire(sessions, { projectDir: 'D:/code/alpha' });
-    assert.deepEqual(page.slice.map((s) => s.id), ['a', 'b']);
-    assert.equal(page.total, 2);
-  });
-
-  it('applies archived filter while keeping true main/archived totals', () => {
-    const sessions = [
-      record('a'),
-      record('b', { archived: true }),
-      record('c', { archived: true }),
-    ];
-    const mainPage = sliceSessionsForWire(sessions, { archived: 'main' });
-    assert.deepEqual(mainPage.slice.map((s) => s.id), ['a']);
-    assert.deepEqual([mainPage.mainTotal, mainPage.archivedTotal], [1, 2]);
-    const archivedPage = sliceSessionsForWire(sessions, { archived: 'archived' });
-    assert.deepEqual(archivedPage.slice.map((s) => s.id), ['b', 'c']);
-    // 总数不受 archived 过滤影响
-    assert.deepEqual([archivedPage.mainTotal, archivedPage.archivedTotal], [1, 2]);
-  });
-
-  // ADR-0032 列表口径（一行 = 一段对话）：threadMembership 存在时，
-  // 历史代成员（非 head）不进入任何切片与计数；head 分桶按线程归档
-  // 状态，会话级 archived 标志仅对无线程会话生效。
-  it('thread membership: history members never sliced or counted; head buckets by thread archive state', () => {
-    const sessions = [
-      record('s-active-head', { archived: false }),  // 活跃线程 head → main
-      record('s-active-old', { archived: true }),   // 活跃线程历史代（遗留标志）→ 无分区
-      record('s-arch-head', { archived: false }),   // 归档线程 head（标志未置位）→ archived
-      record('s-legacy-arch', { archived: true }),  // 无线程存量归档会话 → archived
-      record('s-plain', { archived: false }),       // 无线程普通会话 → main
-    ];
-    const threadMembership = new Map([
-      ['s-active-head', { isHead: true, archived: false }],
-      ['s-active-old', { isHead: false, archived: false }],
-      ['s-arch-head', { isHead: true, archived: true }],
-    ]);
-    const page = sliceSessionsForWire(sessions, { threadMembership });
-    assert.deepEqual(page.slice.map((s) => s.id), ['s-active-head', 's-arch-head', 's-legacy-arch', 's-plain']);
-    assert.deepEqual([page.mainTotal, page.archivedTotal], [2, 2], '历史代不计入，head 按线程状态分桶');
-    const mainPage = sliceSessionsForWire(sessions, { threadMembership, archived: 'main' });
-    assert.deepEqual(mainPage.slice.map((s) => s.id), ['s-active-head', 's-plain']);
-    const archivedPage = sliceSessionsForWire(sessions, { threadMembership, archived: 'archived' });
-    assert.deepEqual(archivedPage.slice.map((s) => s.id), ['s-arch-head', 's-legacy-arch']);
-  });
-
-  it('thread membership absent: session archived flag remains authoritative (legacy semantics)', () => {
-    const sessions = [record('a'), record('b', { archived: true })];
-    const page = sliceSessionsForWire(sessions);
-    assert.deepEqual([page.mainTotal, page.archivedTotal], [1, 1]);
-    assert.equal(page.total, 2);
-  });
-
-  it('matches query against title and directory, case-insensitive', () => {
-    const sessions = [
-      record('a', { title: 'Fix login bug' }),
-      record('b', { title: 'Other', openDirectory: 'D:\\code\\LoginFeature' }),
-      record('c', { title: 'Unrelated' }),
-    ];
-    const page = sliceSessionsForWire(sessions, { query: 'login' });
-    assert.deepEqual(page.slice.map((s) => s.id), ['a', 'b']);
-  });
-
-  it('slices by offset and limit and reports totals', () => {
-    const sessions = ['a', 'b', 'c', 'd', 'e'].map((id) => record(id));
-    const page = sliceSessionsForWire(sessions, { offset: 2, limit: 2 });
-    assert.deepEqual(page.slice.map((s) => s.id), ['c', 'd']);
-    assert.equal(page.total, 5);
-    assert.equal(page.offset, 2);
-    // 无 limit 时从 offset 返回到末尾
-    const tail = sliceSessionsForWire(sessions, { offset: 3 });
-    assert.deepEqual(tail.slice.map((s) => s.id), ['d', 'e']);
-    // 无分页参数 → 全量
-    const all = sliceSessionsForWire(sessions, {});
-    assert.equal(all.total, 5);
-    assert.equal(all.slice.length, 5);
-  });
-
-  it('scopes badge totals to the project', () => {
-    const sessions = [
-      record('a', { openDirectory: 'D:\\code\\Alpha' }),
-      record('b', { openDirectory: 'D:\\code\\Alpha', archived: true }),
-      record('c', { openDirectory: 'D:\\code\\Beta' }),
-    ];
-    const page = sliceSessionsForWire(sessions, {
-      projectDir: 'D:/code/alpha',
-    });
-    // 其他项目不计入徽标
-    assert.deepEqual(page.slice.map((s) => s.id), ['a', 'b']);
-    assert.equal(page.total, 2);
-    assert.deepEqual([page.mainTotal, page.archivedTotal], [1, 1]);
-  });
 });
+
+// 归属 / 分页 / 计数 / 线程分桶语义已从纯函数层移到 SQL（ADR-0062 决策 3），
+// 由 test/session-list-sql-pushdown.test.js 的独立参考实现对表锁定。
 
 // ── sessionRecordToWorkspaceMeta ─────────────────────────────────
 

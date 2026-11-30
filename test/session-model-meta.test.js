@@ -183,11 +183,11 @@ describe('Session model metadata resolution', () => {
     });
   });
 
-  describe('End-to-end: create then summarize', () => {
+  describe('End-to-end: create then derive', () => {
     /**
      * Simulate the full flow:
      * 1. createPrebuiltSession writes modelName/contextLength to index record
-     * 2. summarizePrebuiltSession reads it back, prioritizing persisted values
+     * 2. 读路径（记录已完整）与对账派生函数都优先取持久化值
      */
 
     it('model info survives round-trip through index', () => {
@@ -200,7 +200,7 @@ describe('Session model metadata resolution', () => {
         sessionType: 'main',
       };
 
-      // Step 2: Summarize (simulates summarizePrebuiltSession)
+      // Step 2: derive（索引记录已满足契约时读取持久化值）
       // Global config has changed to deepseek-v4-pro since session was created
       const modelInfoMap = {
         default: { modelName: 'deepseek-v4-pro', contextLength: 1000000 },

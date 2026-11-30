@@ -127,7 +127,6 @@ let contextMenuFeatureRepoPackageId = null;
 window.KernelState.defineKey('render-entry', 'activeFeaturePanel', null);
 window.KernelState.defineKey('render-entry', 'currentWorkspaceTab', null);
 window.KernelState.defineKey('render-entry', 'shouldAnimateWorkspaceSurface', true);
-let _workGroupEventsWired = false;
 let assemblyDraftRenderTimer = null;
 window.KernelState.defineKey('agent-store', 'expandedProjectIds', new Set());
 let savedPhTabState = {};
@@ -869,8 +868,6 @@ export function createP2BootstrapContextMenuHost() {
  *     上次停留的 surface 模式；app-ui 读 + 就地改写键值（从不整体替换）。
  *   - workspaceSurfaceScrollCache（const Map，按引用交出）：surface 列表滚动位置
  *     缓存；app-ui 沿用既有 .set / .get 语义。
- *   - _workGroupEventsWired（let，get/set 成对）：工作群事件委托的搭线闸，写一次、
- *     读一次，唯一消费方是 app-ui 的 _ensureWorkGroupEventDelegation。
  * 三者零跨文件消费面（grep public/ 仅 app-ui），因此不在 app-ui 侧另建存储、也不
  * 搬移 owner：app-ui 迁 ESM 后按本工厂取用同一份状态。
  * 收敛条件：工作空间 surface 域状态整体迁入 ESM owner（render-entry-state）时，
@@ -880,8 +877,6 @@ export function createP2BootstrapAppUiStateHost() {
   return Object.freeze({
     workspaceSurfaceModePreferences,
     workspaceSurfaceScrollCache,
-    get _workGroupEventsWired() { return _workGroupEventsWired; },
-    set _workGroupEventsWired(value) { _workGroupEventsWired = value; },
   });
 }
 
@@ -1051,7 +1046,6 @@ const bridgeSlots = {
   pendingPrebuiltAgentIds: constSlot(pendingPrebuiltAgentIds),
   workspaceSurfaceModePreferences: constSlot(workspaceSurfaceModePreferences),
   _lastChoiceAlertCheckAt: letSlot(() => _lastChoiceAlertCheckAt, (value) => { _lastChoiceAlertCheckAt = value; }),
-  _workGroupEventsWired: letSlot(() => _workGroupEventsWired, (value) => { _workGroupEventsWired = value; }),
   assemblyDraftRenderTimer: letSlot(() => assemblyDraftRenderTimer, (value) => { assemblyDraftRenderTimer = value; }),
   assemblySideRailRevealTimer: letSlot(() => assemblySideRailRevealTimer, (value) => { assemblySideRailRevealTimer = value; }),
   CHAT_PROCESS_VISIBILITY_KEY: constSlot(CHAT_PROCESS_VISIBILITY_KEY),
@@ -1163,7 +1157,6 @@ window.KernelState.defineKey('app-core', 'imWorkspaceAutoSaveTimer', bridgeSlots
 window.KernelState.defineKey('app-core', 'pendingPrebuiltAgentIds', bridgeSlots.pendingPrebuiltAgentIds.get());
 window.KernelState.defineKey('app-core', 'workspaceSurfaceModePreferences', bridgeSlots.workspaceSurfaceModePreferences.get());
 window.KernelState.defineKey('app-core', '_lastChoiceAlertCheckAt', bridgeSlots._lastChoiceAlertCheckAt.get());
-window.KernelState.defineKey('app-core', '_workGroupEventsWired', bridgeSlots._workGroupEventsWired.get());
 window.KernelState.defineKey('app-core', 'assemblyDraftRenderTimer', bridgeSlots.assemblyDraftRenderTimer.get());
 window.KernelState.defineKey('app-core', 'assemblySideRailRevealTimer', bridgeSlots.assemblySideRailRevealTimer.get());
 window.KernelState.defineKey('app-core', 'CHAT_PROCESS_VISIBILITY_KEY', bridgeSlots.CHAT_PROCESS_VISIBILITY_KEY.get());

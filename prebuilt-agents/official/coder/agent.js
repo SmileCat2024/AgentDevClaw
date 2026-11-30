@@ -12,8 +12,7 @@
  * - 增挂 tickets-build-flow（拿到指令之后的 implement / tdd / code-review
  *   构建流程规范），与线程看板衔接（thread-board）。
  * - 相对编程小助手的裁剪：
- *   - ClawDispatchFeature（server 侧调度桥）与 GroupChatBridgeFeature
- *     （群聊桥）不挂载——coder 以线程为执行承接单位，不自派工单。
+ *   - ClawDispatchFeature（server 侧调度桥）不挂载——coder 以线程为执行承接单位，不自派工单。
  *   - UserInputFeature / GenerativeUISurfaceFeature / AudioFeedbackFeature
  *     不挂载——这些是面向「人类在面板输入 / 点击 / 听语音」的交互式
  *     feature；自主运行无人值守时，前两者会永久 pending 卡住线程，后者

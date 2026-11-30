@@ -25,6 +25,7 @@ after(() => {
 // 先设 env 再 import：模块链在 import 时解析数据根
 const { createSessionHelpers, excludeInflightDeleteSessions } = await import('../server/routes/session-helpers.js');
 const { writeSessionIndex, closeAllSessionDbs } = await import('../server/shared/session-access.js');
+const { buildWireSessionsSnapshot, buildPhProjectScopedSnapshot } = await import('../server/routes/agent-connected.js');
 
 const AGENT = 'programming-helper';
 
@@ -46,7 +47,7 @@ function sessionRecord(id) {
     contextLength: null,
     compressRatio: 80,
     hasSummary: false,
-    sidebarMetaVersion: 1,
+    metaVersion: 3,
   };
 }
 
@@ -92,7 +93,9 @@ describe('listPrebuiltSessions 出口过滤 in-flight 删除成员', () => {
     assert.equal(result.activeSessionId, 's2');
   });
 
-  test('rich 读路径同样过滤（forceRich 走另一条分支）', async () => {
+  // forceRich 已退役（ADR-0062 决策 1：名单门控与富读取回退删除），
+  // 本用例只验证导出过滤在带参请求下仍然生效。
+  test('带参请求时逆出过滤一律生效（多成员被删）', async () => {
     helpers = createSessionHelpers({
       readWorkspaceState: async () => ({}),
       writeWorkspaceState: async () => {},
@@ -102,7 +105,7 @@ describe('listPrebuiltSessions 出口过滤 in-flight 删除成员', () => {
       waitForManagedRuntimeReady: async () => true,
       getInflightDeleteSessionIds: () => ['s1', 's3'],
     });
-    const result = await helpers.listPrebuiltSessions(AGENT, { forceRich: true });
+    const result = await helpers.listPrebuiltSessions(AGENT, { wireTrim: true });
     assert.deepEqual(result.sessions.map((s) => s.id).sort(), ['s2']);
     assert.equal(result.activeSessionId, 's2', 'active 不在被过滤集时保持原值');
   });
@@ -119,6 +122,21 @@ describe('listPrebuiltSessions 出口过滤 in-flight 删除成员', () => {
     const result = await helpers.listPrebuiltSessions(AGENT);
     assert.equal(result.sessions.length, 3);
   });
+});
+
+test('连接快照按目录切片及全量回退都不返回删除中会话，也不把它计入总数', async () => {
+  const result = excludeInflightDeleteSessions({
+    activeSessionId: 's2', sessions: ['s1', 's2', 's3'].map(sessionRecord),
+  }, ['s2']);
+  const options = { projectDir: sessionRecord('s1').openDirectory, getInflightDeleteSessionIds: () => ['s2'] };
+  for (const snapshot of [
+    await buildPhProjectScopedSnapshot(AGENT, result, options),
+    await buildWireSessionsSnapshot(AGENT, result, options),
+  ]) {
+    assert.deepEqual(snapshot.sessions.map((s) => s.id).sort(), ['s1', 's3']);
+    assert.equal(snapshot.sessionTotal, 2);
+    assert.equal(snapshot.mainTotal, 2);
+  }
 });
 
 describe('excludeInflightDeleteSessions 纯函数边界', () => {

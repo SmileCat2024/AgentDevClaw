@@ -32,7 +32,6 @@ const SERVER_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..',
 const PATH_ONLY_ALLOWLIST = new Map([
   ['routes/session-handoff-helpers.js', 'stat 存在性检查'],
   ['routes/session-helpers-pure.js', '路径描述字段（metadata.path）'],
-  ['routes/group-chat.js', '仅 import 未消费'],
   ['shared/session-title-service.js', 'fs.access 存在性检查'],
   ['thread-control/thread-delete-resources.js', 'rm 删除'],
   ['runtime-executor/container-backend.js', '只把会话目录挂载给容器'],

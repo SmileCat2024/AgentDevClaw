@@ -1,9 +1,11 @@
 /**
- * 会话列表 SQLite 查询下推（ADR-0036 后续）差分测试
+ * 会话列表 SQLite 查询下推（ADR-0036 后续 / ADR-0062 决策 3）
  *
- * Oracle = 旧 JS 实现（sortSidebarSessions + sliceSessionsForWire，
- * session-helpers-pure.js）。对同一批夹具与参数组合，逐项断言 SQL 查询
- * （querySessionIndexPage）与 oracle 在以下维度一致：
+ * Oracle = 本文件内独立写的参考实现（filter → sort → slice，见 `referencePage`）。
+ * 生产侧分页 / 过滤 / 计数只有 SQL 一份实现（ADR-0062 决策 3），oracle 只
+ * 存在于测试里做对照断言。
+ * 对同一批夹具与参数组合，逐项断言 SQL 查询（querySessionIndexPage）与 oracle
+ * 在以下维度一致：
  *   - 切片顺序与成员（id 序列，含排序 tie-break）
  *   - total / mainTotal / archivedTotal 计数（含线程 head 归档分桶）
  *   - offset/limit 边界（负值、超界、limit 超上限、无 limit 全量）
@@ -29,8 +31,6 @@ process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
 const { writeSessionIndex, querySessionIndexPage, aggregateSessionActivity, closeAllSessionDbs } =
   await import('../server/shared/session-access.js');
 const {
-  sortSidebarSessions,
-  sliceSessionsForWire,
   buildLightPrebuiltSessionRecord,
 } = await import('../server/routes/session-helpers-pure.js');
 
@@ -96,20 +96,85 @@ const PARAM_COMBOS = [
   { name: '精确查询+offset 越过', options: { sessionId: 's-thread-old', offset: 1 } },
 ];
 
-function runOracle(options) {
-  const light = sortSidebarSessions(
-    FIXTURE_SESSIONS.map((record) => buildLightPrebuiltSessionRecord(AGENT_ID, record)),
-  );
-  return sliceSessionsForWire(light, { ...options, threadMembership: FIXTURE_MEMBERSHIP });
+function normalizeDir(value) {
+  return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
-function expectedArchivedFor(record) {
-  const membership = FIXTURE_MEMBERSHIP.get(String(record.id || ''));
-  if (membership) return membership.archived === true;
-  return record.archived === true;
+/** 装配成归属 + 线程事实的行（oracle 输入）。 */
+function referenceRows() {
+  return FIXTURE_SESSIONS.map((record) => {
+    const membership = FIXTURE_MEMBERSHIP.get(String(record.id));
+    return {
+      record,
+      archived: membership ? membership.archived === true : record.archived === true,
+      isHead: membership ? membership.isHead === true : true,
+    };
+  });
 }
 
-describe('会话列表 SQL 查询下推：与旧 JS 切片差分一致', () => {
+function matchesScope(row, projectId, projectDir) {
+  if (projectId) return String(row.record.projectId || '') === projectId;
+  if (!projectDir) return true;
+  if (String(row.record.projectId || '')) return false;
+  return normalizeDir(row.record.openDirectory) === projectDir;
+}
+
+/**
+ * 参考实现（仅测试）：归属过滤 → 线程 head 口径 → tab/query 过滤 →
+ * 排序 → 分页切片。与生产 SQL 各自独立书写，语义按 ADR-0032 / ticket 044 的
+ * 契约描述。
+ */
+function referencePage(options = {}) {
+  const projectId = String(options.projectId || '').trim();
+  const projectDir = projectId ? '' : normalizeDir(String(options.projectDir || '').trim());
+  const query = String(options.query || '').trim().toLowerCase();
+  const archiveTab = options.archived === 'main' || options.archived === 'archived' ? options.archived : '';
+  const exactId = String(options.sessionId || '').trim();
+
+  const rows = referenceRows();
+  const scoped = rows.filter((row) => matchesScope(row, projectId, projectDir));
+
+  // 徽标计数（真实总数）不受 exactId / tab / query 影响；精确查询不产出分桶。
+  let mainTotal = 0;
+  let archivedTotal = 0;
+  for (const row of exactId ? [] : scoped) {
+    if (!row.isHead) continue;
+    if (row.archived) archivedTotal += 1; else mainTotal += 1;
+  }
+
+  let selected;
+  if (exactId) {
+    selected = rows.filter((row) => row.record.id === exactId);
+  } else {
+    selected = scoped.filter((row) => row.isHead);
+    if (query) {
+      selected = selected.filter((row) => String(row.record.title || '').toLowerCase().includes(query)
+        || String(row.record.openDirectory || '').toLowerCase().includes(query));
+    }
+    if (archiveTab) {
+      selected = selected.filter((row) => (archiveTab === 'archived' ? row.archived : !row.archived));
+    }
+  }
+
+  const sorted = [...selected].sort((a, b) => String(b.record.updatedAt).localeCompare(String(a.record.updatedAt))
+    || String(b.record.createdAt).localeCompare(String(a.record.createdAt))
+    || String(b.record.id).localeCompare(String(a.record.id)));
+
+  const offset = Number.isFinite(Number(options.offset)) && Number(options.offset) > 0
+    ? Math.floor(Number(options.offset)) : 0;
+  const rawLimit = Number.isFinite(Number(options.limit)) ? Math.floor(Number(options.limit)) : 0;
+  const limit = rawLimit > 0 ? Math.min(rawLimit, 500) : 0;
+  const slice = limit > 0 ? sorted.slice(offset, offset + limit) : sorted.slice(offset);
+  return {
+    slice: slice.map((row) => ({ id: row.record.id, archived: row.archived, sessionArchived: row.record.archived === true })),
+    total: selected.length,
+    mainTotal,
+    archivedTotal,
+    offset,
+  };
+}
+
+describe('会话列表 SQL 查询下推：与参照实现一致', () => {
   test('夹具装载', async () => {
     await writeSessionIndex(AGENT_ID, {
       revision: 1,
@@ -120,7 +185,7 @@ describe('会话列表 SQL 查询下推：与旧 JS 切片差分一致', () => {
 
   for (const combo of PARAM_COMBOS) {
     test(`参数组合：${combo.name}`, async () => {
-      const oracle = runOracle(combo.options);
+      const oracle = referencePage(combo.options);
       const sql = await querySessionIndexPage(AGENT_ID, {
         ...combo.options,
         threadMembership: FIXTURE_MEMBERSHIP,
@@ -128,19 +193,14 @@ describe('会话列表 SQL 查询下推：与旧 JS 切片差分一致', () => {
 
       assert.deepEqual(
         sql.slice.map((entry) => entry.record.id),
-        oracle.slice.map((session) => session.id),
-        `切片成员/顺序不一致`,
+        oracle.slice.map((row) => row.id),
+        '切片成员/顺序不一致',
       );
       // 分桶归档口径按路径区分：普通列表 = 线程感知（head 以线程事实为准）；
       // 精确 sessionId 查询绕过线程分桶，wire 级归档保持会话级标志。
-      const exactQuery = Boolean(combo.options.sessionId);
       assert.deepEqual(
         sql.slice.map((entry) => entry.archived),
-        oracle.slice.map((session) => {
-          const record = FIXTURE_SESSIONS.find((r) => r.id === session.id);
-          if (exactQuery) return record?.archived === true;
-          return expectedArchivedFor(record);
-        }),
+        oracle.slice.map((row) => (combo.options.sessionId ? row.sessionArchived : row.archived)),
         '归档分桶不一致',
       );
       assert.equal(sql.total, oracle.total, 'total 不一致');
@@ -155,11 +215,11 @@ describe('会话列表 SQL 查询下推：与旧 JS 切片差分一致', () => {
   test('全量顺序 = JS localeCompare 排序序（真实形态 id/时间戳）', async () => {
     // 无过滤无分页：SQL 全量顺序必须与 oracle（排序+线程 head 过滤）一致，
     // 锁定 localeCompare 与 COLLATE BINARY 在真实数据形态下同序。
-    const oracle = runOracle({});
+    const oracle = referencePage({});
     const sql = await querySessionIndexPage(AGENT_ID, { threadMembership: FIXTURE_MEMBERSHIP });
     assert.deepEqual(
       sql.slice.map((entry) => entry.record.id),
-      oracle.slice.map((session) => session.id),
+      oracle.slice.map((row) => row.id),
     );
   });
 });

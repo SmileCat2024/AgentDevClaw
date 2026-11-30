@@ -34,9 +34,7 @@
  * ESM 化（P2）：已迁移的状态域直接 import（编排的 currentRuntimeAgentId、
  * 列表的 focusedAgentId、会话视图快照的 currentHookInspector、i18n 的实时
  * 语言、toast 的 ClawToast）；幂等键用本地私有副本（同 app-main / claw-host
- * 之制——原 window 晚绑定的提供者 wg-threads-panel.js 已改按需装载
- * （lazy-domains），未装载期 `window.newIdempotencyKey` 不存在，点击开关即
- * 抛 TypeError；而不走 input-actions 的导出，是为了不把它的依赖图传染给
+ * 之制，不走 input-actions 的导出，是为了不把它的依赖图传染给
  * 本模块的全部下游装载方）；仍是 classic 的函数按调用时点显式 window
  * 晚绑定（updateChatContextBar / _scheduleInspectorRefresh / 身份解析）。
  * 持有面板/badge 缓存的 `_statusByRuntime` 是本模块
@@ -58,9 +56,7 @@ const MODE_CYCLE_FULL = ['off', 'interrupt', 'rotate'];
 const MODE_CYCLE_BASIC = ['off', 'interrupt'];
 
 // ── 幂等键（ADR-0011）：本地私有副本（同 app-main / claw-host 之制）─────────
-// 各副本逐字相同；不 import input-actions 的导出、也不经 window 取——
-// 前者会把 input-actions 的依赖图传染给本模块的下游装载方，后者的 window
-// 提供者（wg-threads-panel 的 classic 顶层声明）已改按需装载、非稳定供给。
+// 不引入 input-actions 的依赖图，也不依赖 window 上的键。
 function newIdempotencyKey() {
   const cryptoObj = (typeof crypto !== 'undefined') ? crypto : null;
   if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {

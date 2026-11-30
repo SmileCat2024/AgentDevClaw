@@ -71,7 +71,6 @@ describe('Server module imports', () => {
       '../server/routes/feature-config.js',
       '../server/routes/fs-operations.js',
       '../server/routes/model-config.js',
-      '../server/routes/group-chat.js',
       '../server/routes/dispatch.js',
       '../server/routes/im.js',
       '../server/routes/session-helpers.js',

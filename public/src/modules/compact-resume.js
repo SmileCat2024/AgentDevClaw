@@ -19,7 +19,6 @@ export function createCompactResume(host) {
         body: JSON.stringify({ agentId: requestAgentId, sessionId, detached: false, policy,
           ...(options.archiveOriginal ? { archiveOriginal: true } : {}),
           ...(options.reason ? { reason: options.reason } : {}),
-          ...(options.trimCutRounds != null ? { trimCutRounds: options.trimCutRounds } : {}),
           ...(options.appendSummary ? { appendSummary: true } : {}), operationId, responseMode: 'delta',
         }),
       });

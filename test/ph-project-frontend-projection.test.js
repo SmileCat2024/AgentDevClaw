@@ -100,7 +100,7 @@ function wireSession(id, projectId, updatedAt) {
     contextLength: null,
     compressRatio: 80,
     hasSummary: false,
-    sidebarMetaVersion: 1,
+    metaVersion: 3,
   };
   return projectId ? record : (() => { const { projectId: _drop, ...rest } = record; return rest; })();
 }

@@ -6,7 +6,7 @@
  * 1. Resolves model preset + provider config
  * 2. Reads session messages and transforms them for count_tokens API
  * 3. Calls external count_tokens API
- * 4. Writes updated usage stats back to the session file
+ * 4. Persists the refreshed count in the session file and its list index
  */
 
 import path from 'path';
@@ -14,14 +14,13 @@ import path from 'path';
 import { sanitizeSessionFragment } from '../shared/string-helpers.js';
 import {
   readSessionIndex,
+  updateSessionIndex,
   getPrebuiltAgentSessionDir,
 } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { FileSessionStore } from '@agentdevjs/core';
-import {
-  readModelPresets,
-  resolveSessionModelInfo,
-} from './model-config.js';
+import { resolveSessionModelTarget } from './model-config.js';
+import { normalizeTokenUsageShape } from './session-helpers-pure.js';
 
 /**
  * Transform raw session messages into the format expected by count_tokens API.
@@ -92,38 +91,21 @@ export function setupTokenRefreshRoute(app, express) {
         return res.status(404).json({ success: false, error: 'Session not found' });
       }
 
-      // 复用 resolveSessionModelInfo 获取模型预设信息
-      const modelInfo = await resolveSessionModelInfo(agentId, 'default');
-      const presetName = modelInfo.presetName;
-      const modelName = modelInfo.modelName;
-
-      if (!presetName || !modelName) {
+      const target = await resolveSessionModelTarget(agentId);
+      if (!target) {
         return res.status(400).json({
           success: false,
-          error: `Cannot determine model preset for agent ${agentId}`,
+          error: `Cannot determine model for agent ${agentId}`,
         });
       }
-
-      // 读取模型预设配置（含 providers 和 countTokenPath）
-      const presetsData = await readModelPresets();
-      const preset = presetsData.presets.find(p => p.name === presetName);
-
-      if (!preset) {
-        return res.status(404).json({ success: false, error: `Model preset not found: ${presetName}` });
+      const { config, meta, preset } = target;
+      const modelName = meta.modelName;
+      const { baseUrl, apiKey } = config;
+      // 此端点走 API key + count_tokens，不对目录连接或 OAuth 模拟协议转换。
+      if (preset?.catalogProvider || target.oauth || config.authType === 'oauth-codex') {
+        return res.status(400).json({ success: false, error: 'Token counting is not supported for this model connection' });
       }
-
-      const countTokenPath = preset.countTokenPath || '/v1/messages/count_tokens';
-
-      // 获取 provider 信息
-      const provider = presetsData.providers.find(p => p.name === preset.providerName);
-      if (!provider) {
-        return res.status(404).json({ success: false, error: `Provider not found: ${preset.providerName}` });
-      }
-
-      const baseUrl = provider.endpoints?.[preset.protocol] || '';
-      if (!baseUrl) {
-        return res.status(400).json({ success: false, error: 'Provider base URL not configured' });
-      }
+      const countTokenPath = config.countTokenPath || preset?.countTokenPath || '/v1/messages/count_tokens';
 
       // 构建 count tokens API URL
       const countTokensUrl = baseUrl.replace(/\/+$/, '') + countTokenPath;
@@ -157,7 +139,7 @@ export function setupTokenRefreshRoute(app, express) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-api-key': provider.apiKey,
+            'x-api-key': apiKey,
           },
           body: JSON.stringify(countRequest),
         });
@@ -178,7 +160,7 @@ export function setupTokenRefreshRoute(app, express) {
           });
         }
 
-        // 写入路径须与 summarizePrebuiltSession 读取路径一致: runtime.usageStats.lastRequestUsage
+        // 写入路径须与派生函数（session-reconcile 的 extractTokenUsage）读取路径一致: runtime.usageStats.lastRequestUsage
         if (!sessionData.runtime) sessionData.runtime = {};
         if (!sessionData.runtime.usageStats) sessionData.runtime.usageStats = {};
         sessionData.runtime.usageStats.lastRequestUsage = {
@@ -195,6 +177,19 @@ export function setupTokenRefreshRoute(app, express) {
         // 清洗——FileSessionStore.resolvePath 不做清洗，两者才能在代码上指向
         // 同一个文件，而不依赖「请求 ID 与索引记录完全相等」的隐含前提。
         await new FileSessionStore(path.dirname(sessionPath)).save(sanitizeSessionFragment(sessionId), sessionData);
+
+        // 刷新计数只更改 usage，不推进活动时间。也不盖新文件指纹：未派生的
+        // 其他字段若先前已落后，离线对账仍须能检测到。
+        await updateSessionIndex(agentId, (index) => ({
+          ...index,
+          sessions: index.sessions.map((record) => record.id === sessionId ? {
+            ...record,
+            tokenUsage: {
+              ...normalizeTokenUsageShape(record.tokenUsage),
+              lastRequestUsage: sessionData.runtime.usageStats.lastRequestUsage,
+            },
+          } : record),
+        }));
 
         res.json({
           success: true,

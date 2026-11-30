@@ -46,7 +46,7 @@ export const agents = { main: MainAgent, reviewer: ReviewerAgent };
 - 分支复制绑定；精简、摘要和线程接续经来源会话创建后继，保持绑定。
 - 欢迎页按当前 Session 的绑定读取所属工作空间 Agent 名称。未知或尚未加载时显示通用“新对话”，不借宿主当前活动会话的名字。
 - OS 寻址仍为工作空间 `agentId` + `sessionId` / `runtimeId`；Agent ID 不产生侧栏层级，也不改变存储目录。
-- `identities[]` 是群聊身份发现声明，不负责创建或绑定对话；`sessionType` 仅保留运行形态标签。
+- `sessionType` 仅保留运行形态标签，不负责绑定对话。
 
 ## 存量约定
 

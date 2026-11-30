@@ -1,7 +1,7 @@
 import path from 'path';
 import { promises as fs } from 'fs';
 import {
-  AGENTS_ROOT, HIDDEN_PREBUILT_AGENT_IDS, VIEWER_ORIGIN, PROJECT_ROOT, PH_STYLE_WORKSPACE_AGENT_IDS, AGENT_USER_CONFIG_PATH,
+  AGENTS_ROOT, HIDDEN_PREBUILT_AGENT_IDS, VIEWER_ORIGIN, PROJECT_ROOT, AGENT_USER_CONFIG_PATH,
 } from '../shared/constants.js';
 import { sanitizeSessionFragment, cleanSessionText } from '../shared/string-helpers.js';
 import { viewerFetch } from '../shared/viewer-fetch.js';
@@ -18,46 +18,6 @@ import { sessionRecordToWorkspaceMeta } from './session-helpers-pure.js';
 
 import { normalizeWorkspaceAgents } from '../shared/workspace-agents.js';
 export { resolveAgentProcessMode } from '../shared/process-mode.js';
-
-// ── Identity Registry (pure function, exported for testing) ────────
-
-/**
- * 从已发现的 agent 元数据列表中提取 groupChat 身份。
- * 纯函数：不涉及文件 I/O，可直接 import 测试。
- *
- * @param {Array<object>} agents — discoverAgents() 的返回结果
- * @returns {Array<object>} identities 数组
- */
-export function collectIdentitiesFromAgents(agents) {
-  const identities = [];
-
-  for (const agent of agents) {
-    if (agent.enabled === false) continue;
-    if (agent.launchMode === 'ui-only') continue;
-
-    const declared = Array.isArray(agent.identities) ? agent.identities : null;
-    if (!declared || declared.length === 0) continue;
-
-    for (const id of declared) {
-      if (!id.groupChat) continue;
-
-      identities.push({
-        workspaceId: agent.id,
-        workspaceName: agent.name,
-        identityId: id.id,
-        identityRef: `${agent.id}:${id.id}`,
-        displayName: id.displayName || id.id,
-        description: id.description || '',
-        sessionModel: id.sessionModel || 'persistent',
-        qualifierLabel: id.qualifierLabel || null,
-        operations: Array.isArray(id.operations) ? id.operations : [],
-        callTimeoutMs: typeof id.callTimeoutMs === 'number' ? id.callTimeoutMs : 900000,
-      });
-    }
-  }
-
-  return identities;
-}
 
 /**
  * 提取声明了独立侧栏入口的身份（identities[].sidebarEntry: true）。
@@ -245,7 +205,7 @@ export function createAgentDiscoveryModule(ctx) {
     const lightAgents = await getAgentsLight();
     const agent = lightAgents.find((item) => item.id === agentId);
     if (agent) return agent;
-    // Fallback: hidden agents (e.g. work-group-admin) are not in getAgentsLight
+    // Fallback: hidden agents are not in getAgentsLight
     const allAgents = await discoverAgents(AGENTS_ROOT);
     const hidden = allAgents.find((item) => item.id === agentId);
     if (hidden) return { ...hidden, status: buildStatus(agentId) };
@@ -333,20 +293,18 @@ export function createAgentDiscoveryModule(ctx) {
     if (!requestedSessionId) {
       return fallbackName;
     }
-    // 只有 agent-creator 的 assembly 会话使用 summarize 结果命名 runtime；
-    // 其他 agent（如 programming-helper）读 index + summarize 只为最终回落
-    // fallbackName，纯浪费——在进入读路径前早退。
+    // 只有 agent-creator 的 assembly 会话用索引记录里的名字命名 runtime；
+    // 其他 agent（如 programming-helper）查索引只为最终回落 fallbackName，
+    // 纯浪费——在进入读路径前早退。
     if (sanitizeSessionFragment(agent?.id) !== 'agent-creator') {
       return fallbackName;
     }
 
     try {
       const sessionIndex = await readSessionIndex(agent.id);
-      const sessionRecord = sessionIndex.sessions.find((session) => cleanSessionText(session?.id) === requestedSessionId) || { id: requestedSessionId };
-      const sessionSummary = await sessionApi.summarizePrebuiltSession(agent.id, sessionRecord);
-      const formId = cleanSessionText(sessionSummary?.formId);
-      if (sanitizeSessionFragment(agent?.id) === 'agent-creator' && formId === 'assembly-form') {
-        return cleanSessionText(sessionSummary?.agentName) || cleanSessionText(sessionSummary?.title) || fallbackName;
+      const sessionRecord = sessionIndex.sessions.find((session) => cleanSessionText(session?.id) === requestedSessionId) || null;
+      if (cleanSessionText(sessionRecord?.formId) === 'assembly-form') {
+        return cleanSessionText(sessionRecord?.agentName) || cleanSessionText(sessionRecord?.title) || fallbackName;
       }
     } catch {
     }
@@ -354,18 +312,13 @@ export function createAgentDiscoveryModule(ctx) {
     return fallbackName;
   }
 
+  // 快照读取走同一个索引读模型（ADR-0062 决策 1：名单门控退役）。一次性回填
+  // 的等待由 listPrebuiltSessions 统一负责，这里不另开分支。
   async function readWorkspaceSessionSnapshot(agentId) {
-    if (PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agentId))) {
-      return sessionApi.listPrebuiltSessions(agentId, {
-        recordDiagnostics: false,
-        includeModelDefaults: false,
-      });
-    }
-    const index = await readSessionIndex(agentId);
-    return {
-      activeSessionId: index.activeSessionId || null,
-      sessions: index.sessions.map((record) => sessionApi.buildLightPrebuiltSessionRecord(agentId, record)),
-    };
+    return sessionApi.listPrebuiltSessions(agentId, {
+      recordDiagnostics: false,
+      includeModelDefaults: false,
+    });
   }
 
   async function readActiveWorkspaceSessionMeta(agent) {
@@ -492,82 +445,6 @@ export function createAgentDiscoveryModule(ctx) {
     }
   }
 
-  // ── Identity Registry ─────────────────────────────────────────────
-
-  /**
-   * 收集所有已启用 prebuilt agent 声明的 identities。
-   * 无 identities 声明的 workspace 自动生成默认身份（向后兼容）。
-   */
-  async function collectIdentities() {
-    const agents = await discoverAgents(AGENTS_ROOT);
-    return collectIdentitiesFromAgents(agents);
-  }
-
-  // ── Route Registration ────────────────────────────────────────────
-
-  function setupRoutes(app) {
-    app.get('/protoclaw/identities', async (_req, res, next) => {
-      try {
-        const identities = await collectIdentities();
-        res.json({ identities });
-      } catch (error) {
-        next(error);
-      }
-    });
-
-    app.get('/protoclaw/identities/:workspaceId/:identityId/sessions', async (req, res, next) => {
-      try {
-        const { workspaceId, identityId } = req.params;
-
-        // 验证 identity 存在
-        const identities = await collectIdentities();
-        const identity = identities.find(
-          (i) => i.workspaceId === workspaceId && i.identityId === identityId
-        );
-        if (!identity) {
-          return res.status(404).json({ error: `Identity not found: ${workspaceId}:${identityId}` });
-        }
-
-        const sessions = [];
-
-        if (identity.sessionModel === 'persistent' && identity.qualifierLabel) {
-          // 有 qualifierLabel 的 persistent 身份：从 session index 提取 qualifier 列表
-          try {
-            const index = await readSessionIndex(workspaceId);
-            const seen = new Set();
-
-            for (const record of index.sessions) {
-              if (record.archived) continue;
-              // qualifier 优先用 openDirectory，其次 title
-              const qualifier = record.openDirectory || record.title || record.id;
-              if (!qualifier || seen.has(qualifier)) continue;
-              seen.add(qualifier);
-
-              sessions.push({
-                qualifier,
-                label: record.title || qualifier,
-                status: buildStatus(workspaceId).status === 'running' ? 'running' : 'idle',
-                lastActiveTime: record.updatedAt || record.createdAt || null,
-                summary: record.goal || null,
-              });
-            }
-          } catch {
-            // session index 不存在或读取失败 → 空列表
-          }
-        }
-
-        const allowCreate = identity.operations.includes('create');
-
-        res.json({
-          sessions,
-          allowCreate,
-          qualifierLabel: identity.qualifierLabel,
-        });
-      } catch (error) {
-        next(error);
-      }
-    });
-  }
 
   return {
     discoverAgents,
@@ -584,7 +461,5 @@ export function createAgentDiscoveryModule(ctx) {
     readWorkspaceSessionSnapshot,
     readActiveWorkspaceSessionMeta,
     readWorkspaceSessionMeta,
-    collectIdentities,
-    setupRoutes,
   };
 }

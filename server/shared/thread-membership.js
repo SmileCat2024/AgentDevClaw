@@ -1,7 +1,7 @@
 /**
  * 线程成员归属读取器（ADR-0032 列表口径的服务端数据面）。
  *
- * 会话列表分页/计数（sliceSessionsForWire）需要「会话 → 线程成员」
+ * 会话列表分页/计数（querySessionIndexPage / countSessionIndexPage）需要「会话 → 线程成员」
  * 关系与线程归档状态，但会话索引路径是 3s 轮询高频调用，不走线程
  * 控制面（listThreads 会逐线程解析 head 会话字段）。本读取器只读两
  * 个轻量 JSON——threads/index.json（线程摘要）与 threads/

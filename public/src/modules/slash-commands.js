@@ -201,7 +201,6 @@ async function _handleTrim() {
     compactType: 'trim_all',
     agentId: ctx.agentId,
     sessionId: ctx.sessionId,
-    trimCutRounds: trimCount,
   });
 }
 

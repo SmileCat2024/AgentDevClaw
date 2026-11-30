@@ -43,7 +43,9 @@ import {
 import { renderConversationHtml, renderConversationMarkdown } from '../conversation-renderer.js';
 import { readWorkspaceState } from './workspace.js';
 import { getPhProject } from './ph-projects.js';
-import { cleanStudioFeatureIds, normalizeTokenUsageShape } from './session-helpers-pure.js';
+import {
+  cleanStudioFeatureIds, normalizeTokenUsageShape, extractTokenUsage, extractLastMessagePreview,
+} from './session-helpers-pure.js';
 import { runInProcessSummary } from '../context-continuity/inprocess-summary.js';
 import { createOperationTrace } from '../shared/operation-trace.js';
 import { resolveAgentTarget, resolveSessionTarget } from '../shared/operation-target.js';
@@ -106,6 +108,32 @@ function getSessionTitleService() {
 // requirePrebuiltAgentForRuntime 由 setupSessionRoutes 注入（ctx），模块级
 // 能力装配经这个引用取用。
 let requirePrebuiltAgentForRuntimeRef = null;
+
+/**
+ * 分支会话的派生展示字段（ADR-0062 决策 3 主通道）。
+ *
+ * 分支快照此刻已落盘：解码结果与文件指纹（mtime / size）都是权威值，写入点
+ * 直接产出与对账同一套字段，新建记录因此既不缺字段、也不会被判为「文件比
+ * 索引新」而重派生一次。只算派生字段，归属 / 标题等由分支逻辑自己维护的
+ * 字段不在此列。
+ *
+ * @param {object} snapshot 已落盘的分支快照
+ * @param {{ mtimeMs: number, size: number }} stat 落盘后的文件指纹
+ */
+function buildDerivedDisplayFields(snapshot, stat) {
+  const messages = Array.isArray(snapshot?.runtime?.context?.messages)
+    ? snapshot.runtime.context.messages
+    : [];
+  const savedAt = typeof snapshot?.savedAt === 'number' ? snapshot.savedAt : null;
+  return {
+    messageCount: messages.length,
+    preview: extractLastMessagePreview(messages),
+    tokenUsage: extractTokenUsage(snapshot),
+    ...(savedAt !== null ? { savedAt } : {}),
+    ...(stat ? { fileMtimeMs: stat.mtimeMs, fileSize: stat.size } : {}),
+    metaVersion: META_VERSION,
+  };
+}
 
 // ADR-0011：远程写幂等闸。远程目标 + 无 idempotencyKey → 400 且请求不过隧道；
 // 本地路径保持现状不强制（proxy.js:244-250 同族契约）。
@@ -206,8 +234,6 @@ export function setupSessionRoutes(app, express, ctx) {
     // 创建就绪闸门的等待窗口（缺省 RUNTIME_READY_WAIT_MS，与共享 join 路径
     // 同一水位）；测试可注入短窗以驱动超时路径。
     runtimeReadyWaitMs,
-    notifySessionLineage,
-    notifySessionArchived,
     clearUISurfaces,
     threadRotation,
     threadLifecycle,
@@ -863,6 +889,7 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
     // 分支落盘走框架 FileSessionStore：2.2 编码（enrichedMessages 差量化等）+
     // 紧凑序列化 + 原子写，与 runtime 保存路径同一形状。
     await new FileSessionStore(path.dirname(branchSessionPath)).save(newSessionId, branchSnapshot);
+    const branchStat = await fs.stat(branchSessionPath).catch(() => null);
 
     const sourceTitle = sourceRecord?.title || '';
     // 分支保留「（分支）」前缀（ADR-0041 决策 4），标题来源状态原样继承：
@@ -903,6 +930,19 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
         // runtime 导入后删除）；会话删除时随 deletePrebuiltSession 一并清理。
         ...(branchHandoffPath ? { handoffPath: branchHandoffPath } : {}),
       },
+      // 派生展示字段由写入点同一步产出（ADR-0062 决策 3 主通道）：分支会话
+      // 落盘时已知快照内容，无需等待对账即可满足记录契约。
+      // 分支是新对话：没有摘要；模型沿用来源会话（分支继承其上下文，运行时
+      // 下次保存时按当时的配置改写）。
+      hasSummary: false,
+      modelName: cleanSessionText(sourceRecord?.modelName),
+      contextLength: Number.isFinite(sourceRecord?.contextLength) && sourceRecord.contextLength > 0
+        ? sourceRecord.contextLength
+        : null,
+      compressRatio: Number.isFinite(sourceRecord?.compressRatio) && sourceRecord.compressRatio > 0
+        ? sourceRecord.compressRatio
+        : 80,
+      ...buildDerivedDisplayFields(branchSnapshot, branchStat),
       createdAt,
       updatedAt: createdAt,
     };
@@ -982,11 +1022,6 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
     });
     trace.mark('response_sent', { revision: finalRevision });
 
-    // 血缘继承：branch 产生新 session，通知关联群聊
-    if (notifySessionLineage) {
-      notifySessionLineage({ agentId, fromSessionId: sourceSessionId, toSessionId: newSessionId, reason: 'branch', archived: branchArchived })
-        .catch((err) => console.error('[branch] lineage notification failed:', err));
-    }
   } catch (error) {
     attachOperationMetadata(error, requestMetadata);
     trace.mark('failed', { errorCode: error?.code || 'branch_failed' });
@@ -1719,16 +1754,6 @@ app.post('/protoclaw/context_handoffs/compacted_resume', express.json(), async (
       },
     });
 
-    // 血缘继承：sourceSessionId 来自 handoff 包
-    if (notifySessionLineage && result?.session?.id && result?.handoff?.sourceSessionId) {
-      notifySessionLineage({
-        agentId: preferredAgentId || result.handoff.sourceAgentId,
-        fromSessionId: result.handoff.sourceSessionId,
-        toSessionId: result.session.id,
-        reason: 'summary',
-        archived: didArchive,
-      }).catch((err) => console.error('[compacted_resume] lineage notification failed:', err));
-    }
   } catch (error) {
     next(error);
   }
@@ -1812,7 +1837,6 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
     const policy = req.body?.policy || {};
     const archiveOriginal = req.body?.archiveOriginal === true;
     const lineageReason = req.body?.reason === 'trim' ? 'trim' : 'summary';
-    const trimCutRounds = typeof req.body?.trimCutRounds === 'number' ? req.body.trimCutRounds : undefined;
     const appendSummary = req.body?.appendSummary === true;
     const requestAbortController = detached ? null : new AbortController();
     onClientClosed = requestAbortController
@@ -1926,19 +1950,12 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
           const successionBlocked = commit?.applied === false
             && commit?.reason === 'handoff_failed';
           // 服务端归档原会话
-          let didArchive = false;
           if (archiveOriginal && preferredAgentId && !successionBlocked) {
             try {
               await archivePrebuiltSession(preferredAgentId, sessionId, true, { includeSessions: false });
-              didArchive = true;
             } catch (err) {
               console.error('[compact_and_resume] failed to archive original session:', err);
             }
-          }
-          // 血缘继承
-          if (notifySessionLineage && result?.session?.id) {
-            notifySessionLineage({ agentId: preferredAgentId, fromSessionId: sessionId, toSessionId: result.session.id, reason: lineageReason, archived: didArchive, ...(trimCutRounds != null ? { trimCutRounds } : {}) })
-              .catch((err) => console.error('[compact_and_resume] lineage notification failed:', err));
           }
         }).catch(async (error) => {
           console.error(`[compact_and_resume] job ${jobId} failed for session=${sessionId}:`, error);
@@ -2075,11 +2092,6 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
     });
     trace.mark('response_sent', { revision: finalRevision });
 
-    // 血缘继承
-    if (notifySessionLineage && result?.session?.id) {
-      notifySessionLineage({ agentId: preferredAgentId, fromSessionId: sessionId, toSessionId: result.session.id, reason: lineageReason, archived: didArchive, ...(trimCutRounds != null ? { trimCutRounds } : {}) })
-        .catch((err) => console.error('[compact_and_resume] lineage notification failed:', err));
-    }
   } catch (error) {
     attachOperationMetadata(error, requestMetadata);
     trace.mark('failed', {
@@ -2442,11 +2454,6 @@ app.post('/protoclaw/prebuilt_sessions/archive', express.json(), async (req, res
     res.json({ ...result, ..._targetShape(lifecycleTarget), targetSessionId, targetStatus, targetStartupError, operationId: trace.operationId });
     trace.mark('response_sent');
 
-    // 归档状态变化通知关联群聊；线程投影仍以 session index 的实时状态为准。
-    if (notifySessionArchived) {
-      notifySessionArchived({ agentId: agent.id, sessionId, archived })
-        .catch((err) => console.error('[archive] notification failed:', err));
-    }
   } catch (error) {
     trace.mark('failed', { errorCode: error?.code || 'archive_failed' });
     next(error);

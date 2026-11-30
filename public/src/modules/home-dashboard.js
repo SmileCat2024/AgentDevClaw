@@ -2,14 +2,13 @@
  * home-dashboard.js — 首页 Dashboard 渲染模块
  *
  * 当 agent 为 home 时，取代原来的 hero + launcher-grid blocks，
- * 展示全局概览 Dashboard：模型用量、IM 渠道、工作群、最近会话。
+ * 展示全局概览 Dashboard：模型用量、IM 渠道、最近会话。
  *
  * 数据来源：
  *   - allAgents (全局)：agent 运行状态
  *   - GET /protoclaw/model_config：模型预设
  *   - GET /protoclaw/usage/summary：今日 token 用量
  *   - GET /protoclaw/im_workspace_bundle：IM 线路绑定
- *   - GET /protoclaw/group_chats：群聊列表
  *   - GET /protoclaw/prebuilt_sessions?agentId=programming-helper：编程小助手会话
  *
  * 依赖（全局变量，声明于 app-core.js / app-main.js）：
@@ -26,7 +25,6 @@ let hdState = {
   modelConfig: null,
   usageSummary: null,
   imBundle: null,
-  groupChats: null,
   phSessions: null,       // programming-helper 会话
   loading: false,
   loadedAt: 0,
@@ -56,15 +54,13 @@ function hdLoadData(force) {
       fetch('/protoclaw/model_config').then(function (r) { return r.json(); }),
       fetch('/protoclaw/usage/summary?' + usageParams).then(function (r) { return r.json(); }),
       fetch('/protoclaw/im_workspace_bundle').then(function (r) { return r.json(); }),
-      fetch('/protoclaw/group_chats').then(function (r) { return r.json(); }),
       fetch('/protoclaw/prebuilt_sessions?agentId=programming-helper').then(function (r) { return r.json(); }),
     ]);
 
     if (results[0].status === 'fulfilled') hdState.modelConfig = results[0].value;
     if (results[1].status === 'fulfilled') hdState.usageSummary = results[1].value;
     if (results[2].status === 'fulfilled') hdState.imBundle = results[2].value;
-    if (results[3].status === 'fulfilled') hdState.groupChats = results[3].value;
-    if (results[4].status === 'fulfilled') hdState.phSessions = results[4].value;
+    if (results[3].status === 'fulfilled') hdState.phSessions = results[3].value;
 
     hdState.loading = false;
     hdState.loadedAt = Date.now();
@@ -172,13 +168,6 @@ function hdFindThreadLabel(agentId, threadId) {
   return String(threadId);
 }
 
-function hdGetGroupChats() {
-  if (hdState.groupChats && Array.isArray(hdState.groupChats.chats)) {
-    return hdState.groupChats.chats;
-  }
-  return [];
-}
-
 function hdTimeAgo(updatedAt) {
   if (!updatedAt) return '';
   let ts = typeof updatedAt === 'number' ? updatedAt : Date.parse(updatedAt);
@@ -237,21 +226,10 @@ function hdOpenUsageInfo() {
   }
 }
 
-function hdOpenGroupChat(chatId) {
-  hdNavigate('work-group').then(function () {
-    if (window.WorkGroupUI && typeof window.WorkGroupUI.selectChat === 'function') {
-      window.WorkGroupUI.selectChat(chatId);
-    }
-  }).catch(function (err) {
-    console.error('[HomeDashboard] open group chat error:', err);
-  });
-}
-
 window.hdNavigate = hdNavigate;
 window.hdOpenSession = hdOpenSession;
 window.hdOpenSettings = hdOpenSettings;
 window.hdOpenUsageInfo = hdOpenUsageInfo;
-window.hdOpenGroupChat = hdOpenGroupChat;
 
 // ══════════════════════════════════════════════════════════════
 //  子渲染函数
@@ -301,7 +279,7 @@ function renderIMCard() {
   let isActive = !!(agent && agent.connected);
   let channelLabel = hdGetIMChannelLabel();
   let lines = hdGetIMLines();
-  let agentLabels = { 'programming-helper': '编程小助手', 'qqbot': 'IM 渠道', 'work-group': '工作群' };
+  let agentLabels = { 'programming-helper': '编程小助手', 'qqbot': 'IM 渠道' };
   let bigStatus = isActive ? (channelLabel ? channelLabel + ' 门户运行中' : '门户运行中') : '门户未启动';
 
   let linesHtml = lines.map(function (line) {
@@ -345,53 +323,6 @@ function renderIMCard() {
       '<div class="hd-big-status' + (isActive ? '' : ' dim') + '">' + escapeHtml(bigStatus) + '</div>' +
       '<div class="hd-subtle">' + (channelLabel ? '主渠道：' + escapeHtml(channelLabel) : '点击进入 IM 工作空间进行配置') + '</div>' +
       (linesHtml ? '<div class="hd-table">' + linesHtml + '</div>' : channelsHtml) +
-    '</article>';
-}
-
-function renderWorkGroupCard() {
-  let chats = hdGetGroupChats();
-  let activeChats = chats.filter(function (c) { return !c.archived; });
-  let mainText = activeChats.length > 0
-    ? activeChats.length + ' 个群聊'
-    : '暂无群聊';
-
-  let itemsHtml = activeChats.slice(0, 5).map(function (chat) {
-    let name = chat.name || '未命名群聊';
-    let memberCount = chat.memberCount || 0;
-    let lastMsg = chat.lastMessage;
-    let preview = '';
-    let time = '';
-    if (lastMsg) {
-      let fromPrefix = lastMsg.from ? lastMsg.from + ': ' : '';
-      preview = (fromPrefix + (lastMsg.text || '')).slice(0, 60);
-      time = hdTimeAgo(lastMsg.timestamp);
-    } else {
-      preview = memberCount + ' 成员 · 暂无消息';
-    }
-    return '<div class="hd-chat-item" onclick="hdOpenGroupChat(\'' + escapeHtml(chat.id) + '\')">' +
-      '<div class="hd-chat-top">' +
-        '<strong>' + escapeHtml(name) + '</strong>' +
-        '<span class="hd-chat-time">' + escapeHtml(time) + '</span>' +
-      '</div>' +
-      '<div class="hd-chat-preview">' + escapeHtml(preview) + '</div>' +
-    '</div>';
-  }).join('');
-
-  if (!itemsHtml) {
-    itemsHtml = '<div class="hd-subtle" style="padding:14px 0">暂无群聊，进入工作群创建</div>';
-  }
-
-  return '' +
-    '<article class="hd-card hd-group-card">' +
-      '<div class="hd-card-header">' +
-        '<div>' +
-          '<div class="hd-label">协作空间</div>' +
-          '<h2 class="hd-card-title">工作群</h2>' +
-        '</div>' +
-        '<button class="small-btn" type="button" onclick="hdNavigate(\'work-group\')">进入群聊</button>' +
-      '</div>' +
-      '<div class="hd-group-main">' + escapeHtml(mainText) + '</div>' +
-      '<div class="hd-chat-list">' + itemsHtml + '</div>' +
     '</article>';
 }
 
@@ -452,7 +383,7 @@ function renderHomeDashboard() {
         '<div class="hd-hero-content">' +
           '<div class="hd-eyebrow">HOMEPAGE</div>' +
           '<h1>欢迎使用 AgentDevClaw</h1>' +
-          '<p>查看模型配置、IM 线路、工作群协作和各工作空间的当前状态。</p>' +
+          '<p>查看模型用量、IM 线路和编程小助手近期活跃的项目。</p>' +
         '</div>' +
         '<div class="hd-hero-actions">' +
           '<button class="primary" type="button" onclick="hdOpenSettings()">模型配置</button>' +
@@ -464,7 +395,6 @@ function renderHomeDashboard() {
           renderUsageCard() +
           renderIMCard() +
         '</div>' +
-        renderWorkGroupCard() +
       '</section>' +
 
       renderSessionsSection() +

@@ -790,9 +790,5 @@ describe('rail customize keeps a single source of panel truth', () => {
   it('registers panel label and description metadata at the registration sites', () => {
     const appUi = fs.readFileSync(new URL('../public/src/app-ui.js', import.meta.url), 'utf8');
     assert.match(appUi, /label:\s*\{\s*zh:\s*'文件结构'/);
-    assert.match(appUi, /label:\s*\{\s*zh:\s*'群聊设置'/);
-    const resourcesViewer = fs.readFileSync(new URL('../public/src/modules/resources-viewer.js', import.meta.url), 'utf8');
-    assert.match(resourcesViewer, /label:\s*\{\s*zh:\s*'资料'/);
-    assert.match(resourcesViewer, /label:\s*\{\s*zh:\s*'文档'/);
   });
 });

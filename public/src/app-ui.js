@@ -20,7 +20,7 @@
  *     orchestration-state；消息列表 → session-view-storage
  *   - 面板宽度 → panel-layout-state
  *   - classic 仍持有的三处（workspaceSurfaceModePreferences /
- *     workspaceSurfaceScrollCache / _workGroupEventsWired）经 app-core 的
+ *     workspaceSurfaceScrollCache）经 app-core 的
  *     createP2BootstrapAppUiStateHost() 最小 host seam 取用
  *   - 其余外来能力：已 ESM 的目标一律具名 import；仍是 classic 的目标
  *     （app-core 的单元 / 导航 / 空态 helper、app-main 的身份解析、悬置域）
@@ -1305,72 +1305,6 @@ export function renderAssemblyWorkbenchStageFlow(agent, block) {
   ].join('');
 }
 
-function renderWorkGroupChatBlock(agent, block) {
-  if (!window.WorkGroupUI) return '';
-  _ensureWorkGroupEventDelegation();
-  if (window.WorkGroupUI.init && !window._workGroupInitialized) {
-    window._workGroupInitialized = true;
-    window.WorkGroupUI.init();
-  }
-  return window.WorkGroupUI.render();
-}
-
-function _ensureWorkGroupEventDelegation() {
-  if (appUiState._workGroupEventsWired) return;
-  appUiState._workGroupEventsWired = true;
-  domRefs.container.addEventListener('click', (e) => {
-    if (window.WorkGroupUI && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerClick(e);
-    }
-  });
-  domRefs.container.addEventListener('input', (e) => {
-    if (window.WorkGroupUI && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerInput(e);
-    }
-  });
-  domRefs.container.addEventListener('change', (e) => {
-    if (window.WorkGroupUI && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerChange(e);
-    }
-  });
-  domRefs.container.addEventListener('keydown', (e) => {
-    if (window.WorkGroupUI && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerKeyDown(e);
-    }
-  });
-  domRefs.container.addEventListener('contextmenu', (e) => {
-    if (window.WorkGroupUI && window.WorkGroupUI.onContainerContextMenu && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerContextMenu(e);
-    }
-  });
-  // 拖拽事件：从 Files 面板拖文件到输入区
-  domRefs.container.addEventListener('dragover', (e) => {
-    if (window.WorkGroupUI && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerDragOver(e);
-    }
-  });
-  domRefs.container.addEventListener('dragleave', (e) => {
-    if (window.WorkGroupUI && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerDragLeave(e);
-    }
-  });
-  domRefs.container.addEventListener('drop', (e) => {
-    if (window.WorkGroupUI && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerDrop(e);
-    }
-  });
-  domRefs.container.addEventListener('mouseover', (e) => {
-    if (window.WorkGroupUI && window.WorkGroupUI.onContainerMouseOver && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerMouseOver(e);
-    }
-  });
-  domRefs.container.addEventListener('mouseout', (e) => {
-    if (window.WorkGroupUI && window.WorkGroupUI.onContainerMouseOut && e.target.closest('.wg-app')) {
-      window.WorkGroupUI.onContainerMouseOut(e);
-    }
-  });
-}
-
 export function renderWorkspaceBlock(agent, block) {
   if (!shouldRenderBlock(block)) return '';
   return window.ClawHost.blocks.render(agent, block);
@@ -1378,7 +1312,7 @@ export function renderWorkspaceBlock(agent, block) {
 
 // ── 宿主基础组件的 block 渲染器注册 ─────────────────────────────────
 // 分层：这些是系统提供的通用 block，常驻可用、插件不可覆盖。
-// APP 自定义 block（coder-threads / memo-* / work-group-chat 等）由各自
+// APP 自定义 block（coder-threads / memo-* 等）由各自
 // 插件模块在自己的装载时机经 ClawHost.blocks.register 注册，随卸载移除。
 window.ClawHost.blocks.registerPrimitive('hero', (agent, block) => renderWorkspaceHero(agent, block));
 window.ClawHost.blocks.registerPrimitive('launcher-grid', (agent, block) => renderWorkspaceLauncherGrid(agent, block));
@@ -1398,7 +1332,6 @@ window.ClawHost.blocks.registerPrimitive('config-editor', (agent, block) => (
     : window.isDispatchConfigEditor(block) ? window.renderDispatchConfigEditor(block) : ''
 ));
 window.ClawHost.blocks.registerPrimitive('flow-editor', (agent, block) => renderFlowEditorBlock(agent, block));
-window.ClawHost.blocks.registerPrimitive('work-group-chat', (agent, block) => renderWorkGroupChatBlock(agent, block));
 
 export function renderWorkspaceSurface(agent = window.getCurrentAgentRecord()) {
   // Home agent — render the new Dashboard instead of legacy blocks
@@ -1421,7 +1354,7 @@ export function renderWorkspaceSurface(agent = window.getCurrentAgentRecord()) {
     return window.getEmptyStateHtml();
   }
 
-  // 悬置域脚本按需装载（work-group / IM / 编排）：首屏不再装载它们，第一次要渲染
+  // 悬置域脚本按需装载（IM / 编排）：首屏不再装载它们，第一次要渲染
   // 该界面时才注入。未就绪先给空占位（这些界面的 classic 脚本会在渲染中裸取全局，
   // 例如 config-editor block 直接调 window.isIMWorkspaceConfigEditor），装载落定后重渲染。
   const lazyDomain = domainForAgent(agent.id);
@@ -1561,11 +1494,10 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
   // 首页拉取的配置会跨空间沿用（历史缺陷：身份回退主空间掩盖了重拉缺失）。
   if (typeof window.applyRailConfig === 'function') window.applyRailConfig();
   // ── 根据表面类型控制 rail button 可见性 ──
-  const isWorkGroup = !!(agent && agent.id === 'work-group');
   const inChat = isChatSurfaceActive(agent);
   const availablePanelIds = new Set(window.ClawPanels.getAvailable({
     agentId: agent?.id || null,
-    surface: isWorkGroup ? 'workspace' : (inChat ? 'chat' : 'workspace'),
+    surface: inChat ? 'chat' : 'workspace',
   }).map((panel) => panel.id));
   let activePanelBecameUnavailable = false;
   document.querySelectorAll('.rail-button[data-panel]').forEach(btn => {
@@ -1587,27 +1519,6 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
   // store 内消化，这里只把身份与可用面板集合交给它。
   if (typeof window.ClawFW?.panelLayoutRecheck === 'function') {
     window.ClawFW.panelLayoutRecheck({ agentId: agent?.id || null, availablePanelIds });
-  }
-  // 离开 group chat workspace 时清理状态（面板可见性已由注册表适用性处理）
-  if (!isWorkGroup) {
-    if (window._wgActive && typeof window.WorkGroupUI?.deactivate === 'function') {
-      window.WorkGroupUI.deactivate();
-      window._wgActive = false;
-    }
-    // 清空资源/文档面板缓存
-    if (typeof window.resetResourcesViewerState === 'function') {
-      window.resetResourcesViewerState();
-    }
-  } else {
-    // 重新进入 group chat workspace 时恢复轮询
-    if (!window._wgActive && window.WorkGroupUI) {
-      window._wgActive = true;
-      if (typeof window.WorkGroupUI.startPolling === 'function') {
-        window.WorkGroupUI.startPolling();
-      }
-    } else {
-      window._wgActive = true;
-    }
   }
   ensureChatViewportObservers();
   renderWorkspaceTabs(agent);
@@ -1936,27 +1847,6 @@ registerFeaturePanel('mcp', {
   onOpen: () => { loadMcpInfo(true).catch((error) => console.error('Failed to load MCP info:', error)); },
     icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"> <rect x="3" y="5" width="18" height="14" rx="3"></rect> <path d="M7 12h4"></path> <path d="M13 12h4"></path> <path d="M12 9v6"></path> </svg>',
   });
-registerFeaturePanel('settings', {
-  title: () => '群聊设置',
-  when: { agentIds: ['work-group'] },
-  label: { zh: '群聊设置', en: 'Group Settings' },
-  render: () => window._wgGetSettingsHtml ? window._wgGetSettingsHtml() : '<div class="feature-panel-empty"><div>加载中...</div></div>',
-  // 首次打开加载异步数据；_wgSettingsInit 由 wg 模块后加载定义，保持晚绑定
-  onOpen: () => { if (typeof window._wgSettingsInit === 'function') window._wgSettingsInit(); },
-    icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"> <circle cx="12" cy="12" r="3"></circle> <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path> </svg>',
-  });
-  registerFeaturePanel('threads', {
-    title: () => '工作线程',
-    when: { agentIds: ['work-group'] },
-    label: { zh: '工作线程', en: 'Work Threads' },
-    // 全幅面板（容器无留白契约）：线程看板自带边距设计，不吃内容层 padding
-    fullBleed: true,
-    render: () => window._wgGetThreadsHtml ? window._wgGetThreadsHtml() : '<div class="feature-panel-empty"><div>加载中...</div></div>',
-    // 首次打开拉取数据；_wgThreadsInit 由 wg 模块后加载定义，保持晚绑定
-    onOpen: () => { if (typeof window._wgThreadsInit === 'function') window._wgThreadsInit(); },
-    icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"> <path d="M3 3v18h18"></path> <rect x="7" y="6" width="3" height="3" rx="0.5"></rect> <rect x="7" y="13" width="3" height="3" rx="0.5"></rect> <path d="M8.5 9v4"></path> <rect x="14" y="4" width="3" height="3" rx="0.5"></rect> <rect x="14" y="15" width="3" height="3" rx="0.5"></rect> <path d="M15.5 7v8"></path> </svg>',
-  });
-
 // Sidebar Toggle + narrow-width drawer backdrop
 let _sidebarBackdrop = null;
 function _ensureSidebarBackdrop() {

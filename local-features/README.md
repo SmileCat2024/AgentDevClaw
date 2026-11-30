@@ -26,7 +26,6 @@ Claw 仓库自有的 feature 与包装层源码（TypeScript，编译产物在 `
 | 包 | 职责 | 状态 |
 |---|---|---|
 | `dispatch/` | 调度系统核心（定时调度、调用信封） | 活跃 |
-| `group-admin/` | 工作群管理员工具集 | 活跃 |
 | `checkpoint/` | 会话检查点与回滚 | 活跃 |
 | `context-compaction-mirror/` | 上下文精简镜像 | 活跃 |
 | `context-guard/` | 上下文过界检测核心 + 两个策略壳：`ContextGuardFeature`（交互式一次性拦截，编程小助手/agent-studio）、`ContextRotationTriggerFeature`（线程宿主自动接力触发器，official coder） | 活跃 |

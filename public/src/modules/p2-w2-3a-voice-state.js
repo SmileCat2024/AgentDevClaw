@@ -21,8 +21,7 @@
  * 未迁的语音状态（`_voiceStarting` / `_voiceCancelled` / `_voiceMediaRecorder` /
  * `_voiceAudioChunks` / `_voiceAgentId` / `_voiceCacheKey` /
  * `_pendingVoiceResults` / 流式与音频提示状态）零跨文件生产消费方，按配方
- * 「消费面为零 → 保持模块私有」留在 voice-input.js。注意 work-group 的语音
- * 状态是 `WgState.*` 自有同名属性，**不是**本文件绑定的消费方。
+ * 「消费面为零 → 保持模块私有」留在 voice-input.js。
  */
 
 export let voiceRecording = false;

@@ -372,7 +372,6 @@ function orderPrebuiltByHost(list) {
 function groupConnectedAgents(agents) {
   // 左侧分类使用 sidebarGroup。
   const TOOL_AGENT_IDS = new Set(['programming-helper']);
-  const WORK_GROUP_IDS = new Set(['work-group']);
   const prebuiltIds = new Set(
     agents
       .filter((agent) => agent.source === 'prebuilt')
@@ -396,7 +395,6 @@ function groupConnectedAgents(agents) {
     if (group) return group;
     const idKey = String(agent.id || '').trim();
     if (TOOL_AGENT_IDS.has(idKey)) return 'tool';
-    if (WORK_GROUP_IDS.has(idKey)) return 'work-group';
     const hostId = String(agent.host || '').trim();
     const host = hostId && prebuiltById.has(hostId) ? prebuiltById.get(hostId) : null;
     if (!host || host === agent) return '';
@@ -408,9 +406,8 @@ function groupConnectedAgents(agents) {
   return {
     prebuilt: allPrebuilt.filter((agent) => {
       const group = groupKeyOf(agent);
-      return group !== 'tool' && group !== 'work-group';
+      return group !== 'tool';
     }),
-    workGroup: allPrebuilt.filter((agent) => groupKeyOf(agent) === 'work-group'),
     tool: allPrebuilt.filter((agent) => groupKeyOf(agent) === 'tool'),
     external: orphanRuntimeAgents,
   };
@@ -523,13 +520,7 @@ function applyOptimisticWorkspaceSession(agentId, session) {
 }
 
 // ── 幂等键（ADR-0011）：写类提交统一携带（本地忽略、远程强制）───────────
-// **不上桥**（与 input-actions / ctx-menu-handlers 同制）：window 上同名
-// 属性（wg-threads-panel.js 的 classic 顶层声明）已随该脚本改按需装载
-// （lazy-domains）不再是稳定供给，且对 non-configurable 属性 defineKey
-// 会在模块求值期抛 `Cannot redefine property` —— 那会中断整个编排域。
-// 原先经 window 消费的两个入口已自足：context-guard-toggle 改 import
-// input-actions 的导出，claw-host 的插件 env 内联同款实现。本模块保持
-// 私有副本自用。全仓同名单例收敛留给 T5（悬置域封存）。
+// 幂等键只在轮询宿主内使用，不注册全局桥键。
 function newIdempotencyKey() {
   const cryptoObj = (typeof crypto !== 'undefined') ? crypto : null;
   if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
@@ -983,10 +974,9 @@ function createPollMaintenanceHost() {
     notify: (value) => window.updateNotificationStatus(value),
     merge: (previous, fresh, id) => typeof window.mergeWorkspaceSessionSnapshots === 'function'
       ? window.mergeWorkspaceSessionSnapshots(previous, fresh, id) : fresh,
-    renderWorkspace: (record, allowSoftRefresh) => {
+    renderWorkspace: (record) => {
       if (typeof window.shouldRenderWorkspaceSurface === 'function' && window.shouldRenderWorkspaceSurface(record)) {
-        if (allowSoftRefresh && record.id === 'work-group' && window.WorkGroupUI?.softRefresh) window.WorkGroupUI.softRefresh();
-        else window.renderCurrentMainView();
+        window.renderCurrentMainView();
       } else if (typeof window.updateChatContextBar === 'function') window.updateChatContextBar();
     },
     updateComposer: () => {

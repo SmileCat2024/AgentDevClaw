@@ -39,18 +39,6 @@ const REGISTRATION_HOMES = [
     suffix: '',
   },
   {
-    id: 'resources-viewer 自注册',
-    file: 'public/src/modules/resources-viewer.js',
-    start: 'function registerResourcesViewerPanels()',
-    end: '// window 导出',
-    // 该文件是 classic 脚本、在解析期自注册，因此直接调注册表本体
-    // （window.ClawPanels.register）。不再注入 app-ui 的 registerFeaturePanel
-    // 转发——P4 把 app-ui 迁进模块相后，生产侧在解析期读不到它（静默丢面板），
-    // 金样本也不再依赖那份不可得的可用性。
-    prefix: '',
-    suffix: 'registerResourcesViewerPanels();',
-  },
-  {
     id: 'genui 自注册',
     file: 'public/src/modules/generative-ui-panel.js',
     start: "window.ClawHost.panels.register('genui'",
@@ -170,8 +158,4 @@ const GOLDEN_SNAPSHOT = [
   { id: 'mcp', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: 'MCP', en: 'MCP' }, description: { zh: 'MCP 服务端', en: 'MCP servers' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: null, onOpenHas: true, onCloseHas: false, titleZh: 't:panel_mcp', titleEn: 't:panel_mcp' },
   { id: 'genui', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '交互页面', en: 'Interactive Pages' }, description: { zh: 'UI 交互页面', en: 'Interactive UI pages' }, preserveOnReRender: true, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 50, onOpenHas: true, onCloseHas: true, titleZh: '交互页面', titleEn: '交互页面' },
   { id: 'session-controls', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '会话控制', en: 'Session Controls' }, description: { zh: 'API 重试与输出风格', en: 'API retries and output styles' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 20, onOpenHas: false, onCloseHas: false, titleZh: '会话控制', titleEn: 'Session Controls' },
-  { id: 'settings', when: { agentIds: ['work-group'], surfaces: null }, label: { zh: '群聊设置', en: 'Group Settings' }, description: null, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: null, onOpenHas: true, onCloseHas: false, titleZh: '群聊设置', titleEn: '群聊设置' },
-  { id: 'threads', when: { agentIds: ['work-group'], surfaces: null }, label: { zh: '工作线程', en: 'Work Threads' }, description: null, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: null, onOpenHas: true, onCloseHas: false, titleZh: '工作线程', titleEn: '工作线程' },
-  { id: 'resources', when: { agentIds: ['work-group'], surfaces: null }, label: { zh: '资料', en: 'Resources' }, description: { zh: '群聊共享资料文件', en: 'Shared resource files' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: null, onOpenHas: true, onCloseHas: false, titleZh: '资料', titleEn: '资料' },
-  { id: 'viewer', when: { agentIds: ['work-group'], surfaces: null }, label: { zh: '文档', en: 'Documents' }, description: { zh: '群聊文档查看', en: 'Document viewer' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: null, onOpenHas: false, onCloseHas: false, titleZh: '文档', titleEn: '文档' },
 ];

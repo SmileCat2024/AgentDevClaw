@@ -8,9 +8,8 @@
  *     必须在任何模块发起 fetch 之前装好：p4-entry 在 p2-entry 之前求值，
  *     且首屏链（boot.js）是 index.html 最后一条 module 标签，因此补丁仍然
  *     早于所有业务请求。
- *   - `invoke`：Tauri 桥优先、同源 HTTP 回退的唯一实现。仍有 classic 消费方
- *     （app-main / 悬置域 wg-core、wg-settings-panel），因此保留
- *     KernelState 桥键 `invoke`（domain `transport`）；已迁消费方改具名 import。
+ *   - `invoke`：Tauri 桥优先、同源 HTTP 回退的唯一实现。仍有 window 调用方，
+ *     因此保留 KernelState 桥键 `invoke`（domain `transport`）。
  *   - `createViewerReadinessHost()`：Viewer 就绪轮询的窄宿主（application-startup
  *     域装载期取用）。
  *   - `showWebPicker`：非 Windows 的文件 / 目录选择器回退实现，只由 invoke 内部
@@ -320,10 +319,8 @@ async function invokeImpl(command, payload = {}) {
 
 
 // ── classic 兼容桥 ──────────────────────────────────────────────────────
-// 仍有 window 面消费方的 `invoke` 保留桥键：classic 侧是 app-main（startApplication
-// 的宿主调用）与悬置域 wg-core / wg-settings-panel（目录选择）；已迁 ESM 的
-// sidebar-render 也仍走 `window.invoke`（三处 get_connected_agents）——它属本轮禁区，
-// 下批改为具名 import 后一并下桥。其余导出按具名 import 交给已迁消费方。
+// `invoke` 仍由 app-main 的宿主与 sidebar-render 经 window 调用，保留桥键。
+// 其余调用方可走具名 import。
 //
 // `invoke` 是宿主的 IPC 缝（Tauri 桥 / 同源 HTTP 的唯一分发点），既被 classic
 // 调用、又被 ESM 消费方 import。函数键因此经域状态转发：claim 之后 classic 写方

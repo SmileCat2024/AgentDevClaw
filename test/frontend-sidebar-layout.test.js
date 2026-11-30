@@ -15,7 +15,6 @@ import { withP2EsmCase } from './helpers/p2-esm-case.js';
 const groups = () => ({
   prebuilt: [{ id: 'memo' }, { id: 'qqbot' }],
   tool: [{ id: 'programming-helper' }, { id: 'coder' }],
-  workGroup: [],
 });
 const plain = (value) => JSON.parse(JSON.stringify(value));
 

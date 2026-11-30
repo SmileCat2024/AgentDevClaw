@@ -1444,8 +1444,10 @@ it('idle text lease uses user-turn and preserves immediate echo without waiting 
   ctx.window.ClawFW.pushOptimisticUserEcho = (value) => echoes.push(value);
   ctx.run("document.getElementById('input-persistent').value = 'slot input'");
   const requests = [];
-  ctx.fetch = async (url) => {
-    requests.push(url);
+  ctx.fetch = async (url, options) => {
+    // Thread-store may refresh its index while a submit is in flight. Observe writes,
+    // not that independent read, when asserting where the composer delivered input.
+    if (url !== '/protoclaw/threads' || (options?.method ?? 'GET') !== 'GET') requests.push(url);
     return { ok: true, json: async () => ({ delivery: 'input', requestId: 'slot' }) };
   };
   await ctx.run('submitQueuedInput()');
@@ -1461,7 +1463,10 @@ it('switching sessions during image preparation cannot reroute A input to B thre
   const ready = deferred();
   ctx._resolvePendingImagesForTarget = () => ready.promise;
   const sends = [];
-  ctx.fetch = async (url) => { sends.push(url); return { ok: true, json: async () => ({}) }; };
+  ctx.fetch = async (url, options) => {
+    if (url !== '/protoclaw/threads' || (options?.method ?? 'GET') !== 'GET') sends.push(url);
+    return { ok: true, json: async () => ({}) };
+  };
   ctx.window.submitThreadCommand = async (threadId) => { sends.push(threadId); return {}; };
   ctx.run("document.getElementById('input-persistent').value = 'A input'");
   const submit = ctx.run('submitQueuedInput()');

@@ -16,7 +16,7 @@
  * 是部分 classic 模块的 querySelector 钩子约定（渲染后局部 addEventListener），
  * 不经分发器，不适用本断言。
  *
- * 悬置域文件（work-group / flow / qqbot / home）不在
+ * 悬置域文件（flow / qqbot / home）不在
  * 收编范围，排除清单固化在基线里；这些域随各自大工程重做时一并处理。
  */
 import { test } from 'node:test';
@@ -38,13 +38,11 @@ const SUSPENDED_BASENAMES = new Set([
   'dispatch-actions.js',
   'flow-editor.js',
   'home-dashboard.js',
-  'resources-viewer.js',
   'action-dispatcher.js', // 头注释里的 onclick="fn(...)" 是文档示例
 ]);
-const SUSPENDED_PREFIXES = ['wg-', 'work-group-'];
 
 function isSuspended(basename) {
-  return SUSPENDED_BASENAMES.has(basename) || SUSPENDED_PREFIXES.some((p) => basename.startsWith(p));
+  return SUSPENDED_BASENAMES.has(basename);
 }
 
 /** 递归收集 public/src 下的 .js 文件（app-*.js / modules / plugins 全覆盖）。 */
@@ -96,7 +94,7 @@ test('内联处理器 ratchet：收编范围内总数只许降不许升', async 
   if (!baseline) {
     await writeFile(
       BASELINE_FILE,
-      JSON.stringify({ total, suspended: [...SUSPENDED_BASENAMES], suspendedPrefixes: SUSPENDED_PREFIXES }, null, 2) + '\n',
+      JSON.stringify({ total, suspended: [...SUSPENDED_BASENAMES] }, null, 2) + '\n',
       'utf8',
     );
     return;

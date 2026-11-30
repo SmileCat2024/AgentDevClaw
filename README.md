@@ -287,7 +287,7 @@ AgentDevClaw 的 Agent 能力建立在 [AgentDev](https://github.com/SmileCat202
 
 - **框架包**：`@agentdevjs/core`、`@agentdevjs/llm`、`@agentdevjs/viewer`、`@agentdevjs/mcp`（锁步发版），内置 TodoFeature、UserInputFeature、LspFeature、SkillFeature、MCPFeature 等
 - **生态 Feature 包**：`@agentdevjs/shell-feature`、`@agentdevjs/websearch-feature`、`@agentdevjs/qqbot-feature`、`@agentdevjs/weixin-bot` 等独立 npm 包，按需引入
-- **本地 Feature**：项目自身的 TypeScript Feature（Dispatch、GroupAdmin、Checkpoint 等），位于 `local-features/`，编译后经 `prestart` 钩子自动构建
+- **本地 Feature**：项目自身的 TypeScript Feature（Dispatch、Checkpoint 等），位于 `local-features/`，编译后经 `prestart` 钩子自动构建
 
 预制 Agent 通过组合不同 Feature 获得不同能力。例如编程小助手集成了 Shell + LSP + WebSearch + GitHub + Memory，而 IM 渠道则集成 QQBot、WeixinBot、RokidBot 与 IMOperator。每个 Feature 都可以通过 manifest 声明可配置项，参数按全局 → 工作空间 → 目录三个层级继承覆盖，在设置菜单中统一管理。
 

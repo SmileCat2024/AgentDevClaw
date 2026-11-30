@@ -50,9 +50,8 @@ export function createSessionHandoffHelpers(deps) {
     }
 
     const record = await requirePrebuiltSessionRecord(ownerAgentId, sessionId);
-    // 存在性检查走 stat。此前用 summarizePrebuiltSession 会为了一次 exists 判定
-    // 把整个会话快照读入并 JSON.parse（MB 级文件，真实数据下每秒级成本），
-    // 且返回值除 exists 外全部弃置。
+    // 存在性检查走 stat：只判文件在不在，不把会话快照读入并 JSON.parse
+    // （MB 级文件，真实数据下每秒级成本）。
     const sessionPath = getPrebuiltSessionFilePath(ownerAgentId, sessionId);
     try {
       await fs.stat(sessionPath);

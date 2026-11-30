@@ -57,7 +57,6 @@ function makeDeps({ root, sessionType = 'coder' } = {}) {
     },
     resolvePrebuiltSessionOwner: async (sessionId) => (sessionId === 'src-sess-1' ? 'programming-helper' : null),
     requirePrebuiltSessionRecord: async () => ({ id: 'src-sess-1', sessionType }),
-    summarizePrebuiltSession: async () => ({ exists: true }),
     requirePrebuiltAgentForRuntime: async () => ({ id: 'programming-helper', relativeDir: 'prebuilt-agents/official/programming-helper' }),
     createPrebuiltSession: async (agentId, options) => {
       calls.create.push({ agentId, options });

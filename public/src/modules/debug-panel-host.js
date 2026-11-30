@@ -1400,7 +1400,6 @@ if (window.ClawHost && typeof window.ClawHost.onPluginLoadSettled === 'function'
 // renderFeaturePanel ← app-ui.js（面板入口闭包与 renderCurrentMainView 链）、
 //   i18n-environment-state（ESM，applyLanguage 的 window 调用）、todo-plan /
 //   debug-preflight（ESM，按 window 取）、悬置域（resources-viewer / wg-*）。
-// toggleFeaturePanel ← wg-popover（悬置域）。
 // syncRailButtons ← app-ui.js、i18n-environment-state、feature-ui-registry。
 // syncPanelBodyHtmlCache ← panel-plugins/git.js（面板自刷后重算签名缓存）。
 // 注册相位：模块顶层（deferred ESM 相）。上述消费点全部在函数体内、且都在

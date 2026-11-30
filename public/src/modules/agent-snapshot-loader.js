@@ -68,8 +68,7 @@ export function createAgentSnapshotLoader(host) {
             let detail = {};
             if (previous && detailLoaded) {
               detail = { workspace_data: previous.workspace_data,
-                workspace_state: { ...previous.workspace_state,
-                  ...(agent.workspace_state?.gcChats ? { gcChats: agent.workspace_state.gcChats } : {}) },
+                workspace_state: previous.workspace_state,
                 workspace_sessions: host.mergeSessions(previous.workspace_sessions, agent.workspace_sessions, agent.id) };
             } else if (previous?.workspace_sessions?.sessions?.length > 0
               && !(agent.workspace_sessions?.sessions?.length > 0)) {

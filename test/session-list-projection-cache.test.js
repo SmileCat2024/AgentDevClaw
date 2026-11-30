@@ -25,6 +25,7 @@ process.env.AGENTDEV_DATA_DIR = dataRoot;
 
 const { createSessionHelpers } = await import('../server/routes/session-helpers.js');
 const { readThreadMembership } = await import('../server/shared/thread-membership.js');
+const { META_VERSION } = await import('../server/routes/session-helpers-pure.js');
 
 const AGENT_ID = 'programming-helper';
 const DIR = 'D:\\code\\demo-project';
@@ -32,13 +33,12 @@ const DIR = 'D:\\code\\demo-project';
 const now = Date.now();
 const iso = (offsetMs) => new Date(now - offsetMs).toISOString();
 
-// 完整读模型记录：满足 isSidebarSessionReadModelReady 全部字段，避免触发
-// 一次性迁移路径（迁移路径不走缓存，另由 sidebar-read-model-integration 覆盖）。
+// 完整记录契约（isIndexRecordComplete）：写入点产出即满足，用 metaVersion 标记。
 function readyRecord(id, title, updatedAtMs, extra = {}) {
   return {
     id, title, openDirectory: DIR,
     createdAt: iso(updatedAtMs + 1000), updatedAt: iso(updatedAtMs),
-    sidebarMetaVersion: 1,
+    metaVersion: META_VERSION,
     archived: false, todo: false, hasSummary: false,
     messageCount: 0, preview: '',
     tokenUsage: {}, modelName: 'test-model',
