@@ -16,7 +16,7 @@ import { WebSearchFeature } from '@agentdevjs/websearch-feature';
 import { ImageReaderFeature } from '@agentdevjs/image-reader-feature';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { existsSync, readFileSync } from 'fs';
+import { readFileSync } from 'fs';
 import { ClawDispatchFeature } from '../../../local-features/dist/dispatch/src/index.js';
 import { ConversationExportFeature } from '../../../local-features/dist/conversation-export/src/index.js';
 import { createPortalLines } from './portal-lines.js';
@@ -24,6 +24,7 @@ import { TimeAwarenessFeature } from '../../../local-features/dist/time-awarenes
 import { ModelSelectionFeature } from '../../../local-features/dist/model-selection/src/index.js';
 import { getIMChannelLabel } from '../../../server/shared/im-channels.js';
 import { resolveUserDataDir, APP_QQBOT_CONFIG_PATH, APP_WEIXIN_CONFIG_PATH, APP_ROKID_CONFIG_PATH, APP_IM_WORKSPACE_CONFIG_PATH } from '../../../server/shared/constants.js';
+import { readGlobalLayer } from '../../../server/shared/feature-config-layers.js';
 import { internalAuthHeaders } from '../../../server/shared/internal-auth.js';
 
 const DEFAULT_EXCLUDED_MCP_SERVERS = ['crawl4ai-official'];
@@ -40,19 +41,7 @@ const LOCAL_FEATURES_ROOT = join(dirname(dirname(dirname(__dirname))), 'local-fe
 
 // 数据根同源解析（server/shared/constants.js），支持 AGENTDEV_DATA_DIR 多实例隔离
 const USER_DATA_ROOT = resolveUserDataDir();
-const SYSTEM_FEATURE_CONFIG_PATH = join(USER_DATA_ROOT, 'feature-setup.json');
 const IMAGE_STORAGE_DIR = join(USER_DATA_ROOT, 'images');
-
-function readSystemFeatureConfig() {
-  if (!existsSync(SYSTEM_FEATURE_CONFIG_PATH)) return {};
-  try {
-    const raw = readFileSync(SYSTEM_FEATURE_CONFIG_PATH, 'utf8');
-    const parsed = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
 
 const DEFAULT_QQBOT_CONFIG_PATH = APP_QQBOT_CONFIG_PATH;
 const DEFAULT_WEIXIN_CONFIG_PATH = APP_WEIXIN_CONFIG_PATH;
@@ -368,7 +357,7 @@ export class QQBotProgrammingHelperAgent extends BasicAgent {
   _portalLines = null;
 
   constructor(config = {}) {
-    const systemConfig = readSystemFeatureConfig();
+    const systemConfig = readGlobalLayer();
 
     super({
       ...config,

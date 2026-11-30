@@ -66,7 +66,7 @@
 | Host | `POST /protoclaw/dispatch/schedules` | schedule target fields | 用户 dispatch-schedules.json + 宿主调度器 | 保留已有 programming-helper 默认；不来自焦点 |
 | Global | `GET /protoclaw/dispatch/schedules` | 无 | 用户 dispatch-schedules.json | 全局调度注册表 |
 | Global | `DELETE /protoclaw/dispatch/schedules/:id` | schedule id | 用户 dispatch-schedules.json + 宿主调度器 | 全局 schedule owner |
-| Host | `GET/PUT /protoclaw/system_feature_config` | 无 | 用户 feature-setup.json | 本地全局配置 |
+| Host | ~~`GET/PUT /protoclaw/system_feature_config`~~ | — | — | 已于 2026-11-30 下线：全局层读写统一走 `feature_config/layer` / `GET /protoclaw/feature_config/resolved` 与 `readGlobalLayer()`；旧 PUT 整文件覆写绕开了 layer 写校验与插件数据面通知 |
 | Host | `GET /protoclaw/shell_availability` | 无 | 当前宿主 PATH / shell 文件 | 能力探测，不绑定焦点 |
 | Host | `GET /protoclaw/browse_dirs` | query path | 项目/用户文件系统目录 | 路径是显式请求字段 |
 | Global | `GET /protoclaw/system_feature_manifests` | 无 | 当前安装 feature 类/manifest | 本地安装集合 |

@@ -42,6 +42,11 @@ const RESOLVED = {
 
 const OVERVIEW = {
   mounts: { main: { agentero: { kind: 'package', package: '@agentdev/agentero', version: '0.3.1' } } },
+  // 身份清单由总览下发（注册表派生）：前端身份表据此派生，不再自带
+  identities: [
+    { identity: 'main', agentId: 'programming-helper', defaultMounts: true },
+    { identity: 'coder', agentId: 'coder', defaultMounts: true },
+  ],
   builtin: [],
   packages: [{ package: '@agentdev/lsp', displayName: 'LSP', versions: [{ version: '1.0.0' }] }],
 };

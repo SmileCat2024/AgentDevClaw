@@ -2,6 +2,12 @@
 
 > 本文档记录从 LSP 启动崩溃问题出发，到系统级 Feature 配置管理机制的完整规划。
 > 包含问题分析、设计决策过程、实现计划和后续方向。
+>
+> **2026-11-30 修订**：文中描述的 `GET` / `PUT /protoclaw/system_feature_config`
+> 读写接口（含 `readSystemFeatureConfig()` 这类整文件读写实现）已于 2026-11-30
+> 下线。全局层的读写现在统一走 `PUT /protoclaw/feature_config/layer`（写前校验、
+> 写后通知插件数据面）与 `readGlobalLayer()`（`server/shared/feature-config-layers.js`
+> 的单一读取实现）。下文相关段落仅作历史规划记录保留。
 
 ---
 
@@ -314,8 +320,8 @@ feature-setup/
 
 在 `server.js` 中新增：
 
-- `GET /protoclaw/system_feature_config` — 读取全局配置
-- `PUT /protoclaw/system_feature_config` — 保存全局配置
+- ~~`GET /protoclaw/system_feature_config` — 读取全局配置~~（已于 2026-11-30 下线，读走 `readGlobalLayer()` / `GET /protoclaw/feature_config/resolved`）
+- ~~`PUT /protoclaw/system_feature_config` — 保存全局配置~~（已于 2026-11-30 下线，写走 `PUT /protoclaw/feature_config/layer`）
 - `GET /protoclaw/system_feature_manifests` — 聚合所有有 manifest 的 Feature 的配置定义
 
 配置持久化位置：`~/.agentdev/AgentDevClaw/feature-setup.json`
@@ -325,9 +331,9 @@ feature-setup/
 在 `app-ui.js` 中新增一个 block 渲染器或复用现有 config-editor 类型，用于：
 
 1. 请求 `system_feature_manifests` 获取所有 Feature 的配置定义
-2. 请求 `system_feature_config` 获取当前值
+2. 请求 `feature_config/resolved` 获取当前值（原 `system_feature_config`，已于 2026-11-30 下线）
 3. 按 Feature 分组渲染表单
-4. 保存时调用 `PUT system_feature_config`
+4. 保存时调用 `PUT feature_config/layer`（原 `PUT system_feature_config`，已于 2026-11-30 下线）
 
 ---
 

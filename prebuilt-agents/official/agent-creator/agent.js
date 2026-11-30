@@ -8,6 +8,7 @@ import { createRequire } from 'module';
 import { AgentDevFeature } from '../../../local-features/dist/index.js';
 import { ModelSelectionFeature } from '../../../local-features/dist/model-selection/src/index.js';
 import { resolveUserDataDir } from '../../../server/shared/constants.js';
+import { readGlobalLayer } from '../../../server/shared/feature-config-layers.js';
 
 const DEFAULT_EXCLUDED_MCP_SERVERS = ['crawl4ai-official'];
 const __filename = fileURLToPath(import.meta.url);
@@ -19,18 +20,6 @@ const SYSTEM_PROMPT_PATH = join(PROMPTS_DIR, 'system.md');
 const USER_DATA_ROOT = resolveUserDataDir();
 const WORKSPACE_STATE_PATH = join(USER_DATA_ROOT, 'workspaces', 'agent-creator', 'state.json');
 const SESSION_INDEX_PATH = join(USER_DATA_ROOT, 'workspaces', 'agent-creator', 'sessions', 'index.json');
-const SYSTEM_FEATURE_CONFIG_PATH = join(USER_DATA_ROOT, 'feature-setup.json');
-
-function readSystemFeatureConfig() {
-  if (!existsSync(SYSTEM_FEATURE_CONFIG_PATH)) return {};
-  try {
-    const raw = readFileSync(SYSTEM_FEATURE_CONFIG_PATH, 'utf8');
-    const parsed = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
 
 function cleanValue(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -143,7 +132,7 @@ export class AgentCreatorAgent extends BasicAgent {
     const resolvedWorkspaceDir = config.workspaceDir ?? PROTOCLAW_ROOT;
     const assemblySessionMode = readCurrentSessionFormId() === 'assembly-form';
     let preMcpConfig = null;
-    const systemFeatureConfig = readSystemFeatureConfig();
+    const systemFeatureConfig = readGlobalLayer();
 
     if (assemblySessionMode) {
       const workspaceState = readAgentCreatorWorkspaceState();

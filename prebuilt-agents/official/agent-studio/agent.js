@@ -3,36 +3,25 @@ import { ShellFeature } from '@agentdevjs/shell-feature';
 import { WebSearchFeature } from '@agentdevjs/websearch-feature';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { existsSync, readFileSync } from 'fs';
 import { AgentStudioFeature } from '../../../local-features/dist/index.js';
 import { ContextGuardFeature } from '../../../local-features/dist/context-guard/src/index.js';
 import { ModelSelectionFeature } from '../../../local-features/dist/model-selection/src/index.js';
 import { ForceContinuation } from '../../../features/force-continuation/dist/index.js';
-import { resolveUserDataDir } from '../../../server/shared/constants.js';
+// 全局层读取单一来源（feature-config-layers.js），数据根经 server/shared/constants.js
+// 同源解析（支持 AGENTDEV_DATA_DIR 多实例隔离）。
+import { readGlobalLayer } from '../../../server/shared/feature-config-layers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const PROTOCLAW_ROOT = join(__dirname, '..', '..', '..');
 const SYSTEM_PROMPT_PATH = join(__dirname, '.agentdev', 'prompts', 'system.md');
-// 数据根同源解析（server/shared/constants.js），支持 AGENTDEV_DATA_DIR 多实例隔离
-const SYSTEM_FEATURE_CONFIG_PATH = join(resolveUserDataDir(), 'feature-setup.json');
 const DEFAULT_EXCLUDED_MCP_SERVERS = ['crawl4ai-official'];
-
-function readSystemFeatureConfig() {
-  if (!existsSync(SYSTEM_FEATURE_CONFIG_PATH)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(SYSTEM_FEATURE_CONFIG_PATH, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
 
 export class AgentStudioAgent extends BasicAgent {
   constructor(config = {}) {
     const projectRoot = config.projectRoot ?? PROTOCLAW_ROOT;
     const workspaceDir = config.workspaceDir ?? PROTOCLAW_ROOT;
-    const systemFeatureConfig = readSystemFeatureConfig();
+    const systemFeatureConfig = readGlobalLayer();
 
     super({
       ...config,

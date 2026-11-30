@@ -729,6 +729,75 @@ test('面板被摘除时，暂存实例也被卸载（R9）', async () => {  awa
   });
 });
 
+test('摘除只波及被摘那份注册的工作空间：A 退场时 B 里打开的 P 与实例都还在（F1）', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const unmounts = [];
+    // P 是一个按工作空间钉版本的懒面板：A、B 各一条声明，各接自己的真实现。
+    c.window.ClawHost.panels.declare('scoped-p', { title: 'P', when: { agentIds: ['agent-a'] } }, { pluginId: 'scoped', url: '/plugins/scoped/a.js' });
+    c.window.ClawHost.panels.declare('scoped-p', { title: 'P', when: { agentIds: ['agent-b'] } }, { pluginId: 'scoped', url: '/plugins/scoped/b.js' });
+    const impl = {
+      id: 'scoped', mount() {}, unmount() {},
+      panels: { 'scoped-p': { binding: { level: 'workspace' }, mountBody() {}, unmountBody() { unmounts.push(1); } } },
+    };
+    await c.window.ClawHost.activatePlugin('scoped', impl, '/plugins/scoped/a.js');
+    await c.window.ClawHost.activatePlugin('scoped', impl, '/plugins/scoped/b.js');
+
+    const focusWorkspace = (agentId) => {
+      c.window.focusedAgentId = agentId;
+      c.window.getCurrentHostAgentRecord = () => ({ id: agentId });
+    };
+
+    // A 里打开 P → 建 A 的实例；切到 B 再打开 P → A 实例暂存、建 B 实例
+    focusWorkspace('agent-a');
+    mod.toggleFeaturePanel('scoped-p');
+    assert.equal(instanceLayer.children.length, 1, 'A 的实例已登记');
+    focusWorkspace('agent-b');
+    mod.renderFeaturePanel();
+    // A 的实例暂存保活（仍在实例层）+ B 新实例：两个节点并存
+    assert.equal(instanceLayer.children.length, 2, 'A 的实例暂存，B 另建一个');
+    assert.ok(Array.from(instanceLayer.children).some((node) => node.dataset.panelInstance.includes('agent-a')
+      && node.classList.contains('is-stashed')), 'A 的实例进入暂存态');
+    assert.equal(c.window.activeFeaturePanel, 'scoped-p', 'B 里 P 保持打开');
+    const bInstanceKey = Array.from(instanceLayer.children)
+      .map((node) => node.dataset.panelInstance)
+      .find((key) => key.includes('agent-b'));
+    assert.ok(bInstanceKey, 'B 的实例已登记');
+    unmounts.length = 0;
+
+    // A 的声明退场（同时把该工作空间的实例与真实现摘除）
+    c.window.ClawHost.panels.undeclare('scoped-p', ['agent-a']);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const keysAfter = Array.from(instanceLayer.children).map((node) => node.dataset.panelInstance);
+    assert.ok(keysAfter.every((key) => !key.includes('agent-a')), 'A 的实例已释放');
+    assert.ok(keysAfter.includes(bInstanceKey), 'B 的实例仍在');
+    assert.equal(c.window.activeFeaturePanel, 'scoped-p', 'B 里打开着的 P 不被关闭（当前工作空间是 B）');
+    assert.equal(unmounts.length, 1, '只卸载了 A 那一个实例');
+  });
+});
+
+test('裸键面板（没有工作空间维度）摘除行为与原来一致：实例全清、打开则关闭（F1）', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+    const unmounts = [];
+    c.window.ClawPanels.register('plain-hosted', {
+      when: { surfaces: ['chat'] },
+      title: () => 'P',
+      binding: { level: 'workspace' },
+      mountBody() {},
+      unmountBody() { unmounts.push(1); },
+    });
+    mod.toggleFeaturePanel('plain-hosted');
+    assert.equal(c.window.activeFeaturePanel, 'plain-hosted');
+    assert.equal(instanceLayer.children.length, 1);
+
+    // 内置 / APP 插件路径：裸键注册，摘除钩子收到空串 → 与原来完全一致
+    c.window.ClawHost.panels.unregister('plain-hosted');
+    assert.deepEqual(unmounts, [1], '实例已卸载');
+    assert.equal(instanceLayer.children.length, 0, '实例层已清空');
+    assert.equal(c.window.activeFeaturePanel, null, '当前打开的面板被关闭');
+  });
+});
+
 test('visible 通知序列：打开、切走、切回、关闭右栏、再打开', async () => {
   await withPanelHost(async ({ c, mod, _instanceLayer }) => {
     const updates = [];
@@ -1059,6 +1128,57 @@ test('按打开请求跳到已固定的对话：接回同一实例并投递导�
     assert.equal(instanceLayer.children[0], originalHost, '应接回 A 的固定实例');
     assert.deepEqual(unmounts, [1], '只有 B 的跟随实例被卸载');
     assert.deepEqual(navigations, [{ host: originalHost, request }], '导航投给接回的实例');
+  });
+});
+
+test('切工作空间时同一面板的另一版本实现接管正文（P5F-R3 失败 1）', async () => {
+  // 同一个面板 id 在两个工作空间各钉一版（url 不同）。面板保持打开、切走再切回时，
+  // 编排层必须为当前工作空间换装对应的实现——只按面板 id 复用已挂载容器会让正文
+  // 永远停在先挂那一版（历史现象：切回后正文仍是上一个工作空间的版本）。
+  await withPanelHost(async ({ c, mod }) => {
+    const log = [];
+    const URL_A = '/plugins/demo/1.0.0/index.js';
+    const URL_B = '/plugins/demo/1.1.0/index.js';
+    c.window.ClawHost.panels.declare('demo-panel', { title: 'P', when: { agentIds: ['agent-a'] } },
+      { pluginId: 'demo', url: URL_A });
+    c.window.ClawHost.panels.declare('demo-panel', { title: 'P', when: { agentIds: ['agent-b'] } },
+      { pluginId: 'demo', url: URL_B });
+    const impl = (version) => ({
+      id: 'demo', mount() {}, unmount() {},
+      panels: {
+        'demo-panel': {
+          mountBody(body) { log.push(`mount:${version}`); body.innerHTML = `<div>VERSION ${version}</div>`; },
+          unmountBody() { log.push(`unmount:${version}`); },
+        },
+      },
+    });
+    await c.window.ClawHost.activatePlugin('demo', impl('1.0.0'), URL_A);
+    await c.window.ClawHost.activatePlugin('demo', impl('1.1.0'), URL_B);
+
+    const focusWorkspace = (agentId) => {
+      c.window.focusedAgentId = agentId;
+      c.window.getCurrentHostAgentRecord = () => ({ id: agentId });
+    };
+
+    focusWorkspace('agent-a');
+    mod.toggleFeaturePanel('demo-panel');
+    assert.deepEqual(log, ['mount:1.0.0'], 'A 里打开用的是 A 的版本');
+
+    // 切到 B（面板保持打开）：正文必须换成 B 的版本
+    focusWorkspace('agent-b');
+    mod.renderFeaturePanel();
+    assert.deepEqual(log, ['mount:1.0.0', 'unmount:1.0.0', 'mount:1.1.0'],
+      '切到 B 时先卸载 A 的容器、再挂 B 的实现');
+
+    // 切回 A（不关闭面板）：正文换回 A 的版本
+    focusWorkspace('agent-a');
+    mod.renderFeaturePanel();
+    assert.deepEqual(log, ['mount:1.0.0', 'unmount:1.0.0', 'mount:1.1.0', 'unmount:1.1.0', 'mount:1.0.0'],
+      '切回 A 时正文换回 A 的实现');
+
+    // 同一工作空间内的重渲染不重复挂载（既有语义不变）
+    mod.renderFeaturePanel();
+    assert.equal(log.length, 5, '同版本重渲染仍是 no-op');
   });
 });
 

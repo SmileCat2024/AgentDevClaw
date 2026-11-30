@@ -73,7 +73,10 @@ export function getFeatureCatalogSnapshot() {
 // 就位后主动触发一帧面板重渲染修正来源分类；商店写操作经
 // refreshMountFacts 强制失效。
 
-let _mountFacts = null;         // { [identity]: Set<runtimeName> } | null（null = 未就绪）
+// { mounts: { [identity]: Set<runtimeName> }, identities: { [agentId]: identity } } | null
+// identities 是总览下发的身份清单反查表（注册表派生），宿主 APP → 装配身份
+// 的映射不再在代码里写死；缺失时 resolveMountedNames 返回 null（回退 seed）。
+let _mountFacts = null;
 let _mountFactsPromise = null;
 
 export async function loadMountFacts(force = false) {
@@ -85,10 +88,17 @@ export async function loadMountFacts(force = false) {
     if (!data || typeof data.mounts !== 'object' || data.mounts === null) {
       throw new Error('feature-store overview: malformed mounts');
     }
-    const facts = {};
-    for (const [identity, mounts] of Object.entries(data.mounts)) {
-      facts[identity] = new Set(Object.keys(mounts || {}));
+    const mounts = {};
+    for (const [identity, list] of Object.entries(data.mounts)) {
+      mounts[identity] = new Set(Object.keys(list || {}));
     }
+    const identities = {};
+    for (const item of Array.isArray(data.identities) ? data.identities : []) {
+      const identity = typeof item?.identity === 'string' ? item.identity.trim() : '';
+      const agentId = typeof item?.agentId === 'string' ? item.agentId.trim() : '';
+      if (identity && agentId) identities[agentId] = identity;
+    }
+    const facts = { mounts, identities };
     const needsRender = _mountFacts === null || force;
     _mountFacts = facts;
     if (needsRender && typeof activeFeaturePanel !== 'undefined'
@@ -136,16 +146,20 @@ export function deriveRuntimeCapabilities(feature) {
 
 /**
  * 按当前视图所属 APP 解析 $mount 装配名集（来源过滤器的运行时真值）。
- * mountFacts 未就绪、宿主不在装配域（挂载管理与商店是编程小助手与
- * coder 两 APP 专属，键 = IDENTITY_SCOPES 的 identity）时返回 null，
- * 调用方回退 seed 静态 group。
+ * 宿主 agentId → 装配身份（identity）的映射来自总览下发的 `identities`
+ * （服务端注册表派生），不再写死 APP 清单：新增一个声明 `featureMounts`
+ * 的工作空间后，前端无需改代码即可识别。
+ *
+ * mountFacts 未就绪、宿主不在装配域（总览身份清单里没有它）、或响应不含
+ * 该身份的 mounts 键时返回 null，调用方回退 seed 静态 group。
+ *
+ * @param {{ mounts: object, identities?: object } | null} mountFacts loadMountFacts 的快照
  */
 export function resolveMountedNames(mountFacts, hostAgentId) {
   if (!mountFacts) return null;
-  const identity = hostAgentId === 'coder' ? 'coder'
-    : (hostAgentId === 'programming-helper' ? 'main' : '');
+  const identity = mountFacts.identities?.[hostAgentId];
   if (!identity) return null;
-  return mountFacts[identity] || null;
+  return mountFacts.mounts?.[identity] || null;
 }
 
 /**

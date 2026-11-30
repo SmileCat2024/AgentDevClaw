@@ -403,7 +403,9 @@ describe('feature-catalog: resolveMountedNames', () => {
   const fn = run;
 
   it('selects the identity set by host APP (ADR-0025: coder is a standalone APP)', () => {
-    const facts = `({ main: new Set(['playwright-shell']), coder: new Set(['github']) })`;
+    // 快照形状 `{ mounts, identities }`：宿主 agentId → 装配身份由总览 identities 派生
+    const facts = `({ mounts: { main: new Set(['playwright-shell']), coder: new Set(['github']) },
+      identities: { 'programming-helper': 'main', coder: 'coder' } })`;
     const call = (host) => fn(
       `String(window.ClawFW.featureCatalog.resolveMountedNames(${facts}, '${host}') === null
         ? 'null'
@@ -413,14 +415,27 @@ describe('feature-catalog: resolveMountedNames', () => {
     assert.equal(call('coder'), 'github');
   });
 
+  it('recognizes a third identity delivered by the overview', () => {
+    // 新增一个声明 featureMounts 的 APP 后，总览 identities 带上它，前端无需改代码即可识别
+    const facts = `({ mounts: { main: new Set(), coder: new Set(), studio: new Set(['lsp']) },
+      identities: { 'programming-helper': 'main', coder: 'coder', 'agent-studio': 'studio' } })`;
+    const mounted = fn(
+      `[...window.ClawFW.featureCatalog.resolveMountedNames(${facts}, 'agent-studio')].join(',')`
+    );
+    assert.equal(mounted, 'lsp');
+    // 身份清单里没有的宿主仍不在装配域
+    assert.equal(fn(`window.ClawFW.featureCatalog.resolveMountedNames(${facts}, 'memo')`), null);
+  });
+
   it('returns null outside the mount domain or before facts are ready', () => {
-    const facts = `({ main: new Set(['playwright-shell']) })`;
-    // 其他宿主不在装配域（挂载管理/商店是编程小助手与 coder 两 APP 专属）
+    const facts = `({ mounts: { main: new Set(['playwright-shell']) },
+      identities: { 'programming-helper': 'main' } })`;
+    // 其他宿主不在装配域（总览身份清单里没有它）
     assert.equal(fn(`window.ClawFW.featureCatalog.resolveMountedNames(${facts}, 'agent-studio')`), null);
     // 装配事实未就绪
     assert.equal(fn(`window.ClawFW.featureCatalog.resolveMountedNames(null, 'programming-helper')`), null);
-    // 身份清单缺失（响应不含该身份键）
-    assert.equal(fn(`window.ClawFW.featureCatalog.resolveMountedNames({}, 'coder')`), null);
+    // 快照不含身份映射
+    assert.equal(fn(`window.ClawFW.featureCatalog.resolveMountedNames({ mounts: {} }, 'coder')`), null);
   });
 });
 
@@ -501,13 +516,17 @@ describe('feature-catalog: response contract', () => {
 // 响应路径与 mounts 形状脱节会让面板静默回退 seed 静态分组。
 
 describe('feature-catalog: mount facts contract', () => {
-  it('fetches store overview and caches per-identity mounted-name sets', async () => {
+  it('fetches store overview and caches per-identity mounted-name sets plus identity mapping', async () => {
     const calls = [];
     const overview = {
       mounts: {
         main: { 'playwright-shell': { kind: 'builtin', missing: false } },
         coder: {},
       },
+      identities: [
+        { identity: 'main', agentId: 'programming-helper', defaultMounts: true },
+        { identity: 'coder', agentId: 'coder', defaultMounts: true },
+      ],
     };
     const catalogModule = await loadCatalog({
       fetch: async (url) => { calls.push(url); return { ok: true, json: async () => overview }; },
@@ -516,8 +535,29 @@ describe('feature-catalog: mount facts contract', () => {
     const snap = catalogModule.getMountFactsSnapshot();
     assert.equal(calls.length, 1);
     assert.equal(calls[0], '/api/feature-store/overview');
-    assert.equal(snap.main.has('playwright-shell'), true);
-    assert.equal(snap.coder.size, 0);
+    assert.equal(snap.mounts.main.has('playwright-shell'), true);
+    assert.equal(snap.mounts.coder.size, 0);
+    // 身份映射来自总览 identities：宿主 APP → 装配身份不再写死
+    assert.deepEqual(snap.identities, { 'programming-helper': 'main', coder: 'coder' });
+  });
+
+  it('picks up a third identity from the overview (registry-derived, no code change)', async () => {
+    const overview = {
+      mounts: { main: {}, coder: {}, studio: { lsp: { kind: 'repository', missing: false } } },
+      identities: [
+        { identity: 'main', agentId: 'programming-helper', defaultMounts: true },
+        { identity: 'coder', agentId: 'coder', defaultMounts: true },
+        { identity: 'studio', agentId: 'agent-studio', defaultMounts: false },
+      ],
+    };
+    const catalogModule = await loadCatalog({
+      fetch: async () => ({ ok: true, json: async () => overview }),
+    });
+    await catalogModule.loadMountFacts(true);
+    const snap = catalogModule.getMountFactsSnapshot();
+    const names = catalogModule.resolveMountedNames(snap, 'agent-studio');
+    assert.ok(names && names.has('lsp'), '第三个身份应被识别并按身份取出装配名集');
+    assert.equal(catalogModule.resolveMountedNames(snap, 'memo'), null);
   });
 
   it('rejects malformed mounts and leaves the snapshot unset for retry', async () => {

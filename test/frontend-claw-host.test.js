@@ -460,6 +460,17 @@ describe('ClawHost 卸载契约', () => {
     );
     assert.equal(host.isPluginLoaded('demo'), false, '换版失败后不留旧模块');
   });
+
+  it('loadPlugin 不带 url 且已有实例：直接返回已装载的模块，不重新 import（F4）', async () => {
+    const host = makeHost();
+    const mod = pluginFixture();
+    await host.activatePlugin('demo', mod);
+    // vm 沙箱无动态 import 回调：能返回而不抛「dynamic import callback」，
+    // 证明走的是短路而不是重新装载路径
+    const again = await host.loadPlugin('demo');
+    assert.strictEqual(again, mod, '不带 url 时返回同一份模块对象');
+    assert.equal(host.isPluginLoaded('demo'), true, '实例仍在装载表里');
+  });
 });
 
 /**
@@ -709,5 +720,315 @@ describe('ClawHost panelPrefs', () => {
     const host = makeHost();
     assert.throws(() => host.panelPrefs(''), /panelId/);
     assert.throws(() => host.panelPrefs(null), /panelId/);
+  });
+});
+
+/**
+ * 面板按工作空间注册（ADR-0052 §10 收敛项）：
+ * 插件可以按工作空间钉版本，界面也要各用各的实现。服务端下发的懒声明按
+ * when.agentIds 里每个工作空间各登记一个占位，各占位可以指向不同版本的模块；
+ * 对外接口仍按面板 id 寻址，getAll 每个 id 只给一项。
+ */
+describe('ClawHost panels 按工作空间注册', () => {
+  const URL_A = '/plugins/demo/1.0.0/index.js';
+  const URL_B = '/plugins/demo/1.1.0/index.js';
+
+  /** 声明覆盖两个工作空间、但各指向不同版本的模块（服务端按身份拆成两条声明）。 */
+  function declareScoped(host) {
+    host.panels.declare('demo-panel', { title: 'A 版', when: { agentIds: ['agent-a'] } }, { pluginId: 'demo', url: URL_A });
+    host.panels.declare('demo-panel', { title: 'B 版', when: { agentIds: ['agent-b'] } }, { pluginId: 'demo', url: URL_B });
+  }
+
+  function panelFixture(marker) {
+    return {
+      id: 'demo', mount() {}, unmount() {},
+      panels: { 'demo-panel': { mountBody() { marker.mounted = true; } } },
+    };
+  }
+
+  it('同一 panelId 两个工作空间、不同 url 的占位并存，getAvailable 各取自己那份', () => {
+    const host = makeHost();
+    declareScoped(host);
+    const ids = (agentId) => host.panels.getAvailable({ agentId }).map((p) => p.id);
+    assert.deepEqual(ids('agent-a'), ['demo-panel']);
+    assert.deepEqual(ids('agent-b'), ['demo-panel']);
+    // 各占位只含自己的范围与版本：一个工作空间看不到另一个空间的实现
+    const available = (agentId) => host.panels.getAvailable({ agentId })[0];
+    assert.equal(available('agent-a').stub.url, URL_A);
+    assert.equal(available('agent-b').stub.url, URL_B);
+    assert.deepEqual(Array.from(available('agent-a').when.agentIds), ['agent-a']);
+  });
+
+  it('为 A 的 url 装载模块后只替换 A 的占位，B 仍是占位', async () => {
+    const host = makeHost();
+    declareScoped(host);
+    await host.activatePlugin('demo', panelFixture({}), URL_A);
+
+    const a = host.panels.getAvailable({ agentId: 'agent-a' })[0];
+    const b = host.panels.getAvailable({ agentId: 'agent-b' })[0];
+    assert.equal(a.stub, undefined, 'A 的占位被真实现替换');
+    assert.equal(typeof a.mountBody, 'function');
+    assert.ok(b.stub, 'B 仍是占位：另一版本没有被这次装载覆盖');
+    assert.equal(b.stub.url, URL_B);
+  });
+
+  it('卸载 A 的实例后 B 的实现仍在且状态正常，A 回到占位可再次装载（陷阱用例）', async () => {
+    const host = makeHost();
+    declareScoped(host);
+    const markerA = {};
+    const markerB = {};
+    // 两个版本各有自己的模块实现（id 相同、url 不同）
+    await host.activatePlugin('demo', panelFixture(markerA), URL_A);
+    await host.activatePlugin('demo', panelFixture(markerB), URL_B);
+    assert.equal(host.isPluginLoaded('demo', URL_A), true);
+    assert.equal(host.isPluginLoaded('demo', URL_B), true);
+
+    await host.unloadPlugin('demo', URL_A);
+
+    // B 的实现与装载态原样保留：卸载一个版本不得摘除另一版本的注册项，
+    // 也不得把它的 loadState 一起清掉（否则 B 永远不再装载、面板卡死）
+    const b = host.panels.getAvailable({ agentId: 'agent-b' })[0];
+    assert.equal(b.stub, undefined, 'B 的真实现仍在注册表里');
+    assert.equal(host.isPluginLoaded('demo', URL_B), true, 'B 仍是已装载');
+    // A 退回占位，且装载态已清（不会卡在 loaded 导致「加载中」）
+    const a = host.panels.getAvailable({ agentId: 'agent-a' })[0];
+    assert.equal(a.stub.url, URL_A, 'A 退回占位');
+    assert.equal(host.getPluginLoadState('demo', URL_A), null, 'A 的装载态已清');
+
+    // A 可再次装载
+    assert.equal(host.ensurePlugin('demo', URL_A), true, 'A 可再次按需装载');
+  });
+
+  it('同一版本被多个工作空间共同引用时，一次装载接管全部相关占位', async () => {
+    // 服务端把「身份并集」下发成一条声明时，多个工作空间共用同一份实现。
+    // 只替换第一条会让其余工作空间的面板永远停在占位、点了也不出来。
+    const host = makeHost();
+    host.panels.declare('shared', { title: '共用', when: { agentIds: ['agent-a', 'agent-c'] } }, { pluginId: 'demo', url: URL_A });
+    host.panels.declare('shared', { title: 'B 版', when: { agentIds: ['agent-b'] } }, { pluginId: 'demo', url: URL_B });
+
+    await host.activatePlugin('demo', { id: 'demo', mount() {}, unmount() {}, panels: { shared: { mountBody() {} } } }, URL_A);
+
+    for (const agentId of ['agent-a', 'agent-c']) {
+      const panel = host.panels.getAvailable({ agentId })[0];
+      assert.equal(panel.stub, undefined, `${agentId} 的占位也被真实现替换`);
+      assert.equal(typeof panel.mountBody, 'function');
+      assert.deepEqual(Array.from(panel.when.agentIds), [agentId], '各占位保留自己的可见范围');
+    }
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-b' })[0].stub.url, URL_B, '另一版本不受影响');
+  });
+
+  it('getAll 每个 panelId 只一项；get / has 按当前工作空间解析', () => {
+    // 当前工作空间由 top-level focusedAgentId 决定（与 panelPrefs 同源）
+    const host = makeHost({ focusedAgentId: 'agent-b' });
+    declareScoped(host);
+    const all = host.panels.getAll();
+    assert.equal(all.length, 1, '同一面板的多份声明在 getAll 里合并为一项');
+    assert.equal(all[0].id, 'demo-panel');
+    assert.equal(host.panels.get('demo-panel').stub.url, URL_B, 'get 取当前工作空间那份');
+    assert.equal(all[0].stub.url, URL_B, 'getAll 也取当前工作空间那份（不是先插入的 A）');
+    assert.equal(host.panels.has('demo-panel'), true);
+  });
+
+  it('getAll 的元数据取当前工作空间那份：切到 A 后显示 A 的版本', () => {
+    // 多版本并存时先插入的那份可能是别的工作空间的旧版本元数据（icon / order /
+    // label 随版本变化）：rail 自定义清单与打开类型认领读的都是 getAll。
+    const ctx = createFrontendSandbox({ focusedAgentId: 'agent-b' });
+    ctx.loadSource('public/src/modules/claw-host.js');
+    const host = ctx.window.ClawHost;
+    host.panels.declare('meta-panel', { title: 'A', icon: '<i>A</i>', order: 10, when: { agentIds: ['agent-a'] } }, { pluginId: 'demo', url: URL_A });
+    host.panels.declare('meta-panel', { title: 'B', icon: '<i>B</i>', order: 20, when: { agentIds: ['agent-b'] } }, { pluginId: 'demo', url: URL_B });
+    assert.equal(host.panels.getAll()[0].order, 20, '当前工作空间（B）那份优先，尽管 A 先登记');
+
+    // 切到 A：同一张注册表应改为给出 A 的元数据
+    ctx.window.focusedAgentId = 'agent-a';
+    assert.equal(host.panels.getAll()[0].order, 10, '切到 A 后取 A 那份');
+    assert.equal(host.panels.getAll()[0].icon, '<i>A</i>');
+
+    // 没有当前工作空间时保持原规则（任一那份），不抛错
+    ctx.window.focusedAgentId = null;
+    assert.ok([10, 20].includes(host.panels.getAll()[0].order), '无当前工作空间时给出某一版本');
+  });
+
+  it('模块声明的 when.agentIds 不会让它在别的工作空间里也可见（F3）', async () => {
+    // 模块声明 ['programming-helper']，coder 也装配了它：coder 那条注册上的真实现
+    // 不得对编程小助手可见，否则 getAvailable 会返回两条同 id 面板。
+    const host = makeHost();
+    host.panels.declare('mixed', { title: 'M', when: { agentIds: ['programming-helper'] } }, { pluginId: 'demo', url: URL_A });
+    host.panels.declare('mixed', { title: 'M2', when: { agentIds: ['coder'] } }, { pluginId: 'demo', url: URL_A });
+
+    await host.activatePlugin('demo', {
+      id: 'demo', mount() {}, unmount() {},
+      panels: { mixed: { when: { agentIds: ['programming-helper'] }, mountBody() {} } },
+    }, URL_A);
+
+    const listOf = (agentId) => host.panels.getAvailable({ agentId });
+    assert.equal(listOf('programming-helper').length, 1, '编程小助手只有自己那份');
+    assert.equal(listOf('coder').length, 0, 'coder 那份：模块声明不含 coder → 不可见（保留作者限制）');
+  });
+
+  it('模块声明包含本工作空间时，结果仍只含本工作空间（F3）', async () => {
+    const host = makeHost();
+    host.panels.declare('both', { title: 'B1', when: { agentIds: ['agent-a'] } }, { pluginId: 'demo', url: URL_A });
+    host.panels.declare('both', { title: 'B2', when: { agentIds: ['agent-b'] } }, { pluginId: 'demo', url: URL_A });
+
+    // 模块把两个工作空间都写进 when.agentIds：按身份并集的常见写法
+    await host.activatePlugin('demo', {
+      id: 'demo', mount() {}, unmount() {},
+      panels: { both: { when: { agentIds: ['agent-a', 'agent-b'] }, mountBody() {} } },
+    }, URL_A);
+
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-a' }).length, 1);
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-b' }).length, 1);
+    assert.deepEqual([...host.panels.getAvailable({ agentId: 'agent-b' })[0].when.agentIds], ['agent-b'],
+      '每条注册的可见范围恒为它自己的工作空间');
+  });
+
+  it('摘除钩子带上被摘那份注册的工作空间：占位退场 / 真实现卸载 / 裸键各传对', async () => {
+    const host = makeHost();
+    const calls = [];
+    host.setPanelTeardownHook((panelId, info) => calls.push([panelId, info?.agentId]));
+    declareScoped(host);
+    await host.activatePlugin('demo', panelFixture({}), URL_A);
+
+    // ① A 的占位（已换成真实现）声明退场 → 'agent-a'
+    host.panels.undeclare('demo-panel', ['agent-a']);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(calls, [['demo-panel', 'agent-a']], 'A 的占位退场只通知 A');
+
+    // ② 真实现被卸载（占位仍在，面板退回占位）→ 按被摘注册键解析出 'agent-b'
+    calls.length = 0;
+    await host.activatePlugin('demo', panelFixture({}), URL_B);
+    await host.unloadPlugin('demo', URL_B);
+    assert.deepEqual(calls, [['demo-panel', 'agent-b']], '卸载 B 的真实现只通知 B');
+
+    // ③ 裸键面板（内置 / APP 插件）摘除 → 空串
+    calls.length = 0;
+    host.panels.register('builtin', { render: () => '<b/>' });
+    host.panels.unregister('builtin');
+    assert.deepEqual(calls, [['builtin', '']], '裸键面板没有工作空间维度，传空串');
+  });
+
+  it('整体更新缩小范围（[A,B] → [B]）时保留下来的工作空间真实现与装载态不动（F5）', async () => {
+    // feature-ui-registry 对「同一 url、只是工作空间集合变化」的声明走
+    // updateDeclaration 的整体更新（不传 agentIds）。这里钉住它依赖的宿主语义：
+    // 被移除的工作空间退场，保留下来的那份真实现与模块装载态原样不动——
+    // 否则卸载 A 会连带把 B 里打开着的面板关掉（两边装配同一版本是常态）。
+    const host = makeHost();
+    const calls = [];
+    host.setPanelTeardownHook((panelId, info) => calls.push([panelId, info?.agentId]));
+    // 身份并集下发的一条声明：A、B 两个占位指向同一版本
+    host.panels.declare('demo-panel', { title: '共用', when: { agentIds: ['agent-a', 'agent-b'] } },
+      { pluginId: 'demo', url: URL_A });
+    await host.activatePlugin('demo', panelFixture({}), URL_A);
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-a' })[0].stub, undefined);
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-b' })[0].stub, undefined);
+
+    const before = host.panels.getAvailable({ agentId: 'agent-b' })[0];
+    host.panels.updateDeclaration('demo-panel', { title: '共用', when: { agentIds: ['agent-b'] } });
+
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-a' }).length, 0, 'A 的占位退场');
+    const after = host.panels.getAvailable({ agentId: 'agent-b' })[0];
+    assert.equal(after, before, 'B 的真实现是同一个对象，没有被退场重建');
+    assert.equal(typeof after.mountBody, 'function', 'B 仍是真实现');
+    assert.equal(host.isPluginLoaded('demo', URL_A), true, '模块实例仍被 B 的占位引用，装载态保留');
+    assert.deepEqual(calls, [['demo-panel', 'agent-a']], '摘除钩子只收到被移除的 A');
+  });
+
+  it('按工作空间更新元数据不放开模块作者声明的可见范围', async () => {
+    // 模块自己在 panels 声明里限制 when.agentIds 时，被它接管的键按作者清单
+    // 收窄（不含本工作空间的键为空数组 = 不可见）。此后清单侧只更新元数据，
+    // 不得把这份限制改回「本工作空间可见」。
+    const host = makeHost();
+    host.panels.declare('demo-panel', { title: '清单', when: { agentIds: ['agent-a', 'agent-b'] } },
+      { pluginId: 'demo', url: URL_A });
+    await host.activatePlugin('demo', {
+      id: 'demo', mount() {}, unmount() {},
+      panels: { 'demo-panel': { when: { agentIds: ['agent-b'] }, mountBody() {} } },
+    }, URL_A);
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-a' }).length, 0, 'A 被作者清单排除');
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-b' }).length, 1);
+
+    host.panels.updateDeclaration('demo-panel', { title: '新名', when: { agentIds: ['agent-a', 'agent-b'] } }, ['agent-a']);
+
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-a' }).length, 0,
+      '元数据更新不放开作者声明的限制');
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-b' }).length, 1, 'B 的可见性不变');
+  });
+
+  it('运行期补登记的占位：模块已装载时立即被该实例接管，不停在「加载中」（P5F-R3 失败 2）', async () => {
+    // 页面加载时只有 A 的声明；A 打开过面板 → 模块已装载。
+    const host = makeHost({ focusedAgentId: 'agent-a' });
+    host.panels.declare('demo-panel', { title: '共用', when: { agentIds: ['agent-a'] } },
+      { pluginId: 'demo', url: URL_A });
+    await host.activatePlugin('demo', panelFixture({}), URL_A);
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-a' })[0].stub, undefined);
+
+    // 运行期把 B 也改成同一版本：声明由两条合并成一条，宿主为 B 补登记占位。
+    // 此时模块实例早已装载（loadState = loaded），ensurePlugin 不会再走认领。
+    host.panels.updateDeclaration('demo-panel', { title: '共用', when: { agentIds: ['agent-a', 'agent-b'] } });
+    const b = host.panels.getAvailable({ agentId: 'agent-b' })[0];
+    assert.ok(b, 'B 的占位已登记');
+    assert.equal(b.stub, undefined, '已装载的实例应立即接管新占位（否则面板永久停在「加载中」）');
+    const a = host.panels.getAvailable({ agentId: 'agent-a' })[0];
+    assert.equal(b.mountBody, a.mountBody, 'B 接到的是同一份已装载实现，不重新 import');
+    // 接管不改变装载表：实例仍是已装载，也没有因采纳而被卸载
+    assert.equal(host.isPluginLoaded('demo', URL_A), true);
+    // 再次整体更新（同一顶点）幂等：不会重复接管、也不覆盖已接管的键
+    host.panels.updateDeclaration('demo-panel', { title: '共用', when: { agentIds: ['agent-a', 'agent-b'] } });
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-b' })[0], b, '已接管的条目原样保留');
+  });
+
+  it('运行期直接 declare 新工作空间占位时同样被已装载实例接管（P5F-R3 失败 2）', async () => {
+    const host = makeHost({ focusedAgentId: 'agent-a' });
+    host.panels.declare('demo-panel', { title: '共用', when: { agentIds: ['agent-a'] } },
+      { pluginId: 'demo', url: URL_A });
+    await host.activatePlugin('demo', panelFixture({}), URL_A);
+
+    // 声明退场再恢复（D4 场景的另一形态）：重登记出的占位同样要立刻接上实现
+    host.panels.declare('demo-panel', { title: '共用', when: { agentIds: ['agent-b'] } },
+      { pluginId: 'demo', url: URL_A });
+    const b = host.panels.getAvailable({ agentId: 'agent-b' })[0];
+    assert.equal(b.stub, undefined, '新登记的占位应被已装载实例接管');
+    assert.equal(typeof b.mountBody, 'function');
+  });
+
+  it('工作空间同名声明不能抢占内置面板', () => {
+    const host = makeHost({ focusedAgentId: 'agent-a' });
+    const builtin = host.panels.declare('git', { when: { surfaces: ['chat'] } }, {
+      pluginId: 'panel-git', url: '/src/panel-plugins/git.js',
+    });
+    assert.throws(() => host.panels.declare('git', { when: { agentIds: ['agent-a'] } }, {
+      pluginId: 'external-git', url: URL_A,
+    }), /already registered/);
+    assert.equal(host.panels.get('git'), builtin);
+    assert.equal(host.panels.getAvailable({ agentId: 'agent-a', surface: 'chat' }).length, 1);
+  });
+
+  it('模块初始化期间补登记的工作空间占位在激活完成时被接管', async () => {
+    const host = makeHost({ focusedAgentId: 'agent-b' });
+    const loader = { pluginId: 'demo', url: URL_A };
+    host.panels.declare('demo-panel', { when: { agentIds: ['agent-a'] } }, loader);
+    let finishMount;
+    const mounted = new Promise((resolve) => { finishMount = resolve; });
+    const render = () => 'A version';
+    const activating = host.activatePlugin('demo', {
+      id: 'demo', panels: { 'demo-panel': { render } }, mount: () => mounted,
+    }, URL_A);
+    try {
+      const pending = host.panels.declare('demo-panel', { when: { agentIds: ['agent-b'] } }, loader);
+      assert.ok(pending.stub, '初始化未完成时仍是占位');
+    } finally {
+      finishMount();
+      await activating;
+    }
+    assert.equal(host.panels.get('demo-panel')?.render, render);
+  });
+
+  it('裸键面板（内置 / APP 插件）在任一无当前工作空间场景下仍可见', () => {
+    // 无聚焦工作空间的裸键面板：get 回落裸键，getAll 给出它
+    const host = makeHost({ focusedAgentId: 'agent-b' });
+    host.panels.register('builtin', { render: () => '<b/>' });
+    assert.equal(host.panels.get('builtin').id, 'builtin');
+    assert.deepEqual(host.panels.getAll().map((p) => p.id), ['builtin']);
   });
 });

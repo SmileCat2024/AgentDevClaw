@@ -53,10 +53,87 @@ import { _phRefreshMountsView } from './ph-settings.js';
 export const _FS_GEAR_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 export const _FS_REMOVE_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 
-const _FS_IDENTITY_SCOPES = {
-  main: { agentId: 'programming-helper', layerId: 'agent', labelZh: '编程小助手', labelEn: 'Programming Helper' },
-  coder: { agentId: 'coder', layerId: 'agent', labelZh: 'Coder', labelEn: 'Coder' },
+// ── 装配身份表（注册表派生）────────────────────────────────────────
+// 「哪些工作空间拥有装配身份」的唯一来源是服务端注册表（APP 的 metadata
+// 声明 `featureMounts`，ADR-0045），总览接口经 `identities` 下发。前端不再
+// 自带身份清单：新增一个声明装配的工作空间，商店与插件管理器无需改代码。
+//
+// 下面这份按 agentId 的双语表**只用于展示**（查不到回落 agentId），不参与
+// 身份合法性判断——身份合法与否只看总览下发的身份表。
+const _FS_IDENTITY_LABELS = {
+  'programming-helper': { zh: '编程小助手', en: 'Programming Helper' },
+  coder: { zh: 'Coder', en: 'Coder' },
 };
+
+/** 总览 identities → 内部身份表；总览到达时刷新（模块级缓存）。 */
+let _fsIdentityTable = null; // { [identity]: { agentId, layerId, labelZh, labelEn } }
+
+function _fsApplyIdentities(overview) {
+  const table = {};
+  for (const item of Array.isArray(overview?.identities) ? overview.identities : []) {
+    const identity = typeof item?.identity === 'string' ? item.identity.trim() : '';
+    const agentId = typeof item?.agentId === 'string' ? item.agentId.trim() : '';
+    if (!identity || !agentId) continue;
+    const label = _FS_IDENTITY_LABELS[agentId];
+    table[identity] = {
+      agentId,
+      layerId: typeof item?.layerId === 'string' && item.layerId ? item.layerId : 'agent',
+      labelZh: label?.zh || agentId,
+      labelEn: label?.en || agentId,
+    };
+  }
+  _fsIdentityTable = table;
+  return table;
+}
+
+function _fsScopes() {
+  return _fsIdentityTable || {};
+}
+
+/**
+ * 身份表懒加载：非商店入口（挂载管理页的移除/feature 级开关）在本模块没有
+ * 打开过总览时也会按身份写配置层，此时身份表为空。补拉一次总览落到身份表，
+ * 失败保持空表、由调用方按未知身份报错（不静默猜测身份）。
+ */
+async function _fsEnsureIdentities() {
+  if (_fsIdentityTable) return;
+  try {
+    await _fsLoadOverview();
+  } catch { /* 总览不可用：身份表保持空，写操作在下游报未知身份 */ }
+}
+
+/**
+ * 身份的展示/寻址上下文。未注册或总览未到达时按身份键兜底（只影响文案与
+ * 寻址占位，不把未注册身份当成合法身份）。
+ */
+function _fsScopeOrFallback(identity) {
+  const scope = _fsScopes()[identity];
+  if (scope) return scope;
+  const label = _FS_IDENTITY_LABELS[identity];
+  return {
+    agentId: identity || '',
+    layerId: 'agent',
+    labelZh: label?.zh || identity || '',
+    labelEn: label?.en || identity || '',
+  };
+}
+
+/** 第一个注册身份（默认装配层寻址与未指定身份的兜底）。 */
+function _fsFirstIdentity() {
+  return Object.keys(_fsScopes())[0] || '';
+}
+
+/**
+ * 打开上下文给的身份落到一个已注册身份：未注册回落历史别名 `main`，
+ * 没有 `main` 则取第一个注册身份（都没有时保留 `main`，与旧行为一致）。
+ * 只在总览到达后调用——商店本来就是先拉总览再渲染。
+ */
+function _fsResolveIdentity(requested) {
+  const table = _fsScopes();
+  if (requested && table[requested]) return requested;
+  if (table.main) return 'main';
+  return _fsFirstIdentity() || 'main';
+}
 
 let _fsState = {
   open: false,
@@ -150,10 +227,20 @@ async function _fsSaveLayer(scope, content) {
   });
 }
 
+/**
+ * 拉总览并刷新身份表（总览是身份清单的唯一来源）。身份表先于状态落位：
+ * 后续的身份寻址/展示全部从这里派生。
+ */
+async function _fsLoadOverview() {
+  const overview = await _fsFetchJson('/api/feature-store/overview');
+  _fsApplyIdentities(overview);
+  return overview;
+}
+
 async function _fsReloadOverview() {
   _fsState.error = '';
   try {
-    _fsState.overview = await _fsFetchJson('/api/feature-store/overview');
+    _fsState.overview = await _fsLoadOverview();
   } catch (err) {
     _fsState.overview = null;
     _fsState.error = String(err?.message || err);
@@ -164,7 +251,9 @@ async function _fsReloadOverview() {
 
 /** 身份层的读改写（sparse 整层写回）；商店与挂载管理页共用。 */
 async function _fsMutateLayer(identity, mutator) {
-  const scope = _FS_IDENTITY_SCOPES[identity];
+  // 身份表只随总览刷新：非商店入口（挂载管理页）先补齐，否则合法身份被误判未知
+  await _fsEnsureIdentities();
+  const scope = _fsScopes()[identity];
   if (!scope) throw new Error('unknown identity: ' + identity);
   const sparse = await _fsLoadLayerSparse(scope);
   await mutator(sparse);
@@ -258,7 +347,9 @@ const _fsInstallBuiltin = async function(runtimeName) {
  * 包本身仍装配。工具面随下次 runtime 启动生效；面板与数据面按包保留。
  */
 export async function _fsSetDisabledFeatures(identity, runtimeName, disabledFeatures) {
-  const scope = _FS_IDENTITY_SCOPES[identity];
+  // 与 _fsRemoveFor 同属挂载管理页入口：身份表可能尚未经总览建立，先补齐
+  await _fsEnsureIdentities();
+  const scope = _fsScopes()[identity];
   if (!scope) throw new Error('unknown identity: ' + identity);
   await _fsMutateLayer(identity, (sparse) => {
     const entry = sparse[runtimeName];
@@ -340,7 +431,7 @@ function _fsMountedCard(feature, builtinItems, packageNames) {
   // 默认装配源条目（ADR-0046 2026-11-19 修订）：声明在 global 层，本身份层
   // 的移除动作对它无效，移除入口在插件管理器（设置菜单 → 插件管理）
   const isGlobal = mount.layerId === 'global';
-  const isWorkspacePackage = packageNames.get(runtimeName)?.scopeAgentId === _FS_IDENTITY_SCOPES[_fsState.identity]?.agentId;
+  const isWorkspacePackage = packageNames.get(runtimeName)?.scopeAgentId === _fsScopes()[_fsState.identity]?.agentId;
   const globalBadge = (isGlobal
     ? '<span class="feature-prov-badge">' + escapeHtml(_fsT('默认', 'default')) + '</span>'
     : '')
@@ -395,7 +486,7 @@ function _fsBuildTypeGroups(mountedMap, mountedByPackage) {
       control: '<button type="button" class="fs-list-add" data-action="featureStore.installBuiltin" data-name="' + escapeHtml(item.runtimeName) + '">' + escapeHtml(_fsT('+ 添加', '+ Add')) + '</button>',
     });
   }
-  const scopeAgentId = _FS_IDENTITY_SCOPES[identity]?.agentId || '';
+  const scopeAgentId = _fsScopes()[identity]?.agentId || '';
   for (const pkg of (_fsState.overview?.packages || [])) {
     // 空间私有包只对其所属空间可见（ADR-0046 空间级仓库）
     if (pkg.scopeAgentId && pkg.scopeAgentId !== scopeAgentId) continue;
@@ -502,7 +593,7 @@ function _fsRenderStoreBody(mountedMap, mountedByPackage) {
 
   const builtinItems = new Map((_fsState.overview?.builtin || []).map((item) => [item.runtimeName, item]));
   // 同名包可能同时有全局与私有两条货架项：私有优先（与解析优先级一致）
-  const installedScopeAgentId = _FS_IDENTITY_SCOPES[_fsState.identity]?.agentId || '';
+  const installedScopeAgentId = _fsScopes()[_fsState.identity]?.agentId || '';
   const packageNames = new Map();
   const scoped = (_fsState.overview?.packages || [])
     .filter((pkg) => !pkg.scopeAgentId || pkg.scopeAgentId === installedScopeAgentId);
@@ -539,7 +630,7 @@ function _fsRenderStoreBody(mountedMap, mountedByPackage) {
 function _fsRender() {
   const host = _fsHost();
   if (!_fsState.open) { host.innerHTML = ''; return; }
-  const scope = _FS_IDENTITY_SCOPES[_fsState.identity];
+  const scope = _fsScopeOrFallback(_fsState.identity);
 
   let body;
   if (!_fsState.overview && !_fsState.error) {
@@ -600,7 +691,7 @@ function _fsRender() {
 // 区别只在归属：带 agentId 上传 → 落该工作空间私有仓库，其他空间不可见。
 
 function _fsImportAgentId() {
-  return _FS_IDENTITY_SCOPES[_fsState.identity]?.agentId || '';
+  return _fsScopes()[_fsState.identity]?.agentId || '';
 }
 
 function _fsRenderUploadingDialog() {
@@ -758,8 +849,8 @@ async function _fsDeletePackage(packageName, version) {
 
 export async function phOpenFeatureStore(identity) {
   _fsState.open = true;
-  // 身份由打开上下文决定（配置编辑器/挂载管理页传入）；未传时默认 main
-  _fsState.identity = _FS_IDENTITY_SCOPES[identity] ? identity : 'main';
+  // 身份由打开上下文决定（配置编辑器/挂载管理页传入）。
+  _fsState.identity = identity || 'main';
   _fsState.overview = null;
   _fsState.error = '';
   _fsState.busy = false;
@@ -775,6 +866,9 @@ export async function phOpenFeatureStore(identity) {
     _fsReloadOverview(),
     loadFeatureCatalog().catch(() => {}),
   ]);
+  // 身份合法性在总览到达后才能判断：打开上下文给的身份不在注册表时回落
+  // `main`，没有则取第一个注册身份（见 _fsResolveIdentity）。
+  _fsState.identity = _fsResolveIdentity(_fsState.identity);
   _fsRender();
 }
 
@@ -822,8 +916,13 @@ window.ClawFW.actions.registerMany({
 // 与身份商店共用数据面与辅助函数（_fsT/_fsFetchJson/_fsCard/层读写）；
 // 状态独立（两个弹窗可先后打开，互不抢占渲染宿主）。
 
-// global 层写回锚点：agentId 仅用于层清单解析（global 层路径对所有身份一致）
-const _PM_GLOBAL_SCOPE = { agentId: 'programming-helper', layerId: 'global' };
+// global 层写回锚点：agentId 仅用于层清单解析（global 层路径对所有身份一致，
+// 见 server 侧 resolveWriteTarget 的 global 回落），因此取总览 identities 的
+// 第一个注册身份即可，不写死某个 APP；总览尚未到达时保留原固定值兜底。
+function _pmGlobalScope() {
+  const first = _fsScopes()[_fsFirstIdentity()];
+  return { agentId: first?.agentId || 'programming-helper', layerId: 'global' };
+}
 
 let _pmState = {
   open: false,
@@ -912,7 +1011,7 @@ function _pmHost() {
 async function _pmReloadOverview() {
   _pmState.error = '';
   try {
-    _pmState.overview = await _fsFetchJson('/api/feature-store/overview');
+    _pmState.overview = await _fsLoadOverview();
   } catch (err) {
     _pmState.overview = null;
     _pmState.error = String(err?.message || err);
@@ -924,9 +1023,10 @@ const _pmRemoveGlobal = async function(runtimeName) {
   if (_pmState.busy) return;
   _pmState.busy = true;
   try {
-    const sparse = await _fsLoadLayerSparse(_PM_GLOBAL_SCOPE);
+    const globalScope = _pmGlobalScope();
+    const sparse = await _fsLoadLayerSparse(globalScope);
     delete sparse[runtimeName];
-    await _fsSaveLayer(_PM_GLOBAL_SCOPE, sparse);
+    await _fsSaveLayer(globalScope, sparse);
     await _fsAfterChange();
     await _pmReloadOverview();
   } catch (err) {
@@ -1307,7 +1407,7 @@ const _pmDeletePackage = async function(packageName, version) {
  * 声明（装配事实按身份聚合），不参与写入层的选择。
  */
 async function _fsOpenSettings(runtimeName, identityContext) {
-  const scope = identityContext && _FS_IDENTITY_SCOPES[identityContext];
+  const scope = identityContext ? _fsScopes()[identityContext] : null;
   _fsSettings = {
     open: true,
     busy: true,
@@ -1316,7 +1416,7 @@ async function _fsOpenSettings(runtimeName, identityContext) {
     manifest: null,
     resolved: null,
     scopeId: 'global',
-    agentId: scope ? scope.agentId : 'programming-helper',
+    agentId: scope ? scope.agentId : _pmGlobalScope().agentId,
     error: '',
   };
   _fsSettingsRender();

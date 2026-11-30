@@ -11,7 +11,9 @@ import { basename, join, resolve } from 'path';
 import { readFileSync, statSync } from 'fs';
 
 import { USER_DATA_ROOT } from './constants.js';
-import { isValidPhProjectId } from '../routes/ph-projects.js';
+// 项目 ID 校验来自 shared/ph-project-id.js，不引 routes/ph-projects.js：
+// 后者拖着会话索引与线程状态，agent runtime 侧读配置层不该引入整条依赖链。
+import { isValidPhProjectId } from './ph-project-id.js';
 
 /** 全局层：feature-setup.json（已由 ticket 02 清洗为稀疏）。 */
 export const GLOBAL_LAYER_PATH = join(USER_DATA_ROOT, 'feature-setup.json');

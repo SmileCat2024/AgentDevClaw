@@ -152,9 +152,16 @@ function runAfterPanelOpenFrame(callback) {
 // 再通知、显示先显示再通知）、暂存实例接回。
 
 // 未声明面板的在位容器（唯一变量，只表达「谁占着共用 body」，不承担保活）：
-// { id, node?, settingsKey?, unmount }。保活实例只存在于下方登记表——
-// overlay 即便返回 instanceKey / keepAlive 也被忽略（ADR-0059 §4：实例键
-// 由壳层按归属范围计算）。
+// { id, node?, settingsKey?, implementation?, unmount }。保活实例只存在于下方
+// 登记表——overlay 即便返回 instanceKey / keepAlive 也被忽略（ADR-0059 §4：
+// 实例键由壳层按归属范围计算）。
+//
+// implementation 是「这份已挂载的容器属于哪个实现」的版本指纹（面板的寿命
+// 边界 scope，懒加载即「插件 id + 模块 url」）。同一面板 id 可以在不同工作
+// 空间各钉一版（服务端按身份拆声明、注册键带 @工作空间 后缀），切换工作空间
+// 时注册表给出的 panel 对象换了实现，但面板仍是打开的——只按 id + settingsKey
+// 判定「同一容器」会沿用上一个工作空间挂上去的 DOM，正文永远停在旧版本。
+// 版本变了就卸载重挂，与「关闭再打开」走同一条复工路径。
 let mountedContainer = null;
 
 // ── 实例登记（ADR-0059 §4 / ADR-0060 决策 2）──────────────────────
@@ -471,6 +478,27 @@ function releaseAllRegisteredInstances(panelId) {
   }
   syncStageVisibility();
   notifyRegistryChanged(); // 登记表变化 → 布局记录同步（ADR-0060 决策 6）
+}
+
+/**
+ * 只释放归属该工作空间的面板实例（同 id 的其他工作空间实例原样保留）。
+ *
+ * 归属判定读实例记录的 scope 事实对象上的 agentId——面板实例的范围就是
+ * { level, agentId, threadId?, sessionId? }（见 panel-instance-identity 的
+ * resolveBinding / scopeKey 调用方），工作空间级与对话级都带 agentId，不必
+ * 解析实例键字符串（scopeKey 的 `ws:` / `thread:` / `session:` 前缀是壳层
+ * 内部形态，面板机制不应依赖它）。没有范围的临时实例（取不到当前工作空间
+ * 或对话）不属于任何工作空间，只在整体摘除时释放。
+ */
+function releaseRegisteredInstancesForWorkspace(panelId, agentId) {
+  const targets = [];
+  for (const entry of panelInstances.values()) {
+    if (entry.panelId !== panelId) continue;
+    if (String(entry.scope?.agentId || '') !== agentId) continue;
+    targets.push(entry);
+  }
+  for (const entry of targets) destroyRegisteredEntry(entry, 'teardown-workspace');
+  return targets.length;
 }
 
 /**
@@ -795,10 +823,23 @@ function renderRegisteredInstance(panel, panelId, context) {
     || (innerScroll && innerScroll.scrollHeight > innerScroll.clientHeight + 4));
 }
 
+/**
+ * 面板当前实现的版本指纹：优先用注册项的寿命边界（scope——懒加载实现是
+ * 「插件 id + 模块 url」，非懒加载即插件 id），占位用它的模块 url 兜底。
+ * 同一面板 id 在各工作空间钉不同版本时，这份指纹不同，据此决定是否重挂。
+ */
+function panelImplementationOf(panel) {
+  if (!panel) return '';
+  return String(panel.scope || panel.stub?.url || '');
+}
+
 function mountContainerPanel(panel, panelId, context) {
   // 共用容器可能残留上一个字符串面板的 innerHTML 内容（容器→字符串→容器的
   // 切换链），挂载前清空，与声明面板实例入口同口径。
   featurePanelBody.innerHTML = '';
+  // 换实现重挂（同一面板、另一版本的模块）时 unmountContainerPanel 会清掉
+  // dataset.panel；这里随挂载重新认领，body 归属仍是这个面板。
+  featurePanelBody.dataset.panel = panelId;
   // ADR-0056 §4：shadow 隔离面板拿到的 bodyEl 是 shadow root。shadow root 只能随宿主
   // 元素一起消失，而 featurePanelBody 由全部面板共用——挂上去之后其余面板写进来的
   // 普通子节点全部不可见。所以 shadow 面板各占一个包装元素作 shadow host，卸载时随
@@ -816,6 +857,9 @@ function mountContainerPanel(panel, panelId, context) {
     node: bodyEl,
     ...(shadowHost ? { cleanupNode: shadowHost } : {}),
     settingsKey: context.settingsKey,
+    // 版本指纹：同一面板 id 在不同工作空间可能是另一版实现（注册键带
+    // @工作空间 后缀、scope 不同）。切工作空间时据此判定要不要重挂。
+    implementation: panelImplementationOf(panel),
     unmount: panel.unmountBody || null,
   };
   try {
@@ -919,7 +963,10 @@ export function renderFeaturePanel(options = {}) {
     // onPluginLoadSettled 订阅触发重渲染，real 已替换 stub，走正常路径。
     if (panel.stub) {
       leaveInPlaceContent('stub'); // 防御：stub 面板不应有挂载中的容器
-      const loadState = window.ClawHost && window.ClawHost.getPluginLoadState(panel.stub.pluginId);
+      // 带上 stub.url 查这一版的状态：同一插件可能按工作空间钉了多个版本，
+      // 省略 url 只能任取一个实例的状态，另一版失败会让本版被误报成错误态。
+      const loadState = window.ClawHost
+        && window.ClawHost.getPluginLoadState(panel.stub.pluginId, panel.stub.url);
       if (loadState === 'failed') {
         featurePanelBody.innerHTML = wrapPanelContent(
           '<div class="feature-panel-empty"><div>' + escapeHtml(t('panel_lazy_failed')) + '</div></div>');
@@ -946,7 +993,9 @@ export function renderFeaturePanel(options = {}) {
     // 给 unmountBody 清理定时器/订阅的机会）。「字符串→容器」无挂载，直挂。
     reclaimRegisteredInstance('switch'); // 登记实例在位而本面板未声明：切走即收回
     if (mountedContainer
-      && (mountedContainer.id !== panelId || mountedContainer.settingsKey !== context.settingsKey)) {
+      && (mountedContainer.id !== panelId
+        || mountedContainer.settingsKey !== context.settingsKey
+        || mountedContainer.implementation !== panelImplementationOf(panel))) {
       unmountContainerPanel('switch');
     }
     if (typeof panel.mountBody === 'function') {
@@ -1296,14 +1345,31 @@ export function syncRailButtons() {
 // body 清空、open class 撤下、按钮 active 态复位。注册表不知道打开状态，
 // 这层清理只能由编排层完成，经 setPanelTeardownHook 注入给 claw-host。
 if (window.ClawHost && typeof window.ClawHost.setPanelTeardownHook === 'function') {
-  window.ClawHost.setPanelTeardownHook((panelId) => {
-    // R9：面板从注册表消失时，它的全部登记实例（含暂存）都要卸载并移除，
-    // 不只是当前打开的那个
-    releaseAllRegisteredInstances(panelId);
+  // agentId 是被摘除的那份注册所属的工作空间（裸键为空串）。面板按工作空间
+  // 各用各的版本，A 的声明退场不得波及 B 里打开着的同名面板：
+  //   - 空串（内置面板 / APP 插件，没有工作空间维度）：行为与原来完全一致。
+  //   - 非空：只释放该工作空间的实例；当前打开的面板只有属于该工作空间时才关。
+  window.ClawHost.setPanelTeardownHook((panelId, { agentId } = {}) => {
+    const workspaceId = String(agentId || '');
+    if (!workspaceId) {
+      // R9：面板从注册表消失时，它的全部登记实例（含暂存）都要卸载并移除，
+      // 不只是当前打开的那个
+      releaseAllRegisteredInstances(panelId);
+      if (activeFeaturePanel !== panelId) return;
+      setActiveFeaturePanel(null);
+      // 被摘除的正是记录的当前面板 → 记录改写为 null（ADR-0060 决策 4）。
+      // 其余实例摘除后 activePanel 仍指向可用面板，记录不动。
+      setLayoutActivePanel(null);
+      renderFeaturePanel();
+      return;
+    }
+    // 只收这个工作空间的实例（含暂存的）。其他工作空间的实例原样保留。
+    releaseRegisteredInstancesForWorkspace(panelId, workspaceId);
     if (activeFeaturePanel !== panelId) return;
+    // 当前打开的面板属于别的工作空间 → 不动它，也不重渲染成关闭态。
+    const current = currentWorkspaceScope();
+    if (String(current?.agentId || '') !== workspaceId) return;
     setActiveFeaturePanel(null);
-    // 被摘除的正是记录的当前面板 → 记录改写为 null（ADR-0060 决策 4）。
-    // 其余实例摘除后 activePanel 仍指向可用面板，记录不动。
     setLayoutActivePanel(null);
     renderFeaturePanel();
   });

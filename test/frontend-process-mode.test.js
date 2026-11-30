@@ -653,6 +653,8 @@ describe('多 feature 包的 feature 级开关（ADR-0052）', () => {
           status: 200,
           json: async () => ({
             base: { main: [] },
+            // 身份清单由总览下发（注册表派生）；挂载管理页的 feature 级开关按身份寻址
+            identities: [{ identity: 'main', agentId: 'programming-helper', defaultMounts: true }],
             packages: [{
               package: '@demo/multi', scopeAgentId: null, displayName: 'Multi', description: '多 feature 示例',
               versions: [{ version: '1.0.0' }],

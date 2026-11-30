@@ -6,55 +6,62 @@
  * - PowerShell on Windows (5.1 or Core) and Linux/macOS (Core only)
  * - Graceful "not found" when a shell is unavailable
  * - Custom configured paths override auto-detection
+ *
+ * detectShellPath is not exported, so it is exercised indirectly via the
+ * /protoclaw/shell_availability endpoint. 全局层读取自 2026-11-30 起统一走
+ * feature-config-layers.js 的 readGlobalLayer()（旧 system_feature_config
+ * 接口与其整文件读写函数已下线），这里直接写临时全局层文件来驱动该路由。
  */
 
-import { describe, it } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-
-// detectShellPath is not exported, so we need to test it indirectly via
-// the /protoclaw/shell_availability endpoint. But we can also test the
-// readSystemFeatureConfigFile / writeSystemFeatureConfigFile functions
-// and the extractLspServerConfig function.
-
-import {
-  readSystemFeatureConfigFile,
-  writeSystemFeatureConfigFile,
-  extractLspServerConfig,
-} from '../server/routes/system-feature-config.js';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import http from 'http';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import express from 'express';
 
-describe('System feature config file operations', () => {
+// 数据根在 import 前指向临时目录：shell_availability 读 readGlobalLayer() 的
+// 默认路径，必须隔离，不能读到真实用户数据目录里的 feature-setup.json。
+const DATA_ROOT = mkdtempSync(join(tmpdir(), 'claw-shell-detection-'));
+process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
+
+const { extractLspServerConfig, setupSystemFeatureConfigRoutes } = await import('../server/routes/system-feature-config.js');
+const { GLOBAL_LAYER_PATH, readGlobalLayer, resetLayerFileCacheForTest } = await import('../server/shared/feature-config-layers.js');
+
+after(() => {
+  rmSync(DATA_ROOT, { recursive: true, force: true });
+});
+
+describe('Global layer file read (readGlobalLayer)', () => {
+  const missingDir = join(DATA_ROOT, 'missing');
+
   it('should return empty object for non-existent file', () => {
-    const result = readSystemFeatureConfigFile(join(tmpdir(), 'non-existent-config-' + Date.now() + '.json'));
-    assert.deepEqual(result, {});
+    resetLayerFileCacheForTest();
+    assert.deepEqual(readGlobalLayer(join(missingDir, 'nonexistent.json')), {});
   });
 
   it('should return empty object for invalid JSON', () => {
-    const tempFile = join(tmpdir(), 'invalid-config-' + Date.now() + '.json');
+    mkdirSync(missingDir, { recursive: true });
+    const tempFile = join(missingDir, 'invalid-config.json');
     writeFileSync(tempFile, '{ invalid json }');
-    const result = readSystemFeatureConfigFile(tempFile);
-    assert.deepEqual(result, {});
+    resetLayerFileCacheForTest();
+    assert.deepEqual(readGlobalLayer(tempFile), {});
   });
 
-  it('should read and write config correctly', () => {
-    const tempDir = mkdtempSync(join(tmpdir(), 'config-test-'));
-    const configPath = join(tempDir, 'test-config.json');
-    try {
-      const config = {
-        shell: {
-          bashEnabled: true,
-          bashPath: '/custom/bash',
-          powershellEnabled: false,
-        },
-      };
-      writeSystemFeatureConfigFile(config, configPath);
-      const read = readSystemFeatureConfigFile(configPath);
-      assert.deepEqual(read, config);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
+  it('should read config correctly', () => {
+    mkdirSync(missingDir, { recursive: true });
+    const configPath = join(missingDir, 'test-config.json');
+    const config = {
+      shell: {
+        bashEnabled: true,
+        bashPath: '/custom/bash',
+        powershellEnabled: false,
+      },
+    };
+    writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+    resetLayerFileCacheForTest();
+    assert.deepEqual(readGlobalLayer(configPath), config);
   });
 });
 
@@ -105,10 +112,6 @@ describe('extractLspServerConfig', () => {
 });
 
 // Helper to access the non-exported detectShellPath via HTTP endpoint
-import http from 'http';
-import express from 'express';
-import { setupSystemFeatureConfigRoutes } from '../server/routes/system-feature-config.js';
-
 function getShellAvailability() {
   return new Promise((resolve, reject) => {
     const app = express();
@@ -135,6 +138,12 @@ function getShellAvailability() {
 }
 
 describe('Shell availability detection (current platform)', () => {
+  before(() => {
+    // 隔离数据根下无全局层 = 空配置，可用性完全由自动探测决定
+    rmSync(GLOBAL_LAYER_PATH, { force: true });
+    resetLayerFileCacheForTest();
+  });
+
   it('should return structure with bash and powershell keys', async () => {
     const avail = await getShellAvailability();
     assert.ok(avail.bash, 'Missing bash availability info');

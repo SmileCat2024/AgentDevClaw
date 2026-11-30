@@ -1,11 +1,14 @@
 import path from 'path';
 import os from 'os';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
 import { execSync } from 'child_process';
 
-import { USER_DATA_ROOT } from '../shared/constants.js';
-
-const SYSTEM_FEATURE_CONFIG_PATH = path.join(USER_DATA_ROOT, 'feature-setup.json');
+// 全局层读取统一走 feature-config-layers.js 的 readGlobalLayer()：
+// 本文件不再自带一份 feature-setup.json 读取实现，也不再有整文件覆写的写入口
+// （写入口只有 feature-config.js 的 PUT /protoclaw/feature_config/layer，写前校验、
+// 写后通知插件数据面）。旧 GET/PUT /protoclaw/system_feature_config 已于
+// 2026-11-30 下线，它绕开了 layer 写校验与通知。
+import { readGlobalLayer } from '../shared/feature-config-layers.js';
 
 const CONTEXT_GUARD_MANIFEST = {
   settings: {
@@ -117,25 +120,6 @@ function detectShellPath(type, configuredPath) {
   return { available: false, path: null, source: null };
 }
 
-export function readSystemFeatureConfigFile(configPath = SYSTEM_FEATURE_CONFIG_PATH) {
-  try {
-    if (!existsSync(configPath)) return {};
-    const raw = readFileSync(configPath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-export function writeSystemFeatureConfigFile(config, configPath = SYSTEM_FEATURE_CONFIG_PATH) {
-  const dir = path.dirname(configPath);
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
-  }
-  writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
-}
-
 /**
  * Extract LSP server config from system feature config.
  * Input:  { lsp: { typescript: { mode, runtime, binary, package, uvPackage, args } } }
@@ -162,39 +146,11 @@ export function extractLspServerConfig(systemConfig) {
 
 // Global host-scoped routes: these files and capability probes belong to the
 // current Claw process/user installation. They deliberately ignore page focus.
-export function setupSystemFeatureConfigRoutes(app, express) {
-  app.get('/protoclaw/system_feature_config', (_req, res) => {
-    res.json(readSystemFeatureConfigFile());
-  });
-
-  app.put('/protoclaw/system_feature_config', express.json(), (req, res) => {
-    const config = req.body;
-    if (!config || typeof config !== 'object' || Array.isArray(config)) {
-      return res.status(400).json({ error: 'Config must be a non-null object' });
-    }
-
-    // ── Validate shell config: strip enabled-but-unavailable shells ──
-    if (config.shell && typeof config.shell === 'object') {
-      const bashAvail = detectShellPath('bash', config.shell.bashPath);
-      const psAvail = detectShellPath('powershell', config.shell.powershellPath);
-      const changes = [];
-
-      if (config.shell.bashEnabled && !bashAvail.available) {
-        config.shell.bashEnabled = false;
-        changes.push('bash');
-      }
-      if (config.shell.powershellEnabled && !psAvail.available) {
-        config.shell.powershellEnabled = false;
-        changes.push('powershell');
-      }
-    }
-
-    writeSystemFeatureConfigFile(config);
-    res.json({ ok: true });
-  });
-
+// 旧通道下线后本组路由全是 GET，不再需要 express.json() 之类的中间件工厂；
+// 签名保留一个 app 参数，调用方多传 express 不影响。
+export function setupSystemFeatureConfigRoutes(app) {
   app.get('/protoclaw/shell_availability', (req, res) => {
-    const config = readSystemFeatureConfigFile();
+    const config = readGlobalLayer();
     const shellConfig = config.shell || {};
     res.json({
       bash: detectShellPath('bash', shellConfig.bashPath),

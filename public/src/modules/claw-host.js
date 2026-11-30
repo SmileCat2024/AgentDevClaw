@@ -22,10 +22,21 @@
 
   const VERSION = '1.0';
 
+  // ── 注册归属的两个维度 ────────────────────────────────────────────
+  // owner：插件自报身份（mod.id）。对外语义保持不变——清单契约、浮层对账、
+  //   面板落定认领都按它匹配，不能改。
+  // scope：注册项实际的寿命边界。同一插件的两个版本（按工作空间各钉一版）
+  //   同时在场时 owner 相同而 scope 不同（`owner|模块url`），卸载一个版本
+  //   只摘自己那份。非懒加载的注册（内置面板、APP 插件）scope 就是 owner。
+  function scopeOf(owner, instance) {
+    const instanceKey = String(instance || '').trim();
+    return instanceKey || String(owner || '').trim() || null;
+  }
+
   // ── blocks ────────────────────────────────────────────────────────
   const primitives = new Map(); // type -> renderer（宿主，不可覆盖）
-  const pluginBlocks = new Map(); // type -> { renderer, owner }
-  const refreshers = new Map(); // type -> refresh fn（插件声明，随卸载移除）
+  const pluginBlocks = new Map(); // type -> { renderer, owner, scope }
+  const refreshers = new Map(); // type -> { fn, owner, scope }（插件声明，随卸载移除）
   // 面板偏好内存缓存：agentId -> Map(panelId -> prefs 对象)；
   // 同页面会话内 get 免二次请求，set 乐观更新 + 整块 PUT（幂等自愈）
   const panelPrefsCacheByAgent = new Map();
@@ -41,7 +52,7 @@
     return renderer;
   }
 
-  function registerBlock(type, renderer, owner) {
+  function registerBlock(type, renderer, owner, instance) {
     const key = String(type || '').trim();
     if (!key) throw new TypeError('block type is required');
     if (typeof renderer !== 'function') throw new TypeError(`block "${key}" needs a render function`);
@@ -51,7 +62,7 @@
     if (pluginBlocks.has(key)) {
       throw new Error(`block "${key}" 已被插件 "${pluginBlocks.get(key).owner}" 注册`);
     }
-    pluginBlocks.set(key, { renderer, owner: owner || null });
+    pluginBlocks.set(key, { renderer, owner: owner || null, scope: scopeOf(owner, instance) });
     return renderer;
   }
 
@@ -63,7 +74,9 @@
       // 该 APP 的插件仍在装载中时显示占位，避免把正常装载期间报成错误；
       // 是否「装载中」由本模块持有的状态判定，不依赖宿主注入。
       const pluginId = ownerOfAgent?.(agent);
-      if (pluginId && loadState.get(pluginId) === 'loading') {
+      // 装载表按模块实例索引：任一实例在装载中都算「装载中」（APP 插件只有
+      // 一份，语义与引入前一致）。
+      if (pluginId && getPluginLoadState(pluginId) === 'loading') {
         return '<div class="workspace-block-loading">加载中…</div>';
       }
       console.error('[claw-host] 未注册的 block type：', type);
@@ -72,10 +85,14 @@
     return entry(agent, block) || '';
   }
 
-  function unregisterBlocksOf(owner) {
+  /**
+   * 按寿命边界摘除。非懒加载注册的 scope 就是 owner（既有调用方传 owner 仍然
+   * 生效）；懒加载模块的 scope 带模块 url，摘除范围因此精确到那一个版本。
+   */
+  function unregisterBlocksOf(scope) {
     let removed = 0;
     for (const [type, entry] of pluginBlocks) {
-      if (entry.owner === owner) {
+      if (entry.scope === scope) {
         pluginBlocks.delete(type);
         refreshers.delete(type);
         removed += 1;
@@ -86,10 +103,10 @@
 
   /** refresher 可独立于 block 注册（refresher-only），摘除必须独立遍历，
    *  不能只依赖 unregisterBlocksOf 里按同名 block 的连带删除。 */
-  function unregisterRefreshersOf(owner) {
+  function unregisterRefreshersOf(scope) {
     let removed = 0;
     for (const [type, entry] of refreshers) {
-      if (entry.owner === owner) {
+      if (entry.scope === scope) {
         refreshers.delete(type);
         removed += 1;
       }
@@ -97,12 +114,12 @@
     return removed;
   }
 
-  function registerRefresher(type, fn, owner) {
+  function registerRefresher(type, fn, owner, instance) {
     const key = String(type || '').trim();
     if (!key) throw new TypeError('block type is required');
     if (typeof fn !== 'function') throw new TypeError(`refresher for "${key}" must be a function`);
     if (refreshers.has(key)) throw new Error(`refresher for "${key}" is already registered`);
-    refreshers.set(key, { fn, owner: owner || null });
+    refreshers.set(key, { fn, owner: owner || null, scope: scopeOf(owner, instance) });
     return fn;
   }
 
@@ -113,36 +130,152 @@
     return true;
   }
 
-  /** 插件声明的事件处理器批量注册到分发器（ClawFW.actions），带 owner 以便卸载摘除。 */
-  function registerActions(actions, owner) {
+  /**
+   * 插件声明的事件处理器批量注册到分发器（ClawFW.actions）。分发器只有一维
+   * owner 归属，这里传寿命边界（scope）：两个版本同时在场时各自可摘，互不
+   * 误伤；非懒加载注册的 scope 即插件 id，语义不变。
+   */
+  function registerActions(actions, owner, instance) {
     const dispatcher = window.ClawFW?.actions;
     if (!dispatcher) {
       console.error('[claw-host] action 分发器未加载，插件交互不可用');
       return 0;
     }
+    const scope = scopeOf(owner, instance);
     let count = 0;
     for (const [name, fn] of Object.entries(actions || {})) {
-      dispatcher.register(name, fn, owner);
+      dispatcher.register(name, fn, scope);
       count += 1;
     }
     return count;
   }
 
-  function unregisterActionsOf(owner) {
+  function unregisterActionsOf(scope) {
     const dispatcher = window.ClawFW?.actions;
     if (!dispatcher || typeof dispatcher.unregisterOwner !== 'function') return 0;
-    return dispatcher.unregisterOwner(owner);
+    return dispatcher.unregisterOwner(scope);
   }
 
   // ── panels ────────────────────────────────────────────────────────
   // 收编 right-panel-registry 的既有语义（when 过滤、注册校验、Meta 元数据），
   // 不改变注册方行为；旧入口 window.ClawPanels 继续可用。
-  const panels = new Map();
+  //
+  // 注册键 = 面板 id + 工作空间（ADR-0052 §10 收敛项）：插件可以按工作空间
+  // 钉版本，界面也要各用各的实现。所以服务端下发的懒声明按 meta.when.agentIds
+  // 里每个工作空间各登记一个占位，键为 `${panelId}@${agentId}`，各占位可以指向
+  // 不同版本的模块；内置面板与 APP 插件（经 register 注册）继续用裸键 `${panelId}`，
+  // 路径不变。对外接口仍按面板 id 寻址（get / has / getSettingsBinding /
+  // getPanelStubInfo 先取当前工作空间那份，没有再回落裸键），getAll 每个 id 只
+  // 给出一项——调用方不需要知道注册键的分层。
+  const panels = new Map(); // mapKey -> entry（entry.id 恒为裸面板 id）
 
   // 懒面板声明（ADR-0044 P3）：清单侧先注册元数据占位（stub），rail 按钮与
   // 自定义清单立即可用；真实现（render/mountBody）随插件模块按需装载后
   // 经 registerPanel 替换 stub。插件卸载时 stub 恢复，可再次装载。
-  const panelStubs = new Map(); // panelId -> { meta, pluginId, url }
+  // 键与 panels 同口径（panelId 与 agentId 另存），退场与更新按工作空间定位。
+  const panelStubs = new Map(); // mapKey -> { meta, pluginId, url, panelId, agentId }
+
+  /** 面板注册键：有工作空间时带后缀，否则就是裸 id。 */
+  function panelKeyOf(id, agentId) {
+    const panelId = String(id || '').trim();
+    if (!panelId) return '';
+    const scope = String(agentId || '').trim();
+    return scope ? `${panelId}@${scope}` : panelId;
+  }
+
+  /**
+   * 注册键所属的工作空间（裸键为空串）。优先读占位条目上的 agentId（登记时的
+   * 原值，不依赖键字符串格式）；占位已不在时按键名还原——键由 panelKeyOf
+   * 构造，后缀即工作空间。摘除钩子靠它告诉编排层「摘的是哪个工作空间那份」。
+   */
+  function agentIdOfPanelKey(key, panelId) {
+    const stubEntry = panelStubs.get(key);
+    if (stubEntry) return String(stubEntry.agentId || '');
+    const prefix = `${panelId}@`;
+    return key.startsWith(prefix) ? key.slice(prefix.length) : '';
+  }
+
+  /**
+   * 当前工作空间：与 panelPrefs / rail-customize 同源（聚焦工作空间裸读，
+   * classic 顶层 let 可被本 IIFE 解析到）。取不到时返回空串——此时只认裸键，
+   * 不猜某个工作空间。
+   */
+  function currentPanelAgentId() {
+    try {
+      return String(focusedAgentId || '').trim();
+    } catch (err) {
+      return ''; // 未声明（加载顺序异常）：按无当前工作空间处理
+    }
+  }
+
+  /** 按面板 id 定位注册键：先当前工作空间那份，再回落裸键。 */
+  function resolvePanelKey(id) {
+    const panelId = String(id || '').trim();
+    if (!panelId) return '';
+    const agentId = currentPanelAgentId();
+    if (agentId && panels.has(panelKeyOf(panelId, agentId))) return panelKeyOf(panelId, agentId);
+    if (panels.has(panelId)) return panelId;
+    // 当前工作空间未知（启动早期聚焦未定）时不猜版本：只有该 id 的各工作空间
+    // 实例都指向同一版本时才回落（此时取哪一份都不改变呈现，与引入注册键分层
+    // 前的行为一致）；多版本并存时返回空——宁可不显示，也不把别的空间的版本
+    // 当成当前这份显示出来。
+    if (agentId) return '';
+    // 版本指纹：懒面板取占位上的 url，真实现取寿命边界（懒加载带模块 url，
+    // 非懒加载即 owner）。
+    const versionOf = (panel) => (panel.stub ? String(panel.stub.url || '') : String(panel.scope || ''));
+    const versions = new Set();
+    let only = '';
+    for (const [key, panel] of panels) {
+      if (panel.id !== panelId) continue;
+      versions.add(versionOf(panel));
+      only = key;
+    }
+    return versions.size === 1 ? only : '';
+  }
+
+  /**
+   * 找出该面板 id 下、本模块应当接管的全部占位。模块真实现落位时用它决定
+   * 替换哪几条：同一个 panelId 可以按工作空间指向不同版本的模块，各版本只能
+   * 替换指向自己的那几条。
+   *
+   * 给出模块 url（正常装载路径）：认所有 url 相等的占位——同一版本可以被多个
+   * 工作空间共同钉住（服务端按身份并集下发的就是一条声明），这些工作空间共用
+   * 这一份实现，只替换第一条会让其余工作空间的面板永远停在占位。
+   * 未给出 url（直接 register / activatePlugin 的旧调用形态）：只有唯一一份
+   * 占位认领本插件时才接管；有多份时无法判定是哪一版，回落到裸键（与引入
+   * 注册键分层前一致），由调用方给出 url 才能精确接管。
+   */
+  function panelKeysForInstance(panelId, pluginId, url) {
+    const wanted = String(url || '').trim();
+    const keys = [];
+    const sameOwner = [];
+    for (const [key, entry] of panelStubs) {
+      if (entry.panelId !== panelId) continue;
+      if (wanted) {
+        if (String(entry.url || '').trim() === wanted) keys.push(key);
+        continue;
+      }
+      if (entry.pluginId === pluginId) sameOwner.push(key);
+    }
+    if (wanted) return keys;
+    return sameOwner.length === 1 ? sameOwner : [];
+  }
+
+  /**
+   * 未显式给出模块 url 时的实例身份推定：该插件被声明的版本唯一时采用它。
+   * 真实现必须落回它服务的那些占位——实例键（loaded / scope）与占位 url 不
+   * 一致会连带两处失效：声明退场卸不掉这个模块（loaded 残留让面板卡在
+   * 「加载中」），真实现也替换不到占位（懒面板永远停在占位）。多版本并存时
+   * 无法推定，保持空（旧单实例语义，由调用方给出 url）。
+   */
+  function declaredInstanceUrl(pluginId, owner) {
+    const urls = new Set();
+    for (const entry of panelStubs.values()) {
+      if (entry.pluginId !== pluginId && entry.pluginId !== owner) continue;
+      urls.add(String(entry.url || '').trim());
+    }
+    return urls.size === 1 ? [...urls][0] : '';
+  }
 
   function normalizeValues(values) {
     if (values == null) return null;
@@ -173,31 +306,22 @@
     return values === null || (actual != null && values.includes(String(actual)));
   }
 
-  function registerPanel(id, panel, owner) {
-    const key = String(id || '').trim();
-    if (!key) throw new TypeError('Panel ID is required');
-    // 双轨渲染（ADR-0044 P2c）：render（HTML 字符串型）或
-    // mountBody（容器型，body 渲染权移交面板）至少提供其一
-    if (!panel
-        || (typeof panel.render !== 'function' && typeof panel.mountBody !== 'function')) {
-      throw new TypeError(`Panel "${key}" must provide a render or mountBody function`);
-    }
-    const existing = panels.get(key);
-    if (existing) {
-      // stub → real 是唯一的受控替换路径：懒声明占位等到了它的实现。
-      // real → real 仍是冲突（两个插件抢同一面板）。
-      if (!existing.stub) throw new Error(`Panel "${key}" is already registered`);
-      if (!panelStubs.has(key)) throw new Error(`Panel "${key}" has no lazy declaration`);
-    }
+  /** 面板声明的打开类型认领（register 与补登记采纳共用同一归一化口径）。 */
+  function normalizeOpens(panel) {
+    if (panel.opens == null) return [];
+    return [...new Set((Array.isArray(panel.opens) ? panel.opens : [panel.opens]).map(String))];
+  }
+
+  /**
+   * registerPanel 的单键写入体：把真实现按清单占位合流后写进一个注册键。
+   * 单独拆出是因为「运行期补登记的占位采纳已装载实现」也要走同一套合流规则
+   * （清单字段以 stub 为准、模块声明优先、可见范围恒为本键的那个工作空间）。
+   */
+  function writePanelEntry(panelId, key, panel, owner, url, moduleBinding, opens) {
     const when = panel.when || {};
-    const opens = panel.opens == null ? [] : [...new Set((Array.isArray(panel.opens) ? panel.opens : [panel.opens]).map(String))];
-    if (opens.length && (typeof panel.mountBody !== 'function' || typeof panel.onNavigate !== 'function')) {
-      throw new TypeError('Panel opens declaration requires mountBody and onNavigate');
-    }
-    for (const type of opens) {
-      const claimant = Array.from(panels.values()).find((candidate) => candidate.id !== key && candidate.opens?.includes(type));
-      if (claimant) throw new Error(`Panel open type ${type} is already claimed by ${claimant.id}`);
-    }
+    // 每条占位各自的适用范围与呈现声明：被同一模块接管的多个工作空间共用行为，
+    // 但可见范围必须保留各自的那一份（各占位 when.agentIds 只含自己的空间）。
+    const existing = panels.get(key);
     // 懒声明替换是清单声明与实现模块的合流处（ADR-0056 §2 §4）：外部包把声明写在
     // manifest，模块未重复声明时沿用 stub 上的值。
     const stub = existing?.stub ? existing : null;
@@ -212,29 +336,39 @@
     }
     // binding 归属级别（ADR-0059）与 when 同口径合流：模块声明的优先，没声明的
     // 沿用清单占位。register 是重建对象写入注册表，占位上的 binding 必须显式带上，
-    // 否则懒面板被实现替换后归属级别丢失。模块声明非法直接抛错：这是模块作者
-    // 自己的声明，静默丢弃会掩盖笔误。
-    const { binding: rawModuleBinding, ...panelBody } = panel;
-    const moduleBinding = normalizeBinding(rawModuleBinding);
-    if (moduleBinding === null) {
-      throw new TypeError(`Panel "${key}" has an invalid binding (expected { level: 'workspace' | 'conversation', pin?: boolean })`);
-    }
-    // 占位上的 binding 已由 declarePanel 归一化：要么合法对象要么不存在
+    // 否则懒面板被实现替换后归属级别丢失。
     const binding = moduleBinding !== undefined ? moduleBinding : stub?.binding;
     const stubWhen = stub?.when || {};
+    const entryAgentId = agentIdOfPanelKey(key, panelId);
+    // 带工作空间后缀的注册只对该工作空间可见（本工单的核心不变量）。模块自己
+    // 声明 when.agentIds 时不能把完整清单摊到每条键上，否则 coder 那条键上的
+    // 真实现也会对编程小助手可见；模块清单不含本工作空间时为空数组（不可见，
+    // 保留作者限制的语义）。裸键没有工作空间维度，保持原合流规则。
+    let entryAgentIds;
+    if (entryAgentId) {
+      const moduleIds = normalizeValues(when.agentIds);
+      entryAgentIds = (!moduleIds || moduleIds.includes(entryAgentId)) ? [entryAgentId] : [];
+    } else {
+      entryAgentIds = normalizeValues(when.agentIds ?? stubWhen.agentIds);
+    }
+    const { binding: _rawBinding, ...panelBody } = panel;
     panels.set(key, {
       ...panelBody,
       ...declared,
-      id: key,
+      // 对外身份恒为裸面板 id（注册键的 @工作空间 后缀是内部寻址细节）
+      id: panelId,
       react: panel.react === 'shared' || stub?.react === 'shared' ? 'shared' : 'bundled',
       isolation: panel.isolation === 'shadow' || stub?.isolation === 'shadow' ? 'shadow' : 'legacy',
       opens,
       // 未声明时两侧都没有：不落 binding 键，与引入前一致
       ...(binding ? { binding } : {}),
       owner: owner || null,
-      // when 逐字段合流：模块声明的字段优先，没声明的沿用清单。
+      // 寿命边界：懒加载实现按模块实例（插件 id + 模块 url），其余即插件 id。
+      // 卸载与回滚按它摘除，两个版本同时在场时只摘自己那份。
+      scope: url ? moduleInstanceKey(owner, url) : scopeOf(owner),
+      // surfaces 仍按模块优先、清单兜底合流。
       when: {
-        agentIds: normalizeValues(when.agentIds ?? stubWhen.agentIds),
+        agentIds: entryAgentIds,
         surfaces: normalizeValues(when.surfaces ?? stubWhen.surfaces),
       },
     });
@@ -242,40 +376,210 @@
   }
 
   /**
+   * 注册真实现。注册键的选择决定「替换哪个占位」：
+   *   - 有占位的 stub.url 等于实现模块的 url（调用方经 loaderUrl 给出）→ 替换
+   *     指向该 url 的占位，键沿用占位键（各工作空间各用各的版本互不覆盖）；
+   *   - 没有任何占位指向该 url → 沿用裸键（内置面板与 APP 插件路径不变）。
+   * 同键已有真实现仍是冲突（两个插件抢同一面板）。
+   */
+  function registerPanel(id, panel, owner, loaderUrl) {
+    const panelId = String(id || '').trim();
+    if (!panelId) throw new TypeError('Panel ID is required');
+    // 双轨渲染（ADR-0044 P2c）：render（HTML 字符串型）或
+    // mountBody（容器型，body 渲染权移交面板）至少提供其一
+    if (!panel
+        || (typeof panel.render !== 'function' && typeof panel.mountBody !== 'function')) {
+      throw new TypeError(`Panel "${panelId}" must provide a render or mountBody function`);
+    }
+    const url = typeof loaderUrl === 'string' ? loaderUrl.trim() : '';
+    // 一个模块版本可能被多个工作空间的占位共同引用（按身份并集下发的声明），
+    // 真实现要一次性接管指向它的每一条占位；一条都没有时沿用裸键。
+    const claimed = panelKeysForInstance(panelId, owner ? String(owner) : '', url);
+    const keys = claimed.length ? claimed : [panelId];
+    for (const key of keys) {
+      const existing = panels.get(key);
+      if (!existing) continue;
+      // stub → real 是唯一的受控替换路径：懒声明占位等到了它的实现。
+      // real → real 仍是冲突（两个插件抢同一面板）。
+      if (!existing.stub) throw new Error(`Panel "${panelId}" is already registered`);
+      if (!panelStubs.has(key)) throw new Error(`Panel "${panelId}" has no lazy declaration`);
+    }
+    const opens = normalizeOpens(panel);
+    if (opens.length && (typeof panel.mountBody !== 'function' || typeof panel.onNavigate !== 'function')) {
+      throw new TypeError('Panel opens declaration requires mountBody and onNavigate');
+    }
+    for (const type of opens) {
+      const claimant = Array.from(panels.values()).find((candidate) => candidate.id !== panelId && candidate.opens?.includes(type));
+      if (claimant) throw new Error(`Panel open type ${type} is already claimed by ${claimant.id}`);
+    }
+    // modules 声明非法直接抛错：这是模块作者自己的声明，静默丢弃会掩盖笔误。
+    const moduleBinding = normalizeBinding(panel.binding);
+    if (moduleBinding === null) {
+      throw new TypeError(`Panel "${panelId}" has an invalid binding (expected { level: 'workspace' | 'conversation', pin?: boolean })`);
+    }
+    // 装载路径把模块登记过的面板定义记下来：运行期新登记的占位要采纳它
+    // （见 adoptLoadedImplementation）。校验已全部通过，坏定义不会进入这张表。
+    if (url) rememberPanelDefinition(owner, url, panelId, panel);
+    let result = null;
+    for (const key of keys) {
+      const entry = writePanelEntry(panelId, key, panel, owner, url, moduleBinding, opens);
+      if (!result) result = entry;
+    }
+    return result;
+  }
+
+  // ── 已装载模块的面板定义（运行期补登记占位时采纳用）──────────────
+  // 一条占位如果指向的模块实例已经装载，装载路径不会再来一次（ensurePlugin 在
+  // loaded 态直接返回），占位就会永久停在「加载中」，只有刷新页面才恢复。
+  // 装载时把模块登记过的面板定义记下来（键 = 插件自报 id + 模块 url，与模块
+  // 实例同一身份），新占位登记后立刻接上真实现——各工作空间各用各的版本这条
+  // 不变量不变，采走的是 registerPanel 的完整校验与合流。
+  const panelDefinitions = new Map(); // instanceKey -> Map(panelId -> panel)
+
+  function rememberPanelDefinition(owner, url, panelId, panel) {
+    const source = String(url || '').trim();
+    if (!source) return; // 内置面板与 APP 插件没有版本实例，不参与采纳
+    const instanceKey = moduleInstanceKey(owner, source);
+    let defs = panelDefinitions.get(instanceKey);
+    if (!defs) {
+      defs = new Map();
+      panelDefinitions.set(instanceKey, defs);
+    }
+    defs.set(panelId, panel);
+  }
+
+  function forgetPanelDefinitions(instanceKey) {
+    panelDefinitions.delete(instanceKey);
+  }
+
+  /** 该（插件 id + 模块 url）的已装载实例条目；未装载返回 null。 */
+  function loadedInstanceFor(pluginId, url) {
+    const source = String(url || '').trim();
+    if (!source) return null;
+    const direct = loaded.get(moduleInstanceKey(pluginId, source));
+    if (direct) return direct;
+    // 模块自报 id 与清单 pluginId 不一致的历史形态：按 url 找，再看身份是否对得上
+    for (const entry of loaded.values()) {
+      if (entry.url !== source) continue;
+      if (entry.pluginId === pluginId || entry.owner === pluginId) return entry;
+    }
+    return null;
+  }
+
+  /**
+   * 新登记的占位采纳已装载的实现。模块实例已在场时不重新 import，直接用装载时
+   * 记下的定义把指向该实例、且仍是占位的注册键替换成真实现。
+   *
+   * 不走 registerPanel：那会把「同一 url 的全部占位」都当作认领对象，其中已被
+   * 替换成真实现的兄弟键会触发「两个插件抢同一面板」的冲突。这里只接管仍是
+   * 占位的键，并复用同样的合流写入（writePanelEntry）。
+   * 采不到（实例不在场 / 模块没登记过该面板）返回 false，占位保持原样等装载。
+   */
+  function adoptLoadedImplementation(panelId, pluginId, url) {
+    const entry = loadedInstanceFor(pluginId, url);
+    if (!entry) return false;
+    const source = String(url || '').trim();
+    const defs = panelDefinitions.get(moduleInstanceKey(entry.owner, source));
+    const panel = defs?.get(panelId);
+    if (!panel) return false;
+    const moduleBinding = normalizeBinding(panel.binding);
+    if (moduleBinding === null) return false; // 装载期已校验过，防御性短路
+    const opens = normalizeOpens(panel);
+    let adopted = false;
+    for (const key of panelKeysForInstance(panelId, entry.owner, source)) {
+      if (!panels.get(key)?.stub) continue; // 已是真实现的键不动
+      writePanelEntry(panelId, key, panel, entry.owner, source, moduleBinding, opens);
+      adopted = true;
+    }
+    return adopted;
+  }
+
+  /**
    * 懒面板声明：清单侧启动即调用，注册元数据占位（stub）。stub 不带
    * render/mountBody，按钮与显隐过滤照常工作；打开时由编排层触发
    * ensurePlugin 装载真实现，registerPanel 把 stub 替换为 real。
    * loader = { pluginId, url } 指明实现所在的插件模块。
+   *
+   * 声明里 meta.when.agentIds 的每个工作空间各登记一个占位（键
+   * `${id}@${agentId}`，各自只对那一个工作空间可见），于是同一面板在不同
+   * 工作空间可以指向不同版本的模块、互不覆盖；when.agentIds 为空或缺省时
+   * 登记裸键（键就是面板 id）。返回第一个登记键的占位。
    */
   function declarePanel(id, meta, loader) {
-    const key = String(id || '').trim();
-    if (!key) throw new TypeError('Panel ID is required');
+    const panelId = String(id || '').trim();
+    if (!panelId) throw new TypeError('Panel ID is required');
     if (!loader || !loader.pluginId || !loader.url) {
-      throw new TypeError(`Panel "${key}" lazy declaration needs { pluginId, url }`);
+      throw new TypeError(`Panel "${panelId}" lazy declaration needs { pluginId, url }`);
     }
-    if (panels.has(key)) throw new Error(`Panel "${key}" is already registered`);
     const when = (meta && meta.when) || {};
+    const agentIds = normalizeValues(when.agentIds) || [];
+    // 已有裸键（例如内置 Git 面板）保留该 id，不允许工作空间声明盖住它。
+    if (panels.has(panelId)) {
+      throw new Error(`Panel "${panelId}" is already registered`);
+    }
     // binding 归属级别（ADR-0059）：入参来自服务端已校验的下发数据，仍做防御性
     // 归一化——非法丢弃并告警，按未声明处理，不让一条坏声明拖垮整批懒声明。
     const { binding: rawBinding, ...restMeta } = meta || {};
     const binding = normalizeBinding(rawBinding);
     if (binding === null) {
-      console.warn('[claw-host] 面板声明 binding 非法（已忽略，按未声明处理）：', key, rawBinding);
+      console.warn('[claw-host] 面板声明 binding 非法（已忽略，按未声明处理）：', panelId, rawBinding);
     }
-    const stub = {
-      ...restMeta,
-      id: key,
-      react: meta?.react === 'shared' ? 'shared' : 'bundled',
-      isolation: meta?.isolation === 'shadow' ? 'shadow' : 'legacy',
-      // 合法才落键：未声明/非法都不写 binding，占位语义与引入前一致
-      ...(binding ? { binding } : {}),
-      owner: null,
-      stub: { pluginId: String(loader.pluginId), url: loader.url },
-      when: { agentIds: normalizeValues(when.agentIds), surfaces: normalizeValues(when.surfaces) },
-    };
-    panelStubs.set(key, { meta: stub, pluginId: stub.stub.pluginId, url: stub.stub.url });
-    panels.set(key, stub);
-    return stub;
+    const pluginId = String(loader.pluginId);
+    const surfaces = normalizeValues(when.surfaces);
+    const keys = [];
+    for (const agentId of (agentIds.length ? agentIds : [''])) {
+      const key = panelKeyOf(panelId, agentId);
+      if (panels.has(key)) {
+        // 同键已有注册项：调用方应走 updateDeclaration / undeclare 先收场。
+        // 空 when 的情形上面已单独报冲突；这里是重复声明，逐条跳过而不是让
+        // 一条坏声明拖垮同批其余工作空间的登记。
+        console.error('[claw-host] 面板声明重复（已跳过）：', key, pluginId, loader.url);
+        continue;
+      }
+      const stub = {
+        ...restMeta,
+        // 对外身份恒为裸面板 id；when 只装这一个工作空间，即可见性判定与
+        // getAvailable 无需理解注册键的分层
+        id: panelId,
+        react: meta?.react === 'shared' ? 'shared' : 'bundled',
+        isolation: meta?.isolation === 'shadow' ? 'shadow' : 'legacy',
+        // 合法才落键：未声明/非法都不写 binding，占位语义与引入前一致
+        ...(binding ? { binding } : {}),
+        owner: null,
+        stub: { pluginId, url: loader.url },
+        when: { agentIds: agentId ? [agentId] : null, surfaces },
+      };
+      panelStubs.set(key, {
+        meta: stub, pluginId, url: stub.stub.url, panelId, agentId,
+      });
+      panels.set(key, stub);
+      keys.push(key);
+      // 该版本模块已装载时占位立刻接上实现：ensurePlugin 在 loaded 态不会再发起
+      // 装载，不在这里采纳就会永久停在「加载中」（运行期补登记的场景）。
+      adoptLoadedImplementation(panelId, pluginId, stub.stub.url);
+    }
+    if (keys.length === 0) throw new Error(`Panel "${panelId}" is already registered`);
+    return panels.get(keys[0]);
+  }
+
+  /**
+   * 占位键清单：省略 agentIds 时是该面板 id 的全部占位；给出时只取这些工作
+   * 空间的占位，空数组表示「与工作空间无关的那条」（裸键）——声明里
+   * when.agentIds 为空正是这种形态。
+   */
+  function stubKeysOf(panelId, agentIds) {
+    let wanted = null;
+    if (agentIds != null) {
+      const list = Array.isArray(agentIds) ? agentIds : [agentIds];
+      wanted = new Set(list.length ? list.map((value) => String(value)) : ['']);
+    }
+    const keys = [];
+    for (const [key, entry] of panelStubs) {
+      if (entry.panelId !== panelId) continue;
+      if (wanted && !wanted.has(String(entry.agentId || ''))) continue;
+      keys.push(key);
+    }
+    return keys;
   }
 
   /** real 摘除后恢复对应 stub（若该面板有懒声明），面板可再次按需装载。 */
@@ -290,33 +594,105 @@
    * declarePanel 的逆操作：懒声明本身退场（stub 与注册项一起移除）。
    * 用于动态声明源（feature-ui-registry）：插件卸载/禁用后 server 不再
    * 下发该面板声明时，把按钮占位一并撤掉。已装载的 real 面板同样摘除。
+   * agentIds 给出时只退这些工作空间的占位（省略 = 全部）。
    */
-  function undeclarePanel(id) {
-    const key = String(id || '').trim();
-    const stubEntry = panelStubs.get(key);
-    panelStubs.delete(key);
-    // 返回值语义：进入时该面板存在于任一注册表（real 或 stub）= 声明退场
-    // 构成变化。必须在 fire unloadPlugin 之前采样：模块无 unmount 钩子时
-    // unloadPlugin 会同步直通卸载兜底（unregisterPanelsOf + restorePanelStub），
-    // 中间把 panels 里的 real 摘掉——外层再查 panels.has 会误报「从未存在」，
-    // changed=false 导致 rail 孤儿按钮残留（2026-11-21 浏览器实测定位）。
-    const existed = panels.has(key) || Boolean(stubEntry);
-    // 声明退场即卸载实现模块（该插件不再被任何面板声明引用时）：
-    // loaded / loadState 残留会让重装后的 ensurePlugin 被 'loaded' 态拦截，
-    // 面板永远卡在「加载中」，唯一恢复路径是刷新页面（2026-11-21 实测缺口）。
-    // 卸载是异步收尾，不阻塞退场；unloadPlugin 幂等，多面板场景重复调用安全。
-    if (stubEntry) {
-      const stillUsed = Array.from(panelStubs.values()).some((entry) => entry.pluginId === stubEntry.pluginId);
+  function undeclarePanel(id, agentIds) {
+    const panelId = String(id || '').trim();
+    if (!panelId) return false;
+    let changed = false;
+    for (const key of stubKeysOf(panelId, agentIds)) {
+      const stubEntry = panelStubs.get(key);
+      panelStubs.delete(key);
+      // 返回值语义：进入时该面板存在于任一注册表（real 或 stub）= 声明退场
+      // 构成变化。必须在 fire unloadPlugin 之前采样：模块无 unmount 钩子时
+      // unloadPlugin 会同步直通卸载兜底（unregisterPanelsOf + restorePanelStub），
+      // 中间把 panels 里的 real 摘掉——外层再查 panels.has 会误报「从未存在」，
+      // changed=false 导致 rail 孤儿按钮残留（2026-11-21 浏览器实测定位）。
+      const existed = panels.has(key);
+      changed = existed || changed;
+      // 声明退场即卸载实现模块（该插件（含该版本模块）不再被任何面板声明引用时）：
+      // loaded / loadState 残留会让重装后的 ensurePlugin 被 'loaded' 态拦截，
+      // 面板永远卡在「加载中」，唯一恢复路径是刷新页面（2026-11-21 实测缺口）。
+      // 卸载是异步收尾，不阻塞退场；unloadPlugin 幂等，多面板场景重复调用安全。
+      // 只卸这一条声明指向的模块实例：同插件的另一版本可能仍在别的占位服役。
+      const stillUsed = Array.from(panelStubs.values()).some(
+        (entry) => entry.pluginId === stubEntry.pluginId && String(entry.url) === String(stubEntry.url),
+      );
       if (!stillUsed) {
-        unloadPlugin(stubEntry.pluginId).catch((err) => {
-          console.error('[claw-host] 声明退场后的模块卸载失败（忽略）：', stubEntry.pluginId, err);
+        unloadPlugin(stubEntry.pluginId, stubEntry.url).catch((err) => {
+          console.error('[claw-host] 声明退场后的模块卸载失败（忽略）：', stubEntry.pluginId, stubEntry.url, err);
         });
       }
+      if (!panels.has(key)) continue;
+      panels.delete(key);
+      // 只通知「这个工作空间那份」退场：别的空间里同名面板可能是打开状态，
+      // 不能因为这份声明消失而被关闭或释放实例。
+      teardownPanel(panelId, stubEntry.agentId);
     }
-    if (!panels.has(key)) return existed;
-    panels.delete(key);
-    teardownPanel(key);
-    return true;
+    return changed;
+  }
+
+  /**
+   * 声明更新：meta.when.agentIds 变化时，新增的工作空间补占位、被移除的
+   * 工作空间退场，其余就地改写元数据。agentIds 给出时只改这些工作空间的
+   * 占位（省略 = 全部，额外出现的工作空间补登记）。返回是否发生构成变化。
+   */
+  function updateDeclaration(id, meta, agentIds) {
+    const panelId = String(id || '').trim();
+    if (!panelId) return false;
+    const when = (meta && meta.when) || {};
+    const targets = agentIds == null ? stubKeysOf(panelId) : stubKeysOf(panelId, agentIds);
+    let changed = false;
+    for (const key of targets) {
+      const stubEntry = panelStubs.get(key);
+      if (!stubEntry) continue;
+      // 每条占位只对自己那个工作空间可见：agentIds 恒取该键当前生效的范围，
+      // 不把声明里的并集摊到单条上——摊了就会让一个工作空间看到别的空间的版本。
+      // 取当前值而不是直接写 [自己的工作空间]：模块作者的 when.agentIds 限制
+      // 可能已把这条实现收窄为空数组（不可见），更新元数据不得把限制放开。
+      // 范围缺失时才按「本键自己的工作空间」兜底。
+      const currentWhen = panels.get(key)?.when || stubEntry.meta.when || {};
+      const nextWhen = {
+        agentIds: currentWhen.agentIds !== undefined
+          ? currentWhen.agentIds
+          : (stubEntry.agentId ? [stubEntry.agentId] : null),
+        surfaces: when.surfaces === undefined ? (stubEntry.meta.when?.surfaces ?? null) : normalizeValues(when.surfaces),
+      };
+      const nextMeta = { ...meta, when: nextWhen };
+      Object.assign(stubEntry.meta, nextMeta);
+      const panel = panels.get(key);
+      if (panel && panel !== stubEntry.meta) Object.assign(panel, nextMeta);
+      changed = true;
+    }
+    // 只改指定工作空间的占位时，不做范围增删（那是整体声明的语义）。
+    if (agentIds != null) return changed;
+    // when.agentIds 变化：新增的工作空间补占位（插件 id / url 沿用该面板已有
+    // 声明），被移除的工作空间退场；空数组表示回到与工作空间无关的裸键。
+    const nextAgentIds = normalizeValues(when.agentIds) || [];
+    const desired = nextAgentIds.length ? nextAgentIds : [''];
+    const wanted = new Set(desired);
+    const sample = panelStubs.get(stubKeysOf(panelId)[0]);
+    for (const key of stubKeysOf(panelId)) {
+      const entry = panelStubs.get(key);
+      if (!wanted.has(String(entry.agentId || ''))) {
+        changed = undeclarePanel(panelId, [entry.agentId || '']) || changed;
+      }
+    }
+    for (const agentId of desired) {
+      if (panelStubs.has(panelKeyOf(panelId, agentId))) continue;
+      if (!sample) continue; // 一条占位都没有：更新不负责凭空声明
+      try {
+        declarePanel(
+          panelId,
+          { ...meta, when: { agentIds: agentId ? [agentId] : [], surfaces: when.surfaces } },
+          { pluginId: sample.pluginId, url: sample.url },
+        );
+        changed = true;
+      } catch (err) {
+        console.error('[claw-host] 声明更新补占位失败：', panelId, agentId, err);
+      }
+    }
+    return changed;
   }
 
   /**
@@ -329,42 +705,59 @@
     panelTeardownHook = typeof fn === 'function' ? fn : null;
   }
 
-  function teardownPanel(key) {
+  /**
+   * 通知编排层某个面板 id 已从注册表摘除。传的是裸面板 id 加第二参数
+   * `{ agentId }`：编排层按 id 管理打开状态与登记实例，不认识注册键的
+   * @工作空间 后缀——摘的是哪个工作空间那份由第二参数说明，编排层据此只
+   * 释放该工作空间的实例，别的工作空间里同名面板照常打开。
+   */
+  function teardownPanel(panelId, agentId) {
     if (typeof panelTeardownHook !== 'function') return;
     try {
-      panelTeardownHook(key);
+      // 第二参数告诉编排层「摘除的是哪个工作空间那一份」（裸键为空串）：
+      // 各工作空间的实例互不相干，A 的声明退场不得连带关掉 B 里打开的面板。
+      panelTeardownHook(panelId, { agentId: String(agentId || '') });
     } catch (err) {
       // 钩子异常不得阻断摘除：面板照样从注册表消失，只是编排层清理可能不完整。
-      console.error('[claw-host] 面板摘除钩子异常（继续摘除）：', key, err);
+      console.error('[claw-host] 面板摘除钩子异常（继续摘除）：', panelId, agentId, err);
     }
   }
 
   function unregisterPanel(id) {
-    const key = String(id || '').trim();
-    if (!panels.has(key)) return false;
+    const panelId = String(id || '').trim();
+    const key = resolvePanelKey(panelId);
+    if (!key) return false;
     panels.delete(key);
     // 懒声明面板摘除 real 后恢复 stub 占位（按钮不消失，可再次装载）
     restorePanelStub(key);
-    teardownPanel(key);
+    // 摘除的是当前工作空间解析出来的那份：钩子拿到它的工作空间。
+    teardownPanel(panelId, agentIdOfPanelKey(key, panelId));
     return true;
   }
 
-  function unregisterPanelsOf(owner) {
+  /**
+   * 按寿命边界摘除面板真实现（stub 不受影响：它属于声明，不随实现退场）。
+   * 这是卸载与激活回滚共用的摘除维度——同插件的另一版本必须原样保留。
+   */
+  function unregisterPanelInstancesOf(scope) {
     const removed = [];
     for (const [key, panel] of panels) {
-      if (panel.owner === owner) {
+      if (panel.owner && panel.scope === scope) {
+        // 工作空间要在删注册项之前取：占位条目还在时才读得到登记时的原值。
+        removed.push({ key, panelId: panel.id, agentId: agentIdOfPanelKey(key, panel.id) });
         panels.delete(key);
-        removed.push(key);
       }
     }
-    for (const key of removed) {
+    for (const { key, panelId, agentId } of removed) {
       restorePanelStub(key);
-      teardownPanel(key);
+      teardownPanel(panelId, agentId);
     }
     return removed.length;
   }
 
   function getAvailablePanels(context = {}) {
+    // 同一面板 id 的多个工作空间占位不会同时命中：每条占位的 when.agentIds 只
+    // 含登记它的那一个工作空间，过滤后天然互斥。
     return Array.from(panels.values()).filter(
       (panel) => matches(panel.when.agentIds, context.agentId) && matches(panel.when.surfaces, context.surface),
     );
@@ -373,9 +766,9 @@
   // ── slots ─────────────────────────────────────────────────────────
   // 槽位挂载：宿主提供位置，APP 决定放什么。按签名比对，语义不变不动 DOM，
   // 避免轮询重渲染重建正在输入的输入框。
-  const slots = new Map(); // slotId -> { signature, html, owner }
+  const slots = new Map(); // slotId -> { signature, html, owner, scope }
 
-  function mountSlot(slotId, signature, render, owner) {
+  function mountSlot(slotId, signature, render, owner, instance) {
     const key = String(slotId || '').trim();
     if (!key) throw new TypeError('slotId is required');
     if (typeof render !== 'function') throw new TypeError(`slot "${key}" needs a render function`);
@@ -388,7 +781,7 @@
     const prev = slots.get(key);
     if (prev && prev.signature === sig) return false;
     el.innerHTML = render() || '';
-    slots.set(key, { signature: sig, html: el.innerHTML, owner: owner || null });
+    slots.set(key, { signature: sig, html: el.innerHTML, owner: owner || null, scope: scopeOf(owner, instance) });
     return true;
   }
 
@@ -399,11 +792,11 @@
     slots.delete(key);
   }
 
-  /** 按插件摘除槽位：DOM 清空与记录删除一起做（卸载即界面消失）。 */
-  function unregisterSlotsOf(owner) {
+  /** 按插件的寿命边界摘除槽位：DOM 清空与记录删除一起做（卸载即界面消失）。 */
+  function unregisterSlotsOf(scope) {
     const keys = [];
     for (const [key, entry] of slots) {
-      if (entry.owner === owner) keys.push(key);
+      if (entry.scope === scope) keys.push(key);
     }
     for (const key of keys) clearSlot(key);
     return keys.length;
@@ -868,7 +1261,7 @@
     return Promise.resolve().then(() => component.restore(bodyEl, context));
   }
 
-  function registerFloating(id, spec, owner) {
+  function registerFloating(id, spec, owner, instance) {
     const key = String(id || '').trim();
     if (!key) throw new TypeError('floating component id is required');
     const label = spec && spec.label;
@@ -876,7 +1269,8 @@
       throw new TypeError(`floating component "${key}" needs a label`);
     }
     if (floatingComponents.has(key)) throw new Error(`floating component "${key}" is already registered`);
-    const component = { ...spec, owner: owner || null };
+    const component = { ...spec, owner: owner || null, scope: scopeOf(owner, instance) };
+    // 注意：浮动的 owner 是插件 id（对账消费方按它匹配），scope 才是寿命边界
     floatingComponents.set(key, component);
     return () => {
       if (floatingComponents.get(key) !== component) return;
@@ -885,8 +1279,12 @@
     };
   }
 
-  function unregisterFloatingOf(owner) {
-    const keys = [...floatingComponents].filter(([, item]) => item.owner === owner).map(([key]) => key);
+  /**
+   * 按寿命边界摘除浮动组件。owner 仍对外给出插件 id（getFloatOwners 的对账
+   * 消费方按它匹配），摘除用 scope——两个版本同时在场时只收自己那份。
+   */
+  function unregisterFloatingOf(scope) {
+    const keys = [...floatingComponents].filter(([, item]) => item.scope === scope).map(([key]) => key);
     for (const key of keys) {
       dismissFloating(key, { notify: false });
       floatingComponents.delete(key);
@@ -933,9 +1331,14 @@
     return [...floatingComponents].map(([id, component]) => ({ id, owner: component.owner || null }));
   }
 
-  /** 懒面板占位信息（pluginId + url），布局恢复据此提前装载。 */
+  /**
+   * 懒面板占位信息（pluginId + url），布局恢复据此提前装载。按当前工作空间
+   * 取那份占位——不同工作空间的同一面板可能指向不同版本的模块，提前装载
+   * 必须装的是这个工作空间实际用的那一版。
+   */
   function getPanelStubInfo(panelId) {
-    const entry = panelStubs.get(String(panelId || '').trim());
+    const key = resolvePanelKey(panelId);
+    const entry = key ? panelStubs.get(key) : null;
     return entry ? { pluginId: entry.pluginId, url: entry.url } : null;
   }
 
@@ -974,8 +1377,12 @@
   }
 
   // ── 插件装载与卸载 ─────────────────────────────────────────────────
-  const loaded = new Map(); // pluginId -> { module, owner }
-  // pluginId -> 'loading' | 'loaded' | 'failed'。失败后不再自动重试：渲染是
+  // 模块实例按「插件 id + 模块 url」各加载一份（ADR-0052 §10：同一个包可以按
+  // 工作空间钉不同版本）。同一插件 id 的两个版本同时在场是常态，装载表因此
+  // 以复合键索引；省略 url 的调用仍按 pluginId 寻址（保持原语义：任取该插件的
+  // 一个已装载实例）。
+  const loaded = new Map(); // instanceKey -> { module, owner, pluginId, url }
+  // instanceKey -> 'loading' | 'loaded' | 'failed'。失败后不再自动重试：渲染是
   // 高频路径，重试会造成请求风暴；恢复手段是刷新页面。
   const loadState = new Map();
   const loadCallbacks = [];
@@ -996,110 +1403,168 @@
    * 传参，宿主内部也无「当前激活插件」可变全局（async mount 交织下会串）。
    * 显式传 owner 参数的调用方优先（宿主内部与测试）。
    */
-  function makeOwnerBoundApi(owner) {
+  /**
+   * 模块实例键：插件 id + 模块 url。url 缺省时退化为插件 id（单版本装载的
+   * 旧调用形态）。两个版本同时在场时各占一个实例键，互不覆盖，也直接充当
+   * 注册项的寿命边界（scope）。
+   */
+  function moduleInstanceKey(pluginId, url) {
+    const key = String(pluginId || '').trim();
+    const source = String(url || '').trim();
+    return source ? `${key}|${source}` : key;
+  }
+
+  function makeOwnerBoundApi(owner, loaderUrl) {
+    const scope = moduleInstanceKey(owner, loaderUrl);
     return {
       ...api,
       blocks: {
         ...api.blocks,
-        register: (type, renderer, explicit) => api.blocks.register(type, renderer, explicit ?? owner),
-        registerRefresher: (type, fn, explicit) => api.blocks.registerRefresher(type, fn, explicit ?? owner),
+        register: (type, renderer, explicit) => registerBlock(type, renderer, explicit ?? owner, scope),
+        registerRefresher: (type, fn, explicit) => registerRefresher(type, fn, explicit ?? owner, scope),
       },
       panels: {
         ...api.panels,
-        register: (id, panel, explicit) => api.panels.register(id, panel, explicit ?? owner),
+        // 模块 url 一并带下去：插件在 mount 里注册的真实现也要替换「指向本
+        // 模块」的那份占位，而不是无条件写裸键。
+        register: (id, panel, explicit) => registerPanel(id, panel, explicit ?? owner, loaderUrl),
       },
       slots: {
         ...api.slots,
-        mount: (slotId, signature, render, explicit) => api.slots.mount(slotId, signature, render, explicit ?? owner),
+        mount: (slotId, signature, render, explicit) =>
+          mountSlot(slotId, signature, render, explicit ?? owner, scope),
       },
       floats: {
         ...api.floats,
-        register: (id, spec, explicit) => api.floats.register(id, spec, explicit ?? owner),
+        register: (id, spec, explicit) => registerFloating(id, spec, explicit ?? owner, scope),
       },
-      effect: (disposer) => registerEffect(owner, disposer),
+      // effect 清单也按寿命边界归属：两个版本各自登记、各自执行，不互相牵连。
+      effect: (disposer) => registerEffect(scope, disposer),
     };
   }
 
+  /** 按插件 id 取已装载实例：给出 url 时精确定位该实例，省略时任取其一。 */
+  function findLoadedInstance(pluginId, url) {
+    const key = String(pluginId || '').trim();
+    const source = String(url || '').trim();
+    if (source) return loaded.get(moduleInstanceKey(key, source)) || null;
+    for (const entry of loaded.values()) {
+      if (entry.pluginId === key) return entry;
+    }
+    return null;
+  }
+
   async function activatePlugin(key, mod, url) {
-    const owner = mod.id || key;
+    const pluginId = String(key || '').trim() || String(mod?.id || '').trim();
+    // 对外身份（owner）保持插件自报的 mod.id：清单契约、浮层对账、落定认领
+    // 都按它匹配。寿命边界（scope）按模块实例区分——同一插件的两个版本同时
+    // 在场时各摘各的：否则卸载一个版本会把另一版本的注册项一起摘掉，而它
+    // 的面板退回占位后 loadState 仍是 loaded，于是永远不再装载、面板卡死。
+    const owner = mod.id || pluginId;
+    // 未给 url 但该插件只被声明了一个版本：按那个版本算实例身份（见
+    // declaredInstanceUrl）。否则实例身份与占位对不上，退场卸不掉模块、
+    // 真实现也替换不到占位。
+    const source = String(url || '').trim() || declaredInstanceUrl(pluginId, owner);
+    const scope = moduleInstanceKey(owner, source);
     for (const [type, renderer] of Object.entries(mod.blocks || {})) {
-      registerBlock(type, renderer, owner);
+      registerBlock(type, renderer, owner, scope);
     }
     for (const [type, fn] of Object.entries(mod.refreshers || {})) {
-      registerRefresher(type, fn, owner);
+      registerRefresher(type, fn, owner, scope);
     }
-    if (mod.actions) registerActions(mod.actions, owner);
+    if (mod.actions) registerActions(mod.actions, owner, scope);
     if (mod.panels) {
       for (const [panelId, panel] of Object.entries(mod.panels)) {
-        registerPanel(panelId, panel, owner);
+        // 只替换指向本模块 url 的占位：同一面板在别的工作空间可能用另一版本，
+        // 那是另一份占位、另一份实现，不能被本次装载覆盖。
+        registerPanel(panelId, panel, owner, source);
       }
     }
     if (typeof mod.mount === 'function') {
       try {
-        await mod.mount(makeOwnerBoundApi(owner));
+        await mod.mount(makeOwnerBoundApi(owner, source));
       } catch (err) {
         // mount 抛错时回滚本轮注册项（声明式 + mount 内经绑定 api 动态注册的
-        // 都带 owner，一并可摘）：半激活插件不在 loaded 表里，unloadPlugin
+        // 都带同一 scope，一并可摘）：半激活插件不在 loaded 表里，unloadPlugin
         // 够不着，不回滚就泄漏到刷新页面。
-        unregisterBlocksOf(owner);
-        unregisterRefreshersOf(owner);
-        unregisterActionsOf(owner);
-        unregisterPanelsOf(owner);
-        unregisterSlotsOf(owner);
-        unregisterFloatingOf(owner);
-        await runEffectsOf(owner);
+        unregisterBlocksOf(scope);
+        unregisterRefreshersOf(scope);
+        unregisterActionsOf(scope);
+        unregisterSlotsOf(scope);
+        unregisterFloatingOf(scope);
+        await runEffectsOf(scope);
+        // 面板按 scope 摘：不误伤同插件的其他版本
+        unregisterPanelInstancesOf(scope);
         throw err;
       }
     }
     // 激活成功后浮动记录的对账（清掉已不再登记的组件对应条目）由
     // panel-layout-store 经 onPluginLoadSettled 钩子完成，宿主不再持浏览器记忆。
-    loaded.set(key, { module: mod, owner, url });
+    // scope 随条目保存：模块自报 id 与清单 pluginId 不一致时（历史形态），
+    // 卸载不能靠重算拼回同一个边界。
+    loaded.set(moduleInstanceKey(pluginId, source), {
+      module: mod, owner, pluginId, url: source, scope,
+    });
+    // mount 可以异步完成。期间新登记的占位查不到已装载实例，由激活提交补齐；
+    // 已经接管的注册项不动，避免打断同版本其他工作空间的面板。
+    for (const panelId of panelDefinitions.get(scope)?.keys() || []) {
+      adoptLoadedImplementation(panelId, pluginId, source);
+    }
     return mod;
   }
 
   async function loadPlugin(pluginId, url) {
     const key = String(pluginId || '').trim();
     if (!key) throw new TypeError('pluginId is required');
-    const entry = loaded.get(key);
-    if (entry && (!url || entry.url === url)) return entry.module;
-    // 同 pluginId 换 url（换版重声明）：旧模块先卸载再装新，否则短路命中
-    // 旧 entry，面板永远展示上一版实现。
-    if (entry) await unloadPlugin(key);
+    const source = String(url || '').trim();
+    const entry = findLoadedInstance(key, source);
+    if (entry && source && entry.url === source) return entry.module;
+    // 不带 url 的既有语义：该插件已有任一实例就直接返回它，不重新 import
+    // （APP 插件只有一份；这是公开接口的既有行为，不能因为换成复合键而改变）。
+    if (!source && entry) return entry.module;
+    // 不同 url 是另一份实例：不卸载另一版本（两个工作空间各用各的版本，同时
+    // 在场）。带 url 的新装载遇到「无 url 的旧实例」（APP 插件、直接
+    // activatePlugin 留下的那一份）视为换版，先卸旧。
+    for (const loadedEntry of Array.from(loaded.values())) {
+      if (loadedEntry.pluginId !== key) continue;
+      if (source && loadedEntry.url) continue; // 另一版本：同时在场，不卸
+      await unloadPlugin(key, loadedEntry.url);
+    }
+
     // 子路径部署收口（docs/plans/2026-11-14-frontend-basepath-unification.md）：
     // 清单声明的是应用内路径（相对站点根），动态 import 不经 window.fetch
     // patch，须在此统一过 base-path 映射，否则脱离部署前缀 404。
     const moduleUrl = window.__PROTOCLAW_APP_URL__?.(url) || url;
     const module = await import(moduleUrl);
-    return activatePlugin(key, module.default || module);
+    return activatePlugin(key, module.default || module, source);
   }
 
   /**
-   * 渲染路径触发的幂等装载：同一插件在 loading / loaded / failed 时都不再发起。
-   * 完成后回调通知（宿主据此重渲染，把占位或错误态换成真实内容）。
+   * 渲染路径触发的幂等装载：同一模块实例在 loading / loaded / failed 时都不再
+   * 发起。完成后回调通知（宿主据此重渲染，把占位或错误态换成真实内容）。
    * 返回是否本次真正发起了装载。
    */
   function ensurePlugin(pluginId, url) {
     const key = String(pluginId || '').trim();
     if (!key) return false;
-    const state = loadState.get(key);
+    const source = String(url || '').trim();
+    const instanceKey = moduleInstanceKey(key, source);
+    const state = loadState.get(instanceKey);
     if (state === 'loading' || state === 'failed') return false;
-    if (state === 'loaded') {
-      const entry = loaded.get(key);
-      // 换版重声明（url 变了）不算已装载：放行走重新装载，loadPlugin 内部
-      // 先卸旧模块再 import 新 url。
-      if (!url || !entry || entry.url === url) return false;
-    }
-    loadState.set(key, 'loading');
-    loadPlugin(key, url)
+    // 已装载同一实例：不再发起。不同 url 是另一份实例，下面照常装载。
+    // 装载表里没有对应条目（异常收尾留下的残态）不算已装载，放行重装载。
+    if (state === 'loaded' && loaded.has(instanceKey)) return false;
+    loadState.set(instanceKey, 'loading');
+    loadPlugin(key, source || undefined)
       .then(() => {
         // 落定时插件可能已被显式卸载（loadState 被清空）：过期落定不得回写，
         // 否则恢复的 stub 会被 failed/loaded 态拦截，懒面板卡死在占位。
-        if (loadState.get(key) === 'loading') loadState.set(key, 'loaded');
+        if (loadState.get(instanceKey) === 'loading') loadState.set(instanceKey, 'loaded');
         notifyLoadSettled(key);
       })
       .catch((err) => {
-        if (loadState.get(key) === 'loading') loadState.set(key, 'failed');
-        console.error('[claw-host] 插件装载失败：', key, url, err);
+        if (loadState.get(instanceKey) === 'loading') loadState.set(instanceKey, 'failed');
+        console.error('[claw-host] 插件装载失败：', key, source, err);
         notifyLoadSettled(key);
       });
     return true;
@@ -1121,44 +1586,70 @@
     };
   }
 
-  function getPluginLoadState(pluginId) {
-    return loadState.get(String(pluginId || '').trim()) || null;
+  /**
+   * 装载状态。给出 url 时查该模块实例；省略时保持原语义（按插件 id：任取一个
+   * 实例的状态，全部没有返回 null）。
+   */
+  function getPluginLoadState(pluginId, url) {
+    const key = String(pluginId || '').trim();
+    const source = String(url || '').trim();
+    if (!source) {
+      for (const [instanceKey, state] of loadState) {
+        if (instanceKey === key || instanceKey.startsWith(`${key}|`)) return state;
+      }
+      return null;
+    }
+    return loadState.get(moduleInstanceKey(key, source)) || null;
   }
 
   /**
-   * 卸载插件：先给插件自身清理机会（unmount），再由宿主按 owner 摘除它注册的
+   * 卸载插件：先给插件自身清理机会（unmount），再由宿主按寿命边界摘除它注册的
    * 一切——blocks / refreshers / actions / panels / slots 与 effect 清单。
    * 摘除顺序：注册项先消失（DOM 面即刻撤下），effect 清单最后执行（定时器、
    * 订阅收尾）。插件忘记清理也不能留下悬空注册项——这是「随时挂上、卸载」
    * 承诺的兜底。
+   *
+   * url 给出时只卸那一个模块实例；省略时卸该插件 id 的全部实例（各版本
+   * 同时在场时逐个卸，互不牵连）。
    */
-  async function unloadPlugin(pluginId) {
+  async function unloadPlugin(pluginId, url) {
     const key = String(pluginId || '').trim();
-    const entry = loaded.get(key);
-    if (!entry) return false;
-    try {
-      if (typeof entry.module.unmount === 'function') await entry.module.unmount();
-    } catch (err) {
-      // 插件 unmount 抛错不得跳过宿主摘除：否则插件僵尸化——loaded 表与
-      // 注册表都残留，重装同名 type 直接报错。记录后继续，清理必达。
-      console.error('[claw-host] 插件 unmount 异常（继续摘除注册项）：', key, err);
+    const source = String(url || '').trim();
+    const targets = source
+      ? [loaded.get(moduleInstanceKey(key, source))].filter(Boolean)
+      : Array.from(loaded.values()).filter((entry) => entry.pluginId === key);
+    if (targets.length === 0) return false;
+    for (const entry of targets) {
+      try {
+        if (typeof entry.module.unmount === 'function') await entry.module.unmount();
+      } catch (err) {
+        // 插件 unmount 抛错不得跳过宿主摘除：否则插件僵尸化——loaded 表与
+        // 注册表都残留，重装同名 type 直接报错。记录后继续，清理必达。
+        console.error('[claw-host] 插件 unmount 异常（继续摘除注册项）：', key, entry.url, err);
+      }
+      const instanceKey = moduleInstanceKey(key, entry.url);
+      // 按寿命边界摘除：只摘本实例的注册项，另一版本原样保留。
+      const scope = entry.scope || instanceKey;
+      unregisterBlocksOf(scope);
+      unregisterRefreshersOf(scope);
+      unregisterActionsOf(scope);
+      unregisterPanelInstancesOf(scope);
+      unregisterSlotsOf(scope);
+      unregisterFloatingOf(scope);
+      await runEffectsOf(scope);
+      loaded.delete(instanceKey);
+      // 定义随实例寿命：实例卸载后新占位不应再采纳它的实现（否则绕过装载）。
+      // 定义按 owner 记键（与 scope 同口径），另一版本的实例键不同、原样保留。
+      forgetPanelDefinitions(scope);
+      // 卸载后允许渲染路径重新拉起（懒面板 stub 恢复后再点开走 ensurePlugin）。
+      // loadState 只拦幂等渲染触发，不影响 loadPlugin 的显式重装载路径。
+      loadState.delete(instanceKey);
     }
-    unregisterBlocksOf(entry.owner);
-    unregisterRefreshersOf(entry.owner);
-    unregisterActionsOf(entry.owner);
-    unregisterPanelsOf(entry.owner);
-    unregisterSlotsOf(entry.owner);
-    unregisterFloatingOf(entry.owner);
-    await runEffectsOf(entry.owner);
-    loaded.delete(key);
-    // 卸载后允许渲染路径重新拉起（懒面板 stub 恢复后再点开走 ensurePlugin）。
-    // loadState 只拦幂等渲染触发，不影响 loadPlugin 的显式重装载路径。
-    loadState.delete(key);
     return true;
   }
 
-  function isPluginLoaded(pluginId) {
-    return loaded.has(String(pluginId || '').trim());
+  function isPluginLoaded(pluginId, url) {
+    return Boolean(findLoadedInstance(pluginId, url));
   }
 
   const api = {
@@ -1173,25 +1664,52 @@
       registerRefresher,
       refresh,
     },
+    // 对外一律按面板 id 寻址（内部注册键带 @工作空间 后缀）：get / has /
+    // getSettingsBinding 先取当前工作空间那份、没有再回落裸键；getAll 每个
+    // id 只给出一项，调用方无需处理同一面板的多份声明。declare / undeclare /
+    // updateDeclaration 的可选 agentIds 参数是按工作空间操作的扩展（省略 =
+    // 全部），签名向后兼容。
     panels: {
       register: registerPanel,
       declare: declarePanel,
-      getSettingsBinding: (id) => panelStubs.get(id)?.meta.pluginSettings,
-      updateDeclaration(id, meta) {
-        const stub = panelStubs.get(id);
-        if (!stub) return false;
-        const when = { agentIds: normalizeValues(meta.when?.agentIds), surfaces: normalizeValues(meta.when?.surfaces) };
-        Object.assign(stub.meta, meta, { when });
-        const panel = panels.get(id);
-        if (panel && panel !== stub.meta) Object.assign(panel, meta, { when });
-        return true;
+      getSettingsBinding: (id) => {
+        const key = resolvePanelKey(id);
+        return key ? panelStubs.get(key)?.meta.pluginSettings : undefined;
       },
+      updateDeclaration,
       undeclare: undeclarePanel,
       unregister: unregisterPanel,
-      get: (id) => panels.get(String(id)),
-      getAll: () => Array.from(panels.values()),
+      get: (id) => {
+        const key = resolvePanelKey(id);
+        return key ? panels.get(key) : undefined;
+      },
+      /**
+       * 每个面板 id 只给出一项，取值优先级：当前工作空间那份 > 裸键（内置面板 /
+       * APP 插件）> 任一工作空间的那项。rail 按钮、自定义清单、类型认领这些
+       * 消费方要的是「这个面板存在吗、它长什么样」，不该按工作空间分裂成多个
+       * 按钮。
+       */
+      getAll: () => {
+        // 取值优先级：当前工作空间那份 > 裸键（内置面板 / APP 插件）> 任一。
+        // 「先插入的那份」不稳定：多版本并存时可能是别的工作空间的旧版本元数据
+        // （icon / order / label 随版本变化），rail 自定义清单与打开类型认领
+        // 会因此显示成别的版本的声明。没有当前工作空间时两者并列，保持原规则。
+        const agentId = currentPanelAgentId();
+        const byId = new Map(); // panelId -> { panel, key }
+        const rankOf = (panelId, key) => {
+          if (agentId && key === panelKeyOf(panelId, agentId)) return 2;
+          return key === panelId ? 1 : 0;
+        };
+        for (const [key, panel] of panels) {
+          const picked = byId.get(panel.id);
+          if (!picked || rankOf(panel.id, key) > rankOf(panel.id, picked.key)) {
+            byId.set(panel.id, { panel, key });
+          }
+        }
+        return Array.from(byId.values(), (entry) => entry.panel);
+      },
       getAvailable: getAvailablePanels,
-      has: (id) => panels.has(String(id)),
+      has: (id) => Boolean(resolvePanelKey(id)),
     },
     slots: { mount: mountSlot, clear: clearSlot },
     floats: {

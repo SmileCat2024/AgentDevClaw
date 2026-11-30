@@ -12,6 +12,12 @@ import { ensureDir, normalizePathCasing } from '../shared/fs-helpers.js';
 import { cleanSessionText } from '../shared/string-helpers.js';
 import { readSessionIndex, updateSessionIndex } from '../shared/session-access.js';
 import { synthesizeThreadLifeState } from '../thread-control/thread-life-state.js';
+// 项目 ID 格式契约单独成模块（shared/ph-project-id.js）：配置层读取需要它，
+// 但不能为此拖入本路由模块的会话索引 / 线程状态依赖。此处继续导出同一实现，
+// 既有从本模块取 isValidPhProjectId 的调用方不受影响。
+import { PH_PROJECT_ID_PATTERN, isValidPhProjectId } from '../shared/ph-project-id.js';
+
+export { isValidPhProjectId };
 
 // ── PH 独立项目存储（ticket 041）─────────────────────────────────────────────
 //
@@ -28,7 +34,6 @@ import { synthesizeThreadLifeState } from '../thread-control/thread-life-state.j
 
 const PH_AGENT_ID = 'programming-helper';
 const PH_PROJECTS_SCHEMA_VERSION = 1;
-const PH_PROJECT_ID_PATTERN = /^prj_[0-9a-f]{12}$/;
 // 用户数据根下的 PH 项目托管工作目录区（与会话存储分离）
 const PH_MANAGED_PROJECTS_ROOT = path.join(USER_DATA_ROOT, 'ph-projects');
 
@@ -38,10 +43,6 @@ export function getPhProjectStorePath() {
 
 export function getPhManagedProjectDir(projectId) {
   return path.join(PH_MANAGED_PROJECTS_ROOT, projectId);
-}
-
-export function isValidPhProjectId(projectId) {
-  return typeof projectId === 'string' && PH_PROJECT_ID_PATTERN.test(projectId);
 }
 
 /**

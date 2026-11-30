@@ -8,7 +8,8 @@
  *    正常解析
  * 3. streamClientAsset — MIME 白名单与 immutable 缓存头
  * 4. composePanelDeclarations — scope=global/assembly 换算 when、装配过滤、
- *    资产就绪检查、非法声明 warning、面板 id 冲突
+ *    资产就绪检查、非法声明 warning、面板 id 冲突；按身份的有效装配版本分组
+ *    下发（同 panelId 多声明、歧义身份排除、同 id 冲突按身份判定）
  * 5. clientAssetUrlPath — 资产 URL 形态（来源是路径前缀，不是查询串）
  * 6. setupFeatureAssetRoutes — 真实 Express 上验证资产 URL 契约：插件按
  *    Web 标准相对入口模块解析同包子资源，对全局库存包与空间私有包都必须可达；
@@ -702,6 +703,255 @@ describe('composePanelDeclarations', async () => {
     });
     assert.equal(declarations.length, 0);
     assert.ok(warnings.some((w) => w.includes('broken-no-client') && w.includes('未解出')));
+  });
+
+  it('默认装配源 + 身份层 $mount: null 卸载 → 该身份不在可见范围', async () => {
+    const fixture = makePluginTgz({
+      packageName: 'unmount-plugin',
+      version: '1.0.0',
+      manifest: uiManifest([{ id: 'unmount-panel', entry: 'index.js' }]),
+    });
+    const assetsRoot = join(root, 'assets');
+    await extractClientAssets(
+      { archivePath: fixture.archivePath, packageName: 'unmount-plugin', version: '1.0.0', archiveDigest: fixture.digest },
+      { expectClient: true, assetsRoot },
+    );
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      // coder 在身份层 $mount: null 卸载（工具面也不装它），面板可见范围必须同步
+      resolvers: makeLayerTable(
+        { coder: { 'unmount-plugin': { $mount: null } } },
+        { 'unmount-plugin': { $mount: { package: 'unmount-plugin', version: '1.0.0' } } },
+      ),
+      assetsRoot,
+    });
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(
+      declarations.find((d) => d.panelId === 'unmount-panel')?.meta.when,
+      { agentIds: ['programming-helper'] },
+    );
+  });
+
+  it('默认装配源 + 身份层 enabled:false 覆盖 → 该身份不在可见范围', async () => {
+    const fixture = makePluginTgz({
+      packageName: 'disable-override-plugin',
+      version: '1.0.0',
+      manifest: uiManifest([{ id: 'disable-override-panel', entry: 'index.js' }]),
+    });
+    const assetsRoot = join(root, 'assets');
+    await extractClientAssets(
+      { archivePath: fixture.archivePath, packageName: 'disable-override-plugin', version: '1.0.0', archiveDigest: fixture.digest },
+      { expectClient: true, assetsRoot },
+    );
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      // 身份层整体覆盖前层 $mount：coder 的生效装配是禁用态（面板不下发）
+      resolvers: makeLayerTable(
+        { coder: { 'disable-override-plugin': { $mount: { package: 'disable-override-plugin', version: '1.0.0', enabled: false } } } },
+        { 'disable-override-plugin': { $mount: { package: 'disable-override-plugin', version: '1.0.0' } } },
+      ),
+      assetsRoot,
+    });
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(
+      declarations.find((d) => d.panelId === 'disable-override-panel')?.meta.when,
+      { agentIds: ['programming-helper'] },
+    );
+  });
+
+  it('两个身份装配同一包的不同版本 → 各下发一条声明，when.agentIds 不重叠', async () => {
+    const oldVersion = makePluginTgz({
+      packageName: 'split-version-plugin',
+      version: '1.0.0',
+      manifest: uiManifest([{ id: 'split-panel', entry: 'index.js' }]),
+    });
+    const newVersion = makePluginTgz({
+      packageName: 'split-version-plugin',
+      version: '1.1.0',
+      manifest: uiManifest([{ id: 'split-panel', entry: 'index.js' }]),
+    });
+    const assetsRoot = join(root, 'assets');
+    for (const [fixture, version] of [[oldVersion, '1.0.0'], [newVersion, '1.1.0']]) {
+      await extractClientAssets(
+        { archivePath: fixture.archivePath, packageName: 'split-version-plugin', version, archiveDigest: fixture.digest },
+        { expectClient: true, assetsRoot },
+      );
+    }
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      // 每个身份钉自己的版本（工具面各算各的，UI 面必须同口径）
+      resolvers: makeLayerTable({
+        'programming-helper': { 'split-version-plugin': { $mount: { package: 'split-version-plugin', version: '1.0.0' } } },
+        coder: { 'split-version-plugin': { $mount: { package: 'split-version-plugin', version: '1.1.0' } } },
+      }),
+      assetsRoot,
+    });
+    assert.deepEqual(warnings, []);
+    assert.equal(declarations.length, 2);
+    const byAgent = new Map(declarations.map((d) => [d.meta.when.agentIds.join(','), d]));
+    const oldPanel = byAgent.get('programming-helper');
+    const newPanel = byAgent.get('coder');
+    assert.equal(oldPanel?.version, '1.0.0');
+    assert.ok(oldPanel.url.includes('/1.0.0/'));
+    assert.equal(newPanel?.version, '1.1.0');
+    assert.ok(newPanel.url.includes('/1.1.0/'));
+  });
+
+  it('同包同版本、一个身份用空间私有包另一个用全局包 → 两条声明，来源 URL 前缀不同', async () => {
+    const manifest = uiManifest([{ id: 'split-source-panel', entry: 'index.js' }]);
+    const globalTgz = makePluginTgz({
+      packageName: 'split-source-plugin', version: '1.0.0', manifest, clientFiles: { 'index.js': 'global' },
+    });
+    const officialRoot = join(root, 'official-repo');
+    mkdirSync(officialRoot, { recursive: true });
+    renameSync(globalTgz.archivePath, join(officialRoot, 'split-source-plugin-1.0.0.tgz'));
+    // 同名同版本、不同字节的私有包（各自 digest 独立，ADR-0052 §7）
+    const privateTgz = makePluginTgz({
+      packageName: 'split-source-plugin', version: '1.0.0', manifest, clientFiles: { 'index.js': 'private' },
+    });
+    const workspaceRoot = join(root, 'ws-repo');
+    mkdirSync(workspaceRoot, { recursive: true });
+    renameSync(privateTgz.archivePath, join(workspaceRoot, 'split-source-plugin-1.0.0.tgz'));
+
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: {
+        userRoot: join(root, 'user-empty'),
+        officialRoot,
+        workspaceRoots: { coder: workspaceRoot },
+      },
+      resolvers: makeLayerTable({
+        'programming-helper': { 'split-source-plugin': { $mount: { package: 'split-source-plugin', version: '1.0.0' } } },
+        coder: { 'split-source-plugin': { $mount: { package: 'split-source-plugin', version: '1.0.0' } } },
+      }),
+      assetsRoot: join(root, 'assets'),
+    });
+    assert.deepEqual(warnings, []);
+    assert.equal(declarations.length, 2);
+    const byAgent = new Map(declarations.map((d) => [d.meta.when.agentIds.join(','), d]));
+    assert.equal(
+      byAgent.get('programming-helper')?.url,
+      '/protoclaw/feature-assets/split-source-plugin/1.0.0/index.js',
+    );
+    assert.equal(
+      byAgent.get('coder')?.url,
+      '/protoclaw/feature-assets/workspaces/coder/split-source-plugin/1.0.0/index.js',
+    );
+  });
+
+  it('同包挂在两个装配名下且版本不同 → 该身份被排除并告警，其他身份不受影响', async () => {
+    for (const version of ['1.0.0', '1.1.0']) {
+      makePluginTgz({
+        packageName: 'ambiguous-plugin',
+        version,
+        manifest: uiManifest([{ id: 'ambiguous-panel', entry: 'index.js' }]),
+      });
+    }
+    const assetsRoot = join(root, 'assets');
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot: join(root, 'official-empty') },
+      resolvers: makeLayerTable({
+        // 同一身份把同包挂两次（装配名不同、版本不同）：实现版本无法确定
+        'programming-helper': {
+          'ambiguous-alpha': { $mount: { package: 'ambiguous-plugin', version: '1.0.0' } },
+          'ambiguous-beta': { $mount: { package: 'ambiguous-plugin', version: '1.1.0' } },
+        },
+      }),
+      assetsRoot,
+    });
+    assert.equal(declarations.length, 0, '歧义身份不下发面板');
+    assert.ok(
+      warnings.some((w) => w.includes('ambiguous-plugin') && w.includes('programming-helper') && w.includes('多个生效装配')),
+      `应有歧义告警：${JSON.stringify(warnings)}`,
+    );
+  });
+
+  it('带统一设置的包在一个身份有两条同版本装配时不下发面板，其他身份照常', async () => {
+    const packageName = 'shared-settings-panel';
+    const mount = { $mount: { package: packageName, version: '1.0.0' } };
+    makePluginTgz({
+      packageName,
+      manifest: {
+        ...uiManifest([{ id: 'settings-panel', entry: 'index.js' }]),
+        pluginSettings: { fields: { library: { schema: { type: 'string' }, exposeToUi: true } } },
+      },
+    });
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: root, officialRoot: join(root, 'official-empty') },
+      resolvers: makeLayerTable({
+        'programming-helper': { alpha: mount, beta: mount },
+        coder: { alpha: mount },
+      }),
+      assetsRoot: join(root, 'assets'),
+    });
+    assert.equal(declarations.length, 1);
+    assert.equal(declarations[0].panelId, 'settings-panel');
+    assert.ok(declarations[0].meta.pluginSettings, '使用带统一设置的真实清单');
+    assert.deepEqual(declarations[0].meta.when.agentIds, ['coder']);
+    assert.ok(warnings.some((warning) => warning.includes(packageName) && warning.includes('programming-helper')));
+  });
+
+  it('两个包提供同一面板 id：同一身份同时装配时告警且只下发先到者', async () => {
+    // 两个包分处官方区与用户区：扫描顺序固定（官方先），"先到先得"因此可断言
+    const first = makePluginTgz({
+      packageName: 'first-provider',
+      manifest: uiManifest([{ id: 'shared-panel', entry: 'index.js' }]),
+    });
+    const officialRoot = join(root, 'official-repo');
+    mkdirSync(officialRoot, { recursive: true });
+    renameSync(first.archivePath, join(officialRoot, 'first-provider-1.0.0.tgz'));
+    makePluginTgz({
+      packageName: 'second-provider',
+      manifest: uiManifest([{ id: 'shared-panel', entry: 'index.js' }]),
+    });
+
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot },
+      resolvers: makeLayerTable({
+        'programming-helper': {
+          'first-provider': { $mount: { package: 'first-provider', version: '1.0.0' } },
+          'second-provider': { $mount: { package: 'second-provider', version: '1.0.0' } },
+        },
+      }),
+      assetsRoot: join(root, 'assets'),
+    });
+    assert.equal(declarations.length, 1);
+    assert.equal(declarations[0].package, 'first-provider');
+    assert.deepEqual(declarations[0].meta.when.agentIds, ['programming-helper']);
+    assert.ok(
+      warnings.some((w) => w.includes("面板 id 'shared-panel' 冲突") && w.includes('programming-helper')),
+      `冲突告警应点名身份：${JSON.stringify(warnings)}`,
+    );
+  });
+
+  it('两个包提供同一面板 id：分别被不同身份装配时两条都下发', async () => {
+    const first = makePluginTgz({
+      packageName: 'first-provider',
+      manifest: uiManifest([{ id: 'shared-panel', entry: 'index.js' }]),
+    });
+    const officialRoot = join(root, 'official-repo');
+    mkdirSync(officialRoot, { recursive: true });
+    renameSync(first.archivePath, join(officialRoot, 'first-provider-1.0.0.tgz'));
+    makePluginTgz({
+      packageName: 'second-provider',
+      manifest: uiManifest([{ id: 'shared-panel', entry: 'index.js' }]),
+    });
+
+    const { declarations, warnings } = await composePanelDeclarations({
+      catalogRoots: { userRoot: join(root), officialRoot },
+      resolvers: makeLayerTable({
+        'programming-helper': { 'first-provider': { $mount: { package: 'first-provider', version: '1.0.0' } } },
+        coder: { 'second-provider': { $mount: { package: 'second-provider', version: '1.0.0' } } },
+      }),
+      assetsRoot: join(root, 'assets'),
+    });
+    assert.deepEqual(warnings, [], '不同身份各用各的实现，不算冲突');
+    assert.deepEqual(
+      declarations.map((d) => [d.panelId, d.package, d.meta.when.agentIds.join(',')]),
+      [
+        ['shared-panel', 'first-provider', 'programming-helper'],
+        ['shared-panel', 'second-provider', 'coder'],
+      ],
+    );
   });
 
   it('collects warnings for invalid declarations instead of failing the whole catalog', async () => {

@@ -105,7 +105,14 @@ queue: FeatureConfig[]          // FeatureConfig = 顶层按 featureName 分桶�
 - 配置文件含明文敏感字段（如 github token），现状 resolved API
   （system_feature_config）已原样返回前端。新 resolved API 不得扩散此问题，
   脱敏方案另立 ticket。
+  **已于 2026-11-30 解决**：旧 `GET /protoclaw/system_feature_config` 已下线
+  （与 `PUT` 一并删除），全局层读取收口到 `readGlobalLayer()`；该接口原样返回
+  整个配置文件的扩散面随之消失，后续脱敏只需审视 `feature_config/resolved`。
 - LspFeature 等 7 个 feature 的 onInitiate 内部字段合并代码（结构映射，非层间
   合并）与新模型不冲突，第一版不动；长期收敛另行评估。
 - 悬置 agent（agent-creator/feature-creator 等）的 readSystemFeatureConfig
   旧路径在 01-06 完成后统一迁移，不在本批 tickets 范围。
+  **已于 2026-11-30 解决**：四个 agent（agent-studio / qqbot / agent-creator /
+  feature-creator）的内联 `readSystemFeatureConfig()` 与 `SYSTEM_FEATURE_CONFIG_PATH`
+  已删除，统一改为 `readGlobalLayer()`；`feature-setup.json` 字面量现由
+  `test/system-feature-config-single-reader.test.js` 按白名单守住。

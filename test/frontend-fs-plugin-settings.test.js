@@ -94,13 +94,21 @@ const CATALOG = {
   ],
 };
 
+// 身份清单由总览下发（注册表派生）：各 overview fixture 只关心 mounts/packages，
+// 身份表统一在这里补齐，避免每个 fixture 重复声明。
+const DEFAULT_IDENTITIES = [
+  { identity: 'main', agentId: 'programming-helper', defaultMounts: true },
+  { identity: 'coder', agentId: 'coder', defaultMounts: true },
+];
+
 /** 按需分发的 fetch stub：PUT layer 记录 body，GET resolved 返回可控层事实。 */
 function makeFetch({ resolved, overview } = {}) {
   const calls = [];
   const stub = async (url, options = {}) => {
     calls.push({ url: String(url), method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
     if (String(url) === '/api/feature-store/overview') {
-      return { ok: true, status: 200, json: async () => stub.overviewNow };
+      const body = stub.overviewNow?.identities ? stub.overviewNow : { ...stub.overviewNow, identities: DEFAULT_IDENTITIES };
+      return { ok: true, status: 200, json: async () => body };
     }
     if (String(url) === '/api/feature-catalog') {
       return { ok: true, status: 200, json: async () => stub.catalogNow };
