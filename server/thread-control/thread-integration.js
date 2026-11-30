@@ -212,10 +212,28 @@ export function composeUnresolvedNotice(unresolved, retiredSessionId) {
   return lines.join('\n');
 }
 
+// Both the succession orchestrator and the explicit head route cross this
+// seam. Keep the expectedRevision from the caller: the evidence reads do not
+// grant permission to commit against a newer head revision.
+export async function commitThreadHead({ core, board, agentId, snapshotLoader, coderJobHandoff, ...commit }) {
+  const evidence = await buildSuccessionEvidence(board, commit.threadId);
+  const fullEvidence = await augmentEvidenceWithRetiredSnapshot({
+    evidence,
+    agentId,
+    retiredSessionId: commit.fromSessionId,
+    snapshotLoader,
+  });
+  const expectedRevision = agentId === 'coder' && coderJobHandoff
+    ? await coderJobHandoff.authorizeHeadCommit(commit)
+    : commit.expectedRevision;
+  return core.commitSessionSuccession({ ...commit, expectedRevision, evidence: fullEvidence });
+}
+
 export function createThreadIntegration({
   control = null,
   publishThreadEvent = publishThreadEventDefault,
   rotationRegistry = null,
+  coderJobHandoff = null,
 } = {}) {
   const { core, board, archive } = control || getThreadControl();
   // 在办登记（rotation-registry）：begin 咽喉登记、succession 终局注销，
@@ -470,22 +488,16 @@ export function createThreadIntegration({
         // 强制发现通知（自动路径）经 composeNotice 在同一事务内构造入箱
         // （阶段 2b 审查修正：事务外追加在 commit 后崩溃会因 head CAS
         // 拒绝重试而永不补建——通知与换头必须同生共死）。
-        const evidence = await buildSuccessionEvidence(board, thread.threadId);
-        // ADR-0047 实施修订：退役会话已落盘快照里的消费事实并入证据——
-        // 换头提交早于轮次结束事件落看板时（runtime 串行上报链的时序窗口），
-        // 快照是已消费指令的唯一完整证据；仅 integrity==='ok' 时补全。
-        const fullEvidence = await augmentEvidenceWithRetiredSnapshot({
-          evidence,
+        const committed = await commitThreadHead({
+          core,
+          board,
           agentId: normalizedAgentId,
-          retiredSessionId: from,
           snapshotLoader: retiredSessionSnapshotLoader,
-        });
-        const committed = await core.commitSessionSuccession({
+          coderJobHandoff,
           threadId: thread.threadId,
           fromSessionId: from,
           toSessionId: to,
           endKind: String(reason || 'manual').trim() || 'manual',
-          evidence: fullEvidence,
           ...(seedContinuation !== false
             ? {
               composeNotice: (unresolved) => (Array.isArray(unresolved) && unresolved.length > 0

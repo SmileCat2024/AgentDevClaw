@@ -85,3 +85,4 @@
 - [0028 凭证失效恢复与分层判据](0028-credential-recovery-and-layering-criteria.md) — llm auth 错误语义、恢复编排、框架/应用分层判据（LLM 实例=参数快照）
 - [0030 OS 通知投递面](0030-os-notification-delivery-and-app-adoption.md) — 统一出口、通知权限项与应用承接
 - [0031 后台工作薄接入与领域 Shell](0031-background-work-and-domain-shell.md) — 执行关联、BackgroundAccess、Coder 非阻塞监视、just-bash 领域 Shell 基座
+- [0063 Coder 工单与持久结果交付](0063-coder-durable-job-delivery.md) — Coder 工作空间工单账本、执行授权、结果接管与续办（Proposed）
