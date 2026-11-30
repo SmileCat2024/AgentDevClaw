@@ -1,23 +1,19 @@
 import path from 'path';
 import { promises as fs } from 'fs';
-import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 import { USER_DATA_ROOT, AGENTS_ROOT, PH_STYLE_WORKSPACE_AGENT_IDS } from '../shared/constants.js';
 import { normalizePathCasing } from '../shared/fs-helpers.js';
 import {
   sanitizeSessionFragment, cleanSessionText, isWorkspaceSessionAgent,
-  getAssemblyWorkspaceDir, normalizeClientAgentId, log,
+  getAssemblyWorkspaceDir, normalizeClientAgentId,
 } from '../shared/string-helpers.js';
 import {
-  readSessionIndex, readSessionIndexShared, querySessionIndexPage, updateSessionIndex,
+  readSessionIndex, readSessionIndexShared, querySessionIndexPage, countSessionIndexPage,
+  updateSessionIndex,
   aggregateSessionActivity,
   getPrebuiltSessionFilePath,
-  normalizeSessionMetadata, buildSessionTitle, computeNextSessionNumber,
+  normalizeSessionMetadata, computeNextSessionNumber,
   findPrebuiltSessionRecordShared,
   SESSION_TITLE_STATE, normalizeSessionTitleState, isPlaceholderTitledSession,
 } from '../shared/session-access.js';
@@ -38,6 +34,8 @@ import {
   extractTokenUsage,
   extractLastMessagePreview,
   resolveSessionModelFromRecord,
+  buildFeatureSessionTitle,
+  buildNamedSessionTitle,
   selectEmptySessions,
   resolvePostCleanupState,
   searchInTextPure,
@@ -47,13 +45,9 @@ import {
   estimatePreambleCharCount,
   buildLightPrebuiltSessionRecord,
   buildSessionDirectoryEntries,
-  compareSidebarSessionReadModels,
-  SIDEBAR_SESSION_META_VERSION,
-  isSidebarSessionReadModelReady,
   EMPTY_SESSION_TOKEN_USAGE,
   sortSidebarSessions,
   trimSessionRecordForWire,
-  sliceSessionsForWire,
   cleanStudioFeatureIds,
 } from './session-helpers-pure.js';
 
@@ -83,12 +77,8 @@ export {
   estimatePreambleCharCount,
   buildLightPrebuiltSessionRecord,
   buildSessionDirectoryEntries,
-  compareSidebarSessionReadModels,
-  SIDEBAR_SESSION_META_VERSION,
-  isSidebarSessionReadModelReady,
   sortSidebarSessions,
   trimSessionRecordForWire,
-  sliceSessionsForWire,
   cleanStudioFeatureIds,
 };
 
@@ -168,75 +158,14 @@ export function createSessionHelpers(ctx) {
     // 「删除事务进行中」的线程成员查询（生产 = threadDelete 服务）：
     // 会话列表出口过滤用（见 excludeInflightDeleteSessions）。
     getInflightDeleteSessionIds = null,
+    // 启动后首次读取触发的一次性回填（生产 = session-reconcile 模块）。
+    // ADR-0062 决策 2：读路径唯一的 await 点，任务体不在本模块。
+    ensureAgentListReady = null,
   } = ctx;
-  const sidebarReadModelRetryAfter = new Map();
-
-function buildFeatureSessionTitle(featureName, createdAtIso) {
-  const date = new Date(createdAtIso);
-  const parts = [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0'),
-  ];
-  const time = [
-    String(date.getHours()).padStart(2, '0'),
-    String(date.getMinutes()).padStart(2, '0'),
-  ];
-  const base = cleanSessionText(featureName);
-  return base ? `${base} · ${parts.join('-')} ${time.join(':')}` : buildSessionTitle(createdAtIso);
-}
-
-function buildNamedSessionTitle(name, createdAtIso) {
-  return buildFeatureSessionTitle(name, createdAtIso);
-}
 
 async function getNextNewSessionTitle(agentId, openDirectory, projectId = '') {
   const index = await readSessionIndexShared(agentId);
   return `新对话${computeNextSessionNumber(index.sessions, openDirectory, { projectId })}`;
-}
-
-async function checkSessionHasSummary(agentId, sessionId) {
-  const handoffsDir = path.join(USER_DATA_ROOT, 'context-handoffs', sanitizeSessionFragment(agentId || 'programming-helper'));
-  try {
-    const files = await fs.readdir(handoffsDir);
-    for (const file of files) {
-      if (!file.startsWith('handoff-') || !file.endsWith('.json')) continue;
-      try {
-        const raw = await fs.readFile(path.join(handoffsDir, file), 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed.sourceSessionId === sessionId && !parsed.stats?.synthetic) {
-          return true;
-        }
-      } catch {}
-    }
-  } catch {}
-  return false;
-}
-
-async function buildSessionSummaryMap(agentId) {
-  const map = new Map();
-  const handoffsDir = path.join(USER_DATA_ROOT, 'context-handoffs', sanitizeSessionFragment(agentId || 'programming-helper'));
-  try {
-    const files = await fs.readdir(handoffsDir);
-    for (const file of files) {
-      if (!file.startsWith('handoff-') || !file.endsWith('.json')) continue;
-      try {
-        const raw = await fs.readFile(path.join(handoffsDir, file), 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed.sourceSessionId && !parsed.stats?.synthetic) {
-          const existing = map.get(parsed.sourceSessionId);
-          const thisCreatedAt = parsed.createdAt || '';
-          if (!existing || thisCreatedAt > (existing.createdAt || '')) {
-            map.set(parsed.sourceSessionId, {
-              sessionTitle: cleanSessionText(parsed.compactOutput?.sessionTitle),
-              createdAt: thisCreatedAt,
-            });
-          }
-        }
-      } catch {}
-    }
-  } catch {}
-  return map;
 }
 
 async function setSessionHasSummary(agentId, sessionId, hasSummary) {
@@ -297,207 +226,6 @@ async function readSessionSnapshotForContinuity(agentId, sessionId) {
   }
 }
 
-async function summarizePrebuiltSession(agentId, record, summaryMap, modelInfoMap) {
-  const sessionPath = getPrebuiltSessionFilePath(agentId, record.id);
-  const normalizedAgentId = sanitizeSessionFragment(agentId);
-  const metadata = normalizeSessionMetadata(record.metadata);
-  const workspaceState = isWorkspaceSessionAgent(agentId)
-    ? await readWorkspaceState(agentId)
-    : null;
-  const isPhStyleWorkspace = PH_STYLE_WORKSPACE_AGENT_IDS.has(normalizedAgentId);
-  const formId = cleanSessionText(record.formId) || (isPhStyleWorkspace ? '' : 'startup-form');
-  const sourceForm = workspaceState?.forms?.[formId] || {};
-  const startupForm = isPhStyleWorkspace ? {} : (workspaceState?.forms?.['startup-form'] || {});
-  const featureName = cleanSessionText(record.featureName) || cleanSessionText(sourceForm.feature_name) || cleanSessionText(startupForm.feature_name);
-  const agentName = cleanSessionText(record.agentName) || cleanSessionText(sourceForm.agent_name || sourceForm.assembly_name) || cleanSessionText(startupForm.agent_name);
-  const taskTitle = cleanSessionText(record.taskTitle) || cleanSessionText(sourceForm.task_title) || cleanSessionText(startupForm.task_title);
-  const projectName = cleanSessionText(record.projectName);
-  const taskType = cleanSessionText(record.taskType) || cleanSessionText(sourceForm.task_type) || cleanSessionText(startupForm.task_type);
-  const goal = cleanSessionText(record.goal) || cleanSessionText(sourceForm.goal) || cleanSessionText(startupForm.goal);
-  const constraints = cleanSessionText(record.constraints) || cleanSessionText(sourceForm.constraints) || cleanSessionText(startupForm.constraints);
-  const expectedOutput = cleanSessionText(record.expectedOutput) || cleanSessionText(sourceForm.expected_output) || cleanSessionText(startupForm.expected_output);
-  const targetFiles = cleanSessionText(record.targetFiles) || cleanSessionText(sourceForm.target_files) || cleanSessionText(startupForm.target_files);
-  const referenceMaterials = cleanSessionText(record.referenceMaterials) || cleanSessionText(sourceForm.reference_materials) || cleanSessionText(startupForm.reference_materials);
-  // NOTE: Do NOT fall back to workspaceState.openDirectory for non-assembly
-  // agents. workspaceState.openDirectory is the *current* project directory,
-  // not the one the session was created with. Falling back here causes sessions
-  // with empty openDirectory to appear in every project the user opens.
-  const openDirectory = (normalizedAgentId === 'agent-creator' || normalizedAgentId === 'flow-workspace') && formId === 'assembly-form'
-    ? (
-        cleanSessionText(sourceForm.env_dir)
-        || cleanSessionText(record.openDirectory)
-      )
-    : cleanSessionText(record.openDirectory);
-  const displayName = (normalizedAgentId === 'agent-creator' || (normalizedAgentId === 'flow-workspace' && formId === 'assembly-form'))
-    ? agentName
-    : (isPhStyleWorkspace ? taskTitle : (normalizedAgentId === 'agent-studio' ? (projectName || goal) : featureName));
-  try {
-    const stat = await fs.stat(sessionPath);
-
-    // ── Fast path: use cached metadata when the session file hasn't changed ──
-    if (
-      record.fileMtimeMs === stat.mtimeMs &&
-      record.fileSize === stat.size &&
-      record.metaVersion === META_VERSION &&
-      typeof record.messageCount === 'number' &&
-      typeof record.preview !== 'undefined' &&
-      record.tokenUsage
-    ) {
-      // Fast path: file unchanged since last read, so the persisted values
-      // (captured at creation or updated on last file change) are authoritative.
-      // Ensure modelInfoMap has the needed role before delegating to the pure resolver.
-      const sTypeFP = cleanSessionText(record.sessionType) || 'main';
-      const effectiveMap = (modelInfoMap && modelInfoMap.default)
-        ? modelInfoMap
-        : { ...(modelInfoMap || {}), default: await resolveSessionModelInfo(agentId) };
-      const sessionModelInfo = resolveSessionModelFromRecord(record, effectiveMap);
-      const summaryInfo = summaryMap ? summaryMap.get(record.id) : null;
-      const compactTitle = summaryInfo?.sessionTitle || '';
-      return {
-        id: record.id,
-        title: cleanSessionText(record.title) || compactTitle || buildNamedSessionTitle(displayName, record.createdAt || stat.mtime.toISOString()),
-        featureName,
-        agentName,
-        projectName,
-        taskTitle,
-        taskType,
-        goal,
-        constraints,
-        expectedOutput,
-        targetFiles,
-        referenceMaterials,
-        workspaceAgentId: record.workspaceAgentId || 'main',
-        projectId: cleanSessionText(record.projectId),
-        sessionType: sTypeFP,
-        status: cleanSessionText(record.status),
-        archived: record.archived === true,
-        todo: record.todo === true,
-        metadata,
-        formId,
-        openDirectory,
-        createdAt: record.createdAt || stat.birthtime.toISOString(),
-        updatedAt: record.updatedAt || (record.savedAt ? new Date(record.savedAt).toISOString() : stat.mtime.toISOString()),
-        path: sessionPath,
-        exists: true,
-        bytes: stat.size,
-        messageCount: record.messageCount,
-        preview: cleanSessionText(record.preview),
-        hasSummary: summaryMap ? summaryMap.has(record.id) : (await checkSessionHasSummary(agentId, record.id)),
-        tokenUsage: record.tokenUsage,
-        contextLength: sessionModelInfo.contextLength || null,
-        compressRatio: sessionModelInfo.compressRatio || 80,
-        modelName: sessionModelInfo.modelName || '',
-      };
-    }
-
-    const parsed = await readSessionSnapshotFile(sessionPath);
-    const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
-    const preview = extractLastMessagePreview(messages);
-    const summaryInfo = summaryMap ? summaryMap.get(record.id) : null;
-    const compactTitle = summaryInfo?.sessionTitle || '';
-    const tokenUsage = extractTokenUsage(parsed);
-    const fallbackModelInfo = (modelInfoMap && modelInfoMap.default)
-      || await resolveSessionModelInfo(agentId);
-    // When the session file has changed (new activity), the session is running
-    // with the current model configuration. Use the live config values for both
-    // display and writeback so the index stays fresh.
-    const sessionModelInfo = {
-      modelName: fallbackModelInfo.modelName || '',
-      contextLength: fallbackModelInfo.contextLength || null,
-      compressRatio: fallbackModelInfo.compressRatio || 80,
-    };
-    const result = {
-      id: record.id,
-      title: cleanSessionText(record.title) || compactTitle || buildNamedSessionTitle(displayName, record.createdAt || stat.mtime.toISOString()),
-      featureName,
-      agentName,
-      projectName,
-      taskTitle,
-      taskType,
-      goal,
-      constraints,
-      expectedOutput,
-      targetFiles,
-      referenceMaterials,
-      workspaceAgentId: record.workspaceAgentId || 'main',
-      projectId: cleanSessionText(record.projectId),
-      sessionType: cleanSessionText(record.sessionType) || 'main',
-      status: cleanSessionText(record.status),
-      archived: record.archived === true,
-      todo: record.todo === true,
-      metadata,
-      formId,
-      openDirectory,
-      createdAt: record.createdAt || stat.birthtime.toISOString(),
-      updatedAt: typeof parsed?.savedAt === 'number' ? new Date(parsed.savedAt).toISOString() : (record.updatedAt || stat.mtime.toISOString()),
-      path: sessionPath,
-      exists: true,
-      bytes: stat.size,
-      messageCount: messages.length,
-      preview,
-      hasSummary: summaryMap ? summaryMap.has(record.id) : (await checkSessionHasSummary(agentId, record.id)),
-      tokenUsage,
-      contextLength: sessionModelInfo.contextLength || null,
-      compressRatio: sessionModelInfo.compressRatio || 80,
-      modelName: sessionModelInfo.modelName || '',
-    };
-    // Attach writeback payload as non-enumerable so it doesn't leak into API JSON responses
-    Object.defineProperty(result, '_metaWriteback', {
-      value: {
-        fileMtimeMs: stat.mtimeMs,
-        fileSize: stat.size,
-        messageCount: messages.length,
-        preview,
-        tokenUsage,
-        savedAt: typeof parsed?.savedAt === 'number' ? parsed.savedAt : null,
-        metaVersion: META_VERSION,
-        modelName: sessionModelInfo.modelName || '',
-        contextLength: sessionModelInfo.contextLength || null,
-        compressRatio: sessionModelInfo.compressRatio || 80,
-      },
-      enumerable: false,
-      configurable: true,
-    });
-    return result;
-  } catch {
-    return {
-      id: record.id,
-      title: record.title || buildNamedSessionTitle(displayName, record.createdAt || new Date().toISOString()),
-      featureName,
-      agentName,
-      projectName,
-      taskTitle,
-      taskType,
-      goal,
-      constraints,
-      expectedOutput,
-      targetFiles,
-      referenceMaterials,
-      workspaceAgentId: record.workspaceAgentId || 'main',
-      projectId: cleanSessionText(record.projectId),
-      sessionType: cleanSessionText(record.sessionType) || 'main',
-      status: cleanSessionText(record.status),
-      archived: record.archived === true,
-      todo: record.todo === true,
-      metadata,
-      formId,
-      openDirectory,
-      createdAt: record.createdAt || new Date().toISOString(),
-      updatedAt: record.updatedAt || record.createdAt || new Date().toISOString(),
-      path: sessionPath,
-      exists: false,
-      bytes: 0,
-      messageCount: 0,
-      preview: '',
-      hasSummary: false,
-      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      contextLength: null,
-      compressRatio: 80,
-      modelName: '',
-    };
-  }
-}
-
 async function cleanupEmptySessions(agentId) {
   const index = await readSessionIndex(agentId);
 
@@ -546,254 +274,6 @@ async function cleanupEmptySessions(agentId) {
   return toDelete.length;
 }
 
-async function listPrebuiltSessionsRich(agentId, options = {}) {
-  const startedAt = Date.now();
-  const index = await readSessionIndex(agentId);
-  const indexLoadedAt = Date.now();
-  const summaryMap = await buildSessionSummaryMap(agentId);
-  const summariesLoadedAt = Date.now();
-  const modelInfoMap = await buildSessionModelInfoMap(agentId);
-  const modelsLoadedAt = Date.now();
-  const sessions = await Promise.all(index.sessions.map((record) => summarizePrebuiltSession(agentId, record, summaryMap, modelInfoMap)));
-  const sessionsLoadedAt = Date.now();
-
-  // ── Batch writeback of stale index metadata ──
-  const writebacks = [];
-  for (const s of sessions) {
-    if (s?._metaWriteback) {
-      writebacks.push({ id: s.id, updatedAt: s.updatedAt, ...s._metaWriteback });
-      delete s._metaWriteback;
-    }
-  }
-  if (writebacks.length > 0) {
-    updateSessionIndex(agentId, (idx) => {
-      let dirty = false;
-      const sessionMap = new Map(idx.sessions.map((s) => [s.id, s]));
-      for (const wb of writebacks) {
-        const existing = sessionMap.get(wb.id);
-        if (!existing) continue;
-        if (
-          existing.fileMtimeMs === wb.fileMtimeMs &&
-          existing.fileSize === wb.fileSize &&
-          existing.metaVersion === wb.metaVersion
-        ) continue; // already up-to-date (concurrent list may have written first)
-        dirty = true;
-        sessionMap.set(wb.id, {
-          ...existing,
-          fileMtimeMs: wb.fileMtimeMs,
-          fileSize: wb.fileSize,
-          messageCount: wb.messageCount,
-          preview: wb.preview,
-          tokenUsage: wb.tokenUsage,
-          savedAt: wb.savedAt,
-          metaVersion: wb.metaVersion,
-          updatedAt: wb.updatedAt,
-          modelName: wb.modelName || existing.modelName || '',
-          contextLength: wb.contextLength ?? existing.contextLength ?? null,
-          compressRatio: wb.compressRatio ?? existing.compressRatio ?? 80,
-        });
-      }
-      if (!dirty) return idx;
-      return { ...idx, sessions: Array.from(sessionMap.values()) };
-    }).catch(e => console.warn(e));
-  }
-
-  sessions.sort((left, right) => {
-    const aUpdated = String(right.updatedAt || '');
-    const bUpdated = String(left.updatedAt || '');
-    if (aUpdated !== bUpdated) return aUpdated.localeCompare(bUpdated);
-    const aCreated = String(right.createdAt || '');
-    const bCreated = String(left.createdAt || '');
-    if (aCreated !== bCreated) return aCreated.localeCompare(bCreated);
-    return String(right.id || '').localeCompare(String(left.id || ''));
-  });
-  const readModelStartedAt = Date.now();
-  const sidebarReadModelComparison = compareSidebarSessionReadModels(
-    index.sessions.map((record) => buildLightPrebuiltSessionRecord(agentId, record)),
-    sessions,
-  );
-  const readModelMs = Date.now() - readModelStartedAt;
-  const defaultModelInfo = modelInfoMap.default || modelInfoMap.main || {};
-  const perfEvent = {
-    kind: 'list_perf',
-    operation: 'list_sessions',
-    phase: 'completed',
-    agentId: String(agentId || '').slice(0, 128),
-    sessionCount: sessions.length,
-    handoffSummaryCount: summaryMap.size,
-    writebackCount: writebacks.length,
-    indexMs: indexLoadedAt - startedAt,
-    handoffMs: summariesLoadedAt - indexLoadedAt,
-    modelMs: modelsLoadedAt - summariesLoadedAt,
-    sessionsMs: sessionsLoadedAt - modelsLoadedAt,
-    readModelMs,
-    ...sidebarReadModelComparison,
-    totalMs: Date.now() - startedAt,
-    result: 'success',
-  };
-  void recordSidebarDiagnosticEvent(perfEvent, { source: 'server' });
-  // 降级读模型的响应面与索引读模型保持同一 wire 口径（coder 排除、分页切片、
-  // 字段裁剪）：30s 降级窗口内分页请求若返回全量富列表，前端会看到 coder 混入
-  // 与计数漂移。activeSessionId 取过滤前的 sessions[0]（active 会话与列表
-  // 过滤无关）。成员表读取一次复用（同文件版本同引用）。
-  const membership = await readThreadMembership(agentId);
-  const richPageOptions = {
-    projectDir: options.sessionProjectDir,
-    projectId: options.sessionProjectId,
-    query: options.sessionQuery,
-    archived: options.sessionArchived,
-    offset: options.sessionOffset,
-    limit: options.sessionLimit,
-    // ADR-0032 列表口径：计数/切片按线程归档状态，历史代成员不进入
-    threadMembership: membership,
-  };
-  const richPageActive = options.sessionProjectDir !== undefined
-    || options.sessionProjectId !== undefined
-    || options.sessionQuery !== undefined
-    || options.sessionArchived !== undefined
-    || options.sessionOffset !== undefined
-    || options.sessionLimit !== undefined
-    ;
-  let wireSessions = sessions;
-  let richPageMeta = {};
-  if (richPageActive) {
-    const page = sliceSessionsForWire(sessions, richPageOptions);
-    wireSessions = page.slice;
-    richPageMeta = {
-      sessionTotal: page.total,
-      sessionOffset: page.offset,
-      sessionHasMore: page.offset + page.slice.length < page.total,
-      sessionProjectDir: String(options.sessionProjectDir || '') || null,
-      sessionProjectId: cleanSessionText(options.sessionProjectId) || null,
-      mainTotal: page.mainTotal,
-      archivedTotal: page.archivedTotal,
-    };
-  }
-  if (options.wireTrim === true) {
-    wireSessions = wireSessions.map(trimSessionRecordForWire);
-    if (!richPageActive) {
-      const counts = sliceSessionsForWire(sessions, {
-        threadMembership: membership,
-      });
-      richPageMeta = { mainTotal: counts.mainTotal, archivedTotal: counts.archivedTotal };
-    }
-  }
-  return {
-    revision: Number(index.revision) || 0,
-    activeSessionId: index.activeSessionId || (sessions[0]?.id ?? null),
-    contextLength: defaultModelInfo.contextLength || null,
-    compressRatio: defaultModelInfo.compressRatio || 80,
-    // PH 活动信号与索引读模型同契约（rich 降级窗口内排序不漂移）；非 PH
-    // agent 无消费方，不挂。
-    ...(PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agentId))
-      ? { phActivity: aggregateSessionActivity(sessions, membership) }
-      : {}),
-    ...richPageMeta,
-    sessions: wireSessions,
-  };
-}
-
-function buildSidebarSessionMigrationPatch(summary, hasSummary, existingRecord = {}) {
-  const writeback = summary?._metaWriteback && typeof summary._metaWriteback === 'object'
-    ? summary._metaWriteback
-    : {};
-  return {
-    title: cleanSessionText(summary?.title),
-    featureName: cleanSessionText(summary?.featureName),
-    agentName: cleanSessionText(summary?.agentName),
-    taskTitle: cleanSessionText(summary?.taskTitle),
-    taskType: cleanSessionText(summary?.taskType),
-    goal: cleanSessionText(summary?.goal),
-    constraints: cleanSessionText(summary?.constraints),
-    expectedOutput: cleanSessionText(summary?.expectedOutput),
-    targetFiles: cleanSessionText(summary?.targetFiles),
-    referenceMaterials: cleanSessionText(summary?.referenceMaterials),
-    sessionType: cleanSessionText(summary?.sessionType) || 'main',
-    status: cleanSessionText(summary?.status),
-    archived: summary?.archived === true,
-    todo: summary?.todo === true,
-    metadata: normalizeSessionMetadata(summary?.metadata),
-    formId: cleanSessionText(summary?.formId),
-    openDirectory: cleanSessionText(summary?.openDirectory),
-    createdAt: cleanSessionText(summary?.createdAt) || new Date().toISOString(),
-    updatedAt: cleanSessionText(summary?.updatedAt) || cleanSessionText(summary?.createdAt) || new Date().toISOString(),
-    fileMtimeMs: Number.isFinite(writeback.fileMtimeMs) ? writeback.fileMtimeMs : existingRecord.fileMtimeMs,
-    fileSize: Number.isFinite(writeback.fileSize) ? writeback.fileSize : (Number(summary?.bytes) || existingRecord.fileSize || 0),
-    messageCount: Number.isFinite(summary?.messageCount) ? summary.messageCount : 0,
-    preview: cleanSessionText(summary?.preview),
-    hasSummary: hasSummary === true,
-    tokenUsage: summary?.tokenUsage && typeof summary.tokenUsage === 'object'
-      ? summary.tokenUsage
-      : { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-    savedAt: Number.isFinite(writeback.savedAt) ? writeback.savedAt : existingRecord.savedAt,
-    metaVersion: Number.isFinite(writeback.metaVersion) ? writeback.metaVersion : (existingRecord.metaVersion || META_VERSION),
-    modelName: cleanSessionText(summary?.modelName),
-    contextLength: Number.isFinite(summary?.contextLength) && summary.contextLength > 0
-      ? summary.contextLength
-      : null,
-    compressRatio: Number.isFinite(summary?.compressRatio) && summary.compressRatio > 0
-      ? summary.compressRatio
-      : 80,
-    sidebarMetaVersion: SIDEBAR_SESSION_META_VERSION,
-  };
-}
-
-function sessionChangedDuringSidebarMigration(before, current) {
-  if (!before || !current) return true;
-  return before.updatedAt !== current.updatedAt
-    || before.fileMtimeMs !== current.fileMtimeMs
-    || before.fileSize !== current.fileSize
-    || before.title !== current.title
-    || before.archived !== current.archived
-    || before.todo !== current.todo
-    || before.hasSummary !== current.hasSummary;
-}
-
-async function migrateSidebarSessionReadModel(agentId, initialIndex) {
-  const summaryMap = await buildSessionSummaryMap(agentId);
-  const modelInfoMap = await buildSessionModelInfoMap(agentId);
-  const sourceRecords = new Map(initialIndex.sessions.map((record) => [record.id, record]));
-  const richSessions = await Promise.all(initialIndex.sessions.map((record) =>
-    summarizePrebuiltSession(agentId, record, summaryMap, modelInfoMap)));
-  const richById = new Map(richSessions.map((session) => [session.id, session]));
-  const migrationCandidates = initialIndex.sessions.map((record) => ({
-    ...record,
-    ...buildSidebarSessionMigrationPatch(richById.get(record.id), summaryMap.has(record.id), record),
-  }));
-  const compatibility = compareSidebarSessionReadModels(
-    migrationCandidates.map((record) => buildLightPrebuiltSessionRecord(agentId, record)),
-    richSessions,
-  );
-  if (
-    compatibility.missingCount > 0
-    || compatibility.extraCount > 0
-    || compatibility.mismatchedSessionCount > 0
-  ) {
-    const error = new Error('Sidebar session migration failed compatibility validation');
-    error.code = 'sidebar_read_model_mismatch';
-    throw error;
-  }
-
-  return updateSessionIndex(agentId, (current) => {
-    let changed = false;
-    const sessions = current.sessions.map((record) => {
-      if (isSidebarSessionReadModelReady(record)) return record;
-      const sourceRecord = sourceRecords.get(record.id);
-      const rich = richById.get(record.id);
-      // A runtime/title/archive mutation may race the one-time migration. Do
-      // not overwrite fresher state; the guarded production path will use the
-      // rich fallback for this request and retry migration on the next read.
-      if (!rich || sessionChangedDuringSidebarMigration(sourceRecord, record)) return record;
-      changed = true;
-      return {
-        ...record,
-        ...buildSidebarSessionMigrationPatch(rich, summaryMap.has(record.id), record),
-      };
-    });
-    return changed ? { ...current, sessions } : current;
-  });
-}
-
 // 侧栏投影缓存：PH 索引可达数千会话，秒级轮询（get_connected_agents 与
 // prebuilt_sessions 条件刷新）每次重复「全量 buildLight + 排序」是主线程
 // CPU 停顿的主要来源之一（服务进程实测 readModelMs p50 134ms，单轮 ga 主
@@ -806,25 +286,17 @@ async function migrateSidebarSessionReadModel(agentId, initialIndex) {
 // 原样透出），调用方只读，不得修改（readSessionIndexShared 同款契约）。
 const _sidebarProjectionCache = new WeakMap(); // index → Map<membership, projection>
 
+/**
+ * 会话列表读取（ADR-0062 决策 1 / 2）：索引是唯一读模型。
+ *
+ * 本函数及其下游不 stat / 不读会话文件 / 不扫 handoff 目录 / 不写索引；
+ * 不满足记录契约的记录照常返回，缺失字段以空值占位（`buildLightPrebuiltSessionRecord`
+ * 的默认值），不隐藏、不报错。修复在离线对账任务里，见 session-reconcile.js。
+ */
 async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
   const startedAt = Date.now();
-  let index = await readSessionIndexShared(agentId);
+  const index = await readSessionIndexShared(agentId);
   const indexLoadedAt = Date.now();
-  let migratedCount = 0;
-  const incompleteCount = index.sessions.filter((record) => !isSidebarSessionReadModelReady(record)).length;
-  if (incompleteCount > 0) {
-    // 迁移入参为共享只读索引（migrateSidebarSessionReadModel 只读消费，写回
-    // 经 updateSessionIndex 自行克隆），返回独立对象；迁移路径的投影不进缓
-    // 存——写回后文件版本变化，下一轮共享读取自然以新身份重建。
-    index = await migrateSidebarSessionReadModel(agentId, index);
-    migratedCount = incompleteCount;
-    const remainingIncomplete = index.sessions.filter((record) => !isSidebarSessionReadModelReady(record));
-    if (remainingIncomplete.length > 0) {
-      const error = new Error('Sidebar session read model is incomplete');
-      error.code = 'sidebar_read_model_incomplete';
-      throw error;
-    }
-  }
 
   const readModelStartedAt = Date.now();
   // activeSessionId 回退链保持旧语义：索引声明值 → （分页路径）db meta →
@@ -842,24 +314,28 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
   const membership = await readThreadMembership(agentId);
   let sessions = [];
   if (!pageActive) {
-    // 全量投影只供未分页的内部消费；分页列表由 SQLite 直接返回当前页，
+    // 全量投影只供未分页的内部消费（调度、远程连接、变更接口回带列表、
+    // /api/agents 的 workspace_sessions）；分页列表由 SQLite 直接返回当前页，
     // 避免查询下推后仍在 JS 全量 buildLight + sort。
-    let byMembership = migratedCount > 0 ? null : _sidebarProjectionCache.get(index);
-    if (!byMembership && migratedCount === 0) {
+    //
+    // 注意：本分支不做线程 head 过滤（历史代成员照常以普通行返回），与切换
+    // 前的富读取全量分支一致——这是既有行为，不是本次切换引入的。是否过滤
+    // 取决于上述消费方是否需要 head 口径，属 ADR-0062 遗留项，待一并决定；
+    // 分页路径（下方 pageActive 分支）严格按 ADR-0032 过滤 head。
+    let byMembership = _sidebarProjectionCache.get(index);
+    if (!byMembership) {
       byMembership = new Map();
       _sidebarProjectionCache.set(index, byMembership);
     }
-    let projection = byMembership && byMembership.get(membership);
+    let projection = byMembership.get(membership);
     if (!projection) {
       projection = {
         revision: Number(index.revision) || 0,
         sessions: sortSidebarSessions(index.sessions.map((record) =>
           buildLightPrebuiltSessionRecord(agentId, record))),
       };
-      if (byMembership) {
-        byMembership.clear();
-        byMembership.set(membership, projection);
-      }
+      byMembership.clear();
+      byMembership.set(membership, projection);
     }
     sessions = projection.sessions;
   }
@@ -880,21 +356,19 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
     archived: options.sessionArchived,
     offset: options.sessionOffset,
     limit: options.sessionLimit,
-    // ADR-0032 列表口径：一行 = 一段对话，历史代成员不进入切片与计数、head
-    // 按线程归档状态分桶。PH 的列表请求走本函数（索引读模型），rich 降级路径
-    // 早已接入同一口径——此处漏接会让历史代成员以普通会话行返回，「我的对话」
-    // 混入 900+ 条只该经「历史 · N」入口到达的旧代记录，分页键位与计数同步
-    // 失真（实测 2116 vs 应有的 1717）。成员表复用上方已读取的共享实例
-    // （同文件版本同引用），不二次读取。
+    // ADR-0032 列表口径：一行 = 一段对话——**分页路径**按线程 head 过滤，
+    // 历史代成员既不进切片也不进计数，head 按线程归档状态分桶。漏接会让历史
+    // 代成员以普通会话行返回，「我的对话」混入 900+ 条只该经「历史 · N」入口
+    // 到达的旧代记录，分页键位与计数同步失真（实测 2116 vs 应有的 1717）。
+    // 无分页的全量路径（下方 `!pageActive` 分支）供内部消费方使用，不做 head
+    // 过滤，与切换前一致——属 ADR-0062 遗留项，待 workspace_sessions 消费方
+    // 口径一并决定（见该分支注释）。成员表复用上方已读取的共享实例（同文件
+    // 版本同引用），不二次读取。
     threadMembership: membership,
   };
   let wireSessions = sessions;
   let pageMeta = {};
-  // PH 活动信号（目录/项目排序）：分页路径从 DB 事务带回（querySessionIndexPage
-  // 同事务聚合）；全量投影路径在内存 sessions 上聚合（projection 缓存命中时零
-  // DB 往返，千级遍历毫秒内）。精确 sessionId 查询不带（前端属性级合并保留
-  // 上一快照的信号）。
-  let phActivity = null;
+  let phActivity;
   if (pageActive) {
     const page = await querySessionIndexPage(agentId, {
       projectDir: pageOptions.projectDir,
@@ -928,10 +402,8 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
   if (options.wireTrim === true) {
     wireSessions = wireSessions.map(trimSessionRecordForWire);
     if (!pageActive) {
-      const counts = sliceSessionsForWire(sessions, {
-        threadMembership: membership,
-      });
-      pageMeta = { mainTotal: counts.mainTotal, archivedTotal: counts.archivedTotal };
+      // 计数与分页同一实现（SQL），JS 副本已删除（ADR-0062 决策 3）。
+      pageMeta = await countSessionIndexPage(agentId, { threadMembership: membership });
     }
   }
 
@@ -942,7 +414,6 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
       phase: 'completed',
       agentId: String(agentId || '').slice(0, 128),
       sessionCount: wireSessions.length,
-      writebackCount: migratedCount,
       indexMs: indexLoadedAt - startedAt,
       handoffMs: 0,
       sessionsMs: 0,
@@ -969,42 +440,20 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
   };
 }
 
+/**
+ * 会话列表读取（唯一入口）。
+ *
+ * 读路径在这里有且只有一处 `await` 它模块的任务：`ensureAgentListReady`
+ * 的一次性回填（ADR-0062 决策 2——升级步骤，不是读路径的修复分支）。
+ * 之后同一 agent 的读取立即返回，不回退、不重算、不写索引。
+ */
 async function listPrebuiltSessions(agentId, options = {}) {
-  const useIndexReadModel = PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agentId))
-    && options.forceRich !== true;
-  const settle = (result) => excludeInflightDeleteSessions(
+  if (typeof ensureAgentListReady === 'function') await ensureAgentListReady(agentId);
+  const result = await listPrebuiltSessionsFromIndex(agentId, options);
+  return excludeInflightDeleteSessions(
     result,
-    typeof getInflightDeleteSessionIds === 'function'
-      ? getInflightDeleteSessionIds(agentId)
-      : [],
+    typeof getInflightDeleteSessionIds === 'function' ? getInflightDeleteSessionIds(agentId) : [],
   );
-  if (!useIndexReadModel) return settle(await listPrebuiltSessionsRich(agentId, options));
-  const retryAfter = Number(sidebarReadModelRetryAfter.get(agentId)) || 0;
-  if (retryAfter > Date.now()) return settle(await listPrebuiltSessionsRich(agentId, options));
-  try {
-    const result = await listPrebuiltSessionsFromIndex(agentId, options);
-    sidebarReadModelRetryAfter.delete(agentId);
-    return settle(result);
-  } catch (error) {
-    // A corrupt legacy record or a concurrent write must not make every
-    // connected-agents poll repeat both migration and rich fallback work.
-    // No timer is retained; the next request after the bounded window retries.
-    sidebarReadModelRetryAfter.set(agentId, Date.now() + 30_000);
-    void recordSidebarDiagnosticEvent({
-      kind: 'list_perf',
-      operation: 'list_sessions_index',
-      phase: 'fallback',
-      agentId: String(agentId || '').slice(0, 128),
-      result: 'degraded',
-      errorCode: error?.code || 'sidebar_read_model_failed',
-    }, { source: 'server' });
-    return settle(await listPrebuiltSessionsRich(agentId, options));
-  }
-}
-
-async function buildSessionModelInfoMap(agentId) {
-  const map = { default: await resolveSessionModelInfo(agentId) };
-  return map;
 }
 
 async function createPrebuiltSession(agentId, options = {}) {
@@ -1216,7 +665,8 @@ async function createPrebuiltSession(agentId, options = {}) {
     messageCount: 0,
     preview: '',
     tokenUsage: EMPTY_SESSION_TOKEN_USAGE,
-    sidebarMetaVersion: SIDEBAR_SESSION_META_VERSION,
+    // 记录契约版本（ADR-0062 决策 3）：唯一版本号，创建即满足契约、无需回填。
+    metaVersion: META_VERSION,
     createdAt,
     updatedAt: createdAt,
   };
@@ -1314,13 +764,12 @@ async function createPrebuiltSession(agentId, options = {}) {
     }
   }
 
-  if (options.returnSummary === false) {
-    return Object.assign(buildLightPrebuiltSessionRecord(agentId, record), { indexRevision: committedRevision });
-  }
-  return Object.assign(await summarizePrebuiltSession(agentId, record), { indexRevision: committedRevision });
+  // 响应就是索引记录本身（ADR-0062 决策 1/2）：写入点已经把派生字段写全，
+  // 读回不经会话文件、也不需要第二套组装。
+  return Object.assign(buildLightPrebuiltSessionRecord(agentId, record), { indexRevision: committedRevision });
 }
 
-async function activatePrebuiltSession(agentId, sessionId, options = {}) {
+async function activatePrebuiltSession(agentId, sessionId) {
   const updatedIndex = await updateSessionIndex(agentId, (index) => {
     const session = index.sessions.find((s) => s.id === sessionId);
     if (!session) {
@@ -1425,10 +874,7 @@ async function activatePrebuiltSession(agentId, sessionId, options = {}) {
     }
   }
 
-  if (options?.returnSummary === false) {
-    return Object.assign(buildLightPrebuiltSessionRecord(agentId, existing), { indexRevision: Number(updatedIndex.revision) || 0 });
-  }
-  return Object.assign(await summarizePrebuiltSession(agentId, existing), { indexRevision: Number(updatedIndex.revision) || 0 });
+  return Object.assign(buildLightPrebuiltSessionRecord(agentId, existing), { indexRevision: Number(updatedIndex.revision) || 0 });
 }
 
 async function deletePrebuiltSession(agentId, sessionId, options = {}) {
@@ -1730,8 +1176,6 @@ async function resolveContextLength(agentId) {
     buildFeatureSessionTitle,
     buildNamedSessionTitle,
     getNextNewSessionTitle,
-    checkSessionHasSummary,
-    buildSessionSummaryMap,
     setSessionHasSummary,
     buildLightPrebuiltSessionRecord,
     findSessionSummary,
@@ -1740,7 +1184,6 @@ async function resolveContextLength(agentId) {
     buildSessionTrimPreview,
     buildSessionTrimMessagePreview,
     estimatePreambleCharCount,
-    summarizePrebuiltSession,
     getSearchIndexPath,
     loadPersistentSearchIndex,
     savePersistentSearchIndex,
@@ -1750,7 +1193,6 @@ async function resolveContextLength(agentId) {
     searchSessionsContent,
     cleanupEmptySessions,
     listPrebuiltSessions,
-    buildSessionModelInfoMap,
     updateSessionIndex,
     createPrebuiltSession,
     activatePrebuiltSession,

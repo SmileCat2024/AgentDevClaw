@@ -1,7 +1,7 @@
 import path from 'path';
 import { promises as fs } from 'fs';
 import {
-  AGENTS_ROOT, HIDDEN_PREBUILT_AGENT_IDS, VIEWER_ORIGIN, PROJECT_ROOT, PH_STYLE_WORKSPACE_AGENT_IDS, AGENT_USER_CONFIG_PATH,
+  AGENTS_ROOT, HIDDEN_PREBUILT_AGENT_IDS, VIEWER_ORIGIN, PROJECT_ROOT, AGENT_USER_CONFIG_PATH,
 } from '../shared/constants.js';
 import { sanitizeSessionFragment, cleanSessionText } from '../shared/string-helpers.js';
 import { viewerFetch } from '../shared/viewer-fetch.js';
@@ -333,20 +333,18 @@ export function createAgentDiscoveryModule(ctx) {
     if (!requestedSessionId) {
       return fallbackName;
     }
-    // 只有 agent-creator 的 assembly 会话使用 summarize 结果命名 runtime；
-    // 其他 agent（如 programming-helper）读 index + summarize 只为最终回落
-    // fallbackName，纯浪费——在进入读路径前早退。
+    // 只有 agent-creator 的 assembly 会话用索引记录里的名字命名 runtime；
+    // 其他 agent（如 programming-helper）查索引只为最终回落 fallbackName，
+    // 纯浪费——在进入读路径前早退。
     if (sanitizeSessionFragment(agent?.id) !== 'agent-creator') {
       return fallbackName;
     }
 
     try {
       const sessionIndex = await readSessionIndex(agent.id);
-      const sessionRecord = sessionIndex.sessions.find((session) => cleanSessionText(session?.id) === requestedSessionId) || { id: requestedSessionId };
-      const sessionSummary = await sessionApi.summarizePrebuiltSession(agent.id, sessionRecord);
-      const formId = cleanSessionText(sessionSummary?.formId);
-      if (sanitizeSessionFragment(agent?.id) === 'agent-creator' && formId === 'assembly-form') {
-        return cleanSessionText(sessionSummary?.agentName) || cleanSessionText(sessionSummary?.title) || fallbackName;
+      const sessionRecord = sessionIndex.sessions.find((session) => cleanSessionText(session?.id) === requestedSessionId) || null;
+      if (cleanSessionText(sessionRecord?.formId) === 'assembly-form') {
+        return cleanSessionText(sessionRecord?.agentName) || cleanSessionText(sessionRecord?.title) || fallbackName;
       }
     } catch {
     }
@@ -354,18 +352,13 @@ export function createAgentDiscoveryModule(ctx) {
     return fallbackName;
   }
 
+  // 快照读取走同一个索引读模型（ADR-0062 决策 1：名单门控退役）。一次性回填
+  // 的等待由 listPrebuiltSessions 统一负责，这里不另开分支。
   async function readWorkspaceSessionSnapshot(agentId) {
-    if (PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agentId))) {
-      return sessionApi.listPrebuiltSessions(agentId, {
-        recordDiagnostics: false,
-        includeModelDefaults: false,
-      });
-    }
-    const index = await readSessionIndex(agentId);
-    return {
-      activeSessionId: index.activeSessionId || null,
-      sessions: index.sessions.map((record) => sessionApi.buildLightPrebuiltSessionRecord(agentId, record)),
-    };
+    return sessionApi.listPrebuiltSessions(agentId, {
+      recordDiagnostics: false,
+      includeModelDefaults: false,
+    });
   }
 
   async function readActiveWorkspaceSessionMeta(agent) {

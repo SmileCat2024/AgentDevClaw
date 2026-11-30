@@ -178,7 +178,7 @@ export function setupTokenRefreshRoute(app, express) {
           });
         }
 
-        // 写入路径须与 summarizePrebuiltSession 读取路径一致: runtime.usageStats.lastRequestUsage
+        // 写入路径须与派生函数（session-reconcile 的 extractTokenUsage）读取路径一致: runtime.usageStats.lastRequestUsage
         if (!sessionData.runtime) sessionData.runtime = {};
         if (!sessionData.runtime.usageStats) sessionData.runtime.usageStats = {};
         sessionData.runtime.usageStats.lastRequestUsage = {

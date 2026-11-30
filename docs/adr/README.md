@@ -25,6 +25,7 @@
 - [0042 IM 渠道线程化](0042-im-channel-thread-binding.md) — 线路绑定与接线员均线程化，平台连接归门户，轮次结果事件回流（Proposed）
 - [0047 线程接续指令恢复语义](0047-thread-succession-command-recovery-semantics.md) — 分离命令接收、runtime 消费与业务执行承诺；持久确认、原子换头、待核对事实及入口收口（已接受）
 - [0048 会话标注跨接续的锚位语义](0048-annotation-anchor-semantics-across-continuation.md) — turn 编号空间按会话界定：trim/branch live 导入，summary 系降级 dormant（不参与本会话匹配，防碰撞误高亮）
+- [0062 会话列表只读索引读模型](0062-session-list-index-only-read-model.md) — 读路径不重算、不回退、不写；全部 agent 统一只读索引，不完整与过时记录由离线对账任务修（启动后首次读取 + runtime 结束触发），读路径守卫与写入点清单门禁
 
 ## 运行时与执行环境
 

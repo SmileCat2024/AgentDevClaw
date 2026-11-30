@@ -12,9 +12,10 @@ import { getGroupChatsForSidebar } from './group-chat.js';
 import { readWorkspaceState } from './workspace.js';
 import {
   trimSessionRecordForWire,
-  sliceSessionsForWire,
+  buildLightPrebuiltSessionRecord,
   buildChildRuntimeAgent,
 } from './session-helpers-pure.js';
+import { querySessionIndexPage } from '../shared/session-access.js';
 import { readWorkspaceVisibilityOverrides, readSidebarSessionsVisibilityOverrides } from './workspace-settings.js';
 import { getThreadControl } from '../thread-control/thread-controller.js';
 import { readThreadMembership } from '../shared/thread-membership.js';
@@ -38,22 +39,41 @@ import { performance } from 'node:perf_hooks';
 // 且绑定 Session 的 managed Runtime）以 sidebarVisible 下发，前端纯消费。
 const CONNECTED_PAGE_LIMIT = 60;
 
+/**
+ * 索引分页查询 → wire 会话条目（唯一实现，ADR-0062 决策 3）。
+ *
+ * 计数与切片都由 SQL 在同一次事务里产出（`querySessionIndexPage`），JS 副本
+ * `sliceSessionsForWire` 已删除。线程口径（ADR-0032）：只取 head 或无线程会话，
+ * 历史代成员既不进切片也不进计数。
+ */
+async function readWireSessionPage(agentId, { projectId = '', projectDir = '', limit = 0 } = {}) {
+  // 归属过滤与分页谓词只在 SQL 里存在（ADR-0062 决策 3）：projectId 收窄到
+  // 项目集合，projectDir 收窄到目录集合（排除项目会话）；两者都缺省 = 全量。
+  const page = await querySessionIndexPage(agentId, {
+    ...(projectId ? { projectId } : {}),
+    ...(!projectId && projectDir ? { projectDir } : {}),
+    ...(limit > 0 ? { limit } : {}),
+    threadMembership: await readThreadMembership(agentId),
+  });
+  return {
+    sessions: page.slice.map((entry) => trimSessionRecordForWire({
+      ...buildLightPrebuiltSessionRecord(agentId, entry.record),
+      archived: entry.archived,
+    })),
+    total: page.total,
+    mainTotal: page.mainTotal,
+    archivedTotal: page.archivedTotal,
+  };
+}
+
 export async function buildWireSessionsSnapshot(agentId, workspaceSessions) {
-  const sessions = Array.isArray(workspaceSessions?.sessions) ? workspaceSessions.sessions : [];
-  const trimmed = sessions.map(trimSessionRecordForWire);
   if (!PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agentId))) {
-    return { ...workspaceSessions, sessions: trimmed };
+    const sessions = Array.isArray(workspaceSessions?.sessions) ? workspaceSessions.sessions : [];
+    return { ...workspaceSessions, sessions: sessions.map(trimSessionRecordForWire) };
   }
   // PH 回退（workspace_state 不可读）：仍带分页元信息（全量已加载），
   // 前端据 sessionTotal 字段存在性判定分页语义，不因缺字段回退混乱。
-  //
-  // 口径一致性（ADR-0032）：sessions / sessionTotal 必须与 mainTotal /
-  // archivedTotal 同源。此前 sessions 与 sessionTotal 用未过滤的全量，计数
-  // 却按线程成员口径——历史代成员既以普通行返回，又让「加载更多」的进度
-  // 分母虚高（已显示数永远追不上 sessionTotal），前端会持续提示还有更多。
-  const page = sliceSessionsForWire(sessions, {
-    threadMembership: await readThreadMembership(agentId),
-  });
+  const page = await readWireSessionPage(agentId);
   return {
     ...workspaceSessions,
     sessionProjectDir: null,
@@ -62,7 +82,7 @@ export async function buildWireSessionsSnapshot(agentId, workspaceSessions) {
     sessionHasMore: false,
     mainTotal: page.mainTotal,
     archivedTotal: page.archivedTotal,
-    sessions: page.slice.map(trimSessionRecordForWire),
+    sessions: page.sessions,
   };
 }
 
@@ -73,7 +93,6 @@ export async function buildWireSessionsSnapshot(agentId, workspaceSessions) {
 // 口径，表现为「对话加载不出来」。调用方可显式传 projectId / projectDir；
 // 缺省时回退目录语义（既有行为，纯目录用户不变）。
 export async function buildPhProjectScopedSnapshot(agentId, workspaceSessions, ownership = {}) {
-  const sessions = Array.isArray(workspaceSessions?.sessions) ? workspaceSessions.sessions : [];
   const requestedProjectId = String(ownership?.projectId || '').trim();
   let projectDir = String(ownership?.projectDir || '').trim();
   if (!requestedProjectId && !projectDir) {
@@ -83,11 +102,9 @@ export async function buildPhProjectScopedSnapshot(agentId, workspaceSessions, o
     } catch { /* workspace state unavailable → unpaged trim */ }
   }
   if (!requestedProjectId && !projectDir) return buildWireSessionsSnapshot(agentId, workspaceSessions);
-  const page = sliceSessionsForWire(sessions, {
+  const page = await readWireSessionPage(agentId, {
     ...(requestedProjectId ? { projectId: requestedProjectId } : { projectDir }),
     limit: CONNECTED_PAGE_LIMIT,
-    // ADR-0032 列表口径：计数/切片按线程归档状态，历史代成员不进入
-    threadMembership: await readThreadMembership(agentId),
   });
   return {
     ...workspaceSessions,
@@ -97,10 +114,10 @@ export async function buildPhProjectScopedSnapshot(agentId, workspaceSessions, o
     sessionProjectId: requestedProjectId || null,
     sessionTotal: page.total,
     sessionOffset: 0,
-    sessionHasMore: page.slice.length < page.total,
+    sessionHasMore: page.sessions.length < page.total,
     mainTotal: page.mainTotal,
     archivedTotal: page.archivedTotal,
-    sessions: page.slice.map(trimSessionRecordForWire),
+    sessions: page.sessions,
   };
 }
 

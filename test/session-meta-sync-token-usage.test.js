@@ -230,19 +230,19 @@ test('新建会话的索引记录用量为四键规范形状', async () => {
   );
 });
 
-test('存量三键零用量记录：列表读取不触发迁移、不降级，数值原样', async () => {
+test('存量三键零用量记录：列表读取不写索引、不降级，数值原样', async () => {
   const helpers = makeHelpers();
   const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false });
   const filePath = writeSessionSnapshot(session.id, 6, FILE_USAGE);
   await damageRecordToThreeKeyShape(session.id, filePath);
 
-  // 迁移写回会推进索引 revision；不迁移 = revision 原样
+  // 读路径不写索引（ADR-0062 决策 2）：revision 原样
   const revisionBefore = (await readSessionIndex(AGENT)).revision;
   const listed = await helpers.listPrebuiltSessions(AGENT);
   const wire = listed.sessions.find((s) => s.id === session.id);
   assert.ok(wire, '列表应包含该会话');
 
-  assert.equal(listed.revision, revisionBefore, '列表读取不得推进索引 revision（无迁移写回）');
+  assert.equal(listed.revision, revisionBefore, '列表读取不得推进索引 revision（读路径只读）');
 
   // 纯索引读模型的透传特征：preview / tokenUsage 原样来自索引记录。
   // 若发生富读取降级，preview 会被文件内容（m5）覆盖、tokenUsage 会被
@@ -251,27 +251,26 @@ test('存量三键零用量记录：列表读取不触发迁移、不降级，�
   assert.equal(wire.messageCount, 6);
   assert.deepEqual(wire.tokenUsage, { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
 
-  // 稳定：第二次读取同样不迁移
+  // 稳定：第二次读取同样不写索引
   const again = await helpers.listPrebuiltSessions(AGENT);
   assert.equal(again.revision, revisionBefore);
   assert.equal(again.sessions.find((s) => s.id === session.id)?.preview, '轮末预览');
 });
 
-test('存量三键记录在文件未变时，summarizePrebuiltSession 走快速通道（不读文件）', async () => {
+test('存量三键记录在文件未变时，列表读取不读会话文件（索引原值透出）', async () => {
   const helpers = makeHelpers();
   const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false });
   const filePath = writeSessionSnapshot(session.id, 6, FILE_USAGE);
   await damageRecordToThreeKeyShape(session.id, filePath);
 
-  // 快速通道条件（HEAD 语义）：mtime/size 一致 + metaVersion 相等 + tokenUsage
-  // 为真值（对象即可，三键形状也满足）。对列表读取拦截该会话文件的 readFile：
-  // 命中即说明走了慢路径（读文件），测试失败。
+  // 列表是纯索引读取（ADR-0062 决策 2）：对列表读取拦截该会话文件的
+  // readFile，命中即说明读路径重算了会话文件，测试失败。
   const sessionPathNorm = filePath.replace(/\\/g, '/').toLowerCase();
   const originalReadFile = fs.readFile;
   const interception = mock.method(fs, 'readFile', async function interceptedReadFile(target, ...args) {
     const normalized = String(target).replace(/\\/g, '/').toLowerCase();
     if (normalized === sessionPathNorm) {
-      throw new Error(`fast path must not read the session file: ${target}`);
+      throw new Error(`list read must not touch the session file: ${target}`);
     }
     return originalReadFile.apply(this, args);
   });
@@ -280,7 +279,7 @@ test('存量三键记录在文件未变时，summarizePrebuiltSession 走快速�
     const listed = await helpers.listPrebuiltSessions(AGENT);
     const wire = listed.sessions.find((s) => s.id === session.id);
     assert.ok(wire, '列表应包含该会话');
-    // 快速通道产出：索引缓存值原样透出（若 readFile 被调用，mock 会抛错）
+    // 索引原值透出（若 readFile 被调用，mock 会抛错）
     assert.equal(wire.exists, true);
     assert.equal(wire.messageCount, 6);
     assert.equal(wire.preview, '轮末预览');

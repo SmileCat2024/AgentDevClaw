@@ -111,13 +111,13 @@ function makeMockApp() {
 
 const EXPECTED_HELPER_KEYS = [
   'buildFeatureSessionTitle', 'buildNamedSessionTitle', 'getNextNewSessionTitle',
-  'checkSessionHasSummary', 'buildSessionSummaryMap', 'buildLightPrebuiltSessionRecord',
+  'buildLightPrebuiltSessionRecord',
   'findSessionSummary', 'findSessionSummaryPath', 'extractToolCallLabel',
   'findPrebuiltSessionRecordShared',
-  'buildSessionTrimPreview', 'buildSessionTrimMessagePreview', 'estimatePreambleCharCount', 'summarizePrebuiltSession',
+  'buildSessionTrimPreview', 'buildSessionTrimMessagePreview', 'estimatePreambleCharCount',
   'getSearchIndexPath', 'loadPersistentSearchIndex', 'savePersistentSearchIndex',
   'extractSessionSearchText', 'ensureSearchIndex', 'searchInText', 'searchSessionsContent',
-  'cleanupEmptySessions', 'listPrebuiltSessions', 'buildSessionModelInfoMap',
+  'cleanupEmptySessions', 'listPrebuiltSessions',
   'createPrebuiltSession', 'activatePrebuiltSession', 'deletePrebuiltSession',
   'archivePrebuiltSession', 'tagPrebuiltSessionTodo', 'setSessionHasSummary', 'requirePrebuiltSessionRecord',
   'resolvePrebuiltSessionOwner', 'requirePrebuiltAgentForRuntime',
@@ -233,7 +233,6 @@ describe('compacted resume identity continuity', () => {
       waitForManagedRuntimeReady: async () => true,
       resolvePrebuiltSessionOwner: async () => 'programming-helper',
       requirePrebuiltSessionRecord: async () => ({ id: 'source', sessionType: 'coder' }),
-      summarizePrebuiltSession: async () => ({ exists: true }),
       requirePrebuiltAgentForRuntime: async () => ({ id: 'programming-helper' }),
       createPrebuiltSession: async (_agentId, options) => {
         createdOptions = options;
@@ -401,8 +400,8 @@ describe('META_VERSION', () => {
     assert.ok(META_VERSION > 0);
   });
 
-  it('should equal 2 (current schema version, v2: unified preview selection)', () => {
-    assert.strictEqual(META_VERSION, 2);
+  it('should equal 3 (single record contract version, v3: merged with sidebarMetaVersion)', () => {
+    assert.strictEqual(META_VERSION, 3);
   });
 });
 

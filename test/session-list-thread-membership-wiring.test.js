@@ -1,11 +1,10 @@
 /**
  * 接线测试：会话列表的索引读模型必须应用线程成员口径（ADR-0032）。
  *
- * 背景（本次修复）：`sliceSessionsForWire` 的 threadMembership 口径早已交付，
- * rich 降级路径也接了，但 PH 正常走的 `listPrebuiltSessionsFromIndex` 漏传——
- * 历史代成员以普通会话行返回、main/archived 计数失真（真实数据实测 2116 vs
- * 应有 1717）。纯函数测试覆盖不到这种「调用点漏传」，故在此用隔离数据目录
- * 驱动真实列表函数断言接线结果。
+ * 背景：列表分页/计数的 threadMembership 口径早已交付，但 `listPrebuiltSessionsFromIndex`
+ * 曾漏传——历史代成员以普通会话行返回、main/archived 计数失真（真实数据实测
+ * 2116 vs 应有 1717）。纯函数测试覆盖不到这种「调用点漏传」，故在此用隔离
+ * 数据目录驱动真实列表函数断言接线结果（ADR-0062 后这是唯一读路径）。
  *
  * 断言面：head 行保留、历史代成员不出现、计数按线程归档状态分桶。
  */

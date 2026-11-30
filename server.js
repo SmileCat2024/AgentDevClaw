@@ -117,6 +117,7 @@ import { setupRuntimeRegistrationRoutes } from './server/routes/runtime-registra
 import { setupFeatureCommunicationRoutes, featureCommunicationStore } from './server/routes/feature-communication.js';
 import { setupIMRoutes, getPortalAgentDisplayName } from './server/routes/im.js';
 import { createSessionHelpers } from './server/routes/session-helpers.js';
+import { createSessionReconcile } from './server/routes/session-reconcile.js';
 import { setupSessionRoutes } from './server/routes/session.js';
 import { setupSessionRelationsRoutes } from './server/session-relations/routes.js';
 import { warmRelationsProjection } from './server/session-relations/projection.js';
@@ -397,6 +398,11 @@ registerMCPGatewayRoutes(app);
 
 // ── Identity Registry API → server/routes/agent-discovery.js (setupRoutes) ──
 
+// ── 会话索引对账（ADR-0062 决策 3 / 4：文件到索引的唯一补救通道）──
+// 派生函数与回填 / 纠偏 / 登记只存在于该模块；读路径唯一的 await 点是它的
+// 一次性回填（session-helpers 装配注入）。
+const sessionReconcile = createSessionReconcile({ readWorkspaceState });
+
 // ── Session helpers → server/routes/session-helpers.js ──
 const sessionHelpers = createSessionHelpers({
   readWorkspaceState,
@@ -414,15 +420,17 @@ const sessionHelpers = createSessionHelpers({
   getInflightDeleteSessionIds: (agentId) => (
     threadDelete?.listInflightDeleteMemberSessions?.(agentId) || []
   ),
+  // 启动后首次读取触发的一次性回填（ADR-0062 决策 2/4）。
+  ensureAgentListReady: (agentId) => sessionReconcile.ensureAgentListReady(agentId),
 });
 const {
   buildFeatureSessionTitle, buildNamedSessionTitle, getNextNewSessionTitle,
-  checkSessionHasSummary, buildSessionSummaryMap, buildLightPrebuiltSessionRecord,
+  buildLightPrebuiltSessionRecord,
   findSessionSummary, findSessionSummaryPath, extractToolCallLabel,
-  buildSessionTrimPreview, summarizePrebuiltSession,
+  buildSessionTrimPreview,
   getSearchIndexPath, loadPersistentSearchIndex, savePersistentSearchIndex,
   extractSessionSearchText, ensureSearchIndex, searchInText, searchSessionsContent,
-  cleanupEmptySessions, listPrebuiltSessions, buildSessionModelInfoMap,
+  cleanupEmptySessions, listPrebuiltSessions,
   createPrebuiltSession, activatePrebuiltSession, deletePrebuiltSession,
   archivePrebuiltSession, tagPrebuiltSessionTodo, requirePrebuiltSessionRecord,
   findPrebuiltSessionRecordShared,
@@ -437,9 +445,14 @@ const {
 // 打破 agent-discovery ↔ session-helpers 循环依赖
 Object.assign(sessionApi, {
   listPrebuiltSessions,
-  summarizePrebuiltSession,
   buildLightPrebuiltSessionRecord,
   findPrebuiltSessionRecordShared,
+});
+
+// 对账触发点之二（ADR-0062 决策 4）：runtime 结束（正常或异常）后核对它名下的
+// 会话。挂在既有 runtime 退出权威面 onAgentExit 上，不另写进程存活判定。
+agentLifecycle.onAgentExit((agentId, sessionId) => {
+  sessionReconcile.onRuntimeExit(agentId, sessionId);
 });
 
 const threadControl = getThreadControl();
@@ -1133,7 +1146,8 @@ app.post('/protoclaw/assembly_runtime/start', express.json(), async (req, res, n
     console.log(`[PERF] /assembly_runtime/start startAssemblyRuntime done (${Date.now() - _t0}ms)`);
     const connected = await waitForAssemblyRuntimeReady(session.id);
     console.log(`[PERF] /assembly_runtime/start waitForReady done (${Date.now() - _t0}ms)`);
-    const latestSession = await summarizePrebuiltSession(agent.id, session);
+    // 索引记录即响应面（ADR-0062 决策 2）：不再为回读而重扫会话文件。
+    const latestSession = session;
     console.log(`[PERF] /assembly_runtime/start COMPLETE (${Date.now() - _t0}ms total)`);
     res.json({ session: latestSession, runtime: connected });
   } catch (error) {

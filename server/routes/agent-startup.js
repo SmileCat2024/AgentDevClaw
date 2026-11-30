@@ -808,6 +808,8 @@ export function createAgentStartupFns(deps) {
     const runtimeWorkdir = customWorkdir || assemblyWorkspace;
 
     if (cleanSessionText(session.openDirectory) !== assemblyWorkspace) {
+      // 目录改写只动索引（归属字段，不是派生字段），返回面由索引记录本身组装
+      // ——ADR-0062 决策 2：读路径不读会话文件。
       let updatedSession = session;
       await updateSessionIndex(agent.id, (index) => {
         const sessions = index.sessions.map((item) => item.id === session.id
@@ -816,7 +818,7 @@ export function createAgentStartupFns(deps) {
         updatedSession = sessions.find((item) => item.id === session.id) || session;
         return { ...index, sessions };
       });
-      session = await sessionApi.summarizePrebuiltSession(agent.id, updatedSession);
+      session = updatedSession;
     }
 
     await ensureAssemblyWorkspaceBase(assemblyWorkspace, runtimeDisplayName);

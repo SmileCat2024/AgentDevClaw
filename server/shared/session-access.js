@@ -540,6 +540,24 @@ function getSessionListStatements(db) {
   return statements;
 }
 
+// 成员表同步（调用方必须已在事务内）。readThreadMembership 在文件版本不变
+// 时返回同一 Map 实例；本函数体无 await（同步驱动 SQLite），身份比较不存在
+// 交错窗口。querySessionIndexPage 与 countSessionIndexPage 共用。
+function syncThreadMembership(statements, membership) {
+  if (statements.lastMembership === membership) return;
+  statements.clearMembership.run();
+  if (membership) {
+    for (const [sessionId, entry] of membership) {
+      statements.insertMembership.run(
+        String(sessionId),
+        entry?.isHead === true ? 1 : 0,
+        entry?.archived === true ? 1 : 0,
+      );
+    }
+  }
+  statements.lastMembership = membership;
+}
+
 function sessionListPredParams(options = {}) {
   const projectId = cleanSessionText(options.projectId);
   const projectDir = projectId ? '' : normalizeSessionProjectDir(options.projectDir);
@@ -580,8 +598,7 @@ export async function querySessionIndexPage(agentId, options = {}) {
   if (options.sessionId) {
     const row = statements.exact.get(String(options.sessionId));
     const matched = row ? [{ record: JSON.parse(row.record), archived: Number(row.archived) === 1 }] : [];
-    // 精确查询也遵守 offset/limit 切片（与 sliceSessionsForWire 的
-    // filtered.slice 行为对齐；正常调用方 offset=0 时不产生可见差异）。
+    // 精确查询也遵守 offset/limit 切片（正常调用方 offset=0 时不产生可见差异）。
     const slice = limit > 0 ? matched.slice(offset, offset + limit) : matched.slice(offset);
     return {
       slice,
@@ -600,21 +617,7 @@ export async function querySessionIndexPage(agentId, options = {}) {
 
   db.exec('BEGIN');
   try {
-    // 成员表身份跳过：readThreadMembership 在文件版本不变时返回同一 Map
-    // 实例；本函数体无 await（同步驱动 SQLite），身份比较不存在交错窗口。
-    if (statements.lastMembership !== membership) {
-      statements.clearMembership.run();
-      if (membership) {
-        for (const [sessionId, entry] of membership) {
-          statements.insertMembership.run(
-            String(sessionId),
-            entry?.isHead === true ? 1 : 0,
-            entry?.archived === true ? 1 : 0,
-          );
-        }
-      }
-      statements.lastMembership = membership;
-    }
+    syncThreadMembership(statements, membership);
     const meta = statements.indexMeta.get();
     const withDir = params.projectDir !== '';
     const counts = (withDir ? statements.aggregateDir : statements.aggregateNoDir)
@@ -643,6 +646,38 @@ export async function querySessionIndexPage(agentId, options = {}) {
       fallbackActiveSessionId: meta?.active_session_id ? null : (statements.fallbackActive.get()?.id || null),
       revision: Number(meta?.revision) || 0,
       phActivity,
+    };
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+    throw error;
+  }
+}
+
+/**
+ * 会话列表计数（main / archived 桶）——分页 / 过滤 / 计数的唯一实现（ADR-0062
+ * 决策 3：JS 副本 `sliceSessionsForWire` 已删除）。
+ *
+ * 与 querySessionIndexPage 同口径、同 SQL 谓词：只统计线程 head（或无线程会话），
+ * 历史代成员不计入；head 按线程归档状态分桶，会话级 archived 仅对无线程会话生效。
+ * 用于「不切片但要计数」的消费方（connected-agents 快照的 wireTrim 路径）。
+ * offset/limit/archived tab/query 不参与——返回归属集合内的真实总数（前端徽标）。
+ */
+export async function countSessionIndexPage(agentId, options = {}) {
+  const db = ensureSessionDb(agentId);
+  if (!db) return { mainTotal: 0, archivedTotal: 0 };
+  const statements = getSessionListStatements(db);
+  const membership = options.threadMembership instanceof Map ? options.threadMembership : null;
+  const params = sessionListPredParams({ projectId: options.projectId, projectDir: options.projectDir });
+  db.exec('BEGIN');
+  try {
+    syncThreadMembership(statements, membership);
+    const withDir = params.projectDir !== '';
+    const counts = (withDir ? statements.aggregateDir : statements.aggregateNoDir)
+      .get(...(withDir ? params.aggregateDir : params.aggregateNoDir));
+    db.exec('COMMIT');
+    return {
+      mainTotal: Number(counts?.main_total) || 0,
+      archivedTotal: Number(counts?.archived_total) || 0,
     };
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }

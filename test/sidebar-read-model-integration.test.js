@@ -1,3 +1,20 @@
+/**
+ * 一次性回填与索引读模型的集成验证（ADR-0062 决策 2 / 3 / 4）。
+ *
+ * 场景：存量索引记录不满足记录契约（无 metaVersion、缺派生字段），会话文件与
+ * handoff 目录都在。
+ *
+ * 契约：
+ * - 升级后**首次**列表等待该 agent 的一次性回填完成，返回完整结果；
+ * - 回填把派生字段写进索引（含唯一版本号 META_VERSION），revision 推进；
+ * - **第二次**列表读索引即可——此时把会话文件与 handoff 删掉，结果不变，
+ *   证明读路径对会话文件与 handoff 目录的访问为零；
+ * - 不完整记录不被隐藏、不被删除（决策 2：占位返回，修复留给对账）。
+ *
+ * 跑在独立子进程里：数据根经 HOME/USERPROFILE 隔离，不与本进程的其他用例
+ * 共享 SQLite 连接与模块缓存。
+ */
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'os';
@@ -11,8 +28,15 @@ function runIsolatedReadModelSmoke(homeDir) {
     import { promises as fs } from 'fs';
     import { pathToFileURL } from 'url';
 
-    const moduleUrl = pathToFileURL(path.join(process.cwd(), 'server', 'routes', 'session-helpers.js')).href;
-    const { createSessionHelpers, SIDEBAR_SESSION_META_VERSION } = await import(moduleUrl);
+    const helpersUrl = pathToFileURL(path.join(process.cwd(), 'server', 'routes', 'session-helpers.js')).href;
+    const reconcileUrl = pathToFileURL(path.join(process.cwd(), 'server', 'routes', 'session-reconcile.js')).href;
+    const pureUrl = pathToFileURL(path.join(process.cwd(), 'server', 'routes', 'session-helpers-pure.js')).href;
+    const { createSessionHelpers } = await import(helpersUrl);
+    const { createSessionReconcile } = await import(reconcileUrl);
+    const { META_VERSION, isIndexRecordComplete } = await import(pureUrl);
+
+    // 生产装配形状（server.js）：对账模块提供一次性回填，读路径 await 它。
+    const reconcile = createSessionReconcile({ readWorkspaceState: async () => ({ forms: {}, openDirectory: '' }) });
     const helpers = createSessionHelpers({
       readWorkspaceState: async () => ({ forms: {}, openDirectory: '' }),
       writeWorkspaceState: async () => ({}),
@@ -20,25 +44,40 @@ function runIsolatedReadModelSmoke(homeDir) {
       enrichAgent: async (value) => value,
       startManagedAgent: async () => null,
       waitForManagedRuntimeReady: async () => null,
+      ensureAgentListReady: (agentId) => reconcile.ensureAgentListReady(agentId),
     });
+
+    const root = path.join(process.env.USERPROFILE, '.agentdev', 'AgentDevClaw');
+    const sessionsDir = path.join(root, 'workspaces', 'programming-helper', 'sessions');
+    const handoffsDir = path.join(root, 'context-handoffs', 'programming-helper');
+    const sessionPath = path.join(sessionsDir, 'legacy-session.json');
+    const handoffPath = path.join(handoffsDir, 'handoff-old.json');
+
     const first = await helpers.listPrebuiltSessions('programming-helper');
-    // 首次列表访问已把 fixture 的 index.json 迁入 index.db（ADR-0036）；
-    // 持久化形态经存储层 API 读取（与消费方同一读路径）。
+
+    // 回填已把派生字段写进索引：读存储层确认（与消费方同一读路径）。
     const accessUrl = pathToFileURL(path.join(process.cwd(), 'server', 'shared', 'session-access.js')).href;
     const { readSessionIndex } = await import(accessUrl);
-    const persisted = await readSessionIndex('programming-helper');
-    const indexPath = path.join(process.env.USERPROFILE, '.agentdev', 'AgentDevClaw', 'workspaces', 'programming-helper', 'sessions', 'index.db');
-    const handoffPath = path.join(process.env.USERPROFILE, '.agentdev', 'AgentDevClaw', 'context-handoffs', 'programming-helper', 'handoff-old.json');
+    const persistedBefore = await readSessionIndex('programming-helper');
+
+    // 读路径不能触碰会话文件与 handoff：删掉它们，第二次列表必须逐字不变。
+    await fs.unlink(sessionPath);
     await fs.unlink(handoffPath);
     const second = await helpers.listPrebuiltSessions('programming-helper');
+    const persistedAfter = await readSessionIndex('programming-helper');
+
     process.stdout.write(JSON.stringify({
       first: first.sessions[0],
       second: second.sessions[0],
-      persisted: persisted.sessions[0],
-      expectedVersion: SIDEBAR_SESSION_META_VERSION,
+      firstRevision: first.revision,
+      secondRevision: second.revision,
+      persistedBefore: persistedBefore.sessions[0],
+      persistedAfter: persistedAfter.sessions[0],
+      contractComplete: isIndexRecordComplete(persistedBefore.sessions[0]),
+      expectedVersion: META_VERSION,
       firstCount: first.sessions.length,
-      persistedCount: persisted.sessions.length,
-      indexPath,
+      secondCount: second.sessions.length,
+      indexPath: path.join(sessionsDir, 'index.db'),
     }));
   `;
   return new Promise((resolve, reject) => {
@@ -71,8 +110,8 @@ function runIsolatedReadModelSmoke(homeDir) {
   });
 }
 
-describe('programming-helper sidebar production read model', () => {
-  it('migrates legacy metadata once and serves later lists from the index', async () => {
+describe('会话列表：一次性回填 + 索引读模型', () => {
+  it('首次列表等待回填并返回完整结果；之后读索引、零文件访问', async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-sidebar-read-model-'));
     try {
       const root = path.join(homeDir, '.agentdev', 'AgentDevClaw');
@@ -95,6 +134,7 @@ describe('programming-helper sidebar production read model', () => {
           },
         },
       }), 'utf8');
+      // 存量记录：无 metaVersion、无派生字段（不满足记录契约）。
       await fs.writeFile(path.join(sessionsDir, 'index.json'), JSON.stringify({
         revision: 1,
         activeSessionId: 'legacy-session',
@@ -118,14 +158,23 @@ describe('programming-helper sidebar production read model', () => {
 
       const result = await runIsolatedReadModelSmoke(homeDir);
       assert.equal(result.firstCount, 1, `unexpected isolated index at ${result.indexPath}`);
+      // 首次列表等到回填完成：派生字段来自会话文件与 handoff。
       assert.equal(result.first.archived, true);
       assert.equal(result.first.todo, false);
       assert.equal(result.first.hasSummary, true);
       assert.equal(result.first.messageCount, 2);
       assert.equal(result.first.preview, 'legacy answer');
-      assert.equal(result.persisted.hasSummary, true);
-      assert.equal(result.persisted.sidebarMetaVersion, result.expectedVersion);
-      assert.equal(result.second.hasSummary, true, 'second list must use the persisted index after handoff scan input is removed');
+      // 回填写进索引：唯一版本号 + 契约完整，且推进 revision。
+      assert.equal(result.persistedBefore.metaVersion, result.expectedVersion);
+      assert.equal(result.contractComplete, true);
+      assert.ok(result.firstRevision > 1, `backfill must bump revision, got ${result.firstRevision}`);
+      // 第二次列表零文件访问（文件与 handoff 已删除，结果不变）。
+      assert.equal(result.secondCount, 1);
+      assert.equal(result.second.hasSummary, true, 'second list must read the index, not handoff files');
+      assert.equal(result.second.messageCount, 2, 'second list must read the index, not the session file');
+      assert.equal(result.second.preview, 'legacy answer');
+      assert.equal(result.secondRevision, result.firstRevision, 'no further writes on the read path');
+      assert.equal(result.persistedAfter.messageCount, 2);
     } finally {
       await fs.rm(homeDir, { recursive: true, force: true });
     }

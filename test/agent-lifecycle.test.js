@@ -59,7 +59,6 @@ function createMockCtx(overrides = {}) {
   return {
     sessionApi: {
       activatePrebuiltSession: async () => ({ id: 'test-session' }),
-      summarizePrebuiltSession: async (agentId, session) => session,
     },
     getAgents: async () => [],
     getAgentsLight: async () => [],
