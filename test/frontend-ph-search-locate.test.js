@@ -233,7 +233,6 @@ async function withLocate(probe) {
         appUiState = {
           workspaceSurfaceModePreferences: window.workspaceSurfaceModePreferences,
           workspaceSurfaceScrollCache: new Map(),
-          _workGroupEventsWired: false,
         };
         callActivity = { _recentlyFinishedRuntimes: new Set() };
         window.AgentLoaderHost = { loadedAgentDetailIds: window.loadedAgentDetailIds };

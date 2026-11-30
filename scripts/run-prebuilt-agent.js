@@ -372,7 +372,6 @@ class SessionLifecycle {
       sessionId: this.sessionId,
       serverOrigin: SERVER_ORIGIN,
       sessionType: opts.runtime?.sessionType || null,
-      gcChatId: opts.runtime?.gcChatId || null,
       modelPresetRole: opts.runtime?.modelPresetRole || null,
     };
 
@@ -1371,16 +1370,6 @@ SessionLifecycle.prototype.start = async function () {
     console.error('[ProtoClaw Runtime] ClawDispatch 启动失败:', error);
   }
 
-  try {
-    const gcBridgeFeature = this.agent.features?.get?.('group-chat-bridge');
-    if (gcBridgeFeature && typeof gcBridgeFeature.startBridgeLoop === 'function') {
-      await gcBridgeFeature.startBridgeLoop(this.agent, this.callArbiter);
-      console.log('[ProtoClaw Runtime] ✓ 已启动 GroupChatBridge loop');
-    }
-  } catch (error) {
-    console.error('[ProtoClaw Runtime] GroupChatBridge 启动失败:', error);
-  }
-
   // ── Input loop ──
   const userInput = this.agent.features?.get?.('user-input');
   const hasUserInput = Boolean(userInput && typeof userInput.getUserInput === 'function');
@@ -1747,7 +1736,6 @@ async function main() {
     },
     runtime: {
       sessionType: process.env.PROTOCLAW_SESSION_TYPE || null,
-      gcChatId: process.env.PROTOCLAW_GC_CHAT_ID || null,
       modelPresetRole: process.env.PROTOCLAW_MODEL_PRESET_ROLE || null,
     },
   });

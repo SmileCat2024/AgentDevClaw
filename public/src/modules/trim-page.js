@@ -638,7 +638,6 @@ async function submitTrimPage() {
   if (!agentId || !sessionId || st.loading) return;
 
   let policy;
-  let trimmedCount;
   if (st.mode === 'ratio' && st.ratioSupported) {
     if (!st.messages.length) return;
     if (st.cutIndex <= 0) {
@@ -652,8 +651,6 @@ async function submitTrimPage() {
       return;
     }
     policy = { preservedMsgRanges: [[st.cutIndex, st.messages.length - 1]] };
-    const boundaryMsg = st.messages[st.cutIndex - 1];
-    trimmedCount = boundaryMsg && boundaryMsg.roundIndex != null ? boundaryMsg.roundIndex + 1 : 0;
   } else {
     if (!st.rounds.length) return;
     // Using preservedTurns instead of fullPreserveFromTurn supports non-contiguous
@@ -665,7 +662,6 @@ async function submitTrimPage() {
       preservedTurns: keptRounds.map((r) => r.turnStart),
       preservedMsgRanges: keptRounds.map((r) => [r.msgIndexStart, r.msgIndexEnd]),
     };
-    trimmedCount = st.rounds.filter((r) => r.suggestedTrim).length;
   }
   if (keepSkillInvokes != null && keepSkillInvokes > 0) {
     policy.keepRecentSkillInvokes = keepSkillInvokes;
@@ -703,7 +699,6 @@ async function submitTrimPage() {
   try {
     const result = await createCompactedResumeSession(agentId, sessionId, '', null, null, policy, {
       reason: 'trim',
-      trimCutRounds: trimmedCount,
       archiveOriginal: archiveAfter,
       appendSummary,
       operationId: trimOperation?.operationId || '',

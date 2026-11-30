@@ -92,7 +92,6 @@ function injectRuntime(agentId, sessionId, child) {
     selectedSessionId: sessionId || null,
     ready: false,
     sessionType: null,
-    gcChatId: null,
   };
   managedAgents.set(runtime.key, runtime);
   return runtime;
@@ -141,7 +140,7 @@ describe('buildSharedSessionStartMessage', () => {
       agentName: 'Project B',
       workspaceCwd: 'D:/code/project-b',
       handoffPath: null,
-      runtime: { sessionType: null, gcChatId: null, modelPresetRole: 'default' },
+      runtime: { sessionType: null, modelPresetRole: 'default' },
     });
   });
 

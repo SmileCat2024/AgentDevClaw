@@ -60,8 +60,6 @@ function captureHandlers(helpers) {
     startManagedAgent: async () => ({ ok: true }),
     stopManagedAgent: async () => {},
     waitForManagedRuntimeReady: async () => true,
-    notifySessionLineage: null,
-    notifySessionArchived: null,
     clearUISurfaces: async () => {},
     threadRotation: {},
     threadLifecycle: { findThreadBySession: async () => null },

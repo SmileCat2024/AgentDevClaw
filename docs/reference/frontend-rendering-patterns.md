@@ -1009,7 +1009,7 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - `title` / `render`：面板头部标题与渲染入口（沿用既有契约）。
 - 同 ID 重复注册直接抛错（防止静默覆盖）；`render` 非函数抛错。
 
-**rail 可见性**：`renderCurrentMainView` 每次渲染时用 `getAvailable({ agentId, surface })` 计算可用面板集合，控制按钮显隐；当前打开的面板不再适用时，清空 `activeFeaturePanel` 并立即 `renderFeaturePanel()`，旧上下文内容不得残留。注意 work-group 的 surface 判定：它是群聊但不是 chat 调试面板的宿主，registry 上下文里强制传 `surface: 'workspace'`。
+**rail 可见性**：`renderCurrentMainView` 每次渲染时用 `getAvailable({ agentId, surface })` 计算可用面板集合，控制按钮显隐；当前打开的面板不再适用时，清空 `activeFeaturePanel` 并立即 `renderFeaturePanel()`，旧上下文内容不得残留。
 
 **自定义面板（rail-customize）**：可自定义清单 = 已注册且 rail 上有按钮的面板（注册顺序 = 默认顺序）。没有 rail 按钮的程序化面板（如 preflight，从其他面板跳转打开）不进清单。用户偏好存 `localStorage`（用户级全局），加载时容忍旧配置：未知 ID 剔除、缺失面板按默认顺序追加、legacy ID 经 `LEGACY_ID_MAP` 映射。**用户隐藏偏好与面板适用性是两层独立过滤**：适用性决定"是否提供"，偏好决定"是否呈现"，隐藏始终全局生效。
 

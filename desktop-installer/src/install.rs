@@ -108,6 +108,10 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
         let _ = std::fs::remove_dir_all(&guide_dir);
     }
 
+    // 覆盖解压不会移除新版 payload 中缺席的文件。旧预制 Agent 会被服务重新扫描，
+    // 旧前端脚本也仍能通过静态路由访问；仅清安装目录内的分发文件，不碰用户数据根。
+    remove_retired_work_group(&install_dir.join("app"))?;
+
     // 4. 解压（按累计字节推进进度）
     let mut done_bytes: u64 = 0;
     for i in 0..archive.len() {
@@ -167,6 +171,66 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
     Ok(())
 }
 
+// 只删除旧版随包安装的目录与静态资源。逐级检查重解析点，避免覆盖升级沿
+// junction 或符号链接走到安装目录之外。
+fn remove_retired_work_group(app: &Path) -> Result<(), String> {
+    const DIRS: &[&str] = &[
+        "prebuilt-agents/official/work-group",
+        "server/routes/group-chat",
+        "local-features/group-admin",
+        "local-features/dist/group-admin",
+    ];
+    const FILES: &[&str] = &[
+        "server/routes/group-chat.js",
+        "public/images/agent-icons/work-group.svg",
+        "public/styles/work-group.css",
+        "public/src/modules/resources-viewer.js",
+        "public/src/modules/wg-annotations.js",
+        "public/src/modules/wg-context-menu.js",
+        "public/src/modules/wg-core.js",
+        "public/src/modules/wg-popover.js",
+        "public/src/modules/wg-settings-panel.js",
+        "public/src/modules/wg-state.js",
+        "public/src/modules/wg-threads-panel.js",
+        "public/src/modules/wg-voice-input.js",
+    ];
+
+    fn is_link(meta: &std::fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        }
+        #[cfg(not(windows))]
+        {
+            meta.file_type().is_symlink()
+        }
+    }
+
+    'assets: for (relative, is_dir) in DIRS.iter().map(|p| (p, true)).chain(FILES.iter().map(|p| (p, false))) {
+        let mut dest = app.to_path_buf();
+        let mut components = Path::new(relative).components().peekable();
+        loop {
+            let meta = match std::fs::symlink_metadata(&dest) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue 'assets,
+                Err(error) => return Err(format!("检查旧工作群文件失败 {dest:?}：{error}")),
+            };
+            if is_link(&meta) {
+                return Err(format!("无法安全清理旧工作群文件：{dest:?} 是链接或重解析点"));
+            }
+            match components.next() {
+                Some(component) => dest.push(component.as_os_str()),
+                None => break,
+            }
+        }
+        let result = if is_dir { std::fs::remove_dir_all(&dest) } else { std::fs::remove_file(&dest) };
+        result.map_err(|e| format!("清理旧工作群文件失败 {dest:?}：{e}"))?;
+    }
+    Ok(())
+}
+
 /// 目录占用估算（KB），写入 ARP EstimatedSize。
 pub fn dir_size_kb(dir: &Path) -> u64 {
     fn walk(dir: &Path, acc: &mut u64) {
@@ -201,6 +265,39 @@ pub fn long_path(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_upgrade_removes_retired_assets_but_keeps_data() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::current_exe().unwrap().parent().unwrap()
+            .join(format!("claw-install-test-{}-{nonce}", std::process::id()));
+        let app = root.join("app");
+        let retired = [
+            app.join("prebuilt-agents/official/work-group/metadata.json"),
+            app.join("local-features/dist/group-admin/src/bridge.js"),
+            app.join("public/src/modules/wg-core.js"),
+        ];
+        let kept = [
+            app.join("prebuilt-agents/official/programming-helper/metadata.json"),
+            root.join("user-data/group-chats/chat.json"),
+        ];
+        for file in retired.iter().chain(&kept) {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "fixture").unwrap();
+        }
+        let first = remove_retired_work_group(&app);
+        let second = remove_retired_work_group(&app);
+        let retired_exists = retired.iter().any(|file| file.exists());
+        let kept_intact = kept.iter().all(|file| std::fs::read(file).ok().as_deref() == Some(b"fixture"));
+        std::fs::remove_dir_all(root).unwrap();
+        first.unwrap();
+        second.unwrap();
+        assert!(!retired_exists);
+        assert!(kept_intact);
+    }
 
     /// 锁定 UI invoke 的序列化契约：嵌套结构体字段按 serde 定义严格解析，
     /// 不享受 Tauri 顶层参数的 camelCase 自动转换。历史上 install_dir 漏了

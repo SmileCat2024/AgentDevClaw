@@ -13,7 +13,6 @@
 
 **不在范围内**（独立系统，仅标注边界）：
 
-- 工作群（work-group）工作空间的群聊输入系统（`wg-*` 自带 composer 与语音）。
 - workspace surface / IM 门户的表单输入。
 - DebugHub Viewer（端口 2026）。
 - `#workspace-tabs-bar`、`#chat-nav-timeline`：位于 chat 容器上方，由主视图渲染管理，不属于输入区。

@@ -474,7 +474,7 @@ function enhanceMarkdownTables(root) {
       upgradeWideTable(wrap);
       updateMarkdownTableFadeState(wrap, wrap.querySelector(':scope > .md-table-scrollbar'));
     } else {
-      // 其他管线（群聊气泡等）：wrapper 自身滚动
+      // wrapper 自身滚动
       wrap.classList.toggle('is-overflow', overflow);
       wrap.addEventListener('scroll', () => {
         updateMarkdownTableFadeState(wrap);

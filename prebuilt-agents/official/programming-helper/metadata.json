@@ -44,24 +44,6 @@
     "skill",
     "stylized-output"
   ],
-  "identities": [
-    {
-      "id": "main",
-      "displayName": "编程小助手",
-      "description": "擅长编码、调试、重构，支持完整工具链",
-      "sessionModel": "persistent",
-      "qualifierLabel": "项目",
-      "groupChat": true,
-      "operations": [
-        "status",
-        "sessions",
-        "send",
-        "interrupt",
-        "create",
-        "overview"
-      ]
-    }
-  ],
   "ui": {
     "entry": "sessions",
     "sessionMenu": {

@@ -9,7 +9,6 @@
  * 消费者（全部经本入口，不各自拼装只读面）：
  *   - 已归档对话（会话级 archived / 线程级 archived）
  *   - 线程历史存档「查看原文」
- *   - 工作群「查看会话记录」
  *
  * 视图身份：本模块把视图冻结在目标 Session 上（identity 指向它、
  * currentRuntimeAgentId 置空、activeConversation.readOnly=true 且

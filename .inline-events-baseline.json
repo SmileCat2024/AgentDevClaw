@@ -7,11 +7,6 @@
     "dispatch-actions.js",
     "flow-editor.js",
     "home-dashboard.js",
-    "resources-viewer.js",
     "action-dispatcher.js"
-  ],
-  "suspendedPrefixes": [
-    "wg-",
-    "work-group-"
   ]
 }

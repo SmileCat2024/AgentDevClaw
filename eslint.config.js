@@ -16,9 +16,6 @@ export default [
       'test/_render-test.mjs',
       '.trash/**',
       '.agentdev/**',
-      // Temporarily excluded: group-chat.js is under active refactoring
-      'server/routes/group-chat.js',
-      'server/routes/group-chat/**',
       // Untracked external projects in workspace root
       'json-render/**',
       'openui/**',
@@ -227,7 +224,6 @@ export default [
       'local-features/dispatch/src/index.ts',
       'local-features/feature-dev/src/index.ts',
       'local-features/feature-wrappers/src/controlled-todo-feature.ts',
-      'local-features/group-admin/src/bridge.ts',
     ],
     rules: {
       'no-console': 'warn',

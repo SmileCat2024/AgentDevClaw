@@ -223,7 +223,6 @@ describe('slash-commands：执行动作', () => {
       compactType: 'trim_all',
       agentId: 'programming-helper',
       sessionId: 's1',
-      trimCutRounds: 2,
     }]);
   });
 

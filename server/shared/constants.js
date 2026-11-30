@@ -74,13 +74,12 @@ export const workspaceFeatureRepositoryRoot = (agentId) => {
 export const AGENT_RUNTIME_ENVS_ROOT = path.join(USER_DATA_ROOT, 'runtime-envs');
 export const USER_AGENT_REGISTRY_PATH = path.join(USER_DATA_ROOT, 'agent-registry.json');
 export const FEATURE_MANIFEST_NAME = 'agentdev-feature.json';
-export const GROUP_CHATS_ROOT = path.join(USER_DATA_ROOT, 'group-chats');
 export const THREADS_ROOT = path.join(USER_DATA_ROOT, 'threads');
 export const WORKSPACE_SESSION_AGENT_IDS = new Set(['feature-creator', 'agent-creator', 'agent-studio', 'programming-helper', 'flow-workspace', 'coder']);
 // PH 风格工作区（项目列表 / 会话列表首页 / 空表单会话）：programming-helper 与 coder（线程版编程助手）
 export const PH_STYLE_WORKSPACE_AGENT_IDS = new Set(['programming-helper']);
 // Hidden workspaces remain discoverable by their stable ID for historical sessions and explicit routes.
-export const HIDDEN_PREBUILT_AGENT_IDS = new Set(['agent-creator', 'feature-creator', 'feature-repository', 'flow-test', 'flow-workspace', 'work-group']);
+export const HIDDEN_PREBUILT_AGENT_IDS = new Set(['agent-creator', 'feature-creator', 'feature-repository', 'flow-test', 'flow-workspace']);
 export const PROJECT_DOCSET_SUBPATH = path.join('.agentdev', 'claw-workspace');
 export const DEFAULT_MODEL_CONFIG_TEMPLATE_PATH = path.join(PROJECT_ROOT, 'config', 'default.example.json');
 export const MODEL_CONFIG_PATH = path.join(APP_CONFIG_ROOT, 'default.json');
@@ -96,7 +95,6 @@ export const SESSION_TRANSFORMATION_TIMEOUT_MS = 600000; // in-process summary /
 export const SPAWN_AGENT_TIMEOUT_MS     = 300000;   // spawn one-shot / resume sub-agent 默认超时
 export const CALL_EXECUTION_TIMEOUT_MS  = 300000;   // call 执行默认超时
 export const SHELL_DEFAULT_TIMEOUT_MS   = 5 * 60 * 1000; // Shell 命令默认超时
-export const GROUP_CHAT_CALL_TIMEOUT_MS = 15 * 60 * 1000; // 群聊管理员调用超时
 export const DISPATCH_FIRED_TIMEOUT_MS  = 5 * 60 * 1000;  // fired schedule 超时阈值
 export const PROCESS_EXIT_WAIT_MS       = 5000;    // 子进程退出等待
 export const RUNTIME_READY_WAIT_MS      = 10000;   // runtime READY 等待超时
@@ -116,9 +114,9 @@ export const IM_IPC_MOUNT_RETRY_MS      = 1500;    // IM carrier IPC mount 重�
 export const WORKSPACE_CACHE_TTL_MS     = 5000;    // workspace 数据内存缓存 TTL
 export const REQ_TIMEOUT_BUFFER_MS      = 10000;   // req.setTimeout 的额外 buffer
 
-// ── Long-poll parameters ─────────────────────────────────────────
-export const LONG_POLL_DEFAULT_SEC = 25;   // long-poll 默认等待秒数
-export const LONG_POLL_MAX_SEC     = 30;   // long-poll 上限秒数
+// ── Dispatch long-poll parameters ────────────────────────────────
+export const LONG_POLL_DEFAULT_SEC = 25;
+export const LONG_POLL_MAX_SEC     = 30;
 
 // ── Call arbiter continuation budget ─────────────────────────────
 export const CONTINUATION_BUDGET = {

@@ -99,7 +99,6 @@ export function buildSharedSessionStartMessage({ sessionId, agentName, projectDi
     ...(threadHead ? { threadHead } : {}),
     runtime: {
       sessionType: runtime?.sessionType || null,
-      gcChatId: runtime?.gcChatId || null,
       modelPresetRole: runtime?.modelPresetRole || null,
     },
   };
@@ -437,7 +436,6 @@ export function createAgentStartupFns(deps) {
             selectedSessionId: resolvedSessionId || null,
             ready: false,
             sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE || null,
-            gcChatId: null,
             processGroupKey,
           };
           managedAgents.set(sharedRuntime.key, sharedRuntime);
@@ -585,7 +583,6 @@ export function createAgentStartupFns(deps) {
               threadHead,
               runtime: {
                 sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE,
-                gcChatId: runtimeOptions?.extraEnv?.PROTOCLAW_GC_CHAT_ID,
                 modelPresetRole: runtimeOptions?.extraEnv?.PROTOCLAW_MODEL_PRESET_ROLE,
               },
             }));
@@ -664,7 +661,6 @@ export function createAgentStartupFns(deps) {
       selectedSessionId: resolvedSessionId || null,
       ready: false,
       sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE || null,
-      gcChatId: runtimeOptions?.extraEnv?.PROTOCLAW_GC_CHAT_ID || null,
       processGroupKey: processGroupKey || null,
     };
 

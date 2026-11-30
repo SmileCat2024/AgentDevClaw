@@ -24,7 +24,6 @@ import os from 'os';
 import { existsSync, readFileSync } from 'fs';
 import { ClawDispatchFeature } from '../../../local-features/dist/dispatch/src/index.js';
 import { ClawHelpFeature } from '../../../local-features/dist/claw-help/src/index.js';
-import { GroupChatBridgeFeature } from '../../../local-features/dist/group-admin/src/bridge.js';
 import { ContextGuardFeature } from '../../../local-features/dist/context-guard/src/index.js';
 import { GenerativeUISurfaceFeature } from '../../../local-features/dist/generative-ui/src/index.js';
 import { GitHubShellFeature } from '../../../local-features/dist/github/src/index.js';
@@ -258,10 +257,6 @@ export const staticFeatureManifest = [
   {
     name: 'claw-dispatch',
     create: ({ runtimeIdentity }) => new ClawDispatchFeature(runtimeIdentity),
-  },
-  {
-    name: 'group-chat-bridge',
-    create: ({ runtimeIdentity }) => new GroupChatBridgeFeature(runtimeIdentity),
   },
   {
     // 时间感知：CallStart 按节奏注入系统时间（>4h 未汇报才汇报），距上一轮

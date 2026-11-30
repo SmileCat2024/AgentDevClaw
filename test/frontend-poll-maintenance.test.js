@@ -17,7 +17,7 @@ function fixture(overrides = {}) {
     lastAgentRefresh: () => lastAgents, setAgentRefresh: v => { lastAgents = v; },
     sseActive: () => true, loadAgents: async () => effects.push('agents'), refreshCalls: async () => {},
     isCurrent: () => true, apply: () => {}, notify: () => {}, merge: (_old, value) => value,
-    renderWorkspace: (value, soft) => effects.push({ sessions: value.workspace_sessions, soft }),
+    renderWorkspace: (value) => effects.push({ sessions: value.workspace_sessions }),
     updateComposer: () => {}, panel: () => null, loadLogs: async () => {},
     normalizeHooks: value => value, hookSignature: JSON.stringify, currentHookSignature: () => '',
     patch: (_token, _patch, effect) => { effect(); return true; },
@@ -49,7 +49,6 @@ test('runtime refresh preserves optimistic archive and known model parameters be
   assert.deepEqual(f.record.workspace_sessions.sessions, [{ id: 'a', archived: true, todo: false }]);
   assert.equal(f.record.workspace_sessions.contextLength, 1000);
   assert.equal(f.record.workspace_sessions.compressRatio, 50);
-  assert.equal(f.effects[0].soft, false);
   assert.deepEqual(f.effects.slice(1), [['cache', 'rt'], 'recap']);
 });
 
@@ -60,10 +59,9 @@ test('departed runtime cannot merge or render a completed workspace refresh or c
   assert.deepEqual(f.effects, []);
 });
 
-test('workspace-only refresh retains its soft-render contract and suppresses unchanged revisions', async () => {
+test('workspace-only refresh renders updated sessions and skips unchanged revisions', async () => {
   const f = fixture();
   await f.refreshUnfocusedPoll();
-  assert.equal(f.effects[0].soft, true);
   assert.equal(f.record.workspace_sessions.sessions[0].archived, true);
   f.advance();
   f.fresh({ unchanged: true });

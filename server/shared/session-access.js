@@ -1169,7 +1169,7 @@ export function normalizeSessionMetadata(raw = {}) {
 }
 
 // 同步读：DatabaseSync 直查，返回与异步变体一致的归一化形态（库内存储即
-// 归一形态）。无索引数据时返回空索引。调用方（im.js、group-chat.js）零改动。
+// 归一形态）。无索引数据时返回空索引。调用方（im.js）零改动。
 export function readSessionIndexSync(agentId) {
   const db = ensureSessionDb(agentId);
   if (!db) {

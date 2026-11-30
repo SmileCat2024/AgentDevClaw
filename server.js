@@ -55,7 +55,7 @@ import {
   APP_FEISHU_CONFIG_PATH, APP_WECOM_CONFIG_PATH,
   APP_IM_WORKSPACE_CONFIG_PATH,
   FEATURE_REPOSITORY_ROOT, USER_FEATURE_REPOSITORY_ROOT,
-  FEATURE_MANIFEST_NAME, GROUP_CHATS_ROOT,
+  FEATURE_MANIFEST_NAME,
   WORKSPACE_SESSION_AGENT_IDS, HIDDEN_PREBUILT_AGENT_IDS,
   PROJECT_DOCSET_SUBPATH, APP_CONFIG_ROOT, DEFAULT_MODEL_CONFIG_TEMPLATE_PATH,
   MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, REMOTE_CLAW_CONFIG_PATH,
@@ -109,7 +109,6 @@ import {
   readModelPresets, writeModelPresetsFile,
   resolveSessionModelInfo,
 } from './server/routes/model-config.js';
-import { setupGroupChatRoutes } from './server/routes/group-chat.js';
 import { setupDispatchRoutes, getProjectAdapter, fireBootSchedules } from './server/routes/dispatch.js';
 import { createSseEventsModule, createSseCompressionFilter } from './server/routes/sse-events.js';
 import { setupAppNotificationRoutes, observeCallStatusSnapshot, observeThreadTurnFact } from './server/routes/app-notification.js';
@@ -316,9 +315,8 @@ const {
   readViewerJson, getPendingInputCount,
   resolveActiveWorkspaceSessionMeta, resolveRuntimeDisplayName,
   readWorkspaceSessionSnapshot, readActiveWorkspaceSessionMeta,
-  readWorkspaceSessionMeta, collectIdentities,
+  readWorkspaceSessionMeta,
 } = agentDiscoveryApi;
-agentDiscoveryApi.setupRoutes(app);
 // ADR-0030：APP 主动投递端点（internal 鉴权），requireAgentLight 校验
 // agentId 为已知 prebuilt/workspace agent 并提供作者默认值。
 setupAppNotificationRoutes(app, express, { requireAgent: requireAgentLight });
@@ -399,8 +397,6 @@ app.all('/protoclaw/claw-mcp/', async (req, res, next) => {
 
 // ── MCP Gateway: centrally hosted MCP servers for cross-session sharing ──
 registerMCPGatewayRoutes(app);
-
-// ── Identity Registry API → server/routes/agent-discovery.js (setupRoutes) ──
 
 // ── 会话索引对账（ADR-0062 决策 3 / 4：文件到索引的唯一补救通道）──
 // 派生函数与回填 / 纠偏 / 登记只存在于该模块；读路径唯一的 await 点是它的
@@ -509,21 +505,6 @@ const threadRotation = createThreadRotationService({
     readPolicies: () => readWorkspaceResourcePolicies(),
     readDeclaredAgents: () => discoverAgents(AGENTS_ROOT),
   }),
-});
-
-// ── Identity Registry API → server/routes/agent-discovery.js (setupRoutes) ──
-
-// ── Group Chat API → server/routes/group-chat.js ──
-const { cleanupOrphanedRouting, notifySessionLineage, notifySessionArchived } = setupGroupChatRoutes(app, express, {
-  collectIdentities,
-  createPrebuiltSession,
-  startManagedAgent,
-  stopManagedAgent,
-  waitForManagedRuntimeReady,
-  requireAgentLight,
-  readViewerJson,
-  discoverAgents,
-  onAgentExit: agentLifecycle.onAgentExit,
 });
 
 // ── System Feature Config API → server/routes/system-feature-config.js ──
@@ -643,8 +624,6 @@ setupSessionRoutes(app, express, {
   // 创建就绪闸门回滚用（冷 spawn 超时残留进程的退出等待）
   waitForProcessExit,
   // Group chat lineage callback
-  notifySessionLineage,
-  notifySessionArchived,
   clearUISurfaces: (viewerAgentId) => getUISurfaceStore().clearAgent(viewerAgentId),
   threadRotation,
   threadLifecycle,
@@ -2120,13 +2099,6 @@ async function main() {
     } catch (err) {
       console.warn(`[sessions] startup cleanup failed for ${agentId}:`, err.message);
     }
-  }
-
-  // 群聊孤儿 routing 状态修复：Claw 重启后清理 processing 状态的死亡消息
-  try {
-    await cleanupOrphanedRouting();
-  } catch (err) {
-    console.warn('[group-chat] startup cleanup failed:', err.message);
   }
 
   // 初始化 crash recovery 缓存：读取上次异常关闭时的 open-sessions → 内存，然后清空文件

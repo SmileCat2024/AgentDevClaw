@@ -20,13 +20,13 @@ function fixture(overrides = {}) {
 test('trim preserves archive/reason/policy fields and sends one idempotent synchronous delta request', async () => {
   const f = fixture();
   const result = await f.createCompactedResumeSession('host', 'source', 'trim', 3, 2, { custom: true },
-    { archiveOriginal: true, reason: 'trim', trimCutRounds: 0, appendSummary: true });
+    { archiveOriginal: true, reason: 'trim', appendSummary: true });
   assert.deepEqual(result, { sessionId: 'next' });
   assert.deepEqual(f.requests, [{ url: '/protoclaw/context_handoffs/compact_and_resume', method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-idempotency-key': 'unique-key' }, body: {
       agentId: 'host', sessionId: 'source', detached: false,
       policy: { strategy: 'trim', keepRecentTurns: 3, fullPreserveFromTurn: 2, custom: true },
-      archiveOriginal: true, reason: 'trim', trimCutRounds: 0, appendSummary: true,
+      archiveOriginal: true, reason: 'trim', appendSummary: true,
       operationId: 'op-trim', responseMode: 'delta',
     } }]);
   assert.deepEqual(f.events.slice(-2), [['threads'], ['stop']]);

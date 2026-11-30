@@ -70,7 +70,7 @@ export function createPollMaintenance(host) {
         if (JSON.stringify(previous || {}) === JSON.stringify(merged)) return true;
         record.workspace_sessions = merged;
       }
-      host.renderWorkspace(record, !token);
+      host.renderWorkspace(record);
     } catch { /* Preserve the previous best-effort workspace refresh semantics. */ }
     return true;
   }
@@ -90,7 +90,7 @@ export function createPollMaintenance(host) {
       : '';
     if (openSig !== lastOpenSessionsSig) {
       lastOpenSessionsSig = openSig;
-      if (openRecord) host.renderWorkspace(openRecord, true);
+      if (openRecord) host.renderWorkspace(openRecord);
     }
     await refreshWorkspace();
   }

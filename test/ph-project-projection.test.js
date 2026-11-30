@@ -141,8 +141,6 @@ describe('044 列表读模型与路由', () => {
       startManagedAgent: async () => ({ ok: true }),
       stopManagedAgent: async () => {},
       waitForManagedRuntimeReady: async () => true,
-      notifySessionLineage: null,
-      notifySessionArchived: null,
       clearUISurfaces: async () => {},
       threadRotation: {},
       threadLifecycle: { findThreadBySession: async () => null },

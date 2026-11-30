@@ -234,8 +234,6 @@ export function setupSessionRoutes(app, express, ctx) {
     // 创建就绪闸门的等待窗口（缺省 RUNTIME_READY_WAIT_MS，与共享 join 路径
     // 同一水位）；测试可注入短窗以驱动超时路径。
     runtimeReadyWaitMs,
-    notifySessionLineage,
-    notifySessionArchived,
     clearUISurfaces,
     threadRotation,
     threadLifecycle,
@@ -1024,11 +1022,6 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
     });
     trace.mark('response_sent', { revision: finalRevision });
 
-    // 血缘继承：branch 产生新 session，通知关联群聊
-    if (notifySessionLineage) {
-      notifySessionLineage({ agentId, fromSessionId: sourceSessionId, toSessionId: newSessionId, reason: 'branch', archived: branchArchived })
-        .catch((err) => console.error('[branch] lineage notification failed:', err));
-    }
   } catch (error) {
     attachOperationMetadata(error, requestMetadata);
     trace.mark('failed', { errorCode: error?.code || 'branch_failed' });
@@ -1761,16 +1754,6 @@ app.post('/protoclaw/context_handoffs/compacted_resume', express.json(), async (
       },
     });
 
-    // 血缘继承：sourceSessionId 来自 handoff 包
-    if (notifySessionLineage && result?.session?.id && result?.handoff?.sourceSessionId) {
-      notifySessionLineage({
-        agentId: preferredAgentId || result.handoff.sourceAgentId,
-        fromSessionId: result.handoff.sourceSessionId,
-        toSessionId: result.session.id,
-        reason: 'summary',
-        archived: didArchive,
-      }).catch((err) => console.error('[compacted_resume] lineage notification failed:', err));
-    }
   } catch (error) {
     next(error);
   }
@@ -1854,7 +1837,6 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
     const policy = req.body?.policy || {};
     const archiveOriginal = req.body?.archiveOriginal === true;
     const lineageReason = req.body?.reason === 'trim' ? 'trim' : 'summary';
-    const trimCutRounds = typeof req.body?.trimCutRounds === 'number' ? req.body.trimCutRounds : undefined;
     const appendSummary = req.body?.appendSummary === true;
     const requestAbortController = detached ? null : new AbortController();
     onClientClosed = requestAbortController
@@ -1968,19 +1950,12 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
           const successionBlocked = commit?.applied === false
             && commit?.reason === 'handoff_failed';
           // 服务端归档原会话
-          let didArchive = false;
           if (archiveOriginal && preferredAgentId && !successionBlocked) {
             try {
               await archivePrebuiltSession(preferredAgentId, sessionId, true, { includeSessions: false });
-              didArchive = true;
             } catch (err) {
               console.error('[compact_and_resume] failed to archive original session:', err);
             }
-          }
-          // 血缘继承
-          if (notifySessionLineage && result?.session?.id) {
-            notifySessionLineage({ agentId: preferredAgentId, fromSessionId: sessionId, toSessionId: result.session.id, reason: lineageReason, archived: didArchive, ...(trimCutRounds != null ? { trimCutRounds } : {}) })
-              .catch((err) => console.error('[compact_and_resume] lineage notification failed:', err));
           }
         }).catch(async (error) => {
           console.error(`[compact_and_resume] job ${jobId} failed for session=${sessionId}:`, error);
@@ -2117,11 +2092,6 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
     });
     trace.mark('response_sent', { revision: finalRevision });
 
-    // 血缘继承
-    if (notifySessionLineage && result?.session?.id) {
-      notifySessionLineage({ agentId: preferredAgentId, fromSessionId: sessionId, toSessionId: result.session.id, reason: lineageReason, archived: didArchive, ...(trimCutRounds != null ? { trimCutRounds } : {}) })
-        .catch((err) => console.error('[compact_and_resume] lineage notification failed:', err));
-    }
   } catch (error) {
     attachOperationMetadata(error, requestMetadata);
     trace.mark('failed', {
@@ -2484,11 +2454,6 @@ app.post('/protoclaw/prebuilt_sessions/archive', express.json(), async (req, res
     res.json({ ...result, ..._targetShape(lifecycleTarget), targetSessionId, targetStatus, targetStartupError, operationId: trace.operationId });
     trace.mark('response_sent');
 
-    // 归档状态变化通知关联群聊；线程投影仍以 session index 的实时状态为准。
-    if (notifySessionArchived) {
-      notifySessionArchived({ agentId: agent.id, sessionId, archived })
-        .catch((err) => console.error('[archive] notification failed:', err));
-    }
   } catch (error) {
     trace.mark('failed', { errorCode: error?.code || 'archive_failed' });
     next(error);

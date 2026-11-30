@@ -74,8 +74,6 @@ function captureMetaSyncHandler(helpers) {
     startManagedAgent: async () => ({ ok: true }),
     stopManagedAgent: noop,
     waitForManagedRuntimeReady: async () => true,
-    notifySessionLineage: null,
-    notifySessionArchived: null,
     clearUISurfaces: noop,
     threadRotation: {},
     threadLifecycle: { findThreadBySession: async () => null },

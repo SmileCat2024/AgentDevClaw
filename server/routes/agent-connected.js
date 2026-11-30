@@ -8,7 +8,6 @@ import {
   sanitizeSessionFragment, cleanSessionText,
 } from '../shared/string-helpers.js';
 import { PH_STYLE_WORKSPACE_AGENT_IDS } from '../shared/constants.js';
-import { getGroupChatsForSidebar } from './group-chat.js';
 import { readWorkspaceState } from './workspace.js';
 import {
   trimSessionRecordForWire,
@@ -169,14 +168,8 @@ export function createConnectedAgentsQuery(deps) {
     const prebuiltAgents = await getAgentsLight();
     const viewerData = await readViewerJson('/api/agents').catch(() => ({ agents: [] }));
     const runtimeAgents = Array.isArray(viewerData.agents) ? viewerData.agents : [];
-    // Pre-fetch group chat data for work-group sidebar grouping.
-    // Only reads files when work-group agent is present; skipped otherwise.
-    const hasWorkGroup = prebuiltAgents.some((agent) => sanitizeSessionFragment(agent.id) === 'work-group');
-    const gcChats = hasWorkGroup ? await getGroupChatsForSidebar() : [];
-
     const connectedAgents = await Promise.all(prebuiltAgents.map(async (agent) => {
       const { workspaceSessions, sessionMeta } = await readActiveWorkspaceSessionMeta(agent);
-      const isWorkGroup = sanitizeSessionFragment(agent.id) === 'work-group';
       const visibility = agent.visibility === 'on-demand' ? 'on-demand' : 'persistent';
       return {
         id: agent.id,
@@ -211,7 +204,7 @@ export function createConnectedAgentsQuery(deps) {
         visibility,
         host: agent.host || null,
         // 侧栏分组声明（通用呈现通道）：作者在 metadata 声明 sidebarGroup
-        // （如 'tool' / 'work-group'），前端 groupConnectedAgents 优先消费；
+        // （如 'tool'），前端 groupConnectedAgents 优先消费；
         // 缺省时回退宿主跟随与既有归类。
         sidebarGroup: agent.sidebarGroup || null,
         // 侧栏会话区呈现策略（ADR-0050，服务端合流前端纯消费）：作者在
@@ -256,9 +249,7 @@ export function createConnectedAgentsQuery(deps) {
             headProjectId: meta.project_id || '', headProjectDir: meta.open_directory || '' };
         })),
         workspace_data: {},
-        workspace_state: isWorkGroup
-          ? { forms: {}, openDirectory: '', updatedAt: null, gcChats }
-          : { forms: {}, openDirectory: '', updatedAt: null },
+        workspace_state: { forms: {}, openDirectory: '', updatedAt: null },
         active_workspace_session_id: sessionMeta.active_workspace_session_id,
         active_workspace_session_form_id: sessionMeta.active_workspace_session_form_id,
         active_workspace_session_title: sessionMeta.active_workspace_session_title,

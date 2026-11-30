@@ -10,7 +10,7 @@
  * consumes it — the session hangs with the message staged forever.
  *
  * This loop wires the mailbox as one more external event source into the
- * CallArbiter, same as the dispatch / IM / group-chat bridges:
+ * CallArbiter, same as the dispatch / IM bridges:
  *  - only dequeues when the arbiter is idle (busy-time messages belong to
  *    react-loop's in-call injection and the arbiter's safety-net drain);
  *  - consumes serially: waits for each envelope to finish before polling again;

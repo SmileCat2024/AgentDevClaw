@@ -21,9 +21,6 @@ function installBrowserStubs({ failOn = [] } = {}) {
           return;
         }
         // 模拟脚本执行：各文件末尾的顶格全局
-        if (el.src.endsWith('wg-core.js')) {
-          windowStub.WorkGroupUI = { render: () => '' };
-        }
         if (el.src.endsWith('im-ui.js')) {
           windowStub.isIMWorkspaceConfigEditor = () => false;
         }
@@ -47,10 +44,10 @@ function installBrowserStubs({ failOn = [] } = {}) {
   };
 }
 
-test('domainForAgent 只映射当前可达的三个界面，其余返回 null', async () => {
+test('domainForAgent 仅映射 IM，退役工作群没有按需装载入口', async () => {
   const { domainForAgent } = await import('../public/src/modules/lazy-domains.js');
-  assert.equal(domainForAgent('work-group'), 'work-group');
   assert.equal(domainForAgent('qqbot'), 'im');
+  assert.equal(domainForAgent('work-group'), null);
   assert.equal(domainForAgent('programming-helper'), null);
   assert.equal(domainForAgent('home'), null);
   assert.equal(domainForAgent(''), null);
@@ -74,11 +71,11 @@ test('ensure 幂等：并发与重复调用只注入一轮；已就绪时不再�
   const stubs = installBrowserStubs();
   try {
     const mod = await import('../public/src/modules/lazy-domains.js?case=idempotent');
-    await Promise.all([mod.ensure('work-group'), mod.ensure('work-group')]);
+    assert.deepEqual(await Promise.all([mod.ensure('im'), mod.ensure('im')]), [true, true]);
     const firstRound = stubs.injected.length;
-    assert.equal(firstRound, mod.__domains['work-group'].scripts.length);
-    assert.equal(mod.isLoaded('work-group'), true);
-    await mod.ensure('work-group');
+    assert.equal(firstRound, 4);
+    assert.equal(mod.isLoaded('im'), true);
+    await mod.ensure('im');
     assert.equal(stubs.injected.length, firstRound, '已就绪后不应重复注入');
   } finally {
     stubs.restore();
