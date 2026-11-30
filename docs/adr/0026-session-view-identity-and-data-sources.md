@@ -48,6 +48,8 @@ Thread 面板/指示器是当前 SessionView 上的控制投影，不改变 APP 
 
 Thread 事实不能由侧栏条目、`activeConversation` 缓存或 runtime 推导。前端缓存仅用于投影和加速；以服务端 Thread 事实及会话成员关系校验。
 
+服务端只读投影（会话列表、目录、详情、搜索和引用关系）统一经 [`thread-membership.js`](../../server/shared/thread-membership.js) 批量读取线程索引摘要。成员按 `{agentId, sessionId}` 反查，不使用 `workspaceId`，也不只按 `sessionId` 猜测归属。启动、投递和归档等生命周期操作仍走 `WorkThread.findThreadBySession`，由框架校验线程记录。
+
 ### 5. 所有视图数据按权威归属分类
 
 统一会话视图的字段按权威所有者分类，读取和提交时不得跨类别借值：

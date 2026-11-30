@@ -229,4 +229,15 @@ describe('readThreadMembership stat-first 缓存', () => {
     assert.equal(phAgain, ph, '读取其他 agent 后 PH 成员表仍命中');
     assert.equal(other.size, 0, '无线程 agent 为空表');
   });
+
+  it('同宿主重复成员采用第一条归属，不从只有 workspaceId 的记录猜测', async () => {
+    await writeJson(path.join(dataRoot, 'threads', 'index.json'), { threads: [
+      { threadId: 't-no-agent', workspaceId: AGENT_ID, headSessionId: 's-unknown', sessionIds: ['s-unknown'] },
+      { threadId: 't-first', agentId: AGENT_ID, headSessionId: 's-head', sessionIds: ['s-head'] },
+      { threadId: 't-second', agentId: AGENT_ID, headSessionId: 's-head', sessionIds: ['s-head'] },
+    ] });
+    const members = await readThreadMembership(AGENT_ID);
+    assert.equal(members.get('s-head')?.threadId, 't-first');
+    assert.equal(members.has('s-unknown'), false);
+  });
 });

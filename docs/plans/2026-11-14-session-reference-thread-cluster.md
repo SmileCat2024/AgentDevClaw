@@ -23,7 +23,7 @@
 
 ## 架构落点
 
-- **投影（数据面）**：`server/session-relations/projection.js` —— 扫描会话快照中的引用 reminder，聚合 thread→thread 边；缓存落 `用户数据根/session-relations/cache.json`（tmp+rename 原子写），按会话 updatedAt 水位增量刷新；线程归属读 `threads/index.json` 现值（投影时刻解析）。只读扫描，不写会话数据。进程内 memo + 启动预热（server.js `warmRelationsProjection`）；查询服务语义见 D7（stale-while-revalidate）。
+- **投影（数据面）**：`server/session-relations/projection.js` —— 扫描会话快照中的引用 reminder，聚合 thread→thread 边；缓存落 `用户数据根/session-relations/cache.json`（tmp+rename 原子写），按会话 updatedAt 水位增量刷新；线程归属在投影时经 [`readThreadMembershipSnapshot`](../../server/shared/thread-membership.js) 按 `agentId + sessionId` 从线程索引解析，与会话列表、目录、详情、搜索同口径；`workspaceId` 不参与寻址。只读扫描，不写会话数据。进程内 memo + 启动预热（server.js `warmRelationsProjection`）；查询服务语义见 D7（stale-while-revalidate）。
 - **端点**：`GET /protoclaw/thread_relations?threadId=wt-…`（`server/session-relations/routes.js`，server.js 注册；`?agentId=&sessionId=` 为会话反查路径，`?refresh=1` 强制重建）→ `{ threadId, resolvedThreadId, resolvedThreadTitle, generations, found, neighbors[{threadId,title,direction,count,lastSeenAt}], component{size,memberThreadIds}, builtAt, partial }`。
 - **注入（feature）**：`local-features/session-reference` —— `checkAvailability` 顺带解析 session_record 已返回的 `threadId/threadTitle`（不新增请求）；`renderReferenceReminder` 线程行新格式；另注入一条独立关联 reminder（见"防误抽"约束）。（2026-11-18 修订：关联 reminder 已移除——feature 仍经同一端点反查线程身份用于引用行升级；关联信息的消费面改为读取工具返回附带）
 

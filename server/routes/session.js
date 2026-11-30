@@ -11,9 +11,9 @@ import {
   SESSION_TRANSFORMATION_TIMEOUT_MS,
   PH_STYLE_WORKSPACE_AGENT_IDS,
   RUNTIME_READY_WAIT_MS,
-  THREADS_ROOT,
   USER_DATA_ROOT,
 } from '../shared/constants.js';
+import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
 import { normalizePathCasing } from '../shared/fs-helpers.js';
 import { consumeRecoverySession } from '../shared/open-sessions-tracker.js';
 import {
@@ -499,20 +499,6 @@ app.get('/protoclaw/search_sessions', async (req, res, next) => {
 // 已发现 prebuilt agent 的 session index 元数据，只读索引不读会话本体。
 // 临时 runtime 目录（agent-N-xxx）无 metadata.json，天然不进目录。
 
-// 线程索引摘要（threads/index.json 的 threads 数组）：目录条目标注线程
-// 归属用（buildSessionDirectoryEntries 建反查表）。直接读 index 文件而非
-// 经线程控制面——目录是只读视图，无线程目录 / 解析失败时返回空数组，
-// 条目退化为无归属标注，与聚合主路径解耦。
-async function readThreadIndexEntries() {
-  try {
-    const raw = await fs.readFile(path.join(THREADS_ROOT, 'index.json'), 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed?.threads) ? parsed.threads : [];
-  } catch {
-    return [];
-  }
-}
-
 app.get('/protoclaw/session_directory', async (req, res, next) => {
   try {
     const agents = await discoverAgents(AGENTS_ROOT);
@@ -540,7 +526,7 @@ app.get('/protoclaw/session_directory', async (req, res, next) => {
         : [],
       limit: Number.isFinite(limit) && limit > 0 ? limit : 50,
       offset: Number.isFinite(offset) && offset > 0 ? offset : 0,
-      threadIndexEntries: await readThreadIndexEntries(),
+      findThread: (await readThreadMembershipSnapshot()).find,
     });
     res.json({
       sessions: Array.from(sessions),
@@ -618,8 +604,7 @@ app.get('/protoclaw/session_record', async (req, res, next) => {
     // 线程归属（空串 = 无归属 / 非线程会话）：threads/index.json 反查，与
     // session_directory 的目录标注同源同形（session-reference 的 session_myself
     // 消费）。远程转发路径不经此处，远端响应缺字段由消费方按空串处理。
-    const owningThread = (await readThreadIndexEntries())
-      .find((thread) => (Array.isArray(thread?.sessionIds) ? thread.sessionIds : []).includes(sessionId));
+    const owningThread = (await readThreadMembershipSnapshot()).find(agentId, sessionId);
     res.json({
       sessionId,
       threadId: cleanSessionText(owningThread?.threadId),

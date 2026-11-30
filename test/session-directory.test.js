@@ -153,7 +153,7 @@ describe('buildSessionDirectoryEntries', () => {
     assert.equal(entries[0].sessionId, 'keep');
   });
 
-  it('annotates thread ownership (threadId + thread title) from the thread index', () => {
+  it('uses the full session address when annotating thread ownership', () => {
     const entries = buildSessionDirectoryEntries([
       {
         agentId: 'coder',
@@ -164,9 +164,9 @@ describe('buildSessionDirectoryEntries', () => {
       },
       { agentId: 'ph', sessions: [{ id: 's-plain', title: '普通会话', updatedAt: '2026-10-10T01:00:00Z' }] },
     ], {
-      threadIndexEntries: [
-        { threadId: 'wt-abc', title: '审查最近更改', sessionIds: ['s-old', 's-head'] },
-      ],
+      findThread: (agentId, sessionId) => agentId === 'coder' && ['s-old', 's-head'].includes(sessionId)
+        ? { threadId: 'wt-abc', title: '审查最近更改' }
+        : undefined,
     });
     const byId = new Map(entries.map((entry) => [entry.sessionId, entry]));
     // 同一线程的多代条目共享同一归属；线程标题用线程自己的标题（任务级语义）
@@ -187,15 +187,5 @@ describe('buildSessionDirectoryEntries', () => {
     assert.equal(entries[0].threadTitle, '');
   });
 
-  it('resolves the first thread when a session id anomalously appears in multiple threads', () => {
-    const entries = buildSessionDirectoryEntries([
-      { agentId: 'coder', sessions: [{ id: 's-1', updatedAt: '2026-10-12T01:00:00Z' }] },
-    ], {
-      threadIndexEntries: [
-        { threadId: 'wt-first', title: '一', sessionIds: ['s-1'] },
-        { threadId: 'wt-second', title: '二', sessionIds: ['s-1'] },
-      ],
-    });
-    assert.equal(entries[0].threadId, 'wt-first');
-  });
+
 });

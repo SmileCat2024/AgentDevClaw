@@ -1,33 +1,16 @@
 /**
- * 线程成员归属读取器（ADR-0032 列表口径的服务端数据面）。
- *
- * 会话列表分页/计数（querySessionIndexPage / countSessionIndexPage）需要「会话 → 线程成员」
- * 关系与线程归档状态，但会话索引路径是 3s 轮询高频调用，不走线程
- * 控制面（listThreads 会逐线程解析 head 会话字段）。本读取器只读两
- * 个轻量 JSON——threads/index.json（线程摘要）与 threads/
- * archive-index.json（归档索引，Claw 所有）。文件缺席 / 解析失败返回
- * 空 Map：调用方回退会话级 archived 标志，与前端 phConversationArchived
- * 的回退语义一致。
- *
- * 缓存（stat 先行，与 session-access 的 _indexCache 同一失效模式）：
- * 以 mtime+size 构造版本键，命中路径零读取零解析——threads/index.json
- * 可达 MB 级（千级线程），旧实现「先 readFile+JSON.parse 再比对键」让
- * 每次调用都全量解析，会话列表每轮读两次 membership，主线程 CPU 停顿
- * 显著放大。写方（线程 store / 归档索引）均经 tmp+rename 落盘，mtime
- * 必变；装载完成后复查版本，文件在装载期间被改写时不进缓存。
- *
- * 命中返回同一 Map 实例（按 agent 单槽保留最新版本）：该对象同时作为
- * 侧栏投影缓存（session-helpers 的 _sidebarProjectionCache）的身份键，
- * 调用方只读，不得修改。
+ * Claw 只读投影的线程成员索引（ADR-0026 / ADR-0032）。
+ * 会话地址是 (agentId, sessionId)；workspaceId 不参与寻址。成员来自
+ * 框架从 sessionChain 写出的索引摘要，不在读路径回扫完整线程记录。
+ * 生命周期操作仍由 WorkThread.findThreadBySession 校验完整记录。
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { THREADS_ROOT } from './constants.js';
+import { cleanSessionText } from './string-helpers.js';
 
-const _memberships = new Map(); // agentId → { key, map }
-
-const INDEX_PATH = path.join(THREADS_ROOT, 'index.json');
-const ARCHIVE_PATH = path.join(THREADS_ROOT, 'archive-index.json');
+const snapshots = new Map(); // threadsRoot → 最新文件版本的只读快照
+const emptyMembers = new Map();
 
 async function statVersion(filePath) {
   try {
@@ -46,48 +29,69 @@ async function readJsonOrNull(filePath) {
   }
 }
 
-/**
- * 构造某 agent 的线程成员归属表。
- *
- * @param {string} agentId 线程 index 中的 agentId 字段口径（prebuilt agent id）
- * @returns {Promise<Map<string, {isHead: boolean, archived: boolean}>>}
- *   sessionId → 线程成员事实；该 agent 无线程或数据不可读时为空 Map。
- *   同一文件版本返回同一 Map 实例（只读共享契约）。
- */
-export async function readThreadMembership(agentId) {
-  const id = String(agentId || '').trim();
-  if (!id) return new Map();
-
-  const [indexVersion, archiveVersion] = await Promise.all([
-    statVersion(INDEX_PATH), statVersion(ARCHIVE_PATH),
-  ]);
-  const cacheKey = `${id}|${indexVersion}|${archiveVersion}`;
-  const cached = _memberships.get(id);
-  if (cached && cached.key === cacheKey) return cached.map;
-
-  const [indexData, archiveData] = await Promise.all([
-    readJsonOrNull(INDEX_PATH), readJsonOrNull(ARCHIVE_PATH),
-  ]);
-  const archivedThreadIds = new Set(
-    Object.keys(archiveData?.threads || {}),
-  );
-  const map = new Map();
-  for (const thread of Array.isArray(indexData?.threads) ? indexData.threads : []) {
-    if (String(thread?.agentId || '') !== id) continue;
-    const headSessionId = String(thread?.headSessionId || '');
-    const archived = archivedThreadIds.has(String(thread?.threadId || ''));
-    for (const sessionId of Array.isArray(thread?.sessionIds) ? thread.sessionIds : []) {
-      map.set(String(sessionId), { isHead: String(sessionId) === headSessionId, archived });
+function buildSnapshot(indexData, archiveData) {
+  const threads = new Map();
+  const byAgent = new Map();
+  const archivedThreadIds = new Set(Object.keys(archiveData?.threads || {}));
+  for (const entry of Array.isArray(indexData?.threads) ? indexData.threads : []) {
+    const agentId = cleanSessionText(entry?.agentId);
+    const threadId = cleanSessionText(entry?.threadId);
+    if (!agentId || !/^[A-Za-z0-9_-]+$/.test(threadId)) continue;
+    const title = cleanSessionText(entry.title);
+    const headSessionId = cleanSessionText(entry.headSessionId);
+    const sessionIds = Array.isArray(entry.sessionIds) ? entry.sessionIds.map(cleanSessionText).filter(Boolean) : [];
+    const archived = archivedThreadIds.has(threadId);
+    threads.set(threadId, {
+      agentId, title, sessionIds,
+      generations: sessionIds.length,
+      updatedAt: cleanSessionText(entry.updatedAt) || cleanSessionText(entry.createdAt),
+    });
+    if (!byAgent.has(agentId)) byAgent.set(agentId, new Map());
+    const members = byAgent.get(agentId);
+    for (const sessionId of sessionIds) {
+      // 同宿主重复归属不应出现；与框架索引查找及原目录一致，首条胜出。
+      if (!members.has(sessionId)) members.set(sessionId, { threadId, title, isHead: sessionId === headSessionId, archived });
     }
   }
-  // 装载期间文件可能已被改写（mtime/size 变化）：此时不要把旧内容写进
-  // 缓存，直接返回本次结果，缓存留给后续读以新版本重建（_indexCache 同
-  // 语义）。
-  const [latestIndex, latestArchive] = await Promise.all([
-    statVersion(INDEX_PATH), statVersion(ARCHIVE_PATH),
+  const membersForAgent = (agentId) => byAgent.get(cleanSessionText(agentId)) ?? emptyMembers;
+  return {
+    threads,
+    membersForAgent,
+    find: (agentId, sessionId) => membersForAgent(agentId).get(cleanSessionText(sessionId)),
+  };
+}
+
+/**
+ * 读取共享快照：按文件版本缓存，两文件未变时不重新读取或解析。
+ * 快照及其中的 Map 只读；分页以成员表对象身份缓存 SQL 临时表和列表。
+ * 索引缺失或不可读时没有成员；归档索引缺失或不可读时沿用未标记归档口径。
+ */
+export async function readThreadMembershipSnapshot(threadsRoot = THREADS_ROOT) {
+  const root = path.resolve(threadsRoot);
+  const indexPath = path.join(root, 'index.json');
+  const archivePath = path.join(root, 'archive-index.json');
+  const readVersions = () => Promise.all([statVersion(indexPath), statVersion(archivePath)]);
+  const [indexVersion, archiveVersion] = await readVersions();
+  const key = `${indexVersion}|${archiveVersion}`;
+  const cached = snapshots.get(root);
+  if (cached?.key === key) return cached.snapshot;
+
+  const [indexData, archiveData] = await Promise.all([
+    readJsonOrNull(indexPath), readJsonOrNull(archivePath),
   ]);
+  const [latestIndex, latestArchive] = await readVersions();
+  // 并发装载同一版本时复用已发布的实例；读盘期间发生变化则不写缓存。
   if (latestIndex === indexVersion && latestArchive === archiveVersion) {
-    _memberships.set(id, { key: cacheKey, map });
+    const current = snapshots.get(root);
+    if (current?.key === key) return current.snapshot;
+    const snapshot = buildSnapshot(indexData, archiveData);
+    snapshots.set(root, { key, snapshot });
+    return snapshot;
   }
-  return map;
+  return buildSnapshot(indexData, archiveData);
+}
+
+/** 单宿主分页用的成员表（sessionId → 成员），同一快照下引用稳定。 */
+export async function readThreadMembership(agentId) {
+  return (await readThreadMembershipSnapshot()).membersForAgent(agentId);
 }

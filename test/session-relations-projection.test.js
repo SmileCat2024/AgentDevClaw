@@ -59,12 +59,12 @@ async function buildFixture() {
   // 线程：src 是被查询对象；dst / dst2 被 src 引用；dst3 反向引用 src；
   // dst4 与 src 互相引用（both 方向）；iso 孤立。
   await writeThreads(dataRoot, [
-    { threadId: 'wt-src', workspaceId: 'programming-helper', title: '源线程', sessionIds: ['s-src'] },
-    { threadId: 'wt-dst', workspaceId: 'programming-helper', title: '下游', sessionIds: ['s-dst'] },
-    { threadId: 'wt-dst2', workspaceId: 'programming-helper', title: '线程二', sessionIds: ['s-dst2'] },
-    { threadId: 'wt-dst3', workspaceId: 'programming-helper', title: '上游', sessionIds: ['s-dst3'] },
-    { threadId: 'wt-dst4', workspaceId: 'programming-helper', title: '互引', sessionIds: ['s-dst4'] },
-    { threadId: 'wt-iso', workspaceId: 'programming-helper', title: '孤立', sessionIds: ['s-iso'] },
+    { threadId: 'wt-src', agentId: 'programming-helper', title: '源线程', sessionIds: ['s-src'] },
+    { threadId: 'wt-dst', agentId: 'programming-helper', title: '下游', sessionIds: ['s-dst'] },
+    { threadId: 'wt-dst2', agentId: 'programming-helper', title: '线程二', sessionIds: ['s-dst2'] },
+    { threadId: 'wt-dst3', agentId: 'programming-helper', title: '上游', sessionIds: ['s-dst3'] },
+    { threadId: 'wt-dst4', agentId: 'programming-helper', title: '互引', sessionIds: ['s-dst4'] },
+    { threadId: 'wt-iso', agentId: 'programming-helper', title: '孤立', sessionIds: ['s-iso'] },
   ]);
   await writeIndex(dataRoot, [
     { id: 's-src', updatedAt: '2026-11-14T10:00:00.000Z' },
@@ -290,8 +290,8 @@ describe('getTopicGroups', () => {
     const localRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-relations-fallback-'));
     try {
       await writeThreads(localRoot, [
-        { threadId: 'wt-src', workspaceId: 'programming-helper', title: '', sessionIds: ['s-src'] },
-        { threadId: 'wt-dst', workspaceId: 'programming-helper', title: '', sessionIds: ['s-dst'] },
+        { threadId: 'wt-src', agentId: 'programming-helper', title: '', sessionIds: ['s-src'] },
+        { threadId: 'wt-dst', agentId: 'programming-helper', title: '', sessionIds: ['s-dst'] },
       ]);
       await writeIndex(localRoot, [
         { id: 's-src', title: '源会话的AI标题', updatedAt: '2026-11-14T10:00:00.000Z' },
@@ -318,13 +318,13 @@ describe('getTopicGroups', () => {
     const localRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-relations-graph-'));
     try {
       await writeThreads(localRoot, [
-        { threadId: 'wt-src', workspaceId: 'programming-helper', title: '源线程', sessionIds: ['s-src'] },
-        { threadId: 'wt-dst', workspaceId: 'programming-helper', title: '下游', sessionIds: ['s-dst'] },
-        { threadId: 'wt-bridge', workspaceId: 'programming-helper', title: '其他目录的中转', sessionIds: ['s-bridge'] },
-        { threadId: 'wt-leaf', workspaceId: 'programming-helper', title: '其他目录的叶子', sessionIds: ['s-leaf'] },
-        { threadId: 'wt-proj', workspaceId: 'programming-helper', title: '同目录项目内', sessionIds: ['s-proj'] },
-        { threadId: 'wt-x', workspaceId: 'programming-helper', title: '无关簇 X', sessionIds: ['s-x'] },
-        { threadId: 'wt-y', workspaceId: 'programming-helper', title: '无关簇 Y', sessionIds: ['s-y'] },
+        { threadId: 'wt-src', agentId: 'programming-helper', title: '源线程', sessionIds: ['s-src'] },
+        { threadId: 'wt-dst', agentId: 'programming-helper', title: '下游', sessionIds: ['s-dst'] },
+        { threadId: 'wt-bridge', agentId: 'programming-helper', title: '其他目录的中转', sessionIds: ['s-bridge'] },
+        { threadId: 'wt-leaf', agentId: 'programming-helper', title: '其他目录的叶子', sessionIds: ['s-leaf'] },
+        { threadId: 'wt-proj', agentId: 'programming-helper', title: '同目录项目内', sessionIds: ['s-proj'] },
+        { threadId: 'wt-x', agentId: 'programming-helper', title: '无关簇 X', sessionIds: ['s-x'] },
+        { threadId: 'wt-y', agentId: 'programming-helper', title: '无关簇 Y', sessionIds: ['s-y'] },
       ]);
       await writeIndex(localRoot, [
         { id: 's-src', updatedAt: '2026-11-14T10:00:00.000Z', openDirectory: 'D:/a' },
@@ -473,7 +473,7 @@ describe('getThreadRelations', () => {
     const brokenRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-relations-broken-'));
     try {
       await writeThreads(brokenRoot, [
-        { threadId: 'wt-x', workspaceId: 'programming-helper', title: 'X', sessionIds: ['s-x'] },
+        { threadId: 'wt-x', agentId: 'programming-helper', title: 'X', sessionIds: ['s-x'] },
       ]);
       await fs.mkdir(path.join(brokenRoot, 'workspaces', 'programming-helper', 'sessions'), { recursive: true });
       await fs.writeFile(
@@ -587,7 +587,7 @@ describe('getThreadRelations cold-start disk seed', () => {
     const emptyRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-relations-cold-'));
     try {
       await writeThreads(emptyRoot, [
-        { threadId: 'wt-x', workspaceId: 'programming-helper', title: 'X', sessionIds: ['s-x'] },
+        { threadId: 'wt-x', agentId: 'programming-helper', title: 'X', sessionIds: ['s-x'] },
       ]);
       // 无会话索引、无缓存：竞速窗口内小数据根可能快也可能慢，partial 由
       // 时序决定（不锁定）；但无论输赢，身份与关联形状必须确定：孤立线程
@@ -615,8 +615,8 @@ describe('warmRelationsProjection cold-start seed', () => {
     const warmRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-relations-warm-'));
     try {
       await writeThreads(warmRoot, [
-        { threadId: 'wt-a', workspaceId: 'programming-helper', title: 'A', sessionIds: ['s-a'] },
-        { threadId: 'wt-b', workspaceId: 'programming-helper', title: 'B', sessionIds: ['s-b'] },
+        { threadId: 'wt-a', agentId: 'programming-helper', title: 'A', sessionIds: ['s-a'] },
+        { threadId: 'wt-b', agentId: 'programming-helper', title: 'B', sessionIds: ['s-b'] },
       ]);
       await writeIndex(warmRoot, [
         { id: 's-a', updatedAt: '2026-11-14T10:00:00.000Z' },

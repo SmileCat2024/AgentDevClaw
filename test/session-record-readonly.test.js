@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { WorkThread, WorkThreadStore } from '@agentdevjs/core';
 
 const DATA_ROOT = mkdtempSync(join(tmpdir(), 'claw-session-record-'));
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
@@ -35,7 +36,7 @@ after(() => {
   rmSync(DATA_ROOT, { recursive: true, force: true });
 });
 
-function captureRecordRoute() {
+function captureSessionRoutes() {
   const handlers = {};
   const fakeMethods = {
     get: (p, ...rest) => { handlers[`GET ${p}`] = rest[rest.length - 1]; },
@@ -53,7 +54,7 @@ function captureRecordRoute() {
     threadSuccession: {},
     threadDelete: {},
   });
-  return handlers['GET /protoclaw/session_record'];
+  return handlers;
 }
 
 function makeRes() {
@@ -121,7 +122,7 @@ before(async () => {
 
 describe('session_record 只读数据面', () => {
   test('富字段原样带出：渲染器不会因只读而丢卡片/图片/思考块', async () => {
-    const handler = captureRecordRoute();
+    const handler = captureSessionRoutes()['GET /protoclaw/session_record'];
     const res = makeRes();
     await handler({ query: { agentId: AGENT, sessionId: SESSION } }, res);
 
@@ -141,7 +142,7 @@ describe('session_record 只读数据面', () => {
   });
 
   test('时间锚与消息等长平行对齐（失配则渲染器整份丢弃时间线）', async () => {
-    const handler = captureRecordRoute();
+    const handler = captureSessionRoutes()['GET /protoclaw/session_record'];
     const res = makeRes();
     await handler({ query: { agentId: AGENT, sessionId: SESSION } }, res);
 
@@ -151,7 +152,7 @@ describe('session_record 只读数据面', () => {
   });
 
   test('turn 过滤同时裁剪消息与时间锚，索引不错位', async () => {
-    const handler = captureRecordRoute();
+    const handler = captureSessionRoutes()['GET /protoclaw/session_record'];
     const res = makeRes();
     await handler({ query: { agentId: AGENT, sessionId: SESSION, turn: '2' } }, res);
 
@@ -161,7 +162,7 @@ describe('session_record 只读数据面', () => {
   });
 
   test('归档事实与标题随记录下发（打开入口据此走只读，不依赖列表缓存）', async () => {
-    const handler = captureRecordRoute();
+    const handler = captureSessionRoutes()['GET /protoclaw/session_record'];
     const res = makeRes();
     await handler({ query: { agentId: AGENT, sessionId: SESSION } }, res);
 
@@ -171,7 +172,7 @@ describe('session_record 只读数据面', () => {
   });
 
   test('无线程索引时线程归属为空串（非线程会话不炸、不伪造）', async () => {
-    const handler = captureRecordRoute();
+    const handler = captureSessionRoutes()['GET /protoclaw/session_record'];
     const res = makeRes();
     await handler({ query: { agentId: AGENT, sessionId: SESSION } }, res);
 
@@ -179,37 +180,29 @@ describe('session_record 只读数据面', () => {
     assert.equal(res.payload.threadTitle, '');
   });
 
-  test('线程归属反查：sessionIds 命中时透出，不含本会话时保持空串', async () => {
-    // threads/index.json 与数据根同根（AGENTDEV_DATA_DIR 隔离），随会话快照落位
-    const threadsDir = join(DATA_ROOT, 'threads');
-    const indexFile = join(threadsDir, 'index.json');
-    const writeThreadIndex = (threads) => {
-      mkdirSync(threadsDir, { recursive: true });
-      writeFileSync(indexFile, JSON.stringify({ threads }), 'utf8');
+  test('目录和详情按宿主区分同名会话，workspaceId 不改变归属', async () => {
+    const core = new WorkThread({ store: new WorkThreadStore({ rootDir: join(DATA_ROOT, 'threads') }) });
+    // 由真实框架写索引；另一个宿主虽有同名会话，也不能认领当前会话。
+    await core.start({ sessionRef: { agentId: 'coder', sessionId: SESSION }, title: '别的线程' });
+    const routes = captureSessionRoutes();
+    const assertOwnership = async (threadId, threadTitle) => {
+      const detail = makeRes();
+      const directory = makeRes();
+      const fail = (error) => { throw error; };
+      await routes['GET /protoclaw/session_record']({ query: { agentId: AGENT, sessionId: SESSION } }, detail, fail);
+      await routes['GET /protoclaw/session_directory']({ query: { includeArchived: 'true' } }, directory, fail);
+      const row = directory.payload.sessions.find((session) => session.agentId === AGENT && session.sessionId === SESSION);
+      assert.ok(row, '目录应包含本宿主的会话');
+      assert.deepEqual([detail.payload.threadId, detail.payload.threadTitle], [threadId, threadTitle]);
+      assert.deepEqual([row.threadId, row.threadTitle], [threadId, threadTitle]);
     };
-
-    // 命中：本会话在线程的 sessionIds 里 → threadId / threadTitle 下发
-    writeThreadIndex([
-      { threadId: 'wt-other', title: '别的线程', sessionIds: ['session-elsewhere'] },
-      { threadId: 'wt-owning', title: '修复调度链路', sessionIds: ['session-prev-gen', SESSION] },
-    ]);
-    let handler = captureRecordRoute();
-    let res = makeRes();
-    await handler({ query: { agentId: AGENT, sessionId: SESSION } }, res);
-    assert.equal(res.payload.threadId, 'wt-owning');
-    assert.equal(res.payload.threadTitle, '修复调度链路');
-
-    // 不含本会话：索引存在也保持空串（反查按 sessionIds 匹配，不是取第一条）
-    writeThreadIndex([{ threadId: 'wt-other', title: '别的线程', sessionIds: ['session-elsewhere'] }]);
-    handler = captureRecordRoute();
-    res = makeRes();
-    await handler({ query: { agentId: AGENT, sessionId: SESSION } }, res);
-    assert.equal(res.payload.threadId, '');
-    assert.equal(res.payload.threadTitle, '');
+    await assertOwnership('', '');
+    const own = await core.start({ sessionRef: { agentId: AGENT, sessionId: SESSION }, workspaceId: 'coder', title: '修复调度链路' });
+    await assertOwnership(own.threadId, '修复调度链路');
   });
 
   test('会话文件不存在 → 404（消费方据 404 区分「已删除」与「服务故障」）', async () => {
-    const handler = captureRecordRoute();
+    const handler = captureSessionRoutes()['GET /protoclaw/session_record'];
     const res = makeRes();
     await handler({ query: { agentId: AGENT, sessionId: 'no-such-session' } }, res);
     assert.equal(res.statusCode, 404);

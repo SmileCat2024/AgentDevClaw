@@ -88,11 +88,11 @@ const snapshotOf = (messages) => ({ runtime: { context: { messages } } });
 async function buildFixture() {
   await writeJson(['threads', 'index.json'], {
     threads: [
-      { threadId: 'wt-src', workspaceId: 'programming-helper', title: '源线程', sessionIds: [SESSIONS.src.id] },
-      { threadId: 'wt-dst', workspaceId: 'programming-helper', title: '下游', sessionIds: [SESSIONS.dstOld.id, SESSIONS.dstNew.id] },
-      { threadId: 'wt-bridge', workspaceId: 'programming-helper', title: '其他目录的中转', sessionIds: [SESSIONS.bridge.id] },
-      { threadId: 'wt-leaf', workspaceId: 'programming-helper', title: '其他目录的叶子', sessionIds: [SESSIONS.leaf.id] },
-      { threadId: 'wt-proj', workspaceId: 'programming-helper', title: '同目录项目内', sessionIds: [SESSIONS.proj.id] },
+      { threadId: 'wt-src', agentId: 'programming-helper', title: '源线程', sessionIds: [SESSIONS.src.id] },
+      { threadId: 'wt-dst', agentId: 'programming-helper', workspaceId: 'other-workspace', title: '下游', sessionIds: [SESSIONS.dstOld.id, SESSIONS.dstNew.id] },
+      { threadId: 'wt-bridge', agentId: 'programming-helper', title: '其他目录的中转', sessionIds: [SESSIONS.bridge.id] },
+      { threadId: 'wt-leaf', agentId: 'programming-helper', title: '其他目录的叶子', sessionIds: [SESSIONS.leaf.id] },
+      { threadId: 'wt-proj', agentId: 'programming-helper', title: '同目录项目内', sessionIds: [SESSIONS.proj.id] },
     ],
   });
   await writeJson(['workspaces', 'programming-helper', 'sessions', 'index.json'], { sessions: Object.values(SESSIONS) });

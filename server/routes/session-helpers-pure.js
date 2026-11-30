@@ -637,15 +637,11 @@ export function trimSessionRecordForWire(record) {
  * 纯函数：过滤 archived / 更新时间范围 / agentId（可选，按工作空间收敛）、
  * 按 updatedAt 倒序、offset 跳过；每页最多 50 条。
  *
- * 线程归属标注（session-reference 双模读取）：threadIndexEntries 传
- * threads/index.json 的 threads 摘要数组（threadId/title/sessionIds），
- * 聚合时建 sessionId → 线程反查表，每条会话标注所属 threadId 与线程
- * 标题；不传或无线程目录时条目不带归属（threadId 为空串），行为与
- * 之前一致。归属是结构事实（同一 session 只属于一条线程），标题用
- * 线程标题（任务级语义），不是某代会话的标题。
+ * 线程归属标注由共享成员查询按 agentId + sessionId 提供。未查到成员时
+ * threadId / threadTitle 为原有空串；名称仍是线程标题，不是某代会话标题。
  *
  * @param {Array<{agentId: string, agentName?: string, sessions: Array<object>}>} agentIndexEntries
- * @param {{limit?: number, offset?: number, includeArchived?: boolean, from?: string, to?: string, agentIds?: string[], threadIndexEntries?: Array<{threadId: string, title?: string, sessionIds?: string[]}>}} [options]
+ * @param {{limit?: number, offset?: number, includeArchived?: boolean, from?: string, to?: string, agentIds?: string[], findThread?: (agentId: string, sessionId: string) => {threadId: string, title: string} | undefined}} [options]
  */
 export function buildSessionDirectoryEntries(agentIndexEntries, options = {}) {
   const includeArchived = options?.includeArchived === true;
@@ -669,20 +665,6 @@ export function buildSessionDirectoryEntries(agentIndexEntries, options = {}) {
   if (typeof options?.from === 'string' && options.from.trim() && fromTime === null) throw new TypeError('from must be a valid ISO date/time');
   if (typeof options?.to === 'string' && options.to.trim() && toTime === null) throw new TypeError('to must be a valid ISO date/time');
   if (fromTime !== null && toTime !== null && fromTime > toTime) throw new TypeError('from must not be later than to');
-  // sessionId → { threadId, threadTitle } 反查表。同 session 多线程理论不
-  // 发生（迁移保证单归属），异常数据时首条胜出（后写不覆盖）。
-  const threadBySessionId = new Map();
-  for (const thread of Array.isArray(options?.threadIndexEntries) ? options.threadIndexEntries : []) {
-    const threadId = cleanSessionText(thread?.threadId);
-    if (!threadId) continue;
-    const threadTitle = cleanSessionText(thread?.title);
-    for (const sessionId of Array.isArray(thread?.sessionIds) ? thread.sessionIds : []) {
-      const key = cleanSessionText(sessionId);
-      if (key && !threadBySessionId.has(key)) {
-        threadBySessionId.set(key, { threadId, threadTitle });
-      }
-    }
-  }
   const entries = [];
   for (const entry of Array.isArray(agentIndexEntries) ? agentIndexEntries : []) {
     const agentId = cleanSessionText(entry?.agentId);
@@ -695,7 +677,7 @@ export function buildSessionDirectoryEntries(agentIndexEntries, options = {}) {
       const createdAt = cleanSessionText(record?.createdAt);
       const sessionId = cleanSessionText(record.id);
       const updatedAt = cleanSessionText(record?.updatedAt) || createdAt;
-      const thread = threadBySessionId.get(sessionId) || null;
+      const thread = options.findThread?.(agentId, sessionId);
       entries.push({
         agentId,
         agentName,
@@ -712,7 +694,7 @@ export function buildSessionDirectoryEntries(agentIndexEntries, options = {}) {
         messageCount: typeof record.messageCount === 'number' ? record.messageCount : 0,
         // 线程归属（可能为空：非线程宿主会话 / 线程目录缺失）
         threadId: thread?.threadId || '',
-        threadTitle: thread?.threadTitle || '',
+        threadTitle: thread?.title || '',
       });
     }
   }

@@ -35,8 +35,8 @@ async function writeFixture() {
   }));
   await fs.writeFile(path.join(sessionsDir, 's-b.json'), JSON.stringify({ runtime: { context: { messages: [] } } }));
   await fs.writeFile(path.join(dataRoot, 'threads', 'index.json'), JSON.stringify({ threads: [
-    { threadId: 'wt-a', workspaceId: 'programming-helper', title: '', sessionIds: ['s-a'] },
-    { threadId: 'wt-b', workspaceId: 'programming-helper', title: '', sessionIds: ['s-b'] },
+    { threadId: 'wt-a', agentId: 'programming-helper', title: '', sessionIds: ['s-a'] },
+    { threadId: 'wt-b', agentId: 'programming-helper', title: '', sessionIds: ['s-b'] },
   ] }));
 }
 

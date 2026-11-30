@@ -2,6 +2,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { segmentGeneration } from './thread-transcript.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
 
 const INDEX_VERSION = 3;
 const MAX_RESULTS = 50;
@@ -213,7 +214,7 @@ async function buildThreadConversationIndex(options, charBudgets, { agentId, ind
   for (const session of sessions) {
     const sessionId = safeId(session.id);
     if (!sessionId) continue;
-    const thread = threadBySession.get(`${agentId}/${sessionId}`) || {};
+    const thread = threadBySession.get(sessionId) || {};
     const mtime = Number(session.fileMtimeMs) || 0;
     const fileSize = fileSizeOf(session);
     const cached = previous?.[sessionId];
@@ -288,19 +289,6 @@ async function buildThreadConversationIndex(options, charBudgets, { agentId, ind
   return result;
 }
 
-export function buildThreadSessionLookup(threadIndexEntries) {
-  const bySession = new Map();
-  for (const thread of Array.isArray(threadIndexEntries) ? threadIndexEntries : []) {
-    const threadId = clean(thread.threadId);
-    const agentId = clean(thread.agentId);
-    for (const sessionId of Array.isArray(thread.sessionIds) ? thread.sessionIds : []) {
-      const id = clean(sessionId);
-      if (id) bySession.set(`${agentId}/${id}`, { threadId, title: clean(thread.title) });
-    }
-  }
-  return bySession;
-}
-
 export function setupThreadConversationSearchRoute(app, { discoverAgents, readSessionIndex, getAgentSessionDir, threadsRoot, getSessionFilePath, readHandoff }) {
   app.get('/protoclaw/search_conversations', async (req, res, next) => {
     try {
@@ -317,13 +305,10 @@ export function setupThreadConversationSearchRoute(app, { discoverAgents, readSe
         : null;
       const allAgents = await discoverAgents();
       const targets = agentsFilter ? allAgents.filter((agent) => agentsFilter.includes(agent.id)) : allAgents;
-      const threadsIndex = await readJson(path.join(threadsRoot, 'index.json')).catch(() => ({ threads: [] }));
-      const threadBySession = buildThreadSessionLookup(threadsIndex.threads);
+      const membership = await readThreadMembershipSnapshot(threadsRoot);
       const excludeAgentId = typeof req.query.excludeAgentId === 'string' ? clean(req.query.excludeAgentId) : '';
       const excludeSessionId = typeof req.query.excludeSessionId === 'string' ? clean(req.query.excludeSessionId) : '';
-      const excludedThreadId = excludeAgentId && excludeSessionId
-        ? threadBySession.get(`${excludeAgentId}/${excludeSessionId}`)?.threadId
-        : '';
+      const excludedThreadId = membership.find(excludeAgentId, excludeSessionId)?.threadId;
       const indexed = await Promise.all(targets.map(async (agent) => {
         const index = await readSessionIndex(agent.id);
         const { records, coverage } = await ensureThreadConversationIndex({
@@ -331,7 +316,7 @@ export function setupThreadConversationSearchRoute(app, { discoverAgents, readSe
           getAgentSessionDir,
           getSessionFilePath,
           sessions: index.sessions || [],
-          threadBySession,
+          threadBySession: membership.membersForAgent(agent.id),
           readHandoff,
         });
         return { agentId: agent.id, records, coverage };

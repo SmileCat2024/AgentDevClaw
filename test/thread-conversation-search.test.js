@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import {
-  buildThreadSessionLookup,
   ensureThreadConversationIndex,
   searchThreadConversations,
   setupThreadConversationSearchRoute,
@@ -87,7 +86,7 @@ test('incremental index reuses unchanged sessions and rebuilds on size or mtime 
     const options = {
       agentId: 'a', getAgentSessionDir: () => root,
       getSessionFilePath: () => { readCount++; return sessionPath; },
-      sessions: [session], threadBySession: new Map([['a/s1', { threadId: 'wt-1', title: 'thread' }]]),
+      sessions: [session], threadBySession: new Map([['s1', { threadId: 'wt-1', title: 'thread' }]]),
     };
     const first = await ensureThreadConversationIndex(options);
     assert.equal(readCount, 1);
@@ -219,11 +218,6 @@ test('index guardrail drops tool result rows, then tool-call rows, then skips th
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
-test('thread lookup is built from thread index session membership', () => {
-  const lookup = buildThreadSessionLookup([{ agentId: 'a', threadId: 'wt-1', title: 'x', sessionIds: ['s1', 's2'] }]);
-  assert.deepEqual(lookup.get('a/s2'), { threadId: 'wt-1', title: 'x' });
-});
-
 test('search excludes the current thread and current standalone session', () => {
   const records = [
     { agentId: 'a', sessionId: 'current', threadId: 'wt-current', updatedAt: '2026-11-23', messages: [{ role: 'user', text: 'shared needle' }] },
@@ -317,19 +311,19 @@ test('search route requires domain, honors agentId filter, and returns grouped m
       { role: 'user', turn: 1, content: 'handoff issue needle' },
       { role: 'assistant', turn: 1, content: 'I see the handoff issue' },
     ], enrichedMessages: [{ timestamp: 10 }, { timestamp: 11 }] } } }));
-    await fs.writeFile(path.join(sessionsRoot, 'b', 's2.json'), JSON.stringify({ runtime: { context: { messages: [
+    await fs.writeFile(path.join(sessionsRoot, 'b', 's1.json'), JSON.stringify({ runtime: { context: { messages: [
       { role: 'user', turn: 1, content: 'handoff issue from other agent' },
     ], enrichedMessages: [{ timestamp: 10 }] } } }));
     await fs.writeFile(path.join(threadsRoot, 'index.json'), JSON.stringify({ threads: [
-      { agentId: 'a', threadId: 'wt-current', title: 'current', sessionIds: ['s1'] },
-      { agentId: 'b', threadId: 'wt-other', title: 'other', sessionIds: ['s2'] },
+      { agentId: 'a', workspaceId: 'b', threadId: 'wt-current', title: 'current', sessionIds: ['s1'] },
+      { agentId: 'b', threadId: 'wt-other', title: 'other', sessionIds: ['s1'] },
     ] }));
     const routes = new Map();
     setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, {
       discoverAgents: async () => [{ id: 'a' }, { id: 'b' }],
       readSessionIndex: async (agentId) => ({ sessions: agentId === 'a'
         ? [{ id: 's1', fileMtimeMs: 1, fileSize: 100, title: 'session', updatedAt: '2026-11-09' }]
-        : [{ id: 's2', fileMtimeMs: 1, fileSize: 100, title: 'other', updatedAt: '2026-11-08' }] }),
+        : [{ id: 's1', fileMtimeMs: 1, fileSize: 100, title: 'other', updatedAt: '2026-11-08' }] }),
       getAgentSessionDir: (agentId) => path.join(root, 'sessions', agentId),
       threadsRoot,
       getSessionFilePath: (agentId, sessionId) => path.join(root, 'sessions', agentId, `${sessionId}.json`),

@@ -22,6 +22,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { USER_DATA_ROOT } from '../shared/constants.js';
 import { resolveSessionStoreDir } from '../shared/session-storage.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
 import { loadTopicNotes, resolveTopicNote } from './topic-notes.js';
 
 const CACHE_SCHEMA_VERSION = 2;
@@ -128,6 +129,7 @@ export async function enumerateSessionRecords(dataRoot) {
       if (!safeFragment(id)) continue;
       records.set(`${store.agentId}/${id}`, {
         dir: store.dir,
+        agentId: store.agentId,
         sessionId: id,
         title: text(record?.title),
         projectId: text(record?.projectId),
@@ -137,36 +139,6 @@ export async function enumerateSessionRecords(dataRoot) {
     }
   }
   return records;
-}
-
-/**
- * 线程归属表：sessionId（含所属 agent 限定）→ threadId，以及 threadId →
- * { title, agentId }。归属以 threads/index.json 现值为准；文件缺失 / 解析
- * 失败返回空结构（投影退化为无边，不报错）。
- */
-export async function readThreadMembership(dataRoot) {
-  const membership = new Map();
-  const threads = new Map();
-  try {
-    const parsed = JSON.parse(await fs.readFile(path.join(dataRoot, 'threads', 'index.json'), 'utf8'));
-    for (const thread of Array.isArray(parsed?.threads) ? parsed.threads : []) {
-      const threadId = text(thread?.threadId);
-      if (!safeFragment(threadId)) continue;
-      const agentId = text(thread?.workspaceId) || text(thread?.agentId);
-      const sessionIds = Array.isArray(thread?.sessionIds) ? thread.sessionIds.map(text).filter(Boolean) : [];
-      threads.set(threadId, {
-        title: text(thread?.title),
-        agentId,
-        generations: sessionIds.length,
-        sessionIds,
-        updatedAt: text(thread?.updatedAt) || text(thread?.createdAt),
-      });
-      for (const sessionId of sessionIds) {
-        membership.set(`${agentId}/${text(sessionId)}`, threadId);
-      }
-    }
-  } catch { /* 无线程数据：投影无边 */ }
-  return { membership, threads };
 }
 
 function cacheFilePath(dataRoot) {
@@ -218,14 +190,15 @@ export async function buildRelationsSnapshot({ dataRoot = USER_DATA_ROOT, force 
     if (scanned % 500 === 0) onProgress(scanned);
   }
 
-  const { membership, threads } = await readThreadMembership(dataRoot);
+  const { find, threads } = await readThreadMembershipSnapshot(path.join(dataRoot, 'threads'));
   const edges = new Map(); // "<src>\u0000<dst>" → { source, target, count, lastSeenAt }
   let unresolvedTargets = 0;
-  for (const [key, entry] of Object.entries(sessions)) {
-    const sourceThread = membership.get(key);
+  for (const [key, record] of records) {
+    const sourceThread = find(record.agentId, record.sessionId)?.threadId;
     if (!sourceThread) continue;
+    const entry = sessions[key];
     for (const ref of entry.refs) {
-      const targetThread = ref.kind === 'thread' ? ref.id : membership.get(`${ref.agentId}/${ref.id}`);
+      const targetThread = ref.kind === 'thread' ? ref.id : find(ref.agentId, ref.id)?.threadId;
       if (!targetThread || targetThread === sourceThread) {
         if (targetThread !== sourceThread) unresolvedTargets++;
         continue;
@@ -567,11 +540,9 @@ export async function getTopicGroups({ agentId = 'programming-helper', projectId
 }
 
 export async function getThreadRelations({ threadId = '', agentId = '', sessionId = '', dataRoot = USER_DATA_ROOT, force = false, freshnessMs = REFRESH_MAX_AGE_MS } = {}) {
-  const { membership, threads } = await readThreadMembership(dataRoot);
+  const { find, threads } = await readThreadMembershipSnapshot(path.join(dataRoot, 'threads'));
   let resolved = safeFragment(threadId) && threadId.startsWith('wt-') ? threadId : '';
-  if (!resolved && agentId && sessionId) {
-    resolved = membership.get(`${text(agentId)}/${text(sessionId)}`) || '';
-  }
+  if (!resolved) resolved = find(agentId, sessionId)?.threadId || '';
   const threadMeta = resolved ? threads.get(resolved) : undefined;
 
   let relations = { found: false, neighbors: [], component: { size: resolved ? 1 : 0, memberThreadIds: resolved ? [resolved] : [] } };
