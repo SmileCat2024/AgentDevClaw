@@ -50,6 +50,8 @@ Thread 事实不能由侧栏条目、`activeConversation` 缓存或 runtime 推�
 
 服务端只读投影（会话列表、目录、详情、搜索和引用关系）统一经 [`thread-membership.js`](../../server/shared/thread-membership.js) 批量读取线程索引摘要。成员按 `{agentId, sessionId}` 反查，不使用 `workspaceId`，也不只按 `sessionId` 猜测归属。启动、投递和归档等生命周期操作仍走 `WorkThread.findThreadBySession`，由框架校验线程记录。
 
+编程小助手列表的 `listBucket` 与分页总数来自同一次查询：线程只显示当前代，按线程状态分组；独立会话按自身状态分组。客户端不再用独立轮询的线程快照重判这些行，未投影的旧记录仍走兼容路径。列表条件刷新须同时匹配会话索引 `revision` 和 `threadListVersion`；线程归档或取消归档不一定修改会话索引。`listBucket` 只表达列表分组，不替代会话或线程的生命周期事实。
+
 ### 5. 所有视图数据按权威归属分类
 
 统一会话视图的字段按权威所有者分类，读取和提交时不得跨类别借值：

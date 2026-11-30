@@ -40,6 +40,7 @@
  */
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
+import { getHostSelectedSessionId, hostSessionSelectionPatch } from './identity.js';
 import { setCurrentWorkspaceTab, setShouldAnimateWorkspaceSurface } from './render-entry-state.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { allAgents } from './agent-store-state.js';
@@ -780,7 +781,7 @@ async function launchSavedAssemblyRun(sessionId) {
       const liveRuntime = allAgents.find((item) => (
         item?.source === 'prebuilt'
         && String(item?.active_workspace_session_form_id || '') === 'assembly-form'
-        && String(item?.active_workspace_session_id || item?.workspace_sessions?.activeSessionId || '').trim() === String(sessionId).trim()
+        && String(getHostSelectedSessionId(item) || '').trim() === String(sessionId).trim()
         && (item.runtime_session_id || item.runtimeSessionId || item.id)
       )) || null;
       const liveRuntimeId = liveRuntime?.runtime_session_id || liveRuntime?.runtimeSessionId || liveRuntime?.id || currentAgent?.runtime_session_id || currentAgent?.runtimeSessionId || null;
@@ -868,7 +869,7 @@ async function deleteAssemblySessionRecord(sessionId) {
 
   try {
     const affectedRuntimeId = agent?.runtime_session_id || agent?.runtimeSessionId || null;
-    const deletedWasActive = sessionId === (agent?.active_workspace_session_id || agent?.workspace_sessions?.activeSessionId || null);
+    const deletedWasActive = sessionId === (getHostSelectedSessionId(agent));
     const response = await fetch('/protoclaw/prebuilt_sessions/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-idempotency-key': newIdempotencyKey() },
@@ -891,8 +892,7 @@ async function deleteAssemblySessionRecord(sessionId) {
     }
     if (result?.deleted?.sessions) {
       updateAgentRecord(agent.id, {
-        workspace_sessions: result.deleted.sessions,
-        active_workspace_session_id: result.deleted.activeSessionId || null,
+        ...hostSessionSelectionPatch(result.deleted.sessions, result.deleted.activeSessionId),
       });
     }
     if (result?.agent) {

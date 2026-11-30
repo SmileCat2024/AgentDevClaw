@@ -53,7 +53,7 @@ import {
 } from './sidebar-operations.js';
 import { refreshSidebarRuntimeAfterMutation } from './external-runtime.js';
 import { getPathLeaf, updateAgentRecord } from './project-data.js';
-import { getActiveSessionId, getParentAgentId, getRuntimeId } from './identity.js';
+import { getActiveSessionId, getParentAgentId, getRuntimeId, hostSessionSelectionPatch } from './identity.js';
 import { invoke } from './transport.js';
 
 function getSessionReplacementMutation(agentId, sessionId) {
@@ -165,12 +165,10 @@ function markSessionArchivedForMutation(agentId, sessionId, kind = 'summary') {
   const nextSessions = currentSessions.map((s) =>
     s.id === sessionId ? { ...s, archived: true, todo: false } : s,
   );
-  // 桥接期：getActiveSessionId 定义于 classic app-core（编排域收敛时改 import）
   updateAgentRecord(agentId, {
     workspace_sessions: {
       ...(agent?.workspace_sessions || {}),
       sessions: nextSessions,
-      activeSessionId: getActiveSessionId(agent),
     },
   });
   setLastRenderedWorkspaceHtml('');
@@ -188,7 +186,6 @@ function markSessionArchivedForMutation(agentId, sessionId, kind = 'summary') {
       workspace_sessions: {
         ...(latestAgent?.workspace_sessions || {}),
         sessions: revertedSessions,
-        activeSessionId: getActiveSessionId(latestAgent),
       },
     });
     setLastRenderedWorkspaceHtml('');
@@ -220,7 +217,6 @@ async function archiveSessionAfterMutation(agentId, sessionId, oldRuntimeId, opt
       workspace_sessions: {
         ...(agent?.workspace_sessions || {}),
         sessions: updatedSessions,
-        activeSessionId: getActiveSessionId(agent),
       },
     });
     // Render immediately so the user sees the archive without waiting for the
@@ -246,8 +242,7 @@ async function archiveSessionAfterMutation(agentId, sessionId, oldRuntimeId, opt
     applySessionMutationDelta(agentId, result);
     if (result?.sessions) {
       updateAgentRecord(agentId, {
-        workspace_sessions: result.sessions,
-        active_workspace_session_id: result.activeSessionId || null,
+        ...hostSessionSelectionPatch(result.sessions, result.activeSessionId),
       });
       setLastRenderedWorkspaceHtml('');
       window.renderCurrentMainView();
@@ -263,7 +258,7 @@ async function archiveSessionAfterMutation(agentId, sessionId, oldRuntimeId, opt
         s.id === sessionId ? { ...s, archived: false } : s,
       );
       updateAgentRecord(agentId, {
-        workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions, activeSessionId: getActiveSessionId(agent) },
+        workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions },
       });
       setLastRenderedWorkspaceHtml('');
       window.renderCurrentMainView();

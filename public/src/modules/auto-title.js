@@ -47,7 +47,7 @@ import { currentMessages } from './session-view-storage.js';
 import { callActivity } from './p2-bootstrap-call-activity.js';
 import { ClawToast } from './toast-notify.js';
 import { applySessionMutationDelta } from './sidebar-operations.js';
-import { getAgentRuntimeId, getLogicalAgentId, normalizeAgentIdentity } from './identity.js';
+import { getAgentRuntimeId, getHostSelectedSessionId, getLogicalAgentId, getRuntimeBoundSessionId, normalizeAgentIdentity } from './identity.js';
 
 // ── 幂等键（ADR-0011）：写类提交统一携带（本地忽略、远程强制）───────────
 function newIdempotencyKey() {
@@ -120,7 +120,7 @@ function getAutoTitleSessionInfo() {
       return normalizeAgentIdentity(a && a.id) === runtimeId;
     });
     if (runtimeAgent) {
-      const sessionId = String(runtimeAgent.active_workspace_session_id || '').trim();
+      const sessionId = getRuntimeBoundSessionId(runtimeAgent) || '';
       if (sessionId) {
         // Runtime child records own the live session projection, but server
         // session routes are scoped by the logical workspace agent.
@@ -151,7 +151,7 @@ function getAutoTitleSessionInfo() {
   // 桥接期：定义于 app-main（编排域收敛时移除）
   const agent = window.getCurrentAgentRecord();
   if (!agent) return null;
-  const sessionId = String(agent.active_workspace_session_id || agent.workspace_sessions?.activeSessionId || '').trim();
+  const sessionId = String(getHostSelectedSessionId(agent) || '').trim();
   if (!sessionId) return null;
   const hostSessions = agent.workspace_sessions?.sessions;
   const hostSession = Array.isArray(hostSessions)
@@ -446,7 +446,7 @@ async function autoGenerateSessionTitle(agentId, sessionId, isForeground) {
             // 服务端拒绝覆盖用户改名时回传用户的名字，此时状态仍是 user。
             target.titleState = result.titleUnchanged === true ? 'user' : 'auto';
           }
-          if (String(agent.active_workspace_session_id || '') === String(sessionId)) {
+          if (getHostSelectedSessionId(agent) === String(sessionId)) {
             agent.active_workspace_session_title = result.title;
           }
         }

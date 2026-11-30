@@ -29,7 +29,7 @@ async function readJsonOrNull(filePath) {
   }
 }
 
-function buildSnapshot(indexData, archiveData) {
+function buildSnapshot(indexData, archiveData, version = null) {
   const threads = new Map();
   const byAgent = new Map();
   const archivedThreadIds = new Set(Object.keys(archiveData?.threads || {}));
@@ -55,6 +55,7 @@ function buildSnapshot(indexData, archiveData) {
   }
   const membersForAgent = (agentId) => byAgent.get(cleanSessionText(agentId)) ?? emptyMembers;
   return {
+    version,
     threads,
     membersForAgent,
     find: (agentId, sessionId) => membersForAgent(agentId).get(cleanSessionText(sessionId)),
@@ -84,7 +85,7 @@ export async function readThreadMembershipSnapshot(threadsRoot = THREADS_ROOT) {
   if (latestIndex === indexVersion && latestArchive === archiveVersion) {
     const current = snapshots.get(root);
     if (current?.key === key) return current.snapshot;
-    const snapshot = buildSnapshot(indexData, archiveData);
+    const snapshot = buildSnapshot(indexData, archiveData, key);
     snapshots.set(root, { key, snapshot });
     return snapshot;
   }

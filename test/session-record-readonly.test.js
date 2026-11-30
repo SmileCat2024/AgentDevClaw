@@ -30,6 +30,8 @@ const SESSION = 'session-readonly-record';
 const { getPrebuiltAgentSessionDir, getPrebuiltSessionFilePath, writeSessionIndex, closeAllSessionDbs } =
   await import('../server/shared/session-access.js');
 const { setupSessionRoutes } = await import('../server/routes/session.js');
+const { createSessionHelpers } = await import('../server/routes/session-helpers.js');
+const { listPrebuiltSessions } = createSessionHelpers({});
 
 after(() => {
   closeAllSessionDbs();
@@ -45,6 +47,7 @@ function captureSessionRoutes() {
   setupSessionRoutes({ ...fakeMethods }, { json: () => (_req, _res, next) => next?.() }, {
     requireAgentLight: async (agentId) => ({ id: agentId }),
     discoverAgents: async () => [{ id: AGENT }],
+    listPrebuiltSessions,
     startManagedAgent: async () => ({ ok: true }),
     stopManagedAgent: async () => {},
     waitForManagedRuntimeReady: async () => true,
@@ -65,6 +68,38 @@ function makeRes() {
     json(payload) { this.payload = payload; },
   };
 }
+
+test('conditional conversation list reads observe thread archive changes without a session write', async () => {
+  const threadRoot = join(DATA_ROOT, 'threads');
+  const archivePath = join(threadRoot, 'archive-index.json');
+  mkdirSync(threadRoot, { recursive: true });
+  writeFileSync(join(threadRoot, 'index.json'), JSON.stringify({ threads: [{
+    threadId: 'wt-list-archive', agentId: AGENT, sessionIds: [SESSION], headSessionId: SESSION,
+  }] }));
+  writeFileSync(archivePath, JSON.stringify({ threads: { 'wt-list-archive': { archivedAt: 1 } } }));
+  const handler = captureSessionRoutes()['GET /protoclaw/prebuilt_sessions'];
+  const read = async (condition = {}) => {
+    const res = makeRes();
+    await handler({ query: { agentId: AGENT, limit: '60', ...condition } }, res, (error) => { throw error; });
+    assert.equal(res.statusCode, 200);
+    return res.payload;
+  };
+  try {
+    const before = await read();
+    assert.equal(before.sessions.find(({ id }) => id === SESSION)?.listBucket, 'archived');
+    const condition = { sinceRevision: String(before.revision), sinceThreadListVersion: before.threadListVersion };
+    assert.equal((await read(condition)).unchanged, true);
+    writeFileSync(archivePath, JSON.stringify({ threads: {} }));
+    const restored = await read(condition);
+    assert.equal(restored.revision, before.revision);
+    assert.equal(restored.sessions.find(({ id }) => id === SESSION)?.listBucket, 'main');
+    assert.equal(restored.archivedTotal, before.archivedTotal - 1);
+    assert.equal(restored.mainTotal, before.mainTotal + 1);
+  } finally {
+    rmSync(archivePath, { force: true });
+    rmSync(join(threadRoot, 'index.json'), { force: true });
+  }
+});
 
 // 会话快照：消息与 enrichedMessages 平行等长，enriched 侧带 timestamp
 const SNAPSHOT = {

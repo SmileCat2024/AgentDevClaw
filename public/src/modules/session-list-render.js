@@ -37,6 +37,7 @@
  */
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
+import { getHostSelectedSessionId } from './identity.js';
 import { escapeHtml } from './markdown-utils.js';
 import { formatWorkspaceDate, getSessionShortTime, getSessionRecencyClass, getTimeGroupLabel } from './time-format-host.js';
 import { allAgents } from './agent-store-state.js';
@@ -189,7 +190,7 @@ function renderWorkspaceSessionList(agent, block) {
   const isFeatureCreator = agent?.id === 'feature-creator';
   const isAgentCreator = agent?.id === 'agent-creator';
   const sessionListMode = String(sessionFilters.mode || '').trim();
-  const activeSessionId = agent?.active_workspace_session_id || agent?.workspace_sessions?.activeSessionId || null;
+  const activeSessionId = getHostSelectedSessionId(agent);
   const title = localizeWorkspaceValue(block.title, t('workspace_history_current'));
   const desc = localizeWorkspaceValue(block.description, '');
   const headerAction = block?.headerAction ? renderActionButton(block.headerAction) : '';
@@ -453,7 +454,10 @@ function renderSessionThreadBadge(agentId, session) {
  * 收敛（与 phIsThreadArchivedMember 同模式）。
  */
 function phConversationArchived(agentId, session) {
-  if (typeof window.getThreadForSession === 'function') {
+  if (session?.listBucket === 'main' || session?.listBucket === 'archived') {
+    return session.listBucket === 'archived';
+  }
+  if (!session?.remoteHostNsId && typeof window.getThreadForSession === 'function') {
     const thread = window.getThreadForSession(agentId, session?.id);
     if (thread) return thread.lifeState === 'archived';
   }
@@ -468,6 +472,7 @@ function phConversationArchived(agentId, session) {
  * head 保留为对话行（历史入口仍可用）。
  */
 function phIsThreadArchivedMember(agentId, session) {
+  if (session?.listBucket === 'main' || session?.listBucket === 'archived' || session?.remoteHostNsId) return false;
   if (typeof window.getThreadForSession !== 'function') return false;
   const thread = window.getThreadForSession(agentId, session?.id);
   return !!(thread && thread.headSessionId !== session?.id);
@@ -530,6 +535,7 @@ function renderPhSessionItemHtml(agent, session, opts = {}) {
   const openActionJson = {
     type: 'open_session',
     sessionId: session.id,
+    ...(session.listBucket ? { archived: session.listBucket === 'archived' } : {}),
     ...(opts.openActionExtra || {}),
   };
   const openAction = escapeHtml(JSON.stringify(openActionJson));
@@ -1032,14 +1038,20 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
       isZh ? '还没有归档对话' : 'No archived conversations',
       isZh ? '归档的对话会收纳到这里，随时可恢复。' : 'Archived conversations are kept here and can be restored anytime.');
     const isSearching = phSessionUi.phSearchQuery.trim().length > 0;
-    // 分页徽标：服务端切片携带当前项目 main/archived 真实总数（远程旧版
-    // 无此字段时回退已加载数）。加载更多按整体切片进度（sessionTotal vs
-    // 已加载条数），两个 tab 共用同一条追加流。
+    // 服务端总数只描述该切片的本地归属。混排时加上已加载的远程行；
+    // 远程独有目录或无归属切片不能借用本地工作区总数。
     const wsMeta = agent?.workspace_sessions || {};
+    const pageDirId = 'dir:' + String(wsMeta.sessionProjectDir || '').replace(/\\/g, '/').toLowerCase();
+    const pageMatches = !currentProject.remoteOnly && (currentProject.type === 'project'
+      ? wsMeta.sessionProjectId === currentProject.id
+      : !wsMeta.sessionProjectId && pageDirId === currentProject.id);
+    const pageCount = (total, rows) => pageMatches && Number.isFinite(total)
+      ? total + rows.filter((row) => row.remoteHostNsId).length
+      : rows.length;
     const loadedCount = Array.isArray(wsMeta.sessions) ? wsMeta.sessions.length : 0;
-    const sessionTotal = Number(wsMeta.sessionTotal);
-    const mainTabCount = Number.isFinite(Number(wsMeta.mainTotal)) ? Number(wsMeta.mainTotal) : mainSessions.length;
-    const archivedTabCount = Number.isFinite(Number(wsMeta.archivedTotal)) ? Number(wsMeta.archivedTotal) : archivedSessions.length;
+    const sessionTotal = pageMatches ? Number(wsMeta.sessionTotal) : NaN;
+    const mainTabCount = pageCount(wsMeta.mainTotal, mainSessions);
+    const archivedTabCount = pageCount(wsMeta.archivedTotal, archivedSessions);
     const hasMore = Number.isFinite(sessionTotal) && loadedCount < sessionTotal;
     const loadMoreBtnHtml = hasMore
       ? '<div class="ph-load-more-wrap"><button class="workspace-action secondary ph-load-more-btn" type="button" data-action="sessions.loadMore">' + escapeHtml(isZh ? '加载更多（已显示 ' + loadedCount + ' / ' + sessionTotal + '）' : 'Load more (' + loadedCount + ' / ' + sessionTotal + ')') + '</button></div>'

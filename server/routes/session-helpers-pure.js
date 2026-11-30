@@ -614,6 +614,15 @@ export function sortSidebarSessions(sessions = []) {
 // 消费（active 会话解析、summarize 等）继续使用完整投影，裁剪只发生
 // 在响应组装层。
 
+/** SQL 列表行；archived 保留旧 wire 含义，listBucket 标明这是已分组的对话行。 */
+export function buildConversationListRow(agentId, entry) {
+  return {
+    ...buildLightPrebuiltSessionRecord(agentId, entry.record),
+    archived: entry.archived,
+    listBucket: entry.archived ? 'archived' : 'main',
+  };
+}
+
 export function trimSessionRecordForWire(record) {
   if (!record || typeof record !== 'object') return record;
   const resumeMode = String(record?.metadata?.resumeMode || '').trim();

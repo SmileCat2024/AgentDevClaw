@@ -37,6 +37,7 @@
  */
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
+import { getHostSelectedSessionId } from './identity.js';
 import { escapeHtml } from './markdown-utils.js';
 import { formatWorkspaceDate } from './time-format-host.js';
 import { currentWorkspaceTab, setShouldAnimateWorkspaceSurface } from './render-entry-state.js';
@@ -385,7 +386,7 @@ function renderWorkspaceStatusGrid(agent, block) {
   const title = localizeWorkspaceValue(block.title, window.t('workspace_tab_live'));
   const desc = localizeWorkspaceValue(block.description, agent?.description || '');
   const sessions = getWorkspaceSessions(agent);
-  const summary = sessions.find((session) => session.id === (agent?.active_workspace_session_id || agent?.workspace_sessions?.activeSessionId)) || sessions[0] || null;
+  const summary = sessions.find((session) => session.id === (getHostSelectedSessionId(agent))) || sessions[0] || null;
   const connected = agent ? (agent.connected !== false ? window.t('status_connected') : window.t('status_disconnected')) : window.t('status_no_agent');
   const imDraft = window.getIMWorkspaceDraft();
   const directorySummary = getDirectorySummaryData(agent, block);

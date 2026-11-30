@@ -32,6 +32,7 @@
  */
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
+import { getHostSelectedSessionId } from './identity.js';
 import { escapeHtml } from './markdown-utils.js';
 import { setShouldAnimateWorkspaceSurface } from './render-entry-state.js';
 import { assemblyUi } from './p2-bootstrap-assembly.js';
@@ -56,7 +57,7 @@ function isAssemblySession(session) {
 
 function isAssemblySessionRunning(agent, session) {
   if (!agent || !session || !isAssemblySession(session)) return false;
-  const activeSessionId = agent?.active_workspace_session_id || agent?.workspace_sessions?.activeSessionId || null;
+  const activeSessionId = getHostSelectedSessionId(agent);
   return activeSessionId === session.id && !!(agent.runtime_session_id || agent.runtimeSessionId);
 }
 

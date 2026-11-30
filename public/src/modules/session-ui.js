@@ -33,6 +33,7 @@
 
 import { allAgents } from './agent-store-state.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
+import { getHostSelectedSessionId } from './identity.js';
 import { escapeHtml } from './markdown-utils.js';
 import { DEFAULT_COMPRESS_RATIO, DEFAULT_CONTEXT_LENGTH } from './model-defaults.js';
 import { ClawToast } from './toast-notify.js';
@@ -252,8 +253,7 @@ async function refreshSessionTokenCount(sessionId, agentId, btnElement) {
       let tokenBarEl = btnElement && btnElement.closest('.session-token-inline');
       if (agent && tokenBarEl) {
         let sessions2 = agent.workspace_sessions && agent.workspace_sessions.sessions || [];
-        let activeId = (agent.workspace_sessions && agent.workspace_sessions.activeSessionId)
-          || agent.active_workspace_session_id;
+        let activeId = getHostSelectedSessionId(agent);
         let sess = sessionId ? sessions2.find(function(s) { return s.id === sessionId; }) : null;
         if (sess) {
           let newBar = renderSessionTokenBar(sess, agent);

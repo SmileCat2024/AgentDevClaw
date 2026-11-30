@@ -69,6 +69,21 @@ test('workspace-only refresh renders updated sessions and skips unchanged revisi
   assert.equal(f.effects.filter(e => typeof e === 'object' && !Array.isArray(e)).length, 1);
 });
 
+test('thread restore refreshes an archived row and both totals at the same session revision', async () => {
+  const f = fixture();
+  f.fresh({ revision: 7, threadListVersion: 'before', sessions: [{ id: 'a', archived: true, listBucket: 'archived' }], mainTotal: 0, archivedTotal: 1 });
+  await f.refreshUnfocusedPoll();
+  f.advance();
+  f.fresh({ revision: 7, threadListVersion: 'after', sessions: [{ id: 'a', archived: false, listBucket: 'main' }], mainTotal: 1, archivedTotal: 0 });
+  await f.refreshUnfocusedPoll();
+  const params = new URL(f.requests.at(-1), 'http://test').searchParams;
+  assert.equal(params.get('sinceRevision'), '7');
+  assert.equal(params.get('sinceThreadListVersion'), 'before');
+  assert.deepEqual(f.record.workspace_sessions.sessions, [{ id: 'a', archived: false, listBucket: 'main' }]);
+  assert.equal(f.record.workspace_sessions.mainTotal, 1);
+  assert.equal(f.record.workspace_sessions.archivedTotal, 0);
+});
+
 test('self-managed panels do not fetch hooks, while a stale hooks commit cannot write cache', async () => {
   const independent = fixture({ panel: () => 'session-controls', lastWorkspaceRefresh: () => 10000 });
   await independent._runPollTailLowFrequency({ runtimeId: 'rt' });

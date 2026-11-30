@@ -30,6 +30,7 @@ import { allAgents } from './agent-store-state.js';
 import { setLastRenderedWorkspaceHtml } from './render-entry-state.js';
 import { sidebarRender } from './p2-bootstrap-sidebar.js';
 import { updateAgentRecord } from './project-data.js';
+import { getRuntimeBoundSessionId, hostSessionSelectionPatch } from './identity.js';
 
 const _sidebarOperations = new Map();
 let _sidebarOperationVersion = 0;
@@ -197,7 +198,7 @@ function reconcilePendingRuntimeStops(snapshotAgents) {
     const rid = String(agent?.runtime_session_id || agent?.runtimeSessionId || agent?.id || '').trim();
     if (rid) presentRuntimeIds.add(rid);
     const owner = String(agent?.parent_id || '').trim();
-    const sid = String(agent?.active_workspace_session_id || '').trim();
+    const sid = getRuntimeBoundSessionId(agent);
     if (owner && sid) presentSessionKeys.add(`${owner}::${sid}`);
   }
   for (const [key, entry] of _pendingRuntimeStops) {
@@ -558,6 +559,7 @@ function mergeWorkspaceSessionSnapshots(previous = {}, fresh = {}, agentId = '')
   // 全域重授权兜底。
   if (Number.isFinite(Number(fresh?.sessionTotal))
     && Number(fresh?.sessionOffset) === 0
+    && !(Object.hasOwn(fresh, 'threadListVersion') && fresh.sessionHasMore === false)
     && previousSessions.length > freshSessions.length) {
     const freshIds = new Set(sessions.map((session) => String(session?.id || '')));
     const tail = previousSessions
@@ -589,12 +591,21 @@ function applySessionMutationDelta(agentId, payload) {
   upserts.forEach((session) => markPendingSessionUpsert(agentId, session));
   const upsertById = new Map(upserts.map((session) => [String(session.id), session]));
   const existing = Array.isArray(current.sessions) ? current.sessions : [];
+  let archiveTransfer = 0;
   const sessions = existing
     .filter((session) => !removeIds.has(String(session?.id || '')))
     .map((session) => {
       const patch = upsertById.get(String(session?.id || ''));
       if (!patch) return session;
       upsertById.delete(String(session.id));
+      // 只有服务端明确确认独立会话归档变更时，delta 才能调整列表分组。
+      // 普通会话元数据 delta 中的 archived 不是线程归档事实。
+      if (payload.target?.membership === 'standalone' && payload.archivedSessionId === session.id
+        && typeof payload.archived === 'boolean' && session.listBucket) {
+        const listBucket = payload.archived ? 'archived' : 'main';
+        if (listBucket !== session.listBucket) archiveTransfer += payload.archived ? 1 : -1;
+        return { ...session, ...patch, listBucket };
+      }
       return { ...session, ...patch };
     });
   for (const session of upsertById.values()) sessions.unshift(session);
@@ -602,31 +613,29 @@ function applySessionMutationDelta(agentId, payload) {
   // 分页计数同步：新会话入列 / 会话移除时调整服务端总数投影，避免
   // “加载更多”在 poll 校正前（≤3s）按过期 total 重复拉取或提前收敛。
   // 仅乐观调整已存在的字段；下一次范围刷新会以服务端计数覆盖。
-  let mainDelta = 0;
-  let archivedDelta = 0;
+  let mainDelta = -archiveTransfer;
+  let archivedDelta = archiveTransfer;
   for (const session of upsertById.values()) {
     if (session?.archived === true) archivedDelta += 1; else mainDelta += 1;
   }
   const existingById = new Map(existing.map((session) => [String(session?.id || ''), session]));
   for (const id of removeIds) {
     const removed = existingById.get(id);
-    if (removed?.archived === true) archivedDelta -= 1; else if (removed) mainDelta -= 1;
+    if (removed?.listBucket === 'archived' || (!removed?.listBucket && removed?.archived === true)) archivedDelta -= 1;
+    else if (removed) mainDelta -= 1;
   }
   const netDelta = upsertById.size - removeIds.size;
-  updateAgentRecord(agentId, {
-    workspace_sessions: {
-      ...current,
-      sessions,
-      activeSessionId: Object.hasOwn(delta, 'activeSessionId') ? delta.activeSessionId : current.activeSessionId,
-      revision: Number.isSafeInteger(nextRevision) ? nextRevision : currentRevision,
-      ...(Number.isFinite(Number(current.sessionTotal)) ? { sessionTotal: Number(current.sessionTotal) + netDelta } : {}),
-      ...(Number.isFinite(Number(current.mainTotal)) ? { mainTotal: Number(current.mainTotal) + mainDelta } : {}),
-      ...(Number.isFinite(Number(current.archivedTotal)) ? { archivedTotal: Number(current.archivedTotal) + archivedDelta } : {}),
-    },
-    active_workspace_session_id: Object.hasOwn(delta, 'activeSessionId')
-      ? delta.activeSessionId
-      : (agent.active_workspace_session_id || current.activeSessionId || null),
-  });
+  const workspaceSessions = {
+    ...current,
+    sessions,
+    revision: Number.isSafeInteger(nextRevision) ? nextRevision : currentRevision,
+    ...(Number.isFinite(Number(current.sessionTotal)) ? { sessionTotal: Number(current.sessionTotal) + netDelta } : {}),
+    ...(Number.isFinite(Number(current.mainTotal)) ? { mainTotal: Number(current.mainTotal) + mainDelta } : {}),
+    ...(Number.isFinite(Number(current.archivedTotal)) ? { archivedTotal: Number(current.archivedTotal) + archivedDelta } : {}),
+  };
+  updateAgentRecord(agentId, Object.hasOwn(delta, 'activeSessionId')
+    ? hostSessionSelectionPatch(workspaceSessions, delta.activeSessionId)
+    : { workspace_sessions: workspaceSessions });
   markSidebarAuthoritativeMutation();
   // 桥接期：renderAgentList / renderCurrentMainView 仍是 classic 实现（侧栏渲染域
   // 与渲染入口域收敛时移除）；工作空间 HTML 缓存已归 ESM owner，经 setter 写入。

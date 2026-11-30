@@ -42,6 +42,7 @@ import { DEFAULT_COMPRESS_RATIO } from './model-defaults.js';
 import { formatRelativeTime, formatWorkspaceDate } from './time-format-host.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
+import { getActiveSessionId, getRuntimeWorkspaceSessionId } from './identity.js';
 import { domRefs } from './p2-bootstrap-dom.js';
 import { chatSurface } from './p2-bootstrap-chat-surface.js';
 
@@ -75,8 +76,7 @@ export function updateChatContextBar(viewState = window.readCurrentSessionViewSt
 
   // 找到当前活跃会话（agent 可能为 null——远程会话不在 allAgents，读取需 null 安全）
   let sessions = agent && agent.workspace_sessions && agent.workspace_sessions.sessions || [];
-  let activeId = (agent && agent.workspace_sessions && agent.workspace_sessions.activeSessionId)
-    || (agent && agent.active_workspace_session_id);
+  let activeId = getActiveSessionId(agent);
   let activeSession = activeId
     ? sessions.find(function(s) { return s.id === activeId; })
     : (sessions[0] || null);
@@ -367,11 +367,10 @@ export function _collectActiveSessionMeta() {
     ? window.getRuntimeAwareAgentRecord()
     : (typeof window.getCurrentHostAgentRecord === 'function' ? window.getCurrentHostAgentRecord() : null);
   if (agent) {
-    let activeSessionId = String(
-      agent.active_workspace_session_id
-      || agent.workspace_sessions?.activeSessionId
-      || ''
-    ).trim();
+    const viewIdentity = window.readCurrentSessionViewState?.()?.identity;
+    const activeSessionId = viewIdentity?.sessionId
+      || (currentRuntimeAgentId && getRuntimeWorkspaceSessionId(currentRuntimeAgentId))
+      || getActiveSessionId(agent) || '';
 
     let sessions = Array.isArray(agent.workspace_sessions?.sessions)
       ? agent.workspace_sessions.sessions
@@ -383,9 +382,6 @@ export function _collectActiveSessionMeta() {
 
     // 导出寻址用宿主 agent id（会话文件按宿主目录落盘）。视图身份的 agentId
     // 恒为宿主 id（session-view-state 归一化保证），比 runtime 记录的 .id 可靠。
-    let viewIdentity = typeof window.readCurrentSessionViewState === 'function'
-      ? (window.readCurrentSessionViewState() || {}).identity || null
-      : null;
     let hostAgentId = String(viewIdentity && viewIdentity.agentId || agent.id || '').trim();
 
     return {

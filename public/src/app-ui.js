@@ -30,6 +30,7 @@
  * 仍走 window 晚绑定的 ESM 消费方语义不变。
  */
 import { t } from './i18n.js';
+import { getHostSelectedSessionId, getRuntimeBoundSessionId } from './modules/identity.js';
 import { escapeHtml } from './modules/markdown-utils.js';
 import { getCurrentLanguage } from './modules/i18n-environment-state.js';
 import { allAgents, expandedProjectIds, focusedAgentId, readOnlyMode,
@@ -444,7 +445,7 @@ export function getRuntimeAwareAgentRecord() {
     if (runtimeRecord) {
       const runtimeHasWorkspaceState = !!(
         runtimeRecord.workspace_sessions
-        || runtimeRecord.active_workspace_session_id
+        || getRuntimeBoundSessionId(runtimeRecord)
         || runtimeRecord.active_workspace_session_title
         || runtimeRecord.active_workspace_display_name
       );
@@ -464,7 +465,7 @@ export function getRuntimeAwareAgentRecord() {
         };
         if (hostRecord && hostRecord.workspace_sessions) {
           const mergedWorkspaceSessions = _mergeWorkspaceSessions(runtimeRecord.workspace_sessions, hostRecord.workspace_sessions);
-          const runtimeSessionId = runtimeRecord.active_workspace_session_id || null;
+          const runtimeSessionId = getRuntimeBoundSessionId(runtimeRecord);
           return {
             ...runtimeRecord,
             ...hostExtras,
@@ -485,7 +486,7 @@ export function getRuntimeAwareAgentRecord() {
           ? { modelPresets: hostRecord.modelPresets }
           : {}),
         workspace_sessions: _mergeWorkspaceSessions(hostRecord.workspace_sessions, runtimeRecord.workspace_sessions),
-        active_workspace_session_id: hostRecord.active_workspace_session_id || runtimeRecord.active_workspace_session_id,
+        active_workspace_session_id: hostRecord.active_workspace_session_id || getRuntimeBoundSessionId(runtimeRecord),
         active_workspace_session_title: hostRecord.active_workspace_session_title || runtimeRecord.active_workspace_session_title,
         active_workspace_display_name: hostRecord.active_workspace_display_name || runtimeRecord.active_workspace_display_name,
       };
@@ -903,7 +904,7 @@ function renderAssemblyLibraryBlock(agent, block) {
     .filter((session) => String(session?.formId || '') === 'assembly-form')
     .slice(0, 12);
   const draft = normalizeAssemblyDraft(getWorkspaceFormDraft(agent)?.['assembly-form'] || {});
-  const activeSessionId = agent?.active_workspace_session_id || agent?.workspace_sessions?.activeSessionId || null;
+  const activeSessionId = getHostSelectedSessionId(agent);
   const savedConfigHtml = savedConfigs.length > 0
     ? savedConfigs.map((item) => {
         const summary = getAssemblySavedConfigSummary(agent, item);

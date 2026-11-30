@@ -9,9 +9,7 @@ export function createPollMaintenance(host) {
   // 会让首页列表的绿灯残留旧状态——签名变化时绕过短路强制重绘一次。
   let lastOpenSessionsSig = '';
   async function fetchWorkspaceSessionsForPoll(agentId, agentRecord = null) {
-    const known = revisions.get(agentId);
     const params = new URLSearchParams({ agentId });
-    if (Number.isFinite(known)) params.set('sinceRevision', String(known));
     const agents = host.agents();
     const record = agentRecord || (Array.isArray(agents) ? agents.find(item => item?.id === agentId) : null);
     if (record && host.isPh(record)) {
@@ -29,12 +27,19 @@ export function createPollMaintenance(host) {
       params.set('offset', '0');
       params.set('limit', String(Math.max(count, 60)));
     }
+    // Conditional tokens describe a particular owner and loaded range, not the host alone.
+    const scope = params.toString();
+    const known = revisions.get(agentId);
+    if (known?.scope === scope) {
+      params.set('sinceRevision', String(known.revision));
+      if (known.threadListVersion) params.set('sinceThreadListVersion', known.threadListVersion);
+    }
     const response = await host.fetch('/protoclaw/prebuilt_sessions?' + params.toString());
     if (!response.ok) return null;
     const data = await response.json();
     if (!data || data.unchanged === true) return null;
     const revision = Number(data.revision);
-    if (Number.isFinite(revision)) revisions.set(agentId, revision);
+    if (Number.isFinite(revision)) revisions.set(agentId, { scope, revision, threadListVersion: data.threadListVersion });
     return data;
   }
 
@@ -48,7 +53,8 @@ export function createPollMaintenance(host) {
       if (!fresh) return true;
       if (token && !host.isCurrent(token)) return false;
       const previous = record.workspace_sessions;
-      if (previous && Array.isArray(previous.sessions) && Array.isArray(fresh.sessions)) {
+      // Only the legacy raw-record path retains its old optimistic archive rule.
+      if (!Object.hasOwn(fresh, 'threadListVersion') && previous && Array.isArray(previous.sessions) && Array.isArray(fresh.sessions)) {
         const byId = new Map(previous.sessions.map(session => [session.id, session]));
         fresh.sessions = fresh.sessions.map(session => {
           const old = byId.get(session.id);

@@ -65,7 +65,7 @@ import {
   getPhSettingsAgentId,
   setPhSettingsAgentId,
 } from './ph-settings.js';
-import { getLogicalAgentId } from './identity.js';
+import { getLogicalAgentId, hostSessionSelectionPatch } from './identity.js';
 import { invoke } from './transport.js';
 
 export const phOpenSettings = async ({ initialTab } = {}) => {
@@ -192,12 +192,8 @@ export const phAutoSaveModelConfig = async () => {
         // 列表换成目录切片。
         const fresh = await phFetchSessionsWithOwnership(agent || { id: agentId });
         if (fresh && fresh.unchanged !== true) {
-          updateAgentRecord(agentId, {
-            workspace_sessions: mergeWorkspaceSessionSnapshots(
-              (agent || {}).workspace_sessions || {}, fresh, agentId,
-            ),
-            active_workspace_session_id: fresh?.activeSessionId || null,
-          });
+          const merged = mergeWorkspaceSessionSnapshots(agent?.workspace_sessions || {}, fresh, agentId);
+          updateAgentRecord(agentId, hostSessionSelectionPatch(merged, merged.activeSessionId));
         }
       } catch (e) { /* ignore refresh error */ }
     }
@@ -507,8 +503,7 @@ export async function phLoadProjectSessions(target) {
     if (fresh && fresh.unchanged !== true) {
       // 项目/目录切换 = membership 全量替换：不保留旧归属的乐观条目与已加载段
       updateAgentRecord(agent.id, {
-        workspace_sessions: fresh,
-        active_workspace_session_id: fresh?.activeSessionId || null,
+        ...hostSessionSelectionPatch(fresh, fresh?.activeSessionId),
       });
     }
     // 不清渲染缓存：membership 换新时 HTML 自然不同、去重自然放行；未变时

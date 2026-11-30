@@ -154,7 +154,7 @@ import {
   openConversationTarget,
   registerSessionActivateTarget,
 } from './thread-store-domain.js';
-import { getRuntimeContextKey, getRuntimeId, normalizeAgentIdentity, setViewerSessionBinding } from './identity.js';
+import { getHostSelectedSessionId, getRuntimeBoundSessionId, getRuntimeContextKey, getRuntimeId, hostSessionSelectionPatch, normalizeAgentIdentity, setViewerSessionBinding } from './identity.js';
 import { invoke } from './transport.js';
 
 // ── APP 对话事务入口防重入（ADR-0024）────────────────────────────────────
@@ -876,11 +876,11 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       return;
     }
 
-    const deletedWasActive = action.sessionId === (targetAgent?.active_workspace_session_id || targetAgent?.workspace_sessions?.activeSessionId || null);
+    const deletedWasActive = action.sessionId === (getHostSelectedSessionId(targetAgent));
     const runtimeAgent = allAgents.find((item) => (
       item?.source !== 'prebuilt'
       && String(item?.parent_id || '') === String(activeAgent.id)
-      && String(item?.active_workspace_session_id || '') === String(action.sessionId)
+      && getRuntimeBoundSessionId(item) === String(action.sessionId)
     )) || null;
     const affectedRuntimeId = runtimeAgent?.runtime_session_id
       || runtimeAgent?.runtimeSessionId
@@ -910,12 +910,11 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
     }
     const remainingSessions = currentSessions.filter((s) => s.id !== action.sessionId);
     const nextActiveId = remainingSessions.length > 0
-      ? (targetAgent?.active_workspace_session_id === action.sessionId ? remainingSessions[0].id : targetAgent?.active_workspace_session_id)
+      ? (deletedWasActive ? remainingSessions[0].id : getHostSelectedSessionId(targetAgent))
       : null;
-    updateAgentRecord(activeAgent.id, {
-      workspace_sessions: { ...(targetAgent?.workspace_sessions || {}), sessions: remainingSessions, activeSessionId: nextActiveId },
-      active_workspace_session_id: nextActiveId,
-    });
+    updateAgentRecord(activeAgent.id, hostSessionSelectionPatch({
+      ...targetAgent?.workspace_sessions, sessions: remainingSessions,
+    }, nextActiveId));
 
     // ADR-0042：IM 工作空间不再有「门户会话列表」——接线员是一个线程，
     // 门户消息进入该线程的 head 会话，会话级删除只可能从通用入口（侧栏 /
@@ -962,8 +961,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       }
       if (result?.deleted?.sessions) {
         updateAgentRecord(activeAgent.id, {
-          workspace_sessions: result.deleted.sessions,
-          active_workspace_session_id: result.deleted.activeSessionId || null,
+          ...hostSessionSelectionPatch(result.deleted.sessions, result.deleted.activeSessionId),
         });
       }
       if (result?.agent) {
@@ -990,10 +988,9 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       if (affectedRuntimeId) {
         releasePendingRuntimeStop(affectedRuntimeId, activeAgent.id, action.sessionId);
       }
-      updateAgentRecord(activeAgent.id, {
-        workspace_sessions: { ...(targetAgent?.workspace_sessions || {}), sessions: currentSessions, activeSessionId: targetAgent?.active_workspace_session_id },
-        active_workspace_session_id: targetAgent?.active_workspace_session_id,
-      });
+      updateAgentRecord(activeAgent.id, hostSessionSelectionPatch({
+        ...targetAgent?.workspace_sessions, sessions: currentSessions,
+      }, getHostSelectedSessionId(targetAgent)));
       finishSidebarOperation(deleteOperation.operationId, 'failed', { errorCode: 'delete_failed' });
       // 失败回滚后 IM 草稿需要重新对齐服务端事实
       if (typeof window.getIMWorkspaceDraft === 'function' && activeAgent.id === 'qqbot') {
@@ -1038,9 +1035,8 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
   // 优先，无线程会话读 archived 标志），避免列表显示已归档而这里仍按可运行
   // 打开。执行位置必须在受管会话分支之前——那里会真正调 activate。
   if (action.type === 'open_session' && activeAgent?.id && action.sessionId
-    && (action.archived === true
-      || phConversationArchived(activeAgent.id,
-        getWorkspaceSessionById(activeAgent, action.sessionId)))) {
+    && (action.archived ?? phConversationArchived(activeAgent.id,
+      getWorkspaceSessionById(activeAgent, action.sessionId)))) {
     await openReadOnlySession({
       agentId: activeAgent.id,
       sessionId: action.sessionId,
@@ -1109,7 +1105,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       const runSessionOpen = async () => {
         const _navGuard = _navigationGuardEpoch;
         const previousRuntimeId = normalizeAgentIdentity(activeAgent.runtime_session_id || activeAgent.runtimeSessionId || currentRuntimeAgentId);
-        const sourceSessionId = String(activeAgent?.active_workspace_session_id || activeAgent?.workspace_sessions?.activeSessionId || '').trim();
+        const sourceSessionId = String(getHostSelectedSessionId(activeAgent) || '').trim();
         const knownTargetSession = sessionAction.type === 'open_session'
           ? getWorkspaceSessionById(activeAgent, sessionAction.sessionId)
           : null;

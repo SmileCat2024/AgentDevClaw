@@ -604,7 +604,8 @@ getRuntimeWorkspaceSessionId(runtimeId):
 
 **规则**：
 
-- 绑定代表"用户正在看什么"，server activeSessionId 代表"server 下次激活谁"，二者可以合法不一致
+- 绑定代表"用户正在看什么"，server activeSessionId 代表"server 下次激活谁"，二者可以合法不一致。
+- `identity.js` 分别解析宿主指针（`getHostSelectedSessionId`）和具体运行记录的绑定（`getRuntimeBoundSessionId`）。宿主嵌套字段显式清空时不读回旧别名；查询当前标签页时，优先读已提交的视图身份，未绑定时才从具体 runtime 记录初始化。宿主指针确有变更时经 `hostSessionSelectionPatch` 同步兼容字段；只改列表条目时不要重写指针。
 - 用户重新点击列表条目时会重建绑定（所见即所得，外部抢占后点击进入的是列表当前显示的会话）
 - 不需要失效管理：runtime 是 per-session 的，绑定指向的 runtime 消失后无人读取
 

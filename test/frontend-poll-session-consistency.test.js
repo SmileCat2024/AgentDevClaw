@@ -871,6 +871,9 @@ test('runtime-aware session projection uses the selected runtime session over st
     // plugin-manifest 已迁 ESM（P4 T3）：真实 import（桥键 resolveAgentPlugin 供 app-ui 解析插件）。
     await c.load('public/src/modules/plugin-manifest.js');
     await c.load('public/src/modules/todo-plan.js');
+    const identity = await c.load('public/src/modules/identity.js');
+    c.sandbox.getRuntimeBoundSessionId = identity.getRuntimeBoundSessionId;
+    c.sandbox.getHostSelectedSessionId = identity.getHostSelectedSessionId;
     const record = c.read('getRuntimeAwareAgentRecord()');
     assert.equal(record.active_workspace_session_id, 'A');
     assert.equal(record.workspace_sessions.activeSessionId, 'A');

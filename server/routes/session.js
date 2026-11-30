@@ -321,7 +321,7 @@ app.get('/protoclaw/prebuilt_sessions', async (req, res, next) => {
       const hostTarget = resolveForwardHostTarget(req.query.agentId);
       if (hostTarget.scope === 'remote') {
         const passthrough = new URLSearchParams({ agentId: bareId(req.query.agentId) });
-        for (const key of ['sinceRevision', 'projectDir', 'projectId', 'sessionId', 'query', 'archived', 'offset', 'limit']) {
+        for (const key of ['sinceRevision', 'sinceThreadListVersion', 'projectDir', 'projectId', 'sessionId', 'query', 'archived', 'offset', 'limit']) {
           if (typeof req.query[key] === 'string' && req.query[key] !== '') {
             passthrough.set(key, req.query[key]);
           }
@@ -335,12 +335,13 @@ app.get('/protoclaw/prebuilt_sessions', async (req, res, next) => {
     } catch (error) {
       return res.status(readForwardTargetError(error)).json(buildLocalFailureResponse(error));
     }
-    // 条件刷新（poll 高频路径）：调用方带 sinceRevision 且 index revision 一致时
-    // 返回 unchanged 短路响应，跳过全量投影与 MB 级序列化。session 的一切变更
-    // （create/activate/delete/archive/meta sync）都经 updateSessionIndex 推进
-    // revision，因此 revision 相同即列表数据相同，短路安全。
+    const isPhWorkspace = PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(req.query.agentId));
+    // PH 列表还依赖线程成员与线程归档；会话索引 revision 单独相同不能短路。
     const sinceRevision = Number(req.query.sinceRevision);
-    if (Number.isFinite(sinceRevision) && sinceRevision >= 0) {
+    const conditional = Number.isFinite(sinceRevision) && sinceRevision >= 0;
+    const threadSnapshot = conditional && isPhWorkspace ? await readThreadMembershipSnapshot() : null;
+    if (conditional && (!isPhWorkspace
+      || (threadSnapshot?.version && req.query.sinceThreadListVersion === threadSnapshot.version))) {
       const index = await readSessionIndex(req.query.agentId);
       if ((Number(index.revision) || 0) === sinceRevision) {
         res.json({
@@ -366,8 +367,7 @@ app.get('/protoclaw/prebuilt_sessions', async (req, res, next) => {
     // projectId（ticket 044）是显式项目归属过滤：与 projectDir 互斥，且必须
     // 解析为真实项目（无效格式 400 / 未知项目 404），绝不退回目录语义。
     // 非 PH agent 的会话量小，忽略分页参数保持全量。
-    const listOptions = {};
-    const isPhWorkspace = PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(req.query.agentId));
+    const listOptions = threadSnapshot ? { threadSnapshot } : {};
     if (isPhWorkspace) {
       listOptions.wireTrim = true;
       let projectDir = typeof req.query.projectDir === 'string' ? req.query.projectDir.trim() : '';

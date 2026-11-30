@@ -18,7 +18,7 @@ import {
   SESSION_TITLE_STATE, normalizeSessionTitleState, isPlaceholderTitledSession,
 } from '../shared/session-access.js';
 import { getAgentRuntime, isManagedRuntimeRunning } from '../shared/agent-access.js';
-import { readThreadMembership } from '../shared/thread-membership.js';
+import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
 import { resolveSessionModelInfo } from './model-config.js';
 import { removeOpenSession } from '../shared/open-sessions-tracker.js';
 import { createSessionHandoffHelpers } from './session-handoff-helpers.js';
@@ -43,6 +43,7 @@ import {
   buildSessionTrimPreview,
   buildSessionTrimMessagePreview,
   estimatePreambleCharCount,
+  buildConversationListRow,
   buildLightPrebuiltSessionRecord,
   buildSessionDirectoryEntries,
   EMPTY_SESSION_TOKEN_USAGE,
@@ -311,7 +312,8 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
     || options.sessionArchived !== undefined
     || options.sessionOffset !== undefined
     || options.sessionLimit !== undefined;
-  const membership = await readThreadMembership(agentId);
+  const threadSnapshot = options.threadSnapshot ?? await readThreadMembershipSnapshot();
+  const membership = threadSnapshot.membersForAgent(agentId);
   let sessions = [];
   if (!pageActive) {
     // 全量投影只供未分页的内部消费（调度、远程连接、变更接口回带列表、
@@ -383,10 +385,9 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
     if (!activeSessionId) activeSessionId = page.activeSessionId || page.fallbackActiveSessionId || null;
     pageRevision = page.revision;
     phActivity = page.phActivity || null;
-    wireSessions = page.slice.map((entry) => ({
-      ...buildLightPrebuiltSessionRecord(agentId, entry.record),
-      archived: entry.archived,
-    }));
+    wireSessions = page.slice.map((entry) => pageOptions.sessionId
+      ? buildLightPrebuiltSessionRecord(agentId, entry.record)
+      : buildConversationListRow(agentId, entry));
     pageMeta = {
       sessionTotal: page.total,
       sessionOffset: page.offset,
@@ -395,6 +396,7 @@ async function listPrebuiltSessionsFromIndex(agentId, options = {}) {
       sessionProjectId: cleanSessionText(options.sessionProjectId) || null,
       mainTotal: page.mainTotal,
       archivedTotal: page.archivedTotal,
+      ...(!pageOptions.sessionId ? { threadListVersion: threadSnapshot.version } : {}),
     };
   } else {
     phActivity = aggregateSessionActivity(sessions, membership);

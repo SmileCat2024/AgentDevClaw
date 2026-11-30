@@ -69,7 +69,7 @@ import { fwBackToList, fwRerender, fwOpenConfirmDialog } from './fw-config-panel
 import { getWorkspaceSessions } from './session-ui.js';
 import { openBranchDialog } from './session-dialogs.js';
 import { getRepoLocaleText } from './workspace-blocks.js';
-import { getRuntimeId } from './identity.js';
+import { getHostSelectedSessionId, getRuntimeBoundSessionId, getRuntimeId, hostSessionSelectionPatch } from './identity.js';
 import { invoke } from './transport.js';
 
 const {
@@ -142,11 +142,11 @@ restartAgentAction.addEventListener('click', async () => {
       result = await restartSidebarExternalRuntime(agent);
     } else if (contextMenuUi.contextMenuAgentMode === 'child-runtime') {
       const hostId = resolveHostAgentId(agent, contextMenuUi.contextMenuAgentId);
-      const sessionId = agent?.active_workspace_session_id || null;
+      const sessionId = getRuntimeBoundSessionId(agent);
       closeAgentContextMenu();
       result = await invoke('restart_agent', { agentId: hostId, sessionId });
     } else {
-      const sessionId = agent?.active_workspace_session_id || agent?.workspace_sessions?.activeSessionId || null;
+      const sessionId = getHostSelectedSessionId(agent);
       closeAgentContextMenu();
       result = await invoke('restart_agent', { agentId: contextMenuUi.contextMenuAgentId, sessionId });
     }
@@ -179,7 +179,7 @@ stopAgentAction.addEventListener('click', async () => {
       await closeSidebarExternalRuntime(agent);
     } else if (contextMenuUi.contextMenuAgentMode === 'child-runtime') {
       const hostId = resolveHostAgentId(agent, contextMenuUi.contextMenuAgentId);
-      const sessionId = agent?.active_workspace_session_id || null;
+      const sessionId = getRuntimeBoundSessionId(agent);
       await invoke('stop_agent', { agentId: hostId, sessionId });
     } else {
       await invoke('stop_agent', { agentId: contextMenuUi.contextMenuAgentId });
@@ -293,7 +293,7 @@ deleteProjectAction.addEventListener('click', () => {
       try {
         const agent = allAgents.find(a => a.id === pendingAgentId);
         const affectedRuntimeId = agent?.runtime_session_id || agent?.runtimeSessionId || null;
-        const activeSessionId = agent?.active_workspace_session_id || agent?.workspace_sessions?.activeSessionId || null;
+        const activeSessionId = getHostSelectedSessionId(agent);
         const response = await fetch('/protoclaw/prebuilt_project/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -311,8 +311,7 @@ deleteProjectAction.addEventListener('click', () => {
         applySessionMutationDelta(pendingAgentId, result?.deleted || result);
         if (result?.deleted?.sessions) {
           updateAgentRecord(pendingAgentId, {
-            workspace_sessions: result.deleted.sessions,
-            active_workspace_session_id: result.deleted.activeSessionId || null,
+            ...hostSessionSelectionPatch(result.deleted.sessions, result.deleted.activeSessionId),
           });
         }
         const deletedContainedActive = result?.deleted?.deletedSessionIds?.includes(activeSessionId);
@@ -382,8 +381,7 @@ deleteProjectAction.addEventListener('click', () => {
           if (sessionsRes.ok) {
             const fresh = await sessionsRes.json();
             updateAgentRecord(pendingAgentId, {
-              workspace_sessions: fresh,
-              active_workspace_session_id: fresh?.activeSessionId || null,
+              ...hostSessionSelectionPatch(fresh, fresh?.activeSessionId),
             });
           }
           if (window.ClawFW?.mode === 'detail' && window.ClawFW?._projectId === pendingProjectId) {
@@ -396,7 +394,7 @@ deleteProjectAction.addEventListener('click', () => {
         }
         const targetAgent = allAgents.find((item) => item.id === pendingAgentId) || null;
         const affectedRuntimeId = targetAgent?.runtime_session_id || targetAgent?.runtimeSessionId || null;
-        const activeSessionId = targetAgent?.active_workspace_session_id || targetAgent?.workspace_sessions?.activeSessionId || null;
+        const activeSessionId = getHostSelectedSessionId(targetAgent);
         const response = await fetch('/protoclaw/prebuilt_project/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -414,8 +412,7 @@ deleteProjectAction.addEventListener('click', () => {
         applySessionMutationDelta(pendingAgentId, result?.deleted || result);
         if (result?.deleted?.sessions) {
           updateAgentRecord(pendingAgentId, {
-            workspace_sessions: result.deleted.sessions,
-            active_workspace_session_id: result.deleted.activeSessionId || null,
+            ...hostSessionSelectionPatch(result.deleted.sessions, result.deleted.activeSessionId),
           });
         }
         const deletedContainedActive = result?.deleted?.deletedSessionIds?.includes(activeSessionId);

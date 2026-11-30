@@ -180,6 +180,18 @@ test('归档区收敛：线程数据未加载时不过滤（保守渲染）', as
   });
 });
 
+test('已分组列表行不受滞后的本地线程快照影响，旧版远端仍按原始标记分组', async () => {
+  await withThreadCase({ threadLookup: () => ({ headSessionId: 'stale-head', lifeState: 'archived' }) }, ({ list }) => {
+    const result = list.phPartitionSessions('programming-helper', [
+      { id: 'restored-head', listBucket: 'main', archived: false },
+      { id: 'archived-head', listBucket: 'archived', archived: true },
+      { id: 'remote:c:old', remoteHostNsId: 'remote:c:host', archived: true },
+    ]);
+    assert.deepEqual(Array.from(result.main, (row) => row.id), ['restored-head']);
+    assert.deepEqual(Array.from(result.archived, (row) => row.id), ['archived-head', 'remote:c:old']);
+  });
+});
+
 test('列表分区：五类会话形态各归其位，历史代成员不进入任何分区', async () => {
   // 线程摘要：活跃线程（head + 一份历史代）与归档线程各一条
   const threads = {

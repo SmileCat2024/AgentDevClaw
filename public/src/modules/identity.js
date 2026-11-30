@@ -110,17 +110,34 @@ export function getCurrentControlAgentId() {
   return null;
 }
 
-export function getActiveSessionId(record = currentAgentRecord()) {
-  // workspace_sessions.activeSessionId is the current canonical nested field;
-  // the top-level fields are legacy/API aliases and are only consulted when
-  // the canonical field is absent. This makes stale legacy data deterministic.
-  const hasNestedSession = hasIdentityAlias(record?.workspace_sessions, ['sessionId', 'activeSessionId']);
-  const nestedSessionId = resolveIdentityAliases(record?.workspace_sessions, ['sessionId', 'activeSessionId']);
-  if (hasNestedSession) return nestedSessionId;
-  if (hasIdentityAlias(record, ['sessionId', 'active_workspace_session_id'])) {
-    return resolveIdentityAliases(record, ['sessionId', 'active_workspace_session_id']);
+/** 宿主的选中指针，不代表 runtime 绑定或当前标签页。显式清空不能复活旧别名。 */
+export function getHostSelectedSessionId(record = currentAgentRecord()) {
+  const workspace = record?.workspace_sessions;
+  if (workspace?.activeSessionId !== undefined || hasIdentityAlias(workspace, ['sessionId'])) {
+    return resolveIdentityAliases(workspace, ['sessionId', 'activeSessionId']);
   }
-  return null;
+  return resolveIdentityAliases(record, ['sessionId', 'active_workspace_session_id']);
+}
+
+/** 具体运行记录的绑定；不从宿主 workspace_sessions 借用选中指针。 */
+export function getRuntimeBoundSessionId(record) {
+  return resolveIdentityAliases(record, ['sessionId', 'active_workspace_session_id']);
+}
+
+/** 兼容接收同时包含宿主和 runtime 记录的入口。新调用按用途选上述解析器。 */
+export function getActiveSessionId(record = currentAgentRecord()) {
+  return record?.source === 'child' || record?.source === 'external' || getParentAgentId(record)
+    ? getRuntimeBoundSessionId(record)
+    : getHostSelectedSessionId(record);
+}
+
+/** 把宿主指针变更与对应列表快照一起提交；顶层仍镜像供旧消费者读取。 */
+export function hostSessionSelectionPatch(workspaceSessions, sessionId) {
+  const activeSessionId = normalizeResourceIdentity(sessionId) || null;
+  return {
+    workspace_sessions: { ...workspaceSessions, activeSessionId },
+    active_workspace_session_id: activeSessionId,
+  };
 }
 
 export function getAgentRuntimeId(agent) {
@@ -173,12 +190,12 @@ export function _deriveRuntimeSessionIdFromAgents(runtimeId) {
   const normalizedRuntimeId = String(runtimeId || '').trim();
   const agents = window.allAgents;
   if (!normalizedRuntimeId || !Array.isArray(agents)) return '';
-  const runtimeRecord = agents.find((item) => {
-    const itemId = String(item?.id || '').trim();
-    const itemRuntimeId = String(item?.runtime_session_id || item?.runtimeSessionId || '').trim();
-    return itemId === normalizedRuntimeId || itemRuntimeId === normalizedRuntimeId;
-  });
-  return String(runtimeRecord?.active_workspace_session_id || '').trim();
+  const matches = (item) => normalizeResourceIdentity(item?.id) === normalizedRuntimeId
+    || getRuntimeId(item) === normalizedRuntimeId;
+  // 宿主也可能镜像子 runtime ID；有具体子记录时不能借用宿主指针。
+  const runtimeRecord = agents.find((item) => item?.source !== 'prebuilt' && matches(item))
+    || agents.find(matches);
+  return getRuntimeBoundSessionId(runtimeRecord) || '';
 }
 
 export function getRuntimeWorkspaceSessionId(runtimeId) {

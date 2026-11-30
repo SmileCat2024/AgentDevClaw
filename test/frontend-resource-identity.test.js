@@ -40,6 +40,29 @@ test('active session identity requires consistent session fields and does not re
   assert.equal(identity.getActiveSessionId({ id: 'host', source: 'prebuilt' }), null);
 });
 
+test('host selection, runtime binding and viewer binding are separate facts', () => {
+  const host = {
+    id: 'host', source: 'prebuilt', runtime_session_id: 'runtime',
+    active_workspace_session_id: 'old-alias', workspace_sessions: { activeSessionId: 'host-selection' },
+  };
+  const child = { id: 'runtime', source: 'child', parent_id: 'host', active_workspace_session_id: 'runtime-session' };
+  assert.equal(identity.getHostSelectedSessionId(host), 'host-selection');
+  assert.equal(identity.getHostSelectedSessionId({ ...host, workspace_sessions: { activeSessionId: null } }), null);
+  assert.equal(identity.getRuntimeBoundSessionId({ ...child, workspace_sessions: host.workspace_sessions }), 'runtime-session');
+  globalThis.window.allAgents = [host, child];
+  try {
+    assert.equal(identity.getRuntimeWorkspaceSessionId('runtime'), 'runtime-session');
+    identity.setViewerSessionBinding('runtime', 'viewed-session');
+    assert.equal(identity.getRuntimeWorkspaceSessionId('runtime'), 'viewed-session');
+  } finally {
+    identity.setViewerSessionBinding('runtime', '');
+    delete globalThis.window.allAgents;
+  }
+  assert.deepEqual(identity.hostSessionSelectionPatch(host.workspace_sessions, null), {
+    workspace_sessions: { activeSessionId: null }, active_workspace_session_id: null,
+  });
+});
+
 test('local resource references expose only explicit local identities', () => {
   assert.deepEqual(
     identity.buildLocalResourceRef({ id: 'runtime-1', source: 'child', parent_id: 'host', active_workspace_session_id: 'session-a' }),

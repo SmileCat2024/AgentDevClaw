@@ -69,6 +69,7 @@ import {
   finishSidebarOperation,
   createSidebarOperationId,
   applySessionMutationDelta,
+  mergeWorkspaceSessionSnapshots,
   markPendingRuntimeStop,
   releasePendingRuntimeStop,
   invalidateSidebarProjection,
@@ -86,8 +87,8 @@ import { ClawToast } from './toast-notify.js';
 import { escapeHtml } from './markdown-utils.js';
 // project-data 已是 ESM：updateAgentRecord / getPathLeaf 为 export function
 // （函数声明，装载即初始化），直调不再经 window 桥晚绑定。
-import { updateAgentRecord, getPathLeaf } from './project-data.js';
-import { getRuntimeId } from './identity.js';
+import { updateAgentRecord, getPathLeaf, phFetchSessionsWithOwnership, getPhSessionOwnershipParams } from './project-data.js';
+import { getHostSelectedSessionId, getRuntimeBoundSessionId, getRuntimeId, hostSessionSelectionPatch } from './identity.js';
 import { invoke } from './transport.js';
 
 // 桥接期：t 仍定义于 classic public/src/i18n.js（i18n 域收敛时改 import）。
@@ -206,7 +207,7 @@ function getCtxMenuItems(role, ns, variant, id, sessionId = '', threadId = '') {
     // 线程化后精简是对话内接续，列表本来只有一行，该选项无对应物。
     const isZh = getCurrentLanguage() === 'zh';
     const agent = allAgents.find((item) => item.id === ns) || null;
-    const targetSessionId = String(sessionId || agent?.workspace_sessions?.activeSessionId || '').trim();
+    const targetSessionId = String(sessionId || getHostSelectedSessionId(agent) || '').trim();
     const targetSession = targetSessionId ? getWorkspaceSessionById(agent, targetSessionId) : null;
     const isArchived = targetSession?.archived === true;
     const isTodo = targetSession?.todo === true;
@@ -308,9 +309,9 @@ function getCtxMenuItems(role, ns, variant, id, sessionId = '', threadId = '') {
     const historyCount = phThreadArchiveCount(ns, id);
     // 归档状态线程优先（服务端线程归档不写 session index 的 archived 位，
     // 迁移遗留的 head archived=true 也以线程 lifeState 为准）。
-    const conversationArchived = thread
-      ? threadArchived
-      : (sType === 'archived' || session?.archived === true);
+    const conversationArchived = session?.listBucket
+      ? session.listBucket === 'archived'
+      : (thread ? threadArchived : (sType === 'archived' || session?.archived === true));
     const isTodo = session?.todo === true;
 
     const items = [
@@ -440,11 +441,11 @@ async function ctxRestartAgent(target) {
       result = await restartSidebarExternalRuntime(agent);
     } else if (variant === 'child') {
       const hostId = resolveHostAgentId(agent, serverAgentId);
-      const sId = sessionId || agent?.active_workspace_session_id || null;
+      const sId = sessionId || getRuntimeBoundSessionId(agent);
       result = await invoke('restart_agent', { agentId: hostId, sessionId: sId });
     } else {
       // managed-runtime / prebuilt
-      const sId = sessionId || agent?.active_workspace_session_id || agent?.workspace_sessions?.activeSessionId || null;
+      const sId = sessionId || getHostSelectedSessionId(agent);
       result = await invoke('restart_agent', { agentId: serverAgentId, sessionId: sId });
     }
 
@@ -484,14 +485,14 @@ async function ctxStopAgent(target) {
     if (variant !== 'remote') {
       if (variant === 'child') {
         const hostId = resolveHostAgentId(agent, serverAgentId);
-        const sId = sessionId || agent?.active_workspace_session_id || null;
+        const sId = sessionId || getRuntimeBoundSessionId(agent);
         if (hostId && sId) stopRegistry = { agentId: hostId, sessionId: sId };
       } else if (variant === 'external') {
         if (affectedRuntimeId) stopRegistry = { agentId: '', sessionId: '', runtimeId: affectedRuntimeId };
       } else {
         stopRegistry = {
           agentId: serverAgentId,
-          sessionId: sessionId || agent?.active_workspace_session_id || '',
+          sessionId: sessionId || getRuntimeBoundSessionId(agent),
           runtimeId: affectedRuntimeId || '',
         };
       }
@@ -519,11 +520,11 @@ async function ctxStopAgent(target) {
       // (宿主 agentId, sessionId) 寻址——必须经 resolveHostAgentId 解析宿主，
       // 直接用 runtime id 会被服务端静默 no-op（找不到 runtime 也不报错）。
       const hostId = resolveHostAgentId(agent, serverAgentId);
-      const sId = sessionId || agent?.active_workspace_session_id || null;
+      const sId = sessionId || getRuntimeBoundSessionId(agent);
       await invoke('stop_agent', { agentId: hostId, sessionId: sId });
     } else {
       // managed-runtime / prebuilt: pass sessionId to stop only the targeted runtime
-      const sId = sessionId || agent?.active_workspace_session_id || null;
+      const sId = sessionId || getRuntimeBoundSessionId(agent);
       await invoke('stop_agent', { agentId: serverAgentId, sessionId: sId });
     }
     stopConfirmed = true;
@@ -575,7 +576,7 @@ async function ctxArchiveAndStopRuntime(target) {
         s.id === sessionId ? { ...s, archived: false } : s,
       );
       updateAgentRecord(agentId, {
-        workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: updatedSessions, activeSessionId: agent?.workspace_sessions?.activeSessionId },
+        workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: updatedSessions },
       });
       setLastRenderedWorkspaceHtml('');
       window.renderCurrentMainView();
@@ -599,8 +600,7 @@ async function ctxArchiveAndStopRuntime(target) {
       applySessionMutationDelta(agentId, result);
       if (result?.sessions) {
         updateAgentRecord(agentId, {
-          workspace_sessions: result.sessions,
-          active_workspace_session_id: result.activeSessionId || null,
+          ...hostSessionSelectionPatch(result.sessions, result.activeSessionId),
         });
         setLastRenderedWorkspaceHtml('');
         window.renderCurrentMainView();
@@ -613,7 +613,7 @@ async function ctxArchiveAndStopRuntime(target) {
           s.id === sessionId ? { ...s, archived: true } : s,
         );
         updateAgentRecord(agentId, {
-          workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions, activeSessionId: agent?.workspace_sessions?.activeSessionId },
+          workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions },
         });
         setLastRenderedWorkspaceHtml('');
         window.renderCurrentMainView();
@@ -643,7 +643,7 @@ async function ctxArchiveAndStopRuntime(target) {
       s.id === sessionId ? { ...s, archived: true } : s,
     );
     updateAgentRecord(agentId, {
-      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: updatedSessions, activeSessionId: agent?.workspace_sessions?.activeSessionId },
+      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: updatedSessions },
     });
     setLastRenderedWorkspaceHtml('');
     window.renderCurrentMainView();
@@ -669,8 +669,7 @@ async function ctxArchiveAndStopRuntime(target) {
     applySessionMutationDelta(agentId, result);
     if (result?.sessions) {
       updateAgentRecord(agentId, {
-        workspace_sessions: result.sessions,
-        active_workspace_session_id: result.activeSessionId || null,
+        ...hostSessionSelectionPatch(result.sessions, result.activeSessionId),
       });
       setLastRenderedWorkspaceHtml('');
       window.renderCurrentMainView();
@@ -697,7 +696,7 @@ async function ctxArchiveAndStopRuntime(target) {
         s.id === sessionId ? { ...s, archived: false } : s,
       );
       updateAgentRecord(agentId, {
-      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions, activeSessionId: agent?.workspace_sessions?.activeSessionId },
+      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions },
       });
       setLastRenderedWorkspaceHtml('');
       window.renderCurrentMainView();
@@ -720,10 +719,10 @@ async function ctxArchiveAndStopRuntime(target) {
       await invoke('stop_agent', { agentId, sessionId: sessionId || null });
     } else if (variant === 'child') {
       const hostId = resolveHostAgentId(externalAgent, serverAgentId);
-      const sId = sessionId || externalAgent?.active_workspace_session_id || null;
+      const sId = sessionId || getRuntimeBoundSessionId(externalAgent);
       await invoke('stop_agent', { agentId: hostId, sessionId: sId });
     } else {
-      const sId = sessionId || externalAgent?.active_workspace_session_id || null;
+      const sId = sessionId || getRuntimeBoundSessionId(externalAgent);
       await invoke('stop_agent', { agentId: serverAgentId, sessionId: sId });
     }
     // The archive response has already switched to the replacement session when
@@ -841,8 +840,27 @@ async function ctxThreadRequest(threadId, path) {
   return payload;
 }
 
-async function afterThreadMutation() {
-  if (typeof window.refreshThreads === 'function') await window.refreshThreads(true).catch(() => {});
+async function refreshConversationPage(agentId) {
+  const agent = allAgents.find((item) => item.id === agentId);
+  if (!agent?.workspace_sessions || !Object.hasOwn(agent.workspace_sessions, 'threadListVersion')) return;
+  const ownership = JSON.stringify(getPhSessionOwnershipParams(agent));
+  const limit = Math.max(60, getWorkspaceSessions(agent).length);
+  try {
+    const fresh = await phFetchSessionsWithOwnership(agent, { limit });
+    const current = allAgents.find((item) => item.id === agentId);
+    if (!fresh || !current || JSON.stringify(getPhSessionOwnershipParams(current)) !== ownership) return;
+    updateAgentRecord(agentId, {
+      workspace_sessions: mergeWorkspaceSessionSnapshots(current.workspace_sessions, fresh, agentId),
+    });
+    window.renderCurrentMainView();
+  } catch { /* 已提交的变更仍由下一次列表轮询对账。 */ }
+}
+
+async function afterThreadMutation(agentId) {
+  await Promise.all([
+    window.refreshThreads?.(true)?.catch(() => {}),
+    refreshConversationPage(agentId),
+  ]);
   if (typeof window.renderAgentList === 'function') window.renderAgentList();
 }
 
@@ -941,7 +959,7 @@ async function ctxArchiveSession(target) {
   const agent = allAgents.find((item) => item.id === agentId) || null;
   const session = getWorkspaceSessionById(agent, sessionId);
   const sourceRuntimeId = currentRuntimeAgentId;
-  const nextArchived = !(session?.archived === true);
+  const nextArchived = session?.listBucket ? session.listBucket !== 'archived' : session?.archived !== true;
   const archiveOperation = beginSidebarOperation({
     type: nextArchived ? 'archive' : 'unarchive',
     kind: nextArchived ? 'archive' : 'unarchive',
@@ -960,7 +978,7 @@ async function ctxArchiveSession(target) {
       s.id === sessionId ? { ...s, archived: nextArchived } : s,
     );
     updateAgentRecord(agentId, {
-      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: updatedSessions, activeSessionId: agent?.active_workspace_session_id },
+      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: updatedSessions },
     });
     window.renderCurrentMainView();
   }
@@ -982,11 +1000,10 @@ async function ctxArchiveSession(target) {
     }
     const result = await response.json();
     applySessionMutationDelta(agentId, result);
-    if (result?.sessions) {
-      updateAgentRecord(agentId, {
-        workspace_sessions: result.sessions,
-        active_workspace_session_id: result.activeSessionId || null,
-      });
+    if (result?.target?.actual?.type === 'thread') {
+      await afterThreadMutation(agentId);
+    } else if (result?.sessions) {
+      updateAgentRecord(agentId, hostSessionSelectionPatch(result.sessions, result.activeSessionId));
     }
     const targetSessionId = String(result?.targetSessionId || '').trim();
     if (targetSessionId) {
@@ -1003,7 +1020,7 @@ async function ctxArchiveSession(target) {
         s.id === sessionId ? { ...s, archived: !nextArchived } : s,
       );
       updateAgentRecord(agentId, {
-      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions, activeSessionId: agent?.active_workspace_session_id },
+      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions },
       });
     }
     setLastRenderedWorkspaceHtml('');
@@ -1030,7 +1047,7 @@ async function ctxTodoSession(target, explicit = {}) {
       s.id === sessionId ? { ...s, todo: nextTodo, todoColor: nextTodo ? nextColor : null } : s,
     );
     updateAgentRecord(agentId, {
-      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: updatedSessions, activeSessionId: agent?.active_workspace_session_id },
+      workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: updatedSessions },
     });
     setLastRenderedWorkspaceHtml('');
     window.renderCurrentMainView();
@@ -1049,8 +1066,7 @@ async function ctxTodoSession(target, explicit = {}) {
     applySessionMutationDelta(agentId, result);
     if (result?.sessions) {
       updateAgentRecord(agentId, {
-        workspace_sessions: result.sessions,
-        active_workspace_session_id: result.activeSessionId || null,
+        ...hostSessionSelectionPatch(result.sessions, result.activeSessionId),
       });
     }
     setLastRenderedWorkspaceHtml('');
@@ -1067,7 +1083,7 @@ async function ctxTodoSession(target, explicit = {}) {
         s.id === sessionId ? { ...s, todo: previousTodo, todoColor: previousColor } : s,
       );
       updateAgentRecord(agentId, {
-        workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions, activeSessionId: agent?.active_workspace_session_id },
+        workspace_sessions: { ...(agent?.workspace_sessions || {}), sessions: revertedSessions },
       });
     }
     setLastRenderedWorkspaceHtml('');
@@ -1299,7 +1315,7 @@ function dispatchCtxAction(action, target) {
             headers: { 'x-idempotency-key': newIdempotencyKey() },
           });
           if (!response.ok) throw new Error(isZh ? `中断请求失败 (${response.status})` : `interrupt failed (${response.status})`);
-          await afterThreadMutation();
+          await afterThreadMutation(ns);
         } catch (error) {
           ClawToast.error(error?.message || 'Thread interrupt failed');
         }
@@ -1332,7 +1348,7 @@ function dispatchCtxAction(action, target) {
                 : `${cancelled} queued message(s) cancelled; unarchiving won't resend them.`)
               : undefined,
           });
-          await afterThreadMutation();
+          await afterThreadMutation(ns);
           // 归档事务停掉整链 runtime：若被归档会话正停靠在前台，切回
           // 工作台面，避免停留在一个已无 runtime 的对话上。
           if (id && currentRuntimeAgentId === id) {
@@ -1358,7 +1374,7 @@ function dispatchCtxAction(action, target) {
             status: 'success',
             title: isZh ? '已取消归档' : 'Unarchived',
           });
-          await afterThreadMutation();
+          await afterThreadMutation(ns);
         } catch (error) {
           ClawToast.error(error?.message || 'Thread unarchive failed');
         }
@@ -1376,7 +1392,7 @@ function dispatchCtxAction(action, target) {
       (async () => {
         try {
           await ctxThreadRequest(threadId, '/protoclaw/threads/' + encodeURIComponent(threadId) + '/delete');
-          await afterThreadMutation();
+          await afterThreadMutation(ns);
           // 与 thread-archive 同口径：删除事务停掉整链 runtime，若被删会话
           // 正停靠在前台，切回工作台面，避免停留在一个已无 runtime 的对话上。
           if (id && currentRuntimeAgentId === id) {

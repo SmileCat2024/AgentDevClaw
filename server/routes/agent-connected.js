@@ -12,13 +12,13 @@ import { PH_STYLE_WORKSPACE_AGENT_IDS } from '../shared/constants.js';
 import { readWorkspaceState } from './workspace.js';
 import {
   trimSessionRecordForWire,
-  buildLightPrebuiltSessionRecord,
+  buildConversationListRow,
   buildChildRuntimeAgent,
 } from './session-helpers-pure.js';
 import { querySessionIndexPage } from '../shared/session-access.js';
 import { readWorkspaceVisibilityOverrides, readSidebarSessionsVisibilityOverrides } from './workspace-settings.js';
 import { getThreadControl } from '../thread-control/thread-controller.js';
-import { readThreadMembership } from '../shared/thread-membership.js';
+import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
 import { readSidebarSnapshot } from './sidebar-snapshot.js';
 import { getExternalRuntime } from '../shared/external-runtime-registry.js';
 import { performance } from 'node:perf_hooks';
@@ -49,19 +49,17 @@ const CONNECTED_PAGE_LIMIT = 60;
 async function readWireSessionPage(agentId, { projectId = '', projectDir = '', limit = 0, getInflightDeleteSessionIds } = {}) {
   // 归属过滤与分页谓词只在 SQL 里存在（ADR-0062 决策 3）：projectId 收窄到
   // 项目集合，projectDir 收窄到目录集合（排除项目会话）；两者都缺省 = 全量。
-  const threadMembership = await readThreadMembership(agentId);
+  const threadSnapshot = await readThreadMembershipSnapshot();
   const page = await querySessionIndexPage(agentId, {
     ...(projectId ? { projectId } : {}),
     ...(!projectId && projectDir ? { projectDir } : {}),
     ...(limit > 0 ? { limit } : {}),
-    threadMembership,
+    threadMembership: threadSnapshot.membersForAgent(agentId),
     excludeSessionIds: getInflightDeleteSessionIds?.(agentId),
   });
   return {
-    sessions: page.slice.map((entry) => trimSessionRecordForWire({
-      ...buildLightPrebuiltSessionRecord(agentId, entry.record),
-      archived: entry.archived,
-    })),
+    threadListVersion: threadSnapshot.version,
+    sessions: page.slice.map((entry) => trimSessionRecordForWire(buildConversationListRow(agentId, entry))),
     total: page.total,
     mainTotal: page.mainTotal,
     archivedTotal: page.archivedTotal,
@@ -84,6 +82,7 @@ export async function buildWireSessionsSnapshot(agentId, workspaceSessions, { ge
     sessionHasMore: false,
     mainTotal: page.mainTotal,
     archivedTotal: page.archivedTotal,
+    threadListVersion: page.threadListVersion,
     sessions: page.sessions,
   };
 }
@@ -121,6 +120,7 @@ export async function buildPhProjectScopedSnapshot(agentId, workspaceSessions, o
     sessionHasMore: page.sessions.length < page.total,
     mainTotal: page.mainTotal,
     archivedTotal: page.archivedTotal,
+    threadListVersion: page.threadListVersion,
     sessions: page.sessions,
   };
 }
