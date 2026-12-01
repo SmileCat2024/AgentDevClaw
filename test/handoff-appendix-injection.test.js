@@ -13,34 +13,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { HandoffSeedFeature } from '@agentdevjs/core';
+import { Context, HandoffSeedFeature, withMessageSource } from '@agentdevjs/core';
 import { writeSummarizedHandoffPackage, buildRecentUserInputReminder } from '../server/context-continuity/summarized-handoff.js';
 import { buildHandoffSeedConfig, parseHandoffContent } from '../server/shared/handoff-payload.js';
-
-function createContextRecorder() {
-  const messages = [];
-  const enrichedMessages = [];
-  let sequence = 0;
-  const push = (message) => {
-    messages.push(message);
-    enrichedMessages.push({ ...message, sequence: sequence++ });
-  };
-  return {
-    messages,
-    enrichedMessages,
-    context: {
-      getAll: () => messages,
-      getAllEnriched: () => enrichedMessages,
-      add: (message) => push({ role: message.role, content: message.content, turn: message.turn }),
-      addSystemMessage: (content, turn, source, tag) => push({ role: 'system', content, turn, source, tag }),
-      addUserMessage: (content, turn, images, timestamp, source, tag) => push({ role: 'user', content, turn, timestamp, source, tag }),
-      addAssistantMessage: (response, turn, timestamp) => push({
-        role: 'assistant', content: response?.content ?? '', toolCalls: response?.toolCalls, turn, timestamp,
-      }),
-      addSerializedToolMessage: (toolCallId, content, turn) => push({ role: 'tool', content, turn, toolCallId }),
-    },
-  };
-}
 
 const tempRoots = [];
 
@@ -75,14 +50,14 @@ async function bootSeedFeature(handoffPath) {
 }
 
 async function inject(feature) {
-  const recorder = createContextRecorder();
+  const context = new Context();
   await feature.injectHandoffSummary({
     input: '继续',
     isFirstCall: true,
-    context: recorder.context,
+    context: withMessageSource(context, feature.name),
     agent: { _callIndex: 0, getFeature: () => undefined, projectRoot: tmpdir() },
   });
-  return recorder;
+  return { messages: context.getAll(), enrichedMessages: context.getAllEnriched() };
 }
 
 describe('摘要包 appendix 的 runtime 接线', () => {
