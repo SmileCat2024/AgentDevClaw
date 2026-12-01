@@ -1,6 +1,6 @@
 [package]
 name = "agentdev-claw-setup"
-version = "0.2.4"
+version = "0.2.5"
 description = "AgentDevClaw 桌面版安装器（自研 SFX，替代 Tauri NSIS 模板）"
 edition = "2021"
 build = "build.rs"
