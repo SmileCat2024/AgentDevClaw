@@ -85,17 +85,21 @@ async function withSettingsHarness(fn) {
   // 服务端载荷：seedCustomPreset 只换「服务端给什么」，设置面板经 openSettings
   // 的真实读取链（GET /protoclaw/model_config）取得设置数据（不再借宿 window.ClawFW）。
   const server = { config: { defaultModel: {}, agent: {} }, presets: [], relay: null, calls: [] };
+  // 浏览器对话框桩：默认「取消」（prompt → null、confirm → false），用例按需改写
+  const dialogs = { prompt: () => null, confirm: () => false };
   return withP2EsmCase({
     globals: {
       document: trackingDocument,
+      prompt: (...args) => dialogs.prompt(...args),
+      confirm: (...args) => dialogs.confirm(...args),
       fetch: async (url, init = {}) => {
         const target = String(url);
-        server.calls.push({ url: target, method: init.method || 'GET' });
+        server.calls.push({ url: target, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : undefined });
         if (target === '/protoclaw/model_config') {
           return { ok: true, json: async () => ({ config: server.config, presets: server.presets }) };
         }
-        if (target === '/protoclaw/model_relay') {
-          return { ok: true, json: async () => server.relay || { remote: {}, sharing: {}, authEnabled: true } };
+        if (target === '/protoclaw/model_relay' || target.startsWith('/protoclaw/model_relay/keys') || target === '/protoclaw/model_relay/sharing') {
+          return { ok: true, json: async () => server.relay || { remote: {}, sharing: { enabled: false, keys: [] }, authEnabled: true } };
         }
         if (target === '/protoclaw/model_relay/remote') {
           return { ok: true, json: async () => ({ remote: { origin: 'https://claw.example.com', hasApiKey: true }, models: [] }) };
@@ -117,6 +121,7 @@ async function withSettingsHarness(fn) {
       trackingDocument,
       module,
       server,
+      dialogs,
       settle: () => new Promise((resolve) => { setImmediate(resolve); }),
     });
   });
@@ -135,6 +140,24 @@ async function seedCustomPreset(h, overrides = {}) {
   }];
   window.ClawFW.settingsTab = 'custom';
   await h.module.openSettings();
+}
+
+/** 打开「远程Claw」页并进入模型共享子页（已登录、已开启共享、有两把 Key 的场景） */
+async function openSharingPage(h) {
+  h.server.relay = {
+    remote: { origin: 'https://claw.example.com', apiKey: 'claw_remote', hasApiKey: true },
+    sharing: { enabled: true, keys: [
+      { id: 'k1', name: 'Key 1', key: 'claw_first' },
+      { id: 'k2', name: 'Key 2', key: 'claw_second' },
+    ] },
+    authEnabled: true,
+  };
+  window.ClawFW.settingsTab = 'claw-remote';
+  await h.module.openSettings();
+  await h.settle();
+  window.ClawFW.actions.invoke('modelSettings.openRelaySharing', {}, { type: 'click' });
+  await h.settle();
+  return h.trackingDocument.elements.get('settings-overlay-host');
 }
 
 /** 真实用户路径：点击预设卡片的「编辑」→ editSettingsPreset → renderSettingsOverlay */
@@ -180,7 +203,7 @@ describe('模型设置编辑表单渲染', () => {
     await withSettingsHarness(async (h) => {
       h.server.relay = {
         remote: { origin: 'https://claw.example.com', apiKey: 'claw_fixture', hasApiKey: true },
-        sharing: { enabled: true, apiKey: 'claw_fixture' },
+        sharing: { enabled: true, keys: [{ id: 'k1', name: '默认', key: 'claw_local_secret' }] },
         authEnabled: true,
       };
       window.ClawFW.settingsTab = 'claw-remote';
@@ -202,12 +225,69 @@ describe('模型设置编辑表单渲染', () => {
       assert.ok(sharingPage.includes('设置 · 模型共享'), '进入模型共享子页');
       assert.ok(sharingPage.includes('data-action="modelSettings.closeRelaySharing"'), '子页有返回按钮');
       assert.ok(sharingPage.includes('data-action="modelSettings.toggleRelaySharing"'), '子页有共享开关');
-      assert.ok(sharingPage.includes('id="claw-relay-local-key"'), '子页有本机 API Key');
+      assert.ok(sharingPage.includes('data-action="modelSettings.addSharingKey"'), '子页可添加 Key');
+      assert.ok(sharingPage.includes('默认'), 'Key 按显示名列出');
+      assert.ok(!sharingPage.includes('claw_local_secret'), 'Key 默认掩码，不回显明文');
+      assert.ok(!sharingPage.includes('modelSettings.resetRelayKey'), '不再有「重置 Key」');
       assert.ok(!sharingPage.includes('id="claw-relay-origin"'), '子页不铺远端连接表单');
 
       window.ClawFW.actions.invoke('modelSettings.closeRelaySharing', {}, { type: 'click' });
       await h.settle();
       assert.ok(host.innerHTML.includes('远程Claw模型'), '返回远程连接主页面');
+    });
+  });
+
+  it('共享 Key 逐把管理：添加、显示／隐藏、改名、删除各走对应接口', async () => {
+    await withSettingsHarness(async (h) => {
+      const host = await openSharingPage(h);
+      const { invoke } = window.ClawFW.actions;
+      const row = (id) => ({ dataset: { keyId: id, name: id === 'k1' ? 'Key 1' : 'Key 2' }, textContent: '' });
+      const callsAfter = (count) => h.server.calls.slice(count);
+
+      // 显示／隐藏只改该行的 Key 文本与按钮文案，不发请求
+      const shown = row('k2');
+      const before = h.server.calls.length;
+      invoke('modelSettings.toggleSharingKeyVisibility', shown, { type: 'click' });
+      assert.equal(h.trackingDocument.getElementById('sharing-key-value-k2').textContent, 'claw_second');
+      assert.equal(shown.textContent, '隐藏');
+      assert.equal(h.server.calls.length, before, '显示 Key 不发请求');
+      // 明文状态跨重渲染保持，且只作用于被切换的那一行
+      h.module.renderSettingsOverlay();
+      assert.ok(host.innerHTML.includes('claw_second'), '已显示的 Key 重渲染后仍是明文');
+      assert.ok(!host.innerHTML.includes('claw_first'), '未切换的 Key 仍是掩码');
+      const hidden = row('k2');
+      invoke('modelSettings.toggleSharingKeyVisibility', hidden, { type: 'click' });
+      assert.notEqual(h.trackingDocument.getElementById('sharing-key-value-k2').textContent, 'claw_second');
+      assert.equal(hidden.textContent, '显示');
+
+      // 添加：POST /keys
+      invoke('modelSettings.addSharingKey', {}, { type: 'click' });
+      await h.settle();
+      assert.deepEqual(callsAfter(before), [{ url: '/protoclaw/model_relay/keys', method: 'POST', body: undefined }]);
+
+      // 改名：去掉首尾空白后提交；对话框里取消或留空都不提交
+      let count = h.server.calls.length;
+      h.dialogs.prompt = () => '  笔记本  ';
+      invoke('modelSettings.renameSharingKey', row('k2'), { type: 'click' });
+      await h.settle();
+      assert.deepEqual(callsAfter(count), [{ url: '/protoclaw/model_relay/keys/k2', method: 'PUT', body: { name: '笔记本' } }]);
+      for (const answer of [null, '   ']) {
+        count = h.server.calls.length;
+        h.dialogs.prompt = () => answer;
+        invoke('modelSettings.renameSharingKey', row('k2'), { type: 'click' });
+        await h.settle();
+        assert.equal(h.server.calls.length, count, '改名对话框取消或留空时不发请求');
+      }
+
+      // 删除需要确认：取消不发请求，确认才 DELETE /keys/:id
+      count = h.server.calls.length;
+      invoke('modelSettings.deleteSharingKey', row('k2'), { type: 'click' });
+      await h.settle();
+      assert.equal(h.server.calls.length, count, '删除确认框取消时不发请求');
+      h.dialogs.confirm = () => true;
+      invoke('modelSettings.deleteSharingKey', row('k2'), { type: 'click' });
+      await h.settle();
+      assert.deepEqual(callsAfter(count), [{ url: '/protoclaw/model_relay/keys/k2', method: 'DELETE', body: undefined }]);
     });
   });
 

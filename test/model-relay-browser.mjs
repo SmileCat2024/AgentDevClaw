@@ -18,7 +18,7 @@ async function freePort() {
   return port;
 }
 
-test('two Claws discover native formats, add a preset and keep it after rotating the key', { timeout: 30_000 }, async (t) => {
+test('two Claws discover native formats, add a preset and keep it across renaming and deleting keys', { timeout: 30_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'claw-relay-ui-'));
   const children = [];
   let browser, provider;
@@ -158,15 +158,33 @@ test('two Claws discover native formats, add a preset and keep it after rotating
   // 共享配置收在「远程Claw模型」卡的子页里，与 Codex 账号管理同构。
   await owner.locator('[data-action="modelSettings.openRelaySharing"]').click();
   assert.equal(await owner.locator('[data-action="modelSettings.closeRelaySharing"]').count(), 1);
-  const localKey = owner.locator('#claw-relay-local-key');
+  const rows = owner.locator('.sharing-key-row');
+  // Key 是显式添加的列表：开启共享不会隐式生成 Key，没有 Key 时模型接口对任何请求都关闭。
   await owner.locator('[data-action="modelSettings.toggleRelaySharing"]').click();
-  await owner.waitForFunction(() => document.querySelector('#claw-relay-local-key')?.value.startsWith('claw_'));
-  const key = await localKey.inputValue();
-  assert.equal(await localKey.getAttribute('type'), 'password');
-  await owner.locator('[data-action="modelSettings.showRelayKey"]').click();
-  assert.equal(await localKey.getAttribute('type'), 'text');
-  await owner.locator('[data-action="modelSettings.copyRelayKey"]').click();
-  await owner.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, key, { timeout: 5000 });
+  await owner.locator('[data-action="modelSettings.toggleRelaySharing"]').filter({ hasText: /Stop sharing|关闭共享/ }).waitFor();
+  assert.equal(await rows.count(), 0);
+  const catalog = (apiKey) => fetch(sharing.origin + '/model-api/v1/models',
+    apiKey ? { headers: { Authorization: 'Bearer ' + apiKey } } : {});
+  assert.equal((await catalog()).status, 403);
+  // 每行默认掩码显示 Key；「显示」后就地换成明文，「复制」走系统剪贴板。
+  async function addKey(name) {
+    const created = owner.waitForResponse((res) => res.url().endsWith('/model_relay/keys') && res.request().method() === 'POST');
+    await owner.locator('[data-action="modelSettings.addSharingKey"]').click();
+    assert.equal((await created).status(), 200);
+    const row = rows.filter({ hasText: new RegExp('^' + name) });
+    await row.waitFor();
+    const value = row.locator('.sharing-key-value');
+    assert.ok((await value.textContent()).startsWith('•'), 'new key is masked');
+    await row.locator('[data-action="modelSettings.toggleSharingKeyVisibility"]').click();
+    const apiKey = (await value.textContent()).trim();
+    assert.match(apiKey, /^claw_[a-f0-9]{64}$/);
+    await row.locator('[data-action="modelSettings.toggleSharingKeyVisibility"]').click();
+    assert.ok((await value.textContent()).startsWith('•'), 'key is masked again');
+    return { row, apiKey };
+  }
+  const first = await addKey('Key 1');
+  await first.row.locator('[data-action="modelSettings.copySharingKey"]').click();
+  await owner.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, first.apiKey, { timeout: 5000 });
   async function connect(apiKey) {
     await consumer.bringToFront();
     const done = consumer.waitForResponse((res) => res.url().endsWith('/model_relay/remote') && res.request().method() === 'PUT', { timeout: 5000 });
@@ -174,7 +192,7 @@ test('two Claws discover native formats, add a preset and keep it after rotating
     await consumer.locator('#claw-relay-remote-key').fill(apiKey);
     assert.equal((await done).status(), 200);
   }
-  await connect(key);
+  await connect(first.apiKey);
   async function select(name, format) {
     const added = consumer.locator('.settings-preset-card').filter({ hasText: name });
     if (format) {
@@ -208,14 +226,27 @@ test('two Claws discover native formats, add a preset and keep it after rotating
     await select(name, format);
     await callDefault();
   }
+  // 多把 Key 各自独立：第二把可以单独改名；删除第一把只让第一把失效，第二把照常可用。
   await owner.bringToFront();
+  const second = await addKey('Key 2');
+  assert.notEqual(second.apiKey, first.apiKey);
+  assert.equal((await catalog(second.apiKey)).status, 200);
+  owner.once('dialog', (dialog) => dialog.accept('Laptop'));
+  const renamed = owner.waitForResponse((res) => res.request().method() === 'PUT' && /\/model_relay\/keys\/[^/]+$/.test(res.url()));
+  await second.row.locator('[data-action="modelSettings.renameSharingKey"]').click();
+  assert.equal((await renamed).status(), 200);
+  const laptop = rows.filter({ hasText: 'Laptop' });
+  await laptop.waitFor();
+  assert.equal(await rows.count(), 2);
   owner.once('dialog', (dialog) => dialog.accept());
-  await owner.locator('[data-action="modelSettings.resetRelayKey"]').click();
-  await owner.waitForFunction((oldKey) => document.querySelector('#claw-relay-local-key')?.value !== oldKey, key);
-  const next = await localKey.inputValue();
-  const old = await fetch(sharing.origin + '/model-api/v1/models', { headers: { Authorization: 'Bearer ' + key } });
-  assert.equal(old.status, 401);
-  await connect(next);
+  const removed = owner.waitForResponse((res) => res.request().method() === 'DELETE' && /\/model_relay\/keys\/[^/]+$/.test(res.url()));
+  await first.row.locator('[data-action="modelSettings.deleteSharingKey"]').click();
+  assert.equal((await removed).status(), 200);
+  assert.equal(await laptop.count(), 1);
+  assert.equal(await rows.count(), 1);
+  assert.equal((await catalog(first.apiKey)).status, 401);
+  assert.equal((await catalog(second.apiKey)).status, 200);
+  await connect(second.apiKey);
   await select('A Chat');
   await callDefault();
   assert.deepEqual(received, [

@@ -7473,6 +7473,11 @@ body[data-theme="light"] .user-choice-card:focus-within {
 /* 当前账号整卡无动作：信息区不显可点指针（全局 .settings-preset-info 的
    pointer 只对可点卡片成立） */
 .oauth-accounts-list .settings-preset-card:not([data-action]) .settings-preset-info { cursor: default; }
+/* 模型共享 Key 列表：沿用账号行的容器与卡片配方。Key 行没有整卡动作，行内操作常显
+   （.sharing-key-list 覆盖上面的悬停显现）；Key 明文等宽并允许换行——.settings-preset-detail
+   的单行省略会把 69 字符的 Key 截掉 */
+.oauth-accounts-list.sharing-key-list .settings-preset-actions { opacity: 1; }
+.settings-preset-detail.sharing-key-value { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace; white-space: normal; overflow: visible; text-overflow: clip; word-break: break-all; }
 /* 空态：对齐右侧面板 feature-panel-empty 的「标题 + 说明」形态 */
 .settings-catalog-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 40px 24px; text-align: center; color: var(--text-secondary); }
 .settings-catalog-empty strong { color: var(--text-primary); font-size: 13px; font-weight: 600; }

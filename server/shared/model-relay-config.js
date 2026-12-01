@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -10,9 +10,16 @@ const configPath = join(APP_CONFIG_ROOT, 'model-relay.json');
 export const REMOTE_MODEL_CONNECTION_DIR = 'model-relay-client';
 const remotePath = join(APP_CONFIG_ROOT, REMOTE_MODEL_CONNECTION_DIR, 'connection.json');
 
+const KEY_PATTERN = /^claw_[a-f0-9]{64}$/;
+
+export function isValidModelRelayKey(value) {
+  return typeof value === 'string' && KEY_PATTERN.test(value);
+}
+
 export function readModelRelayConfig(file = configPath) {
   try {
-    return JSON.parse(readFileSync(file, 'utf8'));
+    const config = JSON.parse(readFileSync(file, 'utf8'));
+    return config?.sharing ? { ...config, sharing: normalizeSharing(config.sharing) } : config;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     return {};
@@ -42,8 +49,37 @@ export function updateModelRelayConfig(update, file = configPath) {
   return result;
 }
 
-export function newModelRelayKey() {
+// 共享 Key 列表：每项 { id, name, key }。id 由 Key 推导（稳定且唯一），因此旧版的
+// 单 Key（sharing.apiKey）在读取时就能换算成确定的一行，不依赖先写回；下一次写入落成新形态。
+export function normalizeSharing(sharing) {
+  if (!sharing || typeof sharing !== 'object') return { enabled: false, keys: [] };
+  const keys = [];
+  const add = (entry) => {
+    if (!isValidModelRelayKey(entry?.key) || keys.some(({ key }) => key === entry.key)) return;
+    keys.push({ id: modelRelayKeyId(entry.key),
+      name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : `Key ${keys.length + 1}`,
+      key: entry.key });
+  };
+  for (const entry of Array.isArray(sharing.keys) ? sharing.keys : []) add(entry);
+  add({ key: sharing.apiKey });
+  return { enabled: sharing.enabled === true, keys };
+}
+
+function modelRelayKeyId(key) {
+  return createHash('sha256').update(key).digest('hex').slice(0, 16);
+}
+
+function newModelRelayKey() {
   return `claw_${randomBytes(32).toString('hex')}`;
+}
+
+// 默认显示名取最小的未占用序号（Key 1、Key 2…）；改名或删除后空出的序号可以复用。
+export function createModelRelayKey(existing = []) {
+  const key = newModelRelayKey();
+  const taken = new Set(existing.map(({ name }) => name));
+  let n = 1;
+  while (taken.has(`Key ${n}`)) n += 1;
+  return { id: modelRelayKeyId(key), name: `Key ${n}`, key };
 }
 
 export function normalizeRemoteModelOrigin(value) {

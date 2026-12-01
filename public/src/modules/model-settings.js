@@ -106,10 +106,12 @@ let relayBusy = false;
 let relayError = '';
 // 模型共享是远端连接页下的配置子页（与 Codex 账号管理同构），不在主列表铺卡片；
 // relayKeyVisible 记住远端 API Key 的明文状态，跨重渲染保持；relayCommitTimer 是
-// “输入完自动连接”的防抖句柄。
+// “输入完自动连接”的防抖句柄。visibleSharingKeys 是共享 Key 列表里当前明文显示的
+// Key id 集合（按行各自切换，跨重渲染保持）。
 let relaySharingView = false;
 let relayKeyVisible = false;
 let relayCommitTimer = null;
+let visibleSharingKeys = new Set();
 
 const remoteFormat = (model) => model.protocol === 'anthropic' || model.provider === 'anthropic' ? 'Anthropic Messages'
   : model.responsesProfile === 'codex' ? 'Codex Responses'
@@ -123,6 +125,7 @@ async function openSettings() {
   codexLoginTarget = null;
   relaySharingView = false;
   relayKeyVisible = false;
+  visibleSharingKeys = new Set();
   settingsData = null;
   setClawSpeechModelConfig(null);
   setClawSpeechPresets([]);
@@ -167,6 +170,7 @@ function closeSettings() {
   relayError = '';
   relaySharingView = false;
   relayKeyVisible = false;
+  visibleSharingKeys = new Set();
   if (relayCommitTimer) { clearTimeout(relayCommitTimer); relayCommitTimer = null; }
   if (modelCatalogs) delete modelCatalogs[REMOTE_TAB];
   setSpeechEditing(null);
@@ -564,6 +568,8 @@ function renderRelayConnection(isZh) {
 }
 
 // 模型共享配置子页：由远端连接卡的「配置模型共享」进入，形态与 Codex 账号管理一致。
+// Key 是一个列表：每台设备或每位使用者单独一把，各自命名、各自删除；不提供「重置」，
+// 泄露或换设备时删除旧 Key 再添加新 Key。
 function renderRelaySharing(isZh) {
   const label = (zh, en) => isZh ? zh : en;
   const { sharing = {}, authEnabled } = relaySettings || {};
@@ -578,18 +584,49 @@ function renderRelaySharing(isZh) {
       + '<div class="settings-connection-title">' + label('模型共享', 'Model sharing') + '</div>'
       + '<div class="settings-connection-description">' + label('共享需要先开启工作台访问保护并登录；仅连接远端 Claw 不需要。', 'Sharing requires workbench access protection and signing in. Connecting to a remote Claw does not.') + '</div></div>';
   }
+  const keys = sharing.keys || [];
   return '<div class="settings-section settings-connection-card">'
     + '<div class="settings-connection-title">' + label('共享本机模型', 'Share models from this Claw') + '</div>'
-    + '<div class="settings-connection-description">' + label('开启后，持有本机 Key 的设备可以调用本机所有受支持的模型。', 'Devices with this key can call all supported models configured on this Claw.') + '</div>'
-    + '<div class="settings-row"><div class="settings-field"><label for="claw-relay-local-key">' + label('本机 API Key', 'This Claw’s API key') + '</label>'
-    + '<input class="settings-input" id="claw-relay-local-key" type="password" readonly value="' + escapeHtml(sharing.apiKey || '') + '"></div></div>'
+    + '<div class="settings-connection-description">' + label('开启后，持有 Key 的设备可以调用本机所有受支持的模型。给每台设备或每位使用者单独发一把 Key，不再使用时删除即可。', 'Devices with a key can call all supported models configured on this Claw. Create one key per device or person and delete it when it is no longer needed.') + '</div>'
     + '<div class="oauth-action-row">' + button('toggleRelaySharing', sharing.enabled ? label('关闭共享', 'Stop sharing') : label('开启共享', 'Start sharing'))
-    + button('showRelayKey', label('显示／隐藏', 'Show / hide'), sharing.apiKey ? '' : ' disabled')
-    + button('copyRelayKey', label('复制 Key', 'Copy key'), sharing.apiKey ? '' : ' disabled')
-    + button('copyRelayAddress', label('复制工作台地址', 'Copy workbench address'))
-    + button('resetRelayKey', label('重置 Key', 'Reset key'), sharing.apiKey ? '' : ' disabled') + '</div>'
+    + button('copyRelayAddress', label('复制工作台地址', 'Copy workbench address')) + '</div>'
     + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '')
+    + '</div>'
+    + '<div class="settings-section"><div class="settings-catalog-toolbar"><div class="settings-section-title">API Keys</div>'
+    + button('addSharingKey', label('添加 Key', 'Add key')) + '</div>'
+    + (keys.length && !sharing.enabled ? '<div class="settings-catalog-status">' + label('共享已关闭，以下 Key 暂时不可用。', 'Sharing is off, so these keys are inactive.') + '</div>' : '')
+    + (keys.length
+      ? '<div class="oauth-accounts-list sharing-key-list">' + keys.map((entry) => sharingKeyRowHtml(entry, isZh, disabled)).join('') + '</div>'
+      : renderCatalogEmptyState(label('尚无 API Key', 'No API keys yet'),
+          label('点击「添加 Key」创建，再把工作台地址和 Key 填到另一台设备的「远程Claw模型」里', 'Use "Add key", then enter the workbench address and key under Remote Claw models on the other device')))
     + '</div>';
+}
+
+const SHARING_KEY_MASK = '•'.repeat(32);
+
+// Key 行复用 settings-preset-card 配方（与 Codex 账号行同一容器 .oauth-accounts-list）。
+// 行本身没有整卡动作，操作全部走行内按钮（.sharing-key-list 让它们常显，不靠悬停）；
+// Key 默认掩码，明文状态按行记在 visibleSharingKeys，重渲染时据此决定显示明文还是掩码。
+function sharingKeyRowHtml(entry, isZh, disabled) {
+  const label = (zh, en) => isZh ? zh : en;
+  const shown = visibleSharingKeys.has(entry.id);
+  const attrs = ' data-key-id="' + escapeHtml(entry.id) + '" data-name="' + escapeHtml(entry.name) + '"' + disabled;
+  const action = (name, title, extraClass = '') => '<button class="settings-btn settings-btn-secondary' + (extraClass ? ' ' + extraClass : '') + '" type="button" data-action="modelSettings.' + name + '"' + attrs + '>' + title + '</button>';
+  return '<div class="settings-preset-card sharing-key-row">'
+    + '<div class="settings-preset-info">'
+    + '<div class="settings-preset-name">' + escapeHtml(entry.name) + '</div>'
+    + '<div class="settings-preset-detail sharing-key-value" id="sharing-key-value-' + escapeHtml(entry.id) + '">' + escapeHtml(shown ? entry.key : SHARING_KEY_MASK) + '</div>'
+    + '</div>'
+    + '<div class="settings-preset-actions">'
+    + action('toggleSharingKeyVisibility', shown ? label('隐藏', 'Hide') : label('显示', 'Show'))
+    + action('copySharingKey', label('复制', 'Copy'))
+    + action('renameSharingKey', label('重命名', 'Rename'))
+    + action('deleteSharingKey', label('删除', 'Delete'), 'settings-btn-quiet')
+    + '</div></div>';
+}
+
+function sharingKeyOf(el) {
+  return relaySettings?.sharing?.keys?.find((entry) => entry.id === el?.dataset?.keyId);
 }
 
 async function relayRequest(suffix, method = 'GET', payload) {
@@ -616,12 +653,13 @@ async function loadRelaySettings() {
   }
 }
 
-async function updateRelay(suffix, payload) {
+// 共享 Key 的增（POST）/ 改名（PUT）/ 删（DELETE）都回整份设置，和总开关走同一条更新路径。
+async function updateRelay(suffix, payload, method = 'PUT') {
   if (relayBusy) return;
   const owner = settingsData;
   relayBusy = true;
   try {
-    const result = await relayRequest(suffix, 'PUT', payload);
+    const result = await relayRequest(suffix, method, payload);
     if (settingsData !== owner) return;
     relayError = '';
     if (suffix === '/remote') {
@@ -690,6 +728,37 @@ async function copyRelayValue(value) {
   if (!value) return;
   try { await navigator.clipboard.writeText(value); }
   catch { window.prompt(getCurrentLanguage() === 'zh' ? '请复制以下内容' : 'Copy the value below', value); }
+}
+
+// 显示／隐藏就地改行内的 Key 文本与按钮文案，不整体重渲染。
+function toggleSharingKeyVisibility(el) {
+  const entry = sharingKeyOf(el);
+  if (!entry) return;
+  const show = !visibleSharingKeys.has(entry.id);
+  if (show) visibleSharingKeys.add(entry.id);
+  else visibleSharingKeys.delete(entry.id);
+  const value = document.getElementById('sharing-key-value-' + entry.id);
+  if (value) value.textContent = show ? entry.key : SHARING_KEY_MASK;
+  el.textContent = getCurrentLanguage() === 'zh' ? (show ? '隐藏' : '显示') : (show ? 'Hide' : 'Show');
+}
+
+function renameSharingKey(el) {
+  if (!sharingKeyOf(el)) return;
+  const name = prompt(getCurrentLanguage() === 'zh' ? 'Key 显示名' : 'Key display name', el?.dataset?.name || '')?.trim();
+  // 取消或留空都不改名
+  if (!name) return;
+  return updateRelay('/keys/' + encodeURIComponent(el.dataset.keyId), { name });
+}
+
+function deleteSharingKey(el) {
+  const entry = sharingKeyOf(el);
+  if (!entry) return;
+  const isZh = getCurrentLanguage() === 'zh';
+  if (confirm(isZh ? '删除后「' + entry.name + '」的 Key 立即失效，正在使用它的设备将无法再发起请求。继续？'
+    : 'The key "' + entry.name + '" stops working immediately; devices using it must switch to another key. Continue?')) {
+    visibleSharingKeys.delete(entry.id);
+    return updateRelay('/keys/' + encodeURIComponent(entry.id), undefined, 'DELETE');
+  }
 }
 
 async function refreshModelCatalog(provider) {
@@ -1869,15 +1938,12 @@ window.ClawFW.actions.registerMany({
   'modelSettings.openRelaySharing': () => openRelaySharing(),
   'modelSettings.closeRelaySharing': () => closeRelaySharing(),
   'modelSettings.toggleRelaySharing': () => updateRelay('/sharing', { enabled: !relaySettings?.sharing?.enabled }),
-  'modelSettings.showRelayKey': () => {
-    const input = document.getElementById('claw-relay-local-key');
-    if (input) input.type = input.type === 'password' ? 'text' : 'password';
-  },
-  'modelSettings.copyRelayKey': () => copyRelayValue(relaySettings?.sharing?.apiKey),
+  'modelSettings.addSharingKey': () => updateRelay('/keys', undefined, 'POST'),
+  'modelSettings.copySharingKey': (el) => copyRelayValue(sharingKeyOf(el)?.key),
   'modelSettings.copyRelayAddress': () => copyRelayValue(window.location.origin),
-  'modelSettings.resetRelayKey': () => {
-    if (confirm(getCurrentLanguage() === 'zh' ? '重置后旧 Key 立即不能发起新请求，所有使用它的设备都要更新。继续？' : 'The old key will stop working for new requests immediately. All connected devices must update it. Continue?')) return updateRelay('/sharing', { reset: true });
-  },
+  'modelSettings.toggleSharingKeyVisibility': (el) => toggleSharingKeyVisibility(el),
+  'modelSettings.renameSharingKey': (el) => renameSharingKey(el),
+  'modelSettings.deleteSharingKey': (el) => deleteSharingKey(el),
   'modelSettings.cancelEdit': () => cancelSettingsEdit(),
   'modelSettings.savePreset': (el, event, idx) => saveSettingsPreset(idx),
   'modelSettings.cancelSpeechEdit': () => cancelSpeechPresetEdit(),

@@ -7,19 +7,16 @@ import { isAuthEnabled, requestHasSameOrigin, resolveRequestAuth } from '../auth
 import { readModelPresetData, resolveModelPresetConfig } from '../model-preset-resolver.js';
 import { preflightRefreshTokens, readTokensSync } from '../oauth-codex.js';
 import { broadcastFeatureCommsRequest } from '../shared/ipc.js';
-import { MODEL_API_PATH, REMOTE_MODEL_PROVIDER, newModelRelayKey, normalizeRemoteModelOrigin, readModelRelayConfig, readRemoteModelConnection, saveRemoteModelConnection, updateModelRelayConfig } from '../shared/model-relay-config.js';
+import { MODEL_API_PATH, REMOTE_MODEL_PROVIDER, createModelRelayKey, isValidModelRelayKey, normalizeRemoteModelOrigin, normalizeSharing, readModelRelayConfig, readRemoteModelConnection, saveRemoteModelConnection, updateModelRelayConfig } from '../shared/model-relay-config.js';
 
 const MANAGEMENT = '/protoclaw/model_relay';
 const paths = { chat: '/chat/completions', responses: '/responses', messages: '/messages' };
 const surfaceOf = ({ provider, apiSurface }) => provider === 'anthropic' ? 'messages'
   : provider === 'openai' ? (apiSurface === 'responses' ? 'responses' : 'chat') : null;
+const KEY_NAME_MAX = 64;
 
 function error(res, status, code, message) {
   return res.status(status).json({ error: { code, message } });
-}
-
-function validKey(value) {
-  return typeof value === 'string' && /^claw_[a-f0-9]{64}$/.test(value);
 }
 
 const MODEL_ID_PATTERN = /^claw-[a-f0-9]{64}$/;
@@ -79,9 +76,10 @@ function filterRemoteCatalog(data) {
   }));
 }
 
+// 访问保护关闭时 Key 不回显（列表置空），与开关状态一起供页面回填。
 function publicSettings(config, authEnabled, remote = {}) {
-  return { authEnabled, sharing: { enabled: authEnabled && config.sharing?.enabled === true,
-    apiKey: authEnabled ? config.sharing?.apiKey || '' : '' },
+  const { enabled, keys } = normalizeSharing(config.sharing);
+  return { authEnabled, sharing: { enabled: authEnabled && enabled, keys: authEnabled ? keys : [] },
   remote: { origin: remote.origin || '', apiKey: remote.apiKey || '', hasApiKey: !!remote.apiKey } };
 }
 
@@ -165,13 +163,14 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
     }
     next();
   };
+  // 任一已登记的 Key 都可通过；存储侧与请求侧都先过格式校验，保证 timingSafeEqual 等长。
   const sharedKey = (req, res, next) => {
-    const sharing = readConfig().sharing;
-    if (!isAuthEnabled() || !sharing?.enabled || !validKey(sharing.apiKey)) {
+    const { enabled, keys } = normalizeSharing(readConfig().sharing);
+    if (!isAuthEnabled() || !enabled || !keys.length) {
       return error(res, 403, 'sharing_disabled', 'Model sharing is disabled on this Claw');
     }
     const key = /^Bearer (.+)$/i.exec(req.get('authorization') || '')?.[1] || req.get('x-api-key');
-    if (!validKey(key) || !timingSafeEqual(Buffer.from(key), Buffer.from(sharing.apiKey))) {
+    if (!isValidModelRelayKey(key) || !keys.some(({ key: stored }) => timingSafeEqual(Buffer.from(key), Buffer.from(stored)))) {
       return error(res, 401, 'invalid_api_key', 'Invalid Claw model API Key');
     }
     next();
@@ -185,14 +184,41 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
     // 访问保护关闭时共享信息由 publicSettings 置空，只回显远端连接，供页面回填地址。
     res.json(publicSettings(readConfig(), authEnabled, readRemote()));
   });
+  const respond = (res, saved) => res.json(publicSettings(saved, isAuthEnabled(), isAuthEnabled() ? readRemote() : {}));
+  // 总开关只决定已登记的 Key 是否生效，不再隐式生成 Key（Key 由 POST /keys 显式添加）。
   app.put(MANAGEMENT + '/sharing', noStore, session, json, run(async (req, res) => {
-    const { enabled, reset } = req.body || {};
-    if (typeof enabled !== 'boolean' && reset !== true) return error(res, 400, 'invalid_action', 'Specify whether to share or reset the key');
-    const saved = await updateConfig((config) => ({ ...config, sharing: {
-      enabled: typeof enabled === 'boolean' ? enabled : config.sharing?.enabled === true,
-      apiKey: reset || !validKey(config.sharing?.apiKey) ? newModelRelayKey() : config.sharing.apiKey,
-    } }));
-    res.json(publicSettings(saved, isAuthEnabled(), isAuthEnabled() ? readRemote() : {}));
+    const { enabled } = req.body || {};
+    if (typeof enabled !== 'boolean') return error(res, 400, 'invalid_action', 'Specify whether to enable model sharing');
+    const saved = await updateConfig((config) => ({ ...config, sharing: { ...normalizeSharing(config.sharing), enabled } }));
+    respond(res, saved);
+  }));
+  // Key 列表：添加 / 改名 / 删除。没有「重置」——泄露或换设备时删除旧 Key 再添加新 Key。
+  app.post(MANAGEMENT + '/keys', noStore, session, run(async (_req, res) => {
+    const saved = await updateConfig((config) => {
+      const sharing = normalizeSharing(config.sharing);
+      return { ...config, sharing: { ...sharing, keys: [...sharing.keys, createModelRelayKey(sharing.keys)] } };
+    });
+    respond(res, saved);
+  }));
+  // 更新在串行写链里只执行一次，用闭包标记带回「是否命中」，不另做一次可能过期的读检查。
+  const mutateKey = (req, change) => updateConfig((config) => {
+    const sharing = normalizeSharing(config.sharing);
+    if (!sharing.keys.some(({ id }) => id === req.params.id)) return config;
+    return { ...config, sharing: { ...sharing, keys: change(sharing.keys) } };
+  });
+  app.put(MANAGEMENT + '/keys/:id', noStore, session, json, run(async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name || name.length > KEY_NAME_MAX) return error(res, 400, 'invalid_name', `Give the key a name of 1–${KEY_NAME_MAX} characters`);
+    let found = false;
+    const saved = await mutateKey(req, (keys) => { found = true; return keys.map((entry) => entry.id === req.params.id ? { ...entry, name } : entry); });
+    if (!found) return error(res, 404, 'key_not_found', 'This API key no longer exists');
+    respond(res, saved);
+  }));
+  app.delete(MANAGEMENT + '/keys/:id', noStore, session, run(async (req, res) => {
+    let found = false;
+    const saved = await mutateKey(req, (keys) => { found = true; return keys.filter((entry) => entry.id !== req.params.id); });
+    if (!found) return error(res, 404, 'key_not_found', 'This API key no longer exists');
+    respond(res, saved);
   }));
 
   async function fetchCatalog({ origin, apiKey }) {
@@ -225,7 +251,7 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
     const origin = normalizeRemoteModelOrigin(req.body?.origin);
     const existing = readRemote();
     const apiKey = req.body?.apiKey || (origin === existing?.origin ? existing?.apiKey : '');
-    if (!origin || !validKey(apiKey)) return error(res, 400, 'invalid_connection', 'Enter the remote workbench address and its model API Key');
+    if (!origin || !isValidModelRelayKey(apiKey)) return error(res, 400, 'invalid_connection', 'Enter the remote workbench address and its model API Key');
     return connect(res, { origin, apiKey }, true);
   }));
   app.post(MANAGEMENT + '/catalog', noStore, connectionSession, run(async (_req, res) => {
