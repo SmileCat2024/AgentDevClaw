@@ -147,8 +147,12 @@ async function _loadPhTopicGroups(panel) {
   const state = _phTopicState(panel);
   if (state.loading) return;
   state.loading = true;
+  // 只在面板内容会变时重绘。已加载的成功态在请求期间内容不变，此时的重绘
+  // 是空操作，却会换掉面板里全部卡片元素——鼠标下方的卡片丢失 :hover 后
+  // 重新淡入。整页重建后的记忆回放、切回页签都会走到这里。
+  const wasError = state.error === true;
   state.error = false;
-  _phTopicRenderKey(state.key);
+  if (!state.loaded || wasError) _phTopicRenderKey(state.key);
   try {
     const params = new URLSearchParams({ agentId: panel.dataset.topicAgentId || 'programming-helper' });
     if (panel.dataset.topicProjectId) params.set('projectId', panel.dataset.topicProjectId);
@@ -156,13 +160,19 @@ async function _loadPhTopicGroups(panel) {
     const response = await fetch('/protoclaw/topic_groups?' + params.toString());
     if (!response.ok) throw new Error('topic groups failed: ' + response.status);
     const payload = await response.json();
-    state.groups = Array.isArray(payload.groups) ? payload.groups : [];
+    const groups = Array.isArray(payload.groups) ? payload.groups : [];
+    // 数据同理：呈现 HTML 没变就不写（重建后回放的重拉多半拿到相同数据）。
+    const before = _phTopicHtmlByKey(state.key);
+    state.groups = groups;
     state.loaded = true;
+    state.loading = false;
+    if (_phTopicHtmlByKey(state.key) !== before) _phTopicRenderKey(state.key);
   } catch {
     state.error = true;
   } finally {
+    // 出错态要等 loading 复位后再呈现：未加载过时「加载中」优先于错误文案。
     state.loading = false;
-    _phTopicRenderKey(state.key);
+    if (state.error) _phTopicRenderKey(state.key);
   }
 }
 

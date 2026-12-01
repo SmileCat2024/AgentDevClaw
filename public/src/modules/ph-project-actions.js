@@ -551,13 +551,26 @@ function _phSyncSessionPanelsInPlace() {
         .find((el) => el.dataset.phTab === liveTab.dataset.phTab);
       if (freshTab) liveTab.innerHTML = freshTab.innerHTML;
     }
-    // 两个列表面板整体替换：条目 / 时间组头 / 加载更多哨兵 / 空态切换
-    // 全部由同一渲染函数产出；面板元素的 active class 保留用户当前 tab
+    // 会话列表面板（我的对话 / 已归档）只换内容、保留面板元素：面板的
+    // active 态落在元素自身，而模板按默认页签渲染——若整体替换
+    // .ph-session-tab-panels，新面板全部退回「我的对话」选中态，页签按钮却
+    // 仍是用户选的那一项（停在主题页签时滚动加载完成，内容区就错位成
+    // 「我的对话」）。主题面板由 ph-session-list 的加载链路维护，这里不改写：
+    // 改写会换掉全部卡片，鼠标下方的卡片丢失 :hover。
     const livePanels = liveTabs.querySelector('.ph-session-tab-panels');
     const freshPanels = freshTabs.querySelector('.ph-session-tab-panels');
     if (livePanels && freshPanels) {
-      livePanels.innerHTML = freshPanels.innerHTML;
-      synced += 1;
+      // 两个面板都必须对上：少同步一个却推进缓存，缓存就替容器说了谎。
+      let replaced = 0;
+      for (const panelName of ['main', 'archived']) {
+        const selector = '.ph-session-tab-panel[data-ph-panel="' + panelName + '"]';
+        const livePanel = livePanels.querySelector(selector);
+        const freshPanel = freshPanels.querySelector(selector);
+        if (!livePanel || !freshPanel) continue;
+        livePanel.innerHTML = freshPanel.innerHTML;
+        replaced += 1;
+      }
+      if (replaced === 2) synced += 1;
     }
   }
   if (synced === 0) return false;

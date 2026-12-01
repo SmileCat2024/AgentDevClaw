@@ -1105,6 +1105,7 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     sessionsHtml += '<div class="ph-session-tab-panel" data-ph-panel="archived"><div class="feature-project-session-list">' + (archivedSessions.length > 0 ? renderPhSessionsWithGroups(archivedSessions, 'archived') + loadMoreBtnHtml : archivedEmptyNote + (hasMore ? loadMoreBtnHtml : '')) + '</div></div>';
     // 面板初始内容按 topic 状态键取（未加载占位/在途加载中/已加载缓存卡片）：
     // 工作区 innerHTML 重建（轮询、切回）不会把已加载的数据闪回占位文案。
+    // 该内容进 topicsSig、不进 structureSig（见下方投影记录）。
     const topicPanelInner = phTopicPanelInnerHtml(agent.id, searchIdentity.projectId, searchIdentity.openDirectory);
     sessionsHtml += '<div class="ph-session-tab-panel" data-ph-panel="topics"><div class="ph-topic-panel" data-topic-agent-id="' + escapeHtml(agent.id) + '" data-topic-project-id="' + escapeHtml(searchIdentity.projectId) + '" data-topic-directory="' + escapeHtml(searchIdentity.openDirectory) + '">' + topicPanelInner + '</div></div>';
     sessionsHtml += '</div>';
@@ -1118,6 +1119,9 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     // 工作空间分支）取走裁决。structureSig 覆盖整页结构面——任何一项变化
     // 都判「结构变化」，回退整页重建；items 只带逐条易变签名，易变变化
     // 走就地换卡内节点。字段清单与上方 HTML 装配一一对应，改装配时同步。
+    // 例外是由 DOM 局部更新链维护、同时又出现在整页 HTML 里的两个面板
+    // （搜索面板 → searchSig、主题面板 → topicsSig）：它们各自独立成签名，
+    // 一致性由 ph-home-live-update 的容器守卫兜底。
     publishPhHomeProjectionRecord({
       kind: 'ph-home',
       agentId: agent.id,
@@ -1131,6 +1135,14 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
       // 投影渲染、链路不维护，零写入采纳会让标签卡死——留在结构面，切换排序
       // 两次即两次诚实重建（验收 O5=2）。
       searchSig: JSON.stringify(phSessionUi.phSearchQuery || ''),
+      // topicsSig：主题面板内容独立于 structureSig，理由与 searchSig 相同。
+      // 面板由 ph-session-list 的加载链路（_loadPhTopicGroups → _phTopicRenderKey）
+      // 直接写 DOM、不经过渲染入口：点一下页签、或整页重建后的记忆回放重拉
+      // 到新数据，容器就与渲染缓存不一致。若把面板内容留在结构签名里，之后
+      // 每一次会话数据更新（哪怕只是一条预览变化）都会被误判成结构变化整页
+      // 重建，重建又回放重拉——主题页签下只要有成员对话在活动，每轮轮询都
+      // 整页换血、主题卡片被反复换掉（鼠标下方的卡片丢失 :hover 后重新淡入）。
+      topicsSig: topicPanelInner || '',
       structureSig: JSON.stringify({
         v: 1,
         lang: getCurrentLanguage(),
@@ -1155,7 +1167,6 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
         move: [selectModeOn ? 1 : 0, selectModeOn ? Array.from(moveState.selected).sort() : []],
         sort: phSessionUi.phSessionSortMode || '',
         counts: [mainTabCount, archivedTabCount, loadedCount, Number.isFinite(sessionTotal) ? sessionTotal : -1, hasMore ? 1 : 0],
-        topics: topicPanelInner || '',
         openSessionsCard: _phOpenSessionsCache.html || '',
         items: phRecordItems.map((item) => [
           item.id,

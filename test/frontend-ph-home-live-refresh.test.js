@@ -18,7 +18,12 @@
  *   ⑧ showLoading / selectLoading 写占位后缓存与快照为空（工单 003 R-C#3，
  *      真实 app-main 域）；
  *   ⑨ 数据未变而 searchSig 单独变化 → 零写入采纳，容器不写（工单 003，
- *      搜索态空窗轮询不重建）。
+ *      搜索态空窗轮询不重建）；
+ *   ⑩ 主题页签下仅会话易变字段变化 → 就地更新（主题面板内容不属结构面：
+ *      主题数据变没变都一样）；真正的结构变化仍拒绝；
+ *   ⑪ 数据未变而 topicsSig 单独变化 → 零写入采纳；主题面板与容器不一致 →
+ *      拒绝（容器守卫同样覆盖主题面板）；
+ *   ⑫ 加载更多的原地落地保留用户选中的页签面板，不改写主题面板。
  *
  * 装载路线：withP2EsmCase 真实 import session-list-render 全图（含 app-core
  * classic 相提供的宿主工厂，夹具见 helpers/ph-home-esm-fixtures.js）；DOM 面用
@@ -37,6 +42,9 @@ import {
 } from './helpers/ph-home-esm-fixtures.js';
 
 const BLOCK = { description: 'Test workspace', sessionList: {} };
+
+/** 主题数据夹具：一条主题呈现为一张卡片。 */
+const topic = (id, title) => ({ id, title, summary: '', updatedAt: '2026-11-20T10:00:00Z', memberCount: 1, threads: [] });
 
 /** 同步渲染一轮 PH 首页投影（真实 session-list-render）。 */
 function renderOnce(listMod, agent) {
@@ -374,6 +382,205 @@ describe('PH home in-place volatile updates (工单 002)', () => {
       assert.notEqual(recordMod.peekPhHomeProjectionRecord().structureSig,
         stateMod.lastWorkspaceSessionSnapshot.structureSig,
         'second toggle changes the structure signature again (O5 = 2 rebuilds)');
+    });
+  });
+
+  it('⑩ topics tab: volatile-only changes stay in place whatever the topic panel holds; real structure changes still refuse', async () => {
+    // 真实缺陷（隔离实例对照实验）：主题面板内容曾算在结构签名里，而面板由
+    // 主题加载链路直接写 DOM、不进渲染缓存——点一下页签、或重建后的记忆回放
+    // 重拉到新数据，缓存与容器就不一致，之后每一条会话预览更新都被判成结构
+    // 变化整页重建，重建又回放重拉。主题页签下只要有成员对话在活动，每轮
+    // 轮询都整页换血，主题卡片被换掉、鼠标下方的卡片丢失 :hover。
+    const agent = makePhAgent();
+    const servedTopics = [];
+    const { options, document } = buildPhHomeCaseOptions({
+      agent,
+      fetchTable: { '/protoclaw/topic_groups': () => ({ groups: servedTopics.slice(), partial: false }) },
+    });
+    await withP2EsmCase(options, async (c) => {
+      const listMod = await c.load(PH_HOME_MODULES.list);
+      const recordMod = await c.load(PH_HOME_MODULES.record);
+      const stateMod = await c.load(PH_HOME_MODULES.renderState);
+      const liveMod = await c.load(PH_HOME_MODULES.live);
+      const listEsm = await c.load('public/src/modules/ph-session-list.js');
+      const { parseFragment } = await import('./helpers/ph-home-esm-fixtures.js');
+
+      const html1 = renderOnce(listMod, agent);
+      stateMod.setLastRenderedWorkspaceHtml(html1);
+      recordMod.adoptPhHomeRenderRecord();
+      const container = parseFragment(html1);
+      const snapshot1 = stateMod.lastWorkspaceSessionSnapshot;
+      const topicPanel = container.querySelector('.ph-topic-panel');
+      // 主题加载链路经 document.querySelectorAll('.ph-topic-panel') 找挂载中的面板
+      document.querySelectorAll = (selector) => (selector === '.ph-topic-panel' ? [topicPanel] : []);
+      const loadTopics = async (groups) => {
+        servedTopics.length = 0;
+        servedTopics.push(...groups);
+        await listEsm.ensurePhTopicGroups(topicPanel);
+      };
+      const bumpPreview = (sessionId, text) => {
+        agent.workspace_sessions.sessions.find((s) => s.id === sessionId).preview = text;
+      };
+
+      // 阶段 A：刚点进主题页签（面板从占位变成卡片，缓存里还是占位）+ 一条预览更新
+      await loadTopics([topic('g-a', '主题 A'), topic('g-b', '主题 B')]);
+      const topicCardA = topicPanel.querySelector('.ph-topic-card');
+      const cardBefore = findCardNode(container, 's-dir-1');
+      bumpPreview('s-dir-1', '主题页签下落盘的预览');
+      const html2 = renderOnce(listMod, agent);
+      assert.equal(
+        liveMod.tryPhHomeVolatileUpdate(agent, html2, container), true,
+        'a preview change on the topics tab must be applied in place');
+      assert.equal(findCardNode(container, 's-dir-1'), cardBefore, 'session card node survives');
+      assert.equal(topicPanel.querySelector('.ph-topic-card'), topicCardA, 'topic cards are not touched by the in-place update');
+      assert.equal(stateMod.lastWorkspaceSessionSnapshot.structureSig, snapshot1.structureSig,
+        'topic panel content is not structure: the structure signature did not move');
+      assert.equal(stateMod.lastRenderedWorkspaceHtml, html2, 'cache advanced (no longer the placeholder)');
+
+      // 阶段 B：主题数据变了（面板已由链路重绘，缓存还没跟上）+ 另一条预览更新
+      await loadTopics([topic('g-a', '主题 A 已更新'), topic('g-b', '主题 B'), topic('g-c', '主题 C')]);
+      bumpPreview('s-prj-1', '又一次落盘预览');
+      const html3 = renderOnce(listMod, agent);
+      assert.equal(
+        liveMod.tryPhHomeVolatileUpdate(agent, html3, container), true,
+        'changed topic data must not turn the next preview update into a rebuild');
+      assert.equal(stateMod.lastWorkspaceSessionSnapshot.structureSig, snapshot1.structureSig,
+        'structure signature still unchanged after topic data changed');
+
+      // 阶段 C：真正的结构变化（多了一个会话）在主题页签下仍须整页重建
+      agent.workspace_sessions.sessions.push({
+        id: 's-dir-9', title: 'dir nine', openDirectory: '/w/alpha', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
+      });
+      const html4 = renderOnce(listMod, agent);
+      assert.equal(liveMod.tryPhHomeVolatileUpdate(agent, html4, container), false,
+        'a new session is a structure change even on the topics tab');
+      assert.equal(stateMod.lastRenderedWorkspaceHtml, html3, 'cache untouched on refusal');
+    });
+  });
+
+  it('⑪ topics-only change with unchanged data: zero-write adoption; a diverged topic panel refuses', async () => {
+    const agent = makePhAgent();
+    const servedTopics = [];
+    const { options, document } = buildPhHomeCaseOptions({
+      agent,
+      fetchTable: { '/protoclaw/topic_groups': () => ({ groups: servedTopics.slice(), partial: false }) },
+    });
+    await withP2EsmCase(options, async (c) => {
+      const listMod = await c.load(PH_HOME_MODULES.list);
+      const recordMod = await c.load(PH_HOME_MODULES.record);
+      const stateMod = await c.load(PH_HOME_MODULES.renderState);
+      const liveMod = await c.load(PH_HOME_MODULES.live);
+      const listEsm = await c.load('public/src/modules/ph-session-list.js');
+      const { parseFragment } = await import('./helpers/ph-home-esm-fixtures.js');
+
+      const html1 = renderOnce(listMod, agent);
+      stateMod.setLastRenderedWorkspaceHtml(html1);
+      recordMod.adoptPhHomeRenderRecord();
+      const container = parseFragment(html1);
+      const topicPanel = container.querySelector('.ph-topic-panel');
+      document.querySelectorAll = (selector) => (selector === '.ph-topic-panel' ? [topicPanel] : []);
+      const loadTopics = async (groups) => {
+        servedTopics.length = 0;
+        servedTopics.push(...groups);
+        await listEsm.ensurePhTopicGroups(topicPanel);
+      };
+      await loadTopics([topic('g-a', '主题 A')]);
+
+      // 主题数据变了、会话数据没变（重建后回放的重拉，或下一次回放）：只推进
+      // 缓存与快照，容器一个节点都不动——否则整页重建会把鼠标下方的卡片换掉。
+      await loadTopics([topic('g-a', '主题 A'), topic('g-b', '主题 B')]);
+      const html2 = renderOnce(listMod, agent);
+      assert.notEqual(html2, html1, 'projection carries the new topic panel');
+      const cardBefore = findCardNode(container, 's-dir-1');
+      const topicCardsBefore = topicPanel.querySelectorAll('.ph-topic-card');
+      assert.equal(
+        liveMod.tryPhHomeVolatileUpdate(agent, html2, container), true,
+        'topics-only change must be adopted without touching the container');
+      assert.equal(stateMod.lastRenderedWorkspaceHtml, html2, 'cache advanced with zero container writes');
+      assert.equal(findCardNode(container, 's-dir-1'), cardBefore, 'session cards untouched');
+      const topicCardsAfter = topicPanel.querySelectorAll('.ph-topic-card');
+      assert.equal(topicCardsAfter.length, topicCardsBefore.length);
+      assert.ok(topicCardsAfter.every((node, index) => node === topicCardsBefore[index]), 'topic card nodes untouched');
+      assert.equal(recordMod.peekPhHomeProjectionRecord(), null, 'record consumed by the adoption');
+      const adoptedAfterZeroWrite = stateMod.lastWorkspaceSessionSnapshot;
+
+      // 容器里的主题面板与投影不一致（链路没同步的异常时序）+ 一条预览更新：
+      // 守卫拒绝，容器零触碰、缓存不变，记录留给回退重建采纳后自愈。
+      topicPanel.innerHTML = '<div class="ph-topic-status">stale topic panel</div>';
+      agent.workspace_sessions.sessions.find((s) => s.id === 's-dir-1').preview = '守卫期间的预览';
+      const html3 = renderOnce(listMod, agent);
+      assert.equal(
+        liveMod.tryPhHomeVolatileUpdate(agent, html3, container), false,
+        'a diverged topic panel must refuse the in-place update');
+      assert.equal(stateMod.lastRenderedWorkspaceHtml, html2, 'cache untouched on refusal');
+      assert.equal(findCardNode(container, 's-dir-1'), cardBefore, 'no card swap happened');
+      assert.equal(topicPanel.innerHTML, '<div class="ph-topic-status">stale topic panel</div>', 'container untouched');
+      assert.ok(recordMod.peekPhHomeProjectionRecord(), 'record stays for the fallback rebuild to adopt');
+      stateMod.setLastRenderedWorkspaceHtml(html3);
+      recordMod.adoptPhHomeRenderRecord();
+      assert.notEqual(stateMod.lastWorkspaceSessionSnapshot.items[0].volatileSig, adoptedAfterZeroWrite.items[0].volatileSig,
+        'the refused record is what the fallback rebuild adopts (s-dir-1 preview advanced)');
+      assert.equal(recordMod.peekPhHomeProjectionRecord(), null, 'record consumed by the fallback rebuild');
+    });
+  });
+
+  it('⑫ load-more landing keeps the selected tab panel active and leaves the topic panel alone', async () => {
+    // 真实缺陷：加载更多的原地落地整体替换 .ph-session-tab-panels，而模板按
+    // 「我的对话」渲染面板选中态——用户停在主题页签时请求完成，内容区退回
+    // 「我的对话」，页签按钮却仍停在「主题」；主题面板也被一并改写。
+    const agent = makePhAgent();
+    agent.workspace_sessions.sessionTotal = 3; // 还有一页可加载
+    const { options, document } = buildPhHomeCaseOptions({
+      agent,
+      fetchTable: {
+        '/protoclaw/prebuilt_sessions': () => ({
+          revision: 2,
+          sessionOffset: 2,
+          sessions: [{
+            id: 's-dir-3', title: 'dir three', openDirectory: '/w/alpha',
+            createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', preview: 'preview-three',
+          }],
+        }),
+      },
+    });
+    await withP2EsmCase(options, async (c) => {
+      const listMod = await c.load(PH_HOME_MODULES.list);
+      const recordMod = await c.load(PH_HOME_MODULES.record);
+      const stateMod = await c.load(PH_HOME_MODULES.renderState);
+      const actions = await c.load('public/src/modules/ph-project-actions.js');
+      const { parseFragment } = await import('./helpers/ph-home-esm-fixtures.js');
+
+      const html1 = renderOnce(listMod, agent);
+      stateMod.setLastRenderedWorkspaceHtml(html1);
+      recordMod.adoptPhHomeRenderRecord();
+      const container = parseFragment(html1);
+      const tabs = container.querySelector('.ph-session-tabs');
+      const panel = (name) => tabs.querySelector('.ph-session-tab-panel[data-ph-panel="' + name + '"]');
+      // 用户停在主题页签，主题面板里已有卡片
+      panel('main').classList.remove('active');
+      panel('topics').classList.add('active');
+      const topicHost = panel('topics').querySelector('.ph-topic-panel');
+      topicHost.innerHTML = '<article class="ph-topic-card" data-topic-id="g-1"></article>';
+      const topicCardBefore = topicHost.querySelector('.ph-topic-card');
+
+      // 接线：原地同步经 window 面取渲染函数与当前 agent，经 document 找页签组。
+      // agent 记录经 agent-store 的实时绑定读取（updateAgentRecord 会替换对象）。
+      const store = await c.load('public/src/modules/agent-store-state.js');
+      store.setAllAgents([agent]);
+      let rendered = '';
+      c.window.renderWorkspaceSurface = (record) => (rendered = listMod.renderWorkspaceSessionList(record, BLOCK));
+      c.window.getCurrentAgentRecord = () => store.allAgents.find((record) => record.id === 'programming-helper') || null;
+      document.querySelectorAll = (selector) => (selector === '.ph-session-tabs[data-tab-group]' ? [tabs] : []);
+
+      await actions.phLoadMoreSessions();
+
+      assert.equal(store.allAgents[0].workspace_sessions.sessions.length, 3, 'the page was merged into the agent record');
+      assert.ok(panel('main').textContent.includes('dir three'), 'the new page landed in the main list');
+      assert.ok(panel('topics').classList.contains('active'), 'topics panel stays selected');
+      assert.ok(!panel('main').classList.contains('active'), 'the main panel is not re-selected');
+      assert.equal(topicHost.querySelector('.ph-topic-card'), topicCardBefore, 'topic cards are not re-created');
+      assert.equal(stateMod.lastRenderedWorkspaceHtml, rendered, 'cache advanced to the landed HTML');
+      assert.equal(stateMod.lastWorkspaceSessionSnapshot.items.length, 3, 'snapshot describes the landed list');
     });
   });
 

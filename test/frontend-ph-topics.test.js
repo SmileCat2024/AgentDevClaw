@@ -282,20 +282,22 @@ describe('programming-helper Topic board', () => {
     });
   });
 
-  it('re-rendering the panel keeps focus on the card that had it; focus elsewhere is left alone', async () => {
-    // 真实缺陷（正式服务浏览器复现）：从主题详情页返回后焦点已回到来源卡片；随后
-    // 首页记忆回放触发的懒加载刷新面板，卡片元素被整体换掉，焦点掉到页面上，
-    // 键盘用户得从页面开头重新 Tab。重绘只换元素不换内容：焦点在本面板的卡片上
-    // 时按主题号接回；焦点在面板之外时不动它。
+  it('re-render keeps focus on the same topic; unchanged data keeps the card nodes; focus elsewhere is left alone', async () => {
+    // 两段真实缺陷（正式服务浏览器复现）：
+    // ① 从主题详情页返回后焦点已回到来源卡片；随后首页记忆回放触发的懒加载
+    //   刷新面板，卡片元素被整体换掉，焦点掉到页面上，键盘用户得从页面开头
+    //   重新 Tab。重绘只换元素不换内容：焦点在本面板的卡片上时按主题号接回。
+    // ② 整页重建后的记忆回放会重拉主题数据，请求发出时与完成后各无条件重绘
+    //   一次——数据并没变，卡片却被换了两次，鼠标下方的卡片丢失 :hover 后重新
+    //   淡入。面板内容没变就不写 DOM。
     const livePanels = [];
     await setup({ livePanels }, async ({ list, requests, document }) => {
       const panel = makeLiveTopicPanel(document);
       livePanels.push(panel);
       const group = (id) => ({ id, title: id, updatedAt: '2026-11-16T02:00:00Z', memberCount: 1, threads: [] });
-      /** 触发一次面板加载并让请求完成。返回加载完成后的状态。 */
+      /** 触发一次面板加载并让请求完成。返回请求发出那一刻的焦点位置。 */
       const load = async (groups) => {
         const pending = list.ensurePhTopicGroups(panel);
-        // 请求发出时面板先按缓存重绘一次（已加载过的话）
         const rightAfterStart = { active: document.activeElement, inPanel: panel.contains(document.activeElement) };
         await new Promise(setImmediate);
         requests[requests.length - 1].resolve({ ok: true, status: 200, json: async () => ({ groups }) });
@@ -307,29 +309,80 @@ describe('programming-helper Topic board', () => {
       sourceCard.focus();
       assert.equal(document.activeElement, sourceCard);
 
-      // 刷新面板：请求发出时与完成时各重绘一次，两次之后焦点都应落在当前面板里
-      // 同一主题的卡片上——是换了新元素之后的「g-b」，不是那张已被移出的旧卡片。
+      // 刷新拿到相同数据：请求发出时与完成时都不重绘——卡片节点不换，
+      // 焦点与鼠标悬停原地不动。
+      const cardsBefore = panel.querySelectorAll('.ph-topic-card');
       const afterStart = await load([group('g-a'), group('g-b')]);
-      const focused = (where) => {
-        const active = document.activeElement;
-        assert.ok(panel.contains(active), `focus is on a card of the panel ${where}`);
-        assert.equal(active.dataset.topicId, 'g-b', `focus is still on the same topic ${where}`);
-        assert.notEqual(active, sourceCard, `the card was re-created ${where}`);
-      };
-      focused('right after the refresh starts');
-      focused('once the refresh completes');
-      assert.equal(afterStart.inPanel, true, 'focus is kept across the synchronous re-render too');
+      assert.equal(afterStart.active, sourceCard, 'no re-render when the refresh starts');
+      assert.equal(afterStart.inPanel, true);
+      const cardsAfter = panel.querySelectorAll('.ph-topic-card');
+      assert.equal(cardsAfter[1], sourceCard, 'unchanged data keeps the card node');
+      assert.equal(cardsAfter[0], cardsBefore[0], 'the other card is not re-created either');
+      assert.equal(document.activeElement, sourceCard, 'focus never moved');
 
-      // 焦点在面板之外（比如左侧导航、搜索框）：刷新不抢焦点
+      // 数据变了（顺序调整）：重绘换元素，焦点按主题号接到同一主题的新卡片上
+      await load([group('g-b'), group('g-a')]);
+      const active = document.activeElement;
+      assert.ok(panel.contains(active), 'focus stays in the panel after a re-render');
+      assert.equal(active.dataset.topicId, 'g-b', 'focus is still on the same topic');
+      assert.notEqual(active, sourceCard, 'the card was re-created');
+
+      // 焦点在面板之外（比如左侧导航、搜索框）：重绘不抢焦点
       const elsewhere = {};
       document.activeElement = elsewhere;
-      await load([group('g-a'), group('g-b')]);
-      assert.equal(document.activeElement, elsewhere, 'a refresh never pulls focus into the panel');
+      await load([group('g-a'), group('g-b'), group('g-c')]);
+      assert.equal(document.activeElement, elsewhere, 'a re-render never pulls focus into the panel');
 
       // 来源主题在刷新后不在列表里了：不把焦点硬挪到别的卡片上
       panel.querySelectorAll('.ph-topic-card')[1].focus();
       await load([group('g-a')]);
       assert.equal(panel.contains(document.activeElement), false, 'focus is not moved onto another topic');
+    });
+  });
+
+  it('a failed load shows the error; the next attempt leaves the error state as soon as the request starts', async () => {
+    const panel = makeTopicPanel();
+    await setup({ livePanels: [panel] }, async ({ list, requests }) => {
+      const first = list.ensurePhTopicGroups(panel);
+      await new Promise(setImmediate);
+      requests[0].resolve({ ok: false, status: 500, json: async () => ({}) });
+      await first;
+      assert.match(panel.innerHTML, /Topic 加载失败/);
+
+      // 再试：请求一发出就离开错误态（显示加载中），不等请求完成
+      const second = list.ensurePhTopicGroups(panel);
+      assert.doesNotMatch(panel.innerHTML, /Topic 加载失败/);
+      assert.match(panel.innerHTML, /正在加载 Topic/);
+      await new Promise(setImmediate);
+      requests[1].resolve({ ok: true, status: 200, json: async () => ({ groups: [
+        { id: 'g-retry', title: '重试成功', updatedAt: '2026-11-16T02:00:00Z', memberCount: 1, threads: [] },
+      ] }) });
+      await second;
+      assert.match(panel.innerHTML, /data-topic-id="g-retry"/);
+    });
+  });
+
+  it('a refresh that changes the data re-renders the loaded panel', async () => {
+    const panel = makeTopicPanel();
+    await setup({ livePanels: [panel] }, async ({ list, requests }) => {
+      const group = (id, title) => ({ id, title, updatedAt: '2026-11-16T02:00:00Z', memberCount: 1, threads: [] });
+      const load = async (groups) => {
+        const pending = list.ensurePhTopicGroups(panel);
+        await new Promise(setImmediate);
+        requests[requests.length - 1].resolve({ ok: true, status: 200, json: async () => ({ groups }) });
+        await pending;
+      };
+      await load([group('g-a', '标题旧')]);
+      assert.match(panel.innerHTML, /标题旧/);
+      // 同一主题的简介 / 对话数变化也算内容变化，必须呈现
+      await load([{ ...group('g-a', '标题新'), memberCount: 7, summary: '新简介' }]);
+      assert.match(panel.innerHTML, /标题新/);
+      assert.match(panel.innerHTML, /新简介/);
+      assert.match(panel.innerHTML, /<strong>7<\/strong>/);
+      // 加载过的面板被清空：呈现空态，而不是停留在旧卡片
+      await load([]);
+      assert.match(panel.innerHTML, /暂无关联主题/);
+      assert.doesNotMatch(panel.innerHTML, /data-topic-id/);
     });
   });
 

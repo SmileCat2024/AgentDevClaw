@@ -14,13 +14,15 @@
  *      不重建表面；
  *   R3 结构变化才整页重建 —— 结构面（分区、目标、导航、页签计数、
  *      多选、搜索等）变化或裁决不成立时，回退既有整页重建路径。
- *   搜索态零写入采纳（工单 003，R2/R3 之间的第三种裁决结果）：searchSig
- *      单独变化时容器已由搜索链路同步，零写入推进缓存与快照。
+ *   搜索态 / 主题态零写入采纳（工单 003，R2/R3 之间的第三种裁决结果）：
+ *      searchSig / topicsSig 单独变化时容器已由各自的 DOM 局部更新链同步，
+ *      零写入推进缓存与快照。
  *
  * 裁决输入是 session-list-render.js 在 PH 首页投影时发布的记录：
- *   { kind, agentId, lang, searchSig, structureSig, items[{ id, nsId, type,
- *     opts, session, volatileSig }] }。searchSig（工单 003）独立于
- *   structureSig：搜索面板由 DOM 局部更新维护，其一致性由容器守卫兜底。
+ *   { kind, agentId, lang, searchSig, topicsSig, structureSig, items[{ id,
+ *     nsId, type, opts, session, volatileSig }] }。searchSig（工单 003）与
+ *   topicsSig 独立于 structureSig：搜索面板与主题面板由 DOM 局部更新维护，
+ *   其一致性由容器守卫兜底。
  * 本模块负责比较（diff）、DOM 应用（apply）与编排（try），并维护
  * render-entry-state 的渲染缓存 / 会话快照一致性。
  *
@@ -126,20 +128,29 @@ export function applyPhHomeVolatileUpdates({ container, agent, changed }) {
 }
 
 /**
- * 容器一致性守卫（工单 003 R-A）：搜索面板是首页里唯一「由 DOM 局部更新
- * 维护（ph-session-list 的 panel.innerHTML）、同时又出现在整页 HTML 里」的
- * 区域。就地更新会把缓存推进为 newHtml，必须先确认 newHtml 的搜索面板与
- * 容器里当前的逐字节一致，否则缓存会替容器说谎——之后的去重让一个过期
- * 面板无法自愈。不一致时拒绝就地更新（回退整页重建，即修复前的行为）。
- * 成本：仅在实际走就地路径的轮次解析一次整页 template；稳态下搜索链路与
- * 整页渲染用同一个 _buildPhSearchPanelHtml，两者相等。
+ * 容器一致性守卫（工单 003 R-A）：搜索面板与主题面板是首页里仅有的两个
+ * 「由 DOM 局部更新维护（ph-session-list 直接改写面板 innerHTML）、同时又
+ * 出现在整页 HTML 里」的区域。就地更新会把缓存推进为 newHtml，必须先确认
+ * newHtml 的这两个面板与容器里当前的逐字节一致，否则缓存会替容器说谎——
+ * 之后的去重让一个过期面板无法自愈。不一致时拒绝就地更新（回退整页重建，
+ * 即修复前的行为）。
+ * 成本：仅在实际走就地路径的轮次解析一次整页 template；稳态下两条链路与
+ * 整页渲染用同一个面板构造函数，两者相等。
  */
-function _searchPanelConsistent(newHtml, container) {
+const DOM_MAINTAINED_PANEL_SELECTORS = ['.ph-search-panel', '.ph-topic-panel'];
+function _domMaintainedPanelsConsistent(newHtml, container) {
   const template = document.createElement('template');
   template.innerHTML = newHtml;
-  const freshPanel = template.content.querySelector('.ph-search-panel');
-  const livePanel = container.querySelector('.ph-search-panel');
-  return (freshPanel ? freshPanel.innerHTML : '') === (livePanel ? livePanel.innerHTML : '');
+  return DOM_MAINTAINED_PANEL_SELECTORS.every((selector) => {
+    const freshPanel = template.content.querySelector(selector);
+    const livePanel = container.querySelector(selector);
+    return (freshPanel ? freshPanel.innerHTML : '') === (livePanel ? livePanel.innerHTML : '');
+  });
+}
+
+/** 仅 DOM 局部更新维护的面板签名（searchSig / topicsSig）是否单独变化。 */
+function _domMaintainedSigChanged(prev, fresh) {
+  return prev.searchSig !== fresh.searchSig || prev.topicsSig !== fresh.topicsSig;
 }
 
 /**
@@ -148,11 +159,12 @@ function _searchPanelConsistent(newHtml, container) {
  * 整页重建路径）。裁决先行（peek）：拒绝 / 应用受阻时记录留在槽内，回退
  * 重建的 adoptPhHomeRenderRecord 会消费它——快照簿记不因裁决失败而丢轮。
  *
- * 搜索态零写入采纳（工单 003）：查询词 / 排序只经 DOM 局部更新链改容器，
- * 数据未变而 searchSig 变化的轮询（输入搜索词后的空窗）diff 为空——此时
- * 容器已由链同步到新搜索态（面板同构造函数同状态，逐字节一致），零写入
- * 推进缓存与快照即可让去重接管；若拒绝就会整页重建并抢走搜索框焦点。
- * 面板不一致说明链没有同步（异常时序），仍回退整页重建自愈。
+ * 搜索态 / 主题态零写入采纳（工单 003）：查询词、主题面板内容只经 DOM 局部
+ * 更新链改容器，数据未变而 searchSig / topicsSig 变化的轮询 diff 为空——
+ * 此时容器已由链同步到新状态（面板同构造函数同状态，逐字节一致），零写入
+ * 推进缓存与快照即可让去重接管；若拒绝就会整页重建并抢走搜索框焦点、换掉
+ * 鼠标下方的主题卡片。面板不一致说明链没有同步（异常时序），仍回退整页
+ * 重建自愈。
  */
 export function tryPhHomeVolatileUpdate(agent, newHtml, container) {
   const fresh = peekPhHomeProjectionRecord();
@@ -161,16 +173,16 @@ export function tryPhHomeVolatileUpdate(agent, newHtml, container) {
   if (!changed) {
     if (prev && fresh
       && prev.structureSig === fresh.structureSig
-      && prev.searchSig !== fresh.searchSig
-      && _searchPanelConsistent(newHtml, container)) {
+      && _domMaintainedSigChanged(prev, fresh)
+      && _domMaintainedPanelsConsistent(newHtml, container)) {
       takePhHomeProjectionRecord(); // 该记录已采纳为快照
       setLastRenderedWorkspaceHtml(newHtml);
       setLastWorkspaceSessionSnapshot(fresh);
-      return true; // 容器未写：语义上已等于新 HTML（搜索面由链维护）
+      return true; // 容器未写：语义上已等于新 HTML（面板由各自的链维护）
     }
     return false;
   }
-  if (!_searchPanelConsistent(newHtml, container)) return false;
+  if (!_domMaintainedPanelsConsistent(newHtml, container)) return false;
   const result = applyPhHomeVolatileUpdates({ container, agent, changed });
   if (result.blocked) return false;
   takePhHomeProjectionRecord(); // 清槽：该记录已采纳为快照
