@@ -169,9 +169,11 @@ export function findRawIndexWriteCalls(source) {
     if (RAW_SQL_WRITE.test(text)) {
       violations.push({ rule: 'raw-sql-index-write', line: idx + 1, text });
     }
-    // new DatabaseSync(path) 不带 readOnly 即读写打开：绕过 updateSessionIndex
-    // 的 revision / 锁语义直接改库。
-    if (/new\s+DatabaseSync\s*\(/.test(text) && !/readOnly\s*:\s*true/.test(text)) {
+    // 路径未知时保守报错。只排除可直接确定文件名、且不是 index.db 的连接；
+    // 写 sessions / meta 的 SQL 仍由上面的独立规则检查。
+    const literalDatabase = /new\s+DatabaseSync\s*\(\s*(?:join\(\s*\w+\s*,\s*(['"])([\w-]+\.db)\1\s*\)|(['"])([\w-]+\.db)\3)\s*[,)]/i.exec(text);
+    const otherDatabase = literalDatabase && (literalDatabase[2] || literalDatabase[4]).toLowerCase() !== 'index.db';
+    if (/new\s+DatabaseSync\s*\(/.test(text) && !/readOnly\s*:\s*true/.test(text) && !otherDatabase) {
       violations.push({ rule: 'read-write-index-db-handle', line: idx + 1, text });
     }
   });
@@ -291,7 +293,9 @@ describe('ADR-0062 门禁 2：索引写入点清单', () => {
     assert.equal(findRawIndexWriteCalls("db.exec('INSERT INTO sessions (id) VALUES (?)');").length, 1);
     assert.equal(findRawIndexWriteCalls("db.prepare('UPDATE meta SET value = ? WHERE key = ?').run(1, 'revision');").length, 1);
     assert.equal(findRawIndexWriteCalls("db.prepare('DELETE FROM sessions').run();").length, 1);
-    assert.equal(findRawIndexWriteCalls('const db = new DatabaseSync(dbPath);').length, 1, '读写打开索引库算旁路');
+    assert.equal(findRawIndexWriteCalls('const db = new DatabaseSync(dbPath);').length, 1, '未知路径保守视为旁路');
+    assert.equal(findRawIndexWriteCalls("const db = new DatabaseSync(join(dir, 'index.db')); ").length, 1);
+    assert.equal(findRawIndexWriteCalls("const db = new DatabaseSync(join(dir, 'jobs.db'), { timeout: 1000 });").length, 0);
     assert.equal(findRawIndexWriteCalls('const db = new DatabaseSync(dbPath, { readOnly: true });').length, 0, '只读连接不是写入点');
     assert.equal(findRawIndexWriteCalls('SELECT record FROM sessions').length, 0, '纯读查询不是写入点');
     // 计数语句（SUM CASE）不是写入

@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto';
 import { synthesizeThreadLifeState } from './thread-life-state.js';
 import { deliverThreadInput } from './input-gateway.js';
-import { buildSuccessionEvidence, augmentEvidenceWithRetiredSnapshot } from './thread-integration.js';
+import { commitThreadHead } from './thread-integration.js';
 import { abortPendingSuccession } from './thread-succession.js';
 import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
 
@@ -70,7 +70,7 @@ const TURN_TERMINAL_FACT_STATUS = Object.freeze({
  *   重复读索引（PH 线程化后 1400+ 线程 → 近 3000 次 mkdir+stat），是列表
  *   延迟的主要组成。不注入时回退逐线程解析（保持既有注入方兼容）。
  */
-export function setupThreadRoutes(app, express, { control, lifecycle, threadDelete, resolveSessionOpenDirectory, resolveSessionTitle, resolveSessionChainMeta, resolveHeadSessionFields, tryDeliver, ensureHeadRuntime, rotationService, deliverInput = deliverThreadInput, publishThreadEvent = publishThreadEventDefault, onTurnTerminalFact, adoptHeadIdentity, stopManagedAgent, retiredSessionSnapshotLoader = null } = {}) {
+export function setupThreadRoutes(app, express, { control, lifecycle, threadDelete, resolveSessionOpenDirectory, resolveSessionTitle, resolveSessionChainMeta, resolveHeadSessionFields, tryDeliver, ensureHeadRuntime, rotationService, deliverInput = deliverThreadInput, publishThreadEvent = publishThreadEventDefault, onTurnTerminalFact, adoptHeadIdentity, stopManagedAgent, retiredSessionSnapshotLoader = null, coderJobHandoff = null } = {}) {
   if (!control?.core || !control?.board || !control?.archive) {
     throw new Error('setupThreadRoutes requires a control ({core, board, archive})');
   }
@@ -726,25 +726,18 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
         const freshThread = await core.getThread(threadId);
         retiring = freshThread?.headSessionId || current.headSessionId || '';
       }
-      const evidence = await buildSuccessionEvidence(board, threadId);
-      // ADR-0047 实施修订：与 applySessionSuccession 共用快照证据补全
-      //（同一口径）——本端点在提交时旧 runtime 尚未退役（stop 在提交后），
-      // 读到的是最后一次持久化的快照；正常手动换头发生在轮次结束后，
-      // 快照已含末轮消费事实。loader 未装配 / 读取失败时维持看板证据。
-      const fullEvidence = await augmentEvidenceWithRetiredSnapshot({
-        evidence,
+      committed = await commitThreadHead({
+        core,
+        board,
         agentId: current.agentId,
-        retiredSessionId: retiring,
         snapshotLoader: retiredSessionSnapshotLoader,
-      });
-      committed = await core.commitSessionSuccession({
+        coderJobHandoff,
         threadId,
         toSessionId: targetSessionId,
         fromSessionId: retiring,
         // begin 已经推进过一次 revision，提交必须使用 begin 后的快照。
         expectedRevision: begun.revision,
         endKind,
-        evidence: fullEvidence,
       });
       // 换头编排收尾（ADR-0047 阶段 4）：head 推进事实对订阅方可见
       // （SSE 投影）；pending 指令（含此前等待旧 head 的）即时触发
