@@ -322,7 +322,17 @@ export class MemoRemindersFeature implements AgentFeature {
     await this.trigger.arm();
   }
 
-  /** 测试 / 收尾用：清机制件定时器。 */
+  /** 等当前已触发的提醒处理及重臂完成；不等待未来提醒。 */
+  whenIdle(): Promise<void> {
+    return this.trigger.whenIdle();
+  }
+
+  async onDestroy(): Promise<void> {
+    // Do not keep future reminder timers alive after the runtime is retired.
+    this.dispose();
+  }
+
+  /** 清机制件定时器，禁止再次重臂。 */
   dispose(): void {
     this.trigger.dispose();
   }

@@ -8,13 +8,6 @@
  * 4. 到点投递（direct 弹通知 / agent 唤醒线程 / 悬空与失败降级直弹）
  * 5. 到点后条目去留（once 标 fired、daily 重算写回后再臂、删除不复活）
  *
- * 等待模型：机制件回调链含真实 fs IO，mock.timers.tick 只同步触发「已安排」
- * 的 timer，链式重臂（回调 → void arm() → fs 读 → 新 timer）在 tick 返回后
- * 才落地。因此：
- * - `await feature.onInitiate()`（内部 await trigger.arm()）已等待首轮完整
- *   回调链（含过期即发的投递与落盘），断言无需额外等待；
- * - tick 之后用 waitFor(条件) 轮询（真实 setTimeout 让渡，mock 前捕获），
- *   禁止用 setImmediate 盲等（它不等 fs 线程池，时灵时不灵）。
  */
 
 import { describe, it, after, mock } from 'node:test';
@@ -30,38 +23,11 @@ import {
   type ReminderEntry,
 } from '../src/index.js';
 
-/** mock 前捕获的真实 setTimeout（waitFor 的时间让渡通道）。 */
-const realSetTimeout = globalThis.setTimeout.bind(globalThis);
-
 const tmpRoot = await fs.mkdtemp(join(os.tmpdir(), 'memo-reminders-test-'));
 
 after(async () => {
   await fs.rm(tmpRoot, { recursive: true, force: true });
 });
-
-/** 轮询等待条件成立（真实 fs 回调链落地的等待窗口），不成立耗尽轮次。 */
-async function waitFor(
-  cond: () => boolean | Promise<boolean>,
-  rounds = 150,
-  intervalMs = 2,
-): Promise<void> {
-  for (let i = 0; i < rounds && !(await cond()); i++) {
-    await new Promise((resolve) => realSetTimeout(resolve, intervalMs));
-  }
-}
-
-/** 小步推进 mock 时钟直到条件成立（链式重臂：每步醒来等链路落地再推进）。 */
-async function tickUntil(
-  stepMs: number,
-  maxSteps: number,
-  cond: () => boolean | Promise<boolean>,
-): Promise<void> {
-  for (let i = 0; i < maxSteps && !(await cond()); i++) {
-    mock.timers.tick(stepMs);
-    await waitFor(cond, 10);
-  }
-  await waitFor(cond, 10);
-}
 
 function makeFeature(name: string, fetchImpl?: typeof fetch): MemoRemindersFeature {
   return new MemoRemindersFeature({
@@ -320,12 +286,9 @@ describe('到点投递', () => {
       await feature.onInitiate({ logger: fakeLogger() } as any);
       assert.equal(calls.length, 0);
       mock.timers.tick(2_000);
+      await feature.whenIdle();
       const posted = () => calls.find((call) => call.url === 'http://server.test/protoclaw/app_notifications');
-      await waitFor(async () => {
-        if (!posted()) return false;
-        const doc = JSON.parse(await fs.readFile(file, 'utf8'));
-        return doc.items[0]?.status === 'fired';
-      });
+
       assert.ok(posted(), 'should post to app_notifications');
       assert.equal(posted()!.body.agentId, 'memo');
       assert.equal(posted()!.body.type, 'reminder');
@@ -337,6 +300,22 @@ describe('到点投递', () => {
       feature.dispose();
       mock.timers.reset();
     }
+  });
+
+  it('runtime 销毁后不投递未来提醒，留给下次启动恢复', async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: T0 });
+    const file = join(tmpRoot, 'due-after-destroy.json');
+    await seedReminder(file, { id: 'pending', fire_at: new Date(T0 + 1_000).toISOString(), delivery: 'direct' });
+    const { calls, fetchImpl } = makeFetch();
+    const feature = makeFeature('due-after-destroy', fetchImpl);
+    t.after(() => feature.dispose());
+    await feature.onInitiate({ logger: fakeLogger() } as any);
+    await feature.onDestroy();
+    t.mock.timers.tick(2_000);
+    await feature.whenIdle();
+    assert.deepEqual(calls, []);
+    const doc = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.equal(doc.items[0].status, 'scheduled');
   });
 
   it('direct 过期补发：文案标注「错过了预定时间」', async () => {
@@ -374,10 +353,8 @@ describe('到点投递', () => {
     try {
       await feature.onInitiate({ logger: fakeLogger() } as any);
       mock.timers.tick(2_000);
-      await waitFor(async () => {
-        const doc = JSON.parse(await fs.readFile(file, 'utf8'));
-        return doc.items[0]?.status === 'fired';
-      });
+      await feature.whenIdle();
+
       const state = calls.find((call) => call.url.endsWith('/protoclaw/memo-app/state'));
       const wake = calls.find((call) => call.url.includes('/protoclaw/threads/th-1/input'));
       assert.ok(state, 'should resolve active thread');
@@ -444,22 +421,18 @@ describe('到点投递', () => {
     try {
       await feature.onInitiate({ logger: fakeLogger() } as any);
       mock.timers.tick(2_000);
+      await feature.whenIdle();
       const expectedNext = new Date(fireAt);
       expectedNext.setDate(expectedNext.getDate() + 1);
-      await waitFor(async () => {
-        const doc = JSON.parse(await fs.readFile(file, 'utf8'));
-        return new Date(doc.items[0].fire_at).getTime() === expectedNext.getTime();
-      });
+
       let doc = JSON.parse(await fs.readFile(file, 'utf8'));
       assert.equal(doc.items[0].status, 'scheduled');
       assert.equal(new Date(doc.items[0].fire_at).getTime(), expectedNext.getTime());
-      // 推进到重算后的下一次触发（1 天步进跨过粗步进段，waitFor 让链式重臂跟进）
+      // 上一轮已完成重臂，再把虚拟时钟推进到次日约定时刻。
       const expect2 = new Date(fireAt);
       expect2.setDate(expect2.getDate() + 2);
-      await tickUntil(24 * 60 * 60 * 1000, 4, async () => {
-        const current = JSON.parse(await fs.readFile(file, 'utf8'));
-        return new Date(current.items[0].fire_at).getTime() >= expect2.getTime();
-      });
+      mock.timers.tick(expectedNext.getTime() - Date.now());
+      await feature.whenIdle();
       doc = JSON.parse(await fs.readFile(file, 'utf8'));
       assert.equal(new Date(doc.items[0].fire_at).getTime(), expect2.getTime());
     } finally {
@@ -480,8 +453,9 @@ describe('到点投递', () => {
       doc.items = [];
       await fs.writeFile(file, JSON.stringify(doc), 'utf8');
       mock.timers.tick(2_000);
+      await feature.whenIdle();
       // 到点重臂重读：条目已删除 → 无投递、文件保持空
-      await waitFor(() => false, 8);
+
       assert.ok(!calls.some((call) => call.url.endsWith('/protoclaw/app_notifications')), 'deleted reminder must not fire');
       const after = JSON.parse(await fs.readFile(file, 'utf8'));
       assert.equal(after.items.length, 0);

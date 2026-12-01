@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ import express from 'express';
 
 const dir = await mkdtemp(join(tmpdir(), 'claw-model-relay-'));
 process.env.AGENTDEV_DATA_DIR = dir;
-const { registerAuthRoutes, authMiddleware } = await import('../server/auth.js');
+const { registerAuthRoutes, authMiddleware, stopAuthPersistenceForTest } = await import('../server/auth.js');
 const { createSseCompressionFilter } = await import('../server/routes/sse-events.js');
 const { setupModelRelayRoutes } = await import('../server/routes/model-relay.js');
 const { MODEL_API_PATH } = await import('../server/shared/model-relay-config.js');
@@ -33,8 +34,7 @@ before(async () => {
     res.type('text/event-stream').write('event: custom\ndata: first\n\n');
     release = () => res.end('event: custom\ndata: last\n\n');
   });
-  upstream = fake.listen(0, '127.0.0.1');
-  await once(upstream, 'listening');
+  upstream = await listenHttp(fake);
   target = 'http://127.0.0.1:' + upstream.address().port;
   setupModelRelayRoutes(app, express, {
     readPresets: () => ({ providers: [
@@ -51,8 +51,7 @@ before(async () => {
     refreshToken: async () => {},
     refreshClients: () => {},
   });
-  server = app.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  server = await listenHttp(app);
   base = 'http://127.0.0.1:' + server.address().port;
 });
 
@@ -64,6 +63,7 @@ after(async () => {
     item.closeAllConnections();
     await closed;
   }
+  await stopAuthPersistenceForTest();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -261,8 +261,7 @@ test('connecting a remote Claw works without access protection; sharing still re
   const remote = express();
   remote.get(MODEL_API_PATH + '/models', (_req, res) => res.json({ object: 'list', data: [
     { id: 'claw-' + 'a'.repeat(64), object: 'model', displayName: 'Remote A', protocol: 'openai', apiSurface: 'chat' }] }));
-  const listener = remote.listen(0, '127.0.0.1');
-  await once(listener, 'listening');
+  const listener = await listenHttp(remote);
   const origin = 'http://127.0.0.1:' + listener.address().port;
   try {
     const key = 'claw_' + 'b'.repeat(64);

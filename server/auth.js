@@ -475,6 +475,14 @@ export function getAuthStateForTest() {
   return { ...publicState() };
 }
 
+// Test fixture teardown, after closing HTTP ingress. Do not let a pending
+// debounce recreate the temporary data root after the fixture removes it.
+export async function stopAuthPersistenceForTest() {
+  clearTimeout(sessionFlushTimer);
+  sessionFlushTimer = null;
+  await Promise.all([writeChain, sessionWriteChain]);
+}
+
 // In-memory toggle for tests: never persists, always restore in finally.
 export function setAuthEnabledForTest(enabled) {
   const previous = state.enabled;

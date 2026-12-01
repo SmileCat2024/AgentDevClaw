@@ -108,6 +108,15 @@ export class ScheduledTrigger {
     return run;
   }
 
+  /** Wait for already-started work and its re-arms, without firing any future timer. */
+  async whenIdle(): Promise<void> {
+    let pending: Promise<void>;
+    do {
+      pending = this.armChain;
+      await pending;
+    } while (pending !== this.armChain);
+  }
+
   /** 清定时器（测试收尾；runtime 进程退出时定时器随进程消亡，无需显式调用）。 */
   dispose(): void {
     this.disposed = true;
