@@ -131,10 +131,27 @@ test('two Claws discover native formats, add a preset and keep it after rotating
     await page.goto(origin);
     await page.locator('#settings-toggle').click();
     await page.locator('#settings-flyout-config').click();
-    await page.locator('[data-tab="claw-remote"]').click();
+    await page.locator('.ph-settings-tab[data-tab="claw-remote"]').click();
     return page;
   }
   const owner = await open(sharing, 'dark');
+  // Codex 页 banner 的「管理账号」与远程页的「配置模型共享」是同规格按钮：同高、同内边距、同字号。
+  // 页签打开后设置会重渲染几次（配置加载、目录刷新）；节点正被替换的瞬间读到的是 0 高、空样式，等它落定再读。
+  const entryButtonSpec = async (page, action) => {
+    const button = page.locator('.settings-connection-row > [data-action="' + action + '"]');
+    const read = () => button.evaluate((el) => { const style = el.ownerDocument.defaultView.getComputedStyle(el); const box = el.getBoundingClientRect();
+      return { height: box.height, padding: style.padding, fontSize: style.fontSize }; });
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const spec = await read();
+      if (spec.height > 0 && spec.padding) return spec;
+      await page.waitForTimeout(100);
+    }
+    return read();
+  };
+  const modelSharingButton = await entryButtonSpec(owner, 'modelSettings.openRelaySharing');
+  await owner.locator('.ph-settings-tab[data-tab="codex"]').click();
+  assert.deepEqual(await entryButtonSpec(owner, 'modelSettings.openCodexConnections'), modelSharingButton);
+  await owner.locator('.ph-settings-tab[data-tab="claw-remote"]').click();
   // 使用端不开启访问保护：连接与调用远端模型不以此为前提。
   const consumer = await open(consuming, 'light', { enableAuth: false });
   await owner.bringToFront();

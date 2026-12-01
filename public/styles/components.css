@@ -7444,10 +7444,11 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .settings-connection-card .oauth-action-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 0; }
 .settings-connection-card .oauth-action-row .settings-btn { width: auto; min-height: 34px; padding: 7px 14px; font-size: 12px; }
 .settings-connection-card .oauth-status-text { margin-top: 10px; }
-/* Codex 连接入口卡片：整卡可点 + 显式配置按钮，进入专门配置页 */
+/* Codex 连接入口卡片：整卡可点 + 显式配置按钮，进入专门配置页。
+   按钮沿用 .settings-btn 基座（与远程Claw卡的「配置模型共享」同规格，两张卡同一行结构），不做窄化 */
 .settings-connection-entry { position: relative; cursor: pointer; transition: border-color 0.12s, box-shadow 0.12s; }
 .settings-connection-entry:hover, .settings-connection-entry:focus-visible { border-color: color-mix(in srgb, var(--accent-text) 45%, transparent); outline: none; }
-.settings-connection-entry .settings-btn { width: auto; min-height: 34px; padding: 7px 14px; font-size: 12px; }
+.settings-connection-entry .settings-btn { width: auto; }
 /* Codex 登录子页：登录状态面板（独立区块，承载设备码 / 授权链接 / 状态文案） */
 .settings-codex-auth-status { box-sizing: border-box; min-height: 48px; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: 10px; background: color-mix(in srgb, var(--panel-bg) 55%, transparent); }
 /* Codex 登录子页：方式选择行（下拉 + 开始按钮同区块，同 settings-catalog-toolbar 形态） */
