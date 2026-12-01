@@ -749,8 +749,9 @@
     return '<span class="git-ref is-local">' + esc(name) + '</span>';
   }
 
-  // VS Code scmHistory 在历史项上显示延迟 hover；Claw 的自有浮层将完整哈希、
-  // 作者、时间、说明和引用放在行右侧，避免原生 title 只能展示纯文本且会截断。
+  // VS Code scmHistory 在历史项上显示延迟 hover；Claw 的自有浮层将缩写提交号
+  // （完整号可一键复制）、作者、时间、说明和引用放在行侧，避免原生 title 只能
+  // 展示纯文本且会截断。
   let commitHoverTimer = null;
   let commitHoverCloseTimer = null;
   let commitHover = null;
@@ -781,6 +782,63 @@
     if (activeCommitHoverRow) {
       activeCommitHoverRow.removeAttribute?.('aria-describedby');
       activeCommitHoverRow = null;
+    }
+  }
+  // 点击提交行后的悬停抑制：点击提交行（展开或折叠）时悬浮卡立即关闭，且在指针
+  // 离开该条目区域之前不再启动悬停打开判定——光标必须移出再进来才会重新计时。
+  // 指针在区域内移动、重绘后浏览器重新通告指针下的行，都不算重新进入。条目区域
+  // = 提交行 + 其后紧邻的展开文件清单（折叠后只剩行）。面板重绘会替换行元素，
+  // 所以抑制按提交 hash 记录，行元素在 pointerover / 区域判定时按需解析。
+  let commitHoverMute = null;             // { hash, row }：被抑制的提交条目
+  let commitHoverMuteListening = false;   // 文档级 pointermove 跟踪是否挂载
+  function endCommitHoverMute() {
+    commitHoverMute = null;
+    if (commitHoverMuteListening) {
+      document.removeEventListener('pointermove', onCommitHoverMutePointerMove);
+      commitHoverMuteListening = false;
+    }
+  }
+  function muteCommitHover(hash) {
+    commitHoverMute = { hash: hash, row: null };
+    if (!commitHoverMuteListening) {
+      document.addEventListener('pointermove', onCommitHoverMutePointerMove);
+      commitHoverMuteListening = true;
+    }
+  }
+  function isCommitHoverMuted(row) {
+    const mute = commitHoverMute;
+    return !!mute && mute.hash === (row?.dataset?.gpCommit || '');
+  }
+  // 条目区域 = 提交行与其后紧邻的展开文件清单的外接矩形（清单尚未加载或已折叠时
+  // 只有行）。行不在 DOM 中（列表刷新后该提交已不在当前列表、面板已切走）即没有
+  // 条目可言，返回 null 由调用方结束抑制。
+  function commitHoverMuteRect() {
+    const mute = commitHoverMute;
+    let row = mute.row;
+    if (!row || !row.isConnected) {
+      row = mute.row = document.querySelector('.git-history-row[data-gp-commit="' + mute.hash + '"]');
+    }
+    if (!row) return null;
+    const rect = row.getBoundingClientRect();
+    const files = row.nextElementSibling;
+    if (typeof files?.matches !== 'function' || !files.matches('.git-commit-files')) return rect;
+    const filesRect = files.getBoundingClientRect();
+    return {
+      top: Math.min(rect.top, filesRect.top),
+      bottom: Math.max(rect.bottom, filesRect.bottom),
+      left: Math.min(rect.left, filesRect.left),
+      right: Math.max(rect.right, filesRect.right),
+    };
+  }
+  function onCommitHoverMutePointerMove(e) {
+    if (!commitHoverMute) { endCommitHoverMute(); return; }
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+    const rect = commitHoverMuteRect();
+    if (!rect) { endCommitHoverMute(); return; }
+    const slack = 2; // 行缘的亚像素误差
+    if (e.clientX < rect.left - slack || e.clientX > rect.right + slack
+      || e.clientY < rect.top - slack || e.clientY > rect.bottom + slack) {
+      endCommitHoverMute();
     }
   }
   function onCommitRowPointerMove(e) {
@@ -873,6 +931,45 @@
       closeCommitHover();
     }, 900);
   }
+  // 头行时间前的时钟图标：沿用时长胶囊的时钟图标配方（persistent-input.js）。
+  const COMMIT_CLOCK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>';
+  /**
+   * 提交正文 → 列表 / 段落 HTML。提交说明基本按 Markdown 习惯书写：以
+   * - * + • 开头的行是列表项（悬挂缩进，折行与项首文字对齐），其后紧随的
+   * 非空行视为该项的续行；空行分段；**粗体** 生效。其余内容原样保留（含
+   * 缩进，pre-wrap）。不做完整的 Markdown 渲染：弹窗里的链接、图片等外链
+   * 内容不应被激活，这是悬浮卡与对话正文的边界。
+   */
+  function renderCommitBody(body) {
+    const blocks = [];
+    String(body || '').split('\n').forEach((raw) => {
+      if (!raw.trim()) {
+        if (blocks.length && blocks[blocks.length - 1].type !== 'gap') blocks.push({ type: 'gap' });
+        return;
+      }
+      const bullet = /^ {0,3}[-*+•][ \t]+(.*)$/.exec(raw);
+      if (bullet) { blocks.push({ type: 'li', lines: [bullet[1]] }); return; }
+      const last = blocks[blocks.length - 1];
+      if (last && last.type !== 'gap') last.lines.push(raw.trimStart());
+      else blocks.push({ type: 'p', lines: [raw] });
+    });
+    const inline = (text) => esc(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    const lines = (block) => block.lines.map(inline).join('<br>');
+    let html = '';
+    let listOpen = false;
+    blocks.forEach((block) => {
+      if (block.type === 'gap') return;
+      if (block.type === 'li') {
+        if (!listOpen) { html += '<ul class="git-commit-hover-list">'; listOpen = true; }
+        html += '<li>' + lines(block) + '</li>';
+        return;
+      }
+      if (listOpen) { html += '</ul>'; listOpen = false; }
+      html += '<p class="git-commit-hover-p">' + lines(block) + '</p>';
+    });
+    if (listOpen) html += '</ul>';
+    return html;
+  }
   function showCommitHover(row, immediate) {
     closeCommitHover();
     const hash = row?.dataset?.gpCommit || '';
@@ -910,18 +1007,37 @@
         }
       });
       const copyLabel = zh('复制提交号', 'Copy commit hash');
+      // 头行时间 = 相对时间 + (绝对时间，精确到分)；无效日期不显示。
+      const authorDate = commit.authorDate ? new Date(commit.authorDate) : null;
+      const dateText = authorDate && !Number.isNaN(authorDate.getTime())
+        ? authorDate.toLocaleString(undefined, {
+          year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+        })
+        : '';
+      const timeText = [commit.relTime, dateText ? '(' + dateText + ')' : ''].filter(Boolean).join(' ');
+      const avatarChar = String(commit.author || '?').trim().charAt(0).toUpperCase() || '?';
+      // 头行单行：空间不足时「作者 邮箱」整体省略号截断，完整内容放在 title。
+      const authorTitle = commit.authorEmail ? ' title="' + esc(commit.author + ' <' + commit.authorEmail + '>') + '"' : '';
+      // 页脚显示缩写提交号；完整提交号保留在提示里，复制按钮仍复制完整号。
+      const fullHash = commit.fullHash || commit.hash;
+      // 版式按提交的阅读顺序：头行（头像 / 作者与邮箱 / 时间，单行）→ 标题 → 正文 →
+      // 变更统计 → 分隔线 → 页脚（缩写提交号 + 复制 / 引用 / 复制状态）。
       popup.innerHTML = [
+        '<div class="git-commit-hover-head">',
+        '<span class="git-commit-hover-avatar" aria-hidden="true">' + esc(avatarChar) + '</span>',
+        '<span class="git-commit-hover-author"' + authorTitle + '>' + esc(commit.author)
+          + (commit.authorEmail ? ' <span class="git-commit-hover-email">' + esc(commit.authorEmail) + '</span>' : '') + '</span>',
+        (timeText ? '<span class="git-commit-hover-time">' + COMMIT_CLOCK_SVG + '<span>' + esc(timeText) + '</span></span>' : ''),
+        '</div>',
         '<div class="git-commit-hover-subject">' + esc(commit.subject) + '</div>',
-        (commit.body ? '<div class="git-commit-hover-body">' + esc(commit.body) + '</div>' : ''),
+        (commit.body ? '<div class="git-commit-hover-body">' + renderCommitBody(commit.body) + '</div>' : ''),
         '<div class="git-commit-hover-stats">' + esc(zh('正在读取变更统计…', 'Loading change statistics…')) + '</div>',
-        '<div class="git-commit-hover-meta">' + esc(commit.author)
-          + (commit.authorEmail ? ' <' + esc(commit.authorEmail) + '>' : '')
-          + (commit.relTime ? ' · ' + esc(commit.relTime) : '')
-          + (commit.authorDate ? '<br>' + esc(new Date(commit.authorDate).toLocaleString()) : '') + '</div>',
-        '<div class="git-commit-hover-hash-row"><code class="git-commit-hover-hash">' + esc(commit.fullHash || commit.hash) + '</code>'
-          + '<button type="button" class="message-icon-action is-icon-copy git-commit-copy" data-gp-copy-hash="' + esc(commit.fullHash || commit.hash) + '" aria-label="' + esc(copyLabel) + '" title="' + esc(copyLabel) + '"></button></div>',
+        '<div class="git-commit-hover-foot">',
+        '<div class="git-commit-hover-hash-row"><code class="git-commit-hover-hash" title="' + esc(fullHash) + '">' + esc(commit.hash) + '</code>'
+          + '<button type="button" class="message-icon-action is-icon-copy git-commit-copy" data-gp-copy-hash="' + esc(fullHash) + '" aria-label="' + esc(copyLabel) + '" title="' + esc(copyLabel) + '"></button></div>',
         (refs ? '<div class="git-commit-hover-refs">' + refs + '</div>' : ''),
         '<div class="git-commit-hover-copy-status" aria-live="polite"></div>',
+        '</div>',
       ].join('');
       document.body.appendChild(popup);
       const statsRequest = state.commitFiles[commit.hash]
@@ -970,6 +1086,16 @@
   function onCommitHoverIn(e) {
     const row = e.target.closest?.('[data-gp-commit]');
     if (!row || (e.relatedTarget && row.contains(e.relatedTarget))) return;
+    if (e.type === 'focusin') {
+      // 只有键盘聚焦（:focus-visible 成立）才立即打开。鼠标按下行带来的焦点不算：
+      // 打开与否交给悬停计时与点击抑制——否则点击提交行时会先在按下瞬间开一张卡。
+      const keyboard = typeof row.matches !== 'function' || row.matches(':focus-visible');
+      if (!keyboard) return;
+    } else if (isCommitHoverMuted(row)) {
+      // 展开后指针仍在条目区域内：不启动悬停打开判定，记下行供区域判定。
+      commitHoverMute.row = row;
+      return;
+    }
     if (commitHover && row === activeCommitHoverRow) {
       // 指针回到弹窗对应的提交行：保持弹窗，本次移入结束。
       keepCommitHoverOpen();
@@ -1647,13 +1773,16 @@
     });
   }
 
-  function toggleCommit(hash) {
-    if (state.expandedCommit === hash) {
-      state.expandedCommit = '';
-    } else {
-      state.expandedCommit = hash;
-      ensureCommitFiles(hash);
-    }
+  function toggleCommit(hash, row) {
+    const expanding = state.expandedCommit !== hash;
+    state.expandedCommit = expanding ? hash : '';
+    // 点击提交行（展开或折叠）后悬浮卡关闭，且指针离开该条目区域之前不再悬停
+    // 打开——光标必须移出再进来才会重新计时（见 commitHoverMute）。指针此刻停在
+    // 该行上才需要抑制；指针在别处时（键盘操作）下一次移入本身就是重新进入，
+    // 照常计时。
+    closeCommitHover();
+    if (row && typeof row.matches === 'function' && row.matches(':hover')) muteCommitHover(hash);
+    if (expanding) ensureCommitFiles(hash);
     repaint();
   }
 
@@ -1743,7 +1872,7 @@
     const row = e.target.closest?.('[data-gp-commit]');
     if (!row || e.target.closest?.('[data-gp-copy-hash]')) return;
     e.preventDefault();
-    toggleCommit(row.dataset.gpCommit || '');
+    toggleCommit(row.dataset.gpCommit || '', row);
   }
 
   function onPanelBodyClick(e) {
@@ -1775,7 +1904,7 @@
       const commitRow = e.target.closest('[data-gp-commit]');
       if (commitRow && !e.target.closest('.git-commit-files')) {
         e.preventDefault();
-        toggleCommit(commitRow.dataset.gpCommit || '');
+        toggleCommit(commitRow.dataset.gpCommit || '', commitRow);
       }
       return;
     }
@@ -1859,6 +1988,7 @@
       featurePanelBody.removeEventListener('focusin', onCommitHoverIn);
       featurePanelBody.removeEventListener('focusout', onCommitHoverOut);
       closeCommitHover();
+      endCommitHoverMute();
       commitHoverAnchor = null;
       document.body.removeEventListener('click', onBranchMenuClick);
       document.body.removeEventListener('click', onRepoMenuClick);

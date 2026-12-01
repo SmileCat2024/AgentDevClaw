@@ -6,7 +6,13 @@
 // 未指定时用 msedge 通道（PLAYWRIGHT_CHANNEL 可换通道）。
 // 背景：沙箱测试（frontend-git-panel.test.js）只模拟单行上的人工事件序列，测不出
 // 「指针越进相邻提交行 → 弹窗被立即关闭」这类真实命中与几何问题；此处用真实指针轨迹锁定。
-/* global window, document, MutationObserver, currentRuntimeAgentId: writable, focusedAgentId: writable, activeFeaturePanel: writable */
+// 同理，点击提交行后的悬停抑制依赖真实命中（重绘后浏览器重新通告指针下的行、文件清单
+// 与提交行之间是否连续），也在真实浏览器里锁定。
+// 可选：GIT_HOVER_SHOT_DIR 指向一个目录时，额外落弹窗截图（深 / 浅主题 + 长作者）
+// 供人工复核版式；不影响断言。
+// 版式断言（头行单行、统计行同字体、页脚缩写号紫色、页脚下方无多余留白）依赖真实
+// 布局，沙箱测不出，也在本脚本里。
+/* global window, document, getComputedStyle, MutationObserver, currentRuntimeAgentId: writable, focusedAgentId: writable, activeFeaturePanel: writable */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -55,15 +61,23 @@ const BODY = [
   '10 个文件变更 +1646 新增 -193 删除',
 ].join('\n');
 
+// 作者与邮箱都很长的一条：头行单行时被截断的必须是作者，不是时间。
+const LONG_AUTHOR_INDEX = 11;
+const LONG_AUTHOR = {
+  author: 'Alexandrina Constantinescu-Szabo',
+  authorEmail: 'alexandrina.constantinescu-szabo@very-long-example-domain.com',
+};
+
 function makeCommits() {
   const commits = [];
   let prev = null;
   SUBJECTS.forEach((subject, index) => {
     const fullHash = (index.toString(16).padStart(4, '0') + 'abcdef0123456789abcdef0123456789abcdef').slice(0, 40);
+    const longAuthor = index === LONG_AUTHOR_INDEX;
     commits.push({
       hash: fullHash.slice(0, 12), fullHash,
       parents: prev ? [prev] : [],
-      author: 'dev', authorEmail: 'dev@example.com',
+      author: longAuthor ? LONG_AUTHOR.author : 'dev', authorEmail: longAuthor ? LONG_AUTHOR.authorEmail : 'dev@example.com',
       authorDate: '2026-11-28T13:05:21+08:00', relTime: '20 hours ago',
       subject, body: BODY,
       refs: index === 0 ? [{ type: 'head', name: 'main' }] : [],
@@ -144,7 +158,8 @@ try {
   }, PANEL_WIDTH);
   await page.waitForSelector('[data-gp-commit]', { timeout: 10000 });
 
-  // 弹窗身份：每次创建打递增标记，用来断言「保持的是同一个弹窗」而非关掉后重开。
+  // 弹窗身份：每次创建打递增标记，用来断言「保持的是同一个弹窗」而非关掉后重开，
+  // 以及「某个操作期间没有新建过弹窗」（即便开了又关、轮询没赶上）。
   await page.evaluate(() => {
     let seq = 0;
     const stamp = () => {
@@ -153,6 +168,7 @@ try {
     };
     new MutationObserver(stamp).observe(document.body, { childList: true });
     stamp();
+    window.__popupSeq = () => seq;
   });
   const popupState = () => page.evaluate(() => {
     const popup = document.getElementById('git-commit-hover');
@@ -213,6 +229,101 @@ try {
   }, { ...point, hash });
   const closedAtText = (result) => `step ${result.closedAt?.step} (${result.closedAt?.x},${result.closedAt?.y})`;
 
+  // 0) 版式（真实布局，沙箱测不出）。一次量完再逐条报问题，一轮就能看清全部偏差。
+  const measureLayout = () => page.evaluate(() => {
+    const popup = document.getElementById('git-commit-hover');
+    const el = (selector) => popup.querySelector(selector);
+    const rect = (selector) => el(selector).getBoundingClientRect();
+    const style = (selector) => getComputedStyle(el(selector));
+    const probe = document.createElement('span'); // 把 --accent-text 解析成实际颜色
+    probe.style.color = 'var(--accent-text)';
+    popup.appendChild(probe);
+    const accentColor = getComputedStyle(probe).color;
+    probe.remove();
+    const box = popup.getBoundingClientRect();
+    const frame = getComputedStyle(popup);
+    const author = el('.git-commit-hover-author');
+    const time = el('.git-commit-hover-time');
+    const stats = ['.git-commit-hover-file-count', '.git-num.is-add', '.git-num.is-del'];
+    // 页脚下方留白：从页脚里最后一个有内容的元素的下缘量到卡片底边。不能量最后一个
+    // 子元素——复制状态区为空时它就是最后一个子元素，自身的占位高度量不到。
+    const lastContent = [...el('.git-commit-hover-foot').children].filter((node) => node.textContent.trim()).pop();
+    return {
+      authorHeight: author.offsetHeight,
+      authorCenterY: rect('.git-commit-hover-author').top + author.offsetHeight / 2,
+      timeCenterY: rect('.git-commit-hover-time').top + time.offsetHeight / 2,
+      authorRight: rect('.git-commit-hover-author').right,
+      timeLeft: rect('.git-commit-hover-time').left,
+      timeRightGap: box.right - parseFloat(frame.borderRightWidth) - parseFloat(frame.paddingRight) - rect('.git-commit-hover-time').right,
+      timeClipped: time.scrollWidth > time.clientWidth + 1,
+      authorTruncated: author.scrollWidth > author.clientWidth + 1,
+      authorBox: `「${author.textContent}」scrollWidth=${author.scrollWidth} clientWidth=${author.clientWidth} height=${author.offsetHeight}`,
+      timeText: time.textContent,
+      authorTitle: author.getAttribute('title') || '',
+      statsTops: stats.map((selector) => rect(selector).top),
+      statsFamilies: stats.map((selector) => style(selector).fontFamily),
+      hashText: el('.git-commit-hover-hash').textContent,
+      hashColor: style('.git-commit-hover-hash').color,
+      accentColor,
+      belowFooter: box.bottom - lastContent.getBoundingClientRect().bottom,
+      bottomFrame: parseFloat(frame.borderBottomWidth) + parseFloat(frame.paddingBottom),
+      width: box.width,
+    };
+  });
+  // 头行单行的承诺：作者与邮箱只占一行（过长则省略号截断），时间在同一行、靠右、不截断。
+  // 不能只比中心点：作者折成多行时，头行的垂直居中会让两者的中心点仍然重合，所以另查作者高度。
+  const headRowProblems = (m, { truncated }) => {
+    const problems = [];
+    if (m.authorHeight > 24) problems.push(`作者与邮箱折成了多行（${m.authorBox}）`);
+    if (Math.abs(m.authorCenterY - m.timeCenterY) > 2) problems.push(`时间不在作者那一行（作者中心 y=${m.authorCenterY.toFixed(1)}，时间中心 y=${m.timeCenterY.toFixed(1)}）`);
+    if (m.timeLeft < m.authorRight) problems.push(`时间与作者重叠（作者右缘 ${m.authorRight.toFixed(1)}，时间左缘 ${m.timeLeft.toFixed(1)}）`);
+    if (Math.abs(m.timeRightGap) > 1) problems.push(`时间没有靠卡片右缘（差 ${m.timeRightGap.toFixed(1)}px）`);
+    if (m.timeClipped) problems.push(`时间被截断（「${m.timeText}」）`);
+    if (m.authorTruncated !== truncated) problems.push(`${truncated ? '作者与邮箱很长却没有省略号截断' : '作者与邮箱不长却被截断'}（${m.authorBox}）`);
+    return problems;
+  };
+  const layoutProblems = []; // 两个场景的问题合并后一次断言：一轮就能看到全部偏差
+  {
+    await openPopupOnRow(ROW_INDEX);
+    await page.waitForSelector('#git-commit-hover .git-num.is-add');
+    const m = await measureLayout();
+    layoutProblems.push(...headRowProblems(m, { truncated: false }));
+    if (new Set(m.statsFamilies).size !== 1) layoutProblems.push('统计行「N 个文件变更 / 新增 / 删除」字体不一致：' + m.statsFamilies.join(' | '));
+    if (!m.statsTops.every((top) => Math.abs(top - m.statsTops[0]) <= 1)) layoutProblems.push('统计行三项顶边不对齐：' + m.statsTops.map((top) => top.toFixed(1)).join(', '));
+    if (!/^[0-9a-f]{12}$/.test(m.hashText)) layoutProblems.push(`页脚应显示 12 位缩写提交号，实际「${m.hashText}」`);
+    if (m.hashColor !== m.accentColor) layoutProblems.push(`页脚提交号应为紫色强调色 --accent-text（${m.accentColor}），实际 ${m.hashColor}`);
+    if (m.belowFooter > m.bottomFrame + 1) layoutProblems.push(`页脚下方留白过多：页脚最后一个有内容的元素到卡片底边 ${m.belowFooter.toFixed(1)}px，卡片内边距加边框只有 ${m.bottomFrame}px`);
+    console.log(`layout: card width ${m.width}px, time "${m.timeText}", hash ${m.hashText} ${m.hashColor}`);
+  }
+  {
+    await openPopupOnRow(LONG_AUTHOR_INDEX);
+    const m = await measureLayout();
+    layoutProblems.push(...headRowProblems(m, { truncated: true }));
+    const expectedTitle = `${LONG_AUTHOR.author} <${LONG_AUTHOR.authorEmail}>`;
+    if (m.authorTitle !== expectedTitle) layoutProblems.push(`作者与邮箱被截断时提示里应有完整内容：期望「${expectedTitle}」，实际「${m.authorTitle}」`);
+  }
+  assert.deepEqual(layoutProblems, [], '弹窗版式');
+
+  // 0b) 可选截图（人工复核版式用，不断言外观）：弹窗连同四周 16px。
+  if (process.env.GIT_HOVER_SHOT_DIR) {
+    await fs.mkdir(process.env.GIT_HOVER_SHOT_DIR, { recursive: true });
+    const shotClip = (rect) => ({
+      x: Math.max(0, rect.left - 16), y: Math.max(0, rect.top - 16),
+      width: rect.right - rect.left + 32, height: rect.bottom - rect.top + 32,
+    });
+    const { popup } = await openPopupOnRow(ROW_INDEX);
+    const clip = shotClip(popup.rect);
+    await page.screenshot({ path: `${process.env.GIT_HOVER_SHOT_DIR}/git-hover-dark.png`, clip });
+    const theme = await page.evaluate(() => document.body.dataset.theme);
+    await page.evaluate(() => { document.body.dataset.theme = 'light'; });
+    await page.screenshot({ path: `${process.env.GIT_HOVER_SHOT_DIR}/git-hover-light.png`, clip });
+    await page.evaluate((value) => { document.body.dataset.theme = value; }, theme);
+    const long = await openPopupOnRow(LONG_AUTHOR_INDEX);
+    await page.screenshot({ path: `${process.env.GIT_HOVER_SHOT_DIR}/git-hover-dark-long-author.png`, clip: shotClip(long.popup.rect) });
+    await page.mouse.move(4, 4);
+    await page.waitForTimeout(SETTLE_MS);
+  }
+
   // 1) 移入走廊（回归）：从提交行斜向弹窗右下角会越过下方的相邻提交行。靠下的行
   //    （弹窗被视口底部顶起、顶边高于行）斜向右上角才会越过上方的相邻行——弹窗
   //    顶边与行顶边齐平时，指向右上角的路径按几何不会穿过上方的行。两种路径全程
@@ -229,7 +340,14 @@ try {
       assert.ok(popup.rect.top < above.y, '夹具前提：弹窗顶边高于上一行，斜向右上角的轨迹会越过上方相邻行');
     }
     const target = pick(start, popup.rect);
-    const waypoint = { x: start.x + (target.x - start.x) * 0.25, y: start.y + (target.y - start.y) * 0.25 };
+    // 停驻点 = 连线上相邻行的行中心：已离开当前行、落在相邻行上，且尚未到达弹窗。
+    // 不用固定比例：卡片高度变化会改变角点位置，固定比例可能还没走出当前行。
+    const direction = Math.sign(target.y - start.y);
+    const neighbor = await page.locator('[data-gp-commit]').nth(index + direction).boundingBox();
+    const waypointY = neighbor.y + neighbor.height / 2;
+    const reach = (waypointY - start.y) / (target.y - start.y);
+    assert.ok(reach > 0 && reach < 1, `夹具前提：相邻行的行中心落在起点到弹窗角点的连线上（比例 ${reach.toFixed(2)}）`);
+    const waypoint = { x: start.x + (target.x - start.x) * reach, y: waypointY };
     let result = await glide(start, waypoint, popup.tag);
     assert.ok(!result.closedAt, `${name}：进入走廊途中弹窗被关闭于 ${closedAtText(result)}`);
     const hit = await pointHit(waypoint, hash);
@@ -341,8 +459,83 @@ try {
     assert.equal(await popupState(), null, '快速扫过并移出后不应弹出');
   }
 
+  // 6) 点击提交行后的悬停抑制：点击提交行展开 → 弹窗立即关闭，按下到松开之间也不新开
+  //    一张；指针留在条目区域（提交行 + 其下展开的文件清单）内移动、重绘后浏览器重新
+  //    通告指针下的行，都不重新计时。抑制只作用于被点击的那一条：移到别的行照常打开；
+  //    移出条目区域再回到该行，才按延迟重新打开。折叠那次点击同样如此：已打开的弹窗
+  //    立即关闭，光标移出该行再进入才重新打开。
+  {
+    const { start } = await openPopupOnRow(ROW_INDEX);
+    const seqBefore = await page.evaluate(() => window.__popupSeq());
+    await page.mouse.click(start.x, start.y);
+    await assertClosedSoon('展开条目', await waitPopupGone(CLOSE_GRACE_MS + 800));
+    assert.equal(await page.evaluate(() => window.__popupSeq()), seqBefore, '展开点击的按下与松开之间不新开弹窗（不闪烁）');
+    const row = page.locator('[data-gp-commit]').nth(ROW_INDEX);
+    const expandedHash = (await row.getAttribute('data-gp-commit')).slice(0, 4);
+    assert.ok((await row.getAttribute('class')).includes('is-expanded'), '夹具前提：该条目已展开');
+    const files = await row.locator('xpath=following-sibling::*[1]').boundingBox();
+    const rowBox = await row.boundingBox();
+    assert.ok(files && files.y < rowBox.y + rowBox.height + 2, '夹具前提：展开的文件清单紧随提交行之下');
+
+    let at = start;
+    const drift = async (to, steps = 10) => { // 只移动指针，不看弹窗
+      for (let step = 1; step <= steps; step++) {
+        await page.mouse.move(at.x + (to.x - at.x) * step / steps, at.y + (to.y - at.y) * step / steps);
+        await page.waitForTimeout(15);
+      }
+      at = to;
+    };
+    const assertStaysClosed = async (what) => {
+      await page.waitForTimeout(OPEN_DELAY_MS + 400); // 超过打开延迟仍未出现 = 没有在计时
+      assert.equal(await popupState(), null, what);
+    };
+    await assertStaysClosed('展开后指针留在提交行上：弹窗保持关闭');
+    const inFileList = { x: start.x, y: files.y + Math.min(files.height / 2, 30) };
+    await drift(inFileList);
+    assert.equal((await pointHit(inFileList, expandedHash)).overRow, false, '夹具前提：指针已在文件清单上');
+    await assertStaysClosed('在展开的文件清单内停留：弹窗保持关闭');
+    await drift(start);
+    await assertStaysClosed('从文件清单回到提交行（未离开条目区域）：弹窗保持关闭');
+
+    const next = page.locator('[data-gp-commit]').nth(ROW_INDEX + 1);
+    const nextHash = (await next.getAttribute('data-gp-commit')).slice(0, 4);
+    const nextBox = await next.boundingBox();
+    await drift({ x: nextBox.x + nextBox.width * 0.75, y: nextBox.y + nextBox.height / 2 });
+    let state = null;
+    for (const deadline = Date.now() + OPEN_DELAY_MS + 1000; Date.now() < deadline;) {
+      state = await popupState();
+      if (state?.row === nextHash) break;
+      await page.waitForTimeout(30);
+    }
+    assert.equal(state?.row, nextHash, '抑制只作用于被展开的条目：相邻行照常按延迟打开');
+    await drift(start);
+    for (const deadline = Date.now() + OPEN_DELAY_MS + 1000; Date.now() < deadline;) {
+      state = await popupState();
+      if (state?.row === expandedHash) break;
+      await page.waitForTimeout(30);
+    }
+    assert.equal(state?.row, expandedHash, '移出条目区域后重新进入：按延迟重新打开');
+
+    // 折叠那次点击同样不再弹出：已打开的弹窗立即关闭，按下到松开之间不新开一张；
+    // 光标留在行上不再出现，移出该行再进入才按延迟重新打开。
+    const seqOpen = await page.evaluate(() => window.__popupSeq());
+    await page.mouse.click(start.x, start.y);
+    await assertClosedSoon('折叠条目', await waitPopupGone(CLOSE_GRACE_MS + 800));
+    assert.equal(await page.evaluate(() => window.__popupSeq()), seqOpen, '折叠点击的按下与松开之间不新开弹窗（不闪烁）');
+    assert.ok(!(await row.getAttribute('class')).includes('is-expanded'), '夹具前提：该条目已折叠');
+    await assertStaysClosed('折叠后光标留在提交行上：弹窗保持关闭');
+    await drift({ x: VIEWPORT.width - 2, y: start.y }, 6); // 移出面板
+    await drift(start, 6);
+    for (const deadline = Date.now() + OPEN_DELAY_MS + 1000; Date.now() < deadline;) {
+      state = await popupState();
+      if (state?.row === expandedHash) break;
+      await page.waitForTimeout(30);
+    }
+    assert.equal(state?.row, expandedHash, '折叠后光标移出再进入：按延迟重新打开');
+  }
+
   assert.deepEqual(errors, []);
-  console.log('PASS: 斜向弹窗两个角点越过上下相邻行时保持同一弹窗且区域内不计时、回到原行不闪烁、纵向浏览立即让位、移出列表块或弹窗立即关闭、缝里不关闭、快速扫过不误弹。');
+  console.log('PASS: 头行单行（时间不截断、作者与邮箱较长时省略号截断）、统计行同字体、页脚缩写提交号为紫色且下方无多余留白；斜向弹窗两个角点越过上下相邻行时保持同一弹窗且区域内不计时、回到原行不闪烁、纵向浏览立即让位、移出列表块或弹窗立即关闭、缝里不关闭、快速扫过不误弹、点击提交行（展开或折叠）后弹窗立即关闭且光标移出条目区域前不再悬停打开。');
 } finally {
   await browser.close();
 }

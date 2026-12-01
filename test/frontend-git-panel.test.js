@@ -145,6 +145,7 @@ async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) 
   ctx.__fireBody = (type, event) => (bodyListeners[type] || []).forEach((fn) => fn(event));
   ctx.__fireDocument = (type, event) => (docListeners[type] || []).forEach((fn) => fn(event));
   ctx.__fireDocBody = (type, event) => (docBodyListeners[type] || []).forEach((fn) => fn(event));
+  ctx.__documentListenerCount = (type) => (docListeners[type] || []).length;
   ctx.loadSource('public/src/modules/claw-host.js');
   await loadGitGraphInto(ctx);
   const mod = loadEsmPluginInSandbox(ctx, 'public/src/panel-plugins/git.js');
@@ -182,8 +183,10 @@ describe('git-panel 刷新链路稳定性', () => {
 
       let hoverRow = {
         isConnected: true,
-        matches: (selector) => selector === ':hover' && hoverRow.isHovered,
+        matches: (selector) => (selector === ':hover' && hoverRow.isHovered)
+          || (selector === ':focus-visible' && hoverRow.isFocusVisible),
         isHovered: true,
+        isFocusVisible: true, // 键盘聚焦（Tab 到提交行）
         dataset: { gpCommit: 'a1b2c3d4e5f6' },
         attributes: {},
         setAttribute(name, value) { this.attributes[name] = value; },
@@ -193,7 +196,8 @@ describe('git-panel 刷新链路稳定性', () => {
       ctx.__fireBody('focusin', { type: 'focusin', target: { closest: () => hoverRow } });
       const popup = ctx.__appendedBodyNodes.find((node) => node.className === 'git-commit-hover');
       assert.ok(popup, '键盘聚焦提交行会创建悬浮信息卡');
-      assert.ok(popup.innerHTML.includes('a1b2c3d4e5f6789012345678901234567890abcd'), '卡片显示完整提交哈希');
+      assert.match(popup.innerHTML, /<code[^>]*>a1b2c3d4e5f6<\/code>/, '卡片显示缩写提交号');
+      assert.match(popup.innerHTML, /<code[^>]*title="a1b2c3d4e5f6789012345678901234567890abcd"/, '完整提交号保留为提示');
       assert.ok(popup.innerHTML.includes('x') && popup.innerHTML.includes('1 day ago'), '卡片显示作者与相对时间');
       assert.ok(popup.innerHTML.includes('init'), '卡片显示提交标题');
       assert.ok(popup.innerHTML.includes('Detailed commit explanation'), '卡片显示完整提交说明正文');
@@ -421,6 +425,228 @@ describe('git-panel 刷新链路稳定性', () => {
       firePointer(ctx, 'pointerover', row, null, 600, 193);
       ctx.__advanceTimers(2000);
       assert.equal(inSeam.isConnected, true, '从缝回到提交行：弹窗保持');
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
+  // 悬浮卡改版式的边界是「功能不变」：信息项一个不少（作者 / 邮箱 / 相对与绝对
+  // 时间 / 标题 / 正文 / 变更统计 / 缩写提交号 + 完整号复制 / 引用 / 复制状态），并按
+  // 阅读顺序组织：头行 → 标题 → 正文 → 统计 → 页脚。正文按提交说明的书写习惯
+  // 排版（列表项、续行、**粗体**），其中的标记不被当成 HTML 或链接执行。
+  it('悬浮卡：信息项完整、按阅读顺序组织，正文列表化且不激活其中的标记', async () => {
+    const commit = {
+      ...okGraph.commits[0],
+      subject: 'feat(core,viewer): interrupt 线性化取消 durable 命令',
+      body: [
+        '- **Viewer handleInterrupt** 在 UDS 写出前提交取消截点：<cancel>',
+        '  写盘失败返回 503 且队列不动',
+        '- 已取消 commandId 的重投递返回 command_cancelled',
+        '',
+        'See [docs](https://example.invalid) & notes',
+      ].join('\n'),
+      refs: [{ type: 'head', name: 'main' }, { type: 'remote', name: 'origin/main' }, { type: 'tag', name: 'v1.0' }],
+    };
+    const ctx = await makeSandbox({ fetchImpl: goodFetch({ ...okGraph, commits: [commit] }) });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const popup = await openHoverPopup(ctx, makeHoverRow(commit.hash), TALL_POPUP_RECT);
+      const html = popup.innerHTML;
+      // 取 [start, end) 区块：后一区块必须排在前一区块之后，顺序错即断言失败。
+      const section = (start, end) => {
+        const from = html.indexOf(start);
+        const to = end ? html.indexOf(end, from + 1) : html.length;
+        assert.ok(from >= 0 && to > from, '区块存在且按顺序排列：' + start);
+        return html.slice(from, to);
+      };
+      const head = section('git-commit-hover-head"', 'git-commit-hover-subject"');
+      const subject = section('git-commit-hover-subject"', 'git-commit-hover-body"');
+      const body = section('git-commit-hover-body"', 'git-commit-hover-stats"');
+      section('git-commit-hover-stats"', 'git-commit-hover-foot"');
+      const foot = section('git-commit-hover-foot"', null);
+
+      assert.match(head, /x [\s\S]*dev@example\.com/, '头行：作者与邮箱');
+      assert.match(head, /title="x &lt;dev@example\.com&gt;"/, '头行：作者与邮箱被截断时，完整内容可从提示看到');
+      assert.match(head, /1 day ago \([^)]+\)/, '头行：相对时间，括号内附绝对时间');
+      assert.ok(subject.includes(commit.subject), '标题');
+      const items = [...body.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((m) => m[1]);
+      assert.deepEqual(items, [
+        '<strong>Viewer handleInterrupt</strong> 在 UDS 写出前提交取消截点：&lt;cancel&gt;<br>写盘失败返回 503 且队列不动',
+        '已取消 commandId 的重投递返回 command_cancelled',
+      ], '列表项各成一条、续行留在所属项内另起一行、**粗体** 生效、尖括号标记被转义');
+      assert.match(body, /See \[docs\]\(https:\/\/example\.invalid\) &amp; notes/, '空行后的段落原样显示');
+      assert.doesNotMatch(body, /<a[\s>]/, '正文里的链接写法不被激活');
+
+      assert.match(foot, /<code[^>]*>a1b2c3d4e5f6<\/code>/, '页脚：缩写提交号');
+      assert.match(foot, /<code[^>]*title="a1b2c3d4e5f6789012345678901234567890abcd"/, '页脚：完整提交号保留为提示');
+      assert.match(foot, /<button[^>]*data-gp-copy-hash="a1b2c3d4e5f6789012345678901234567890abcd"/, '页脚：复制按钮复制完整提交号');
+      for (const name of ['main', 'origin/main', 'v1.0']) assert.ok(foot.includes(name), '页脚：引用 ' + name);
+      assert.match(foot, /git-commit-hover-copy-status" aria-live="polite"><\/div><\/div>$/, '复制状态区（读屏播报）在页脚末尾');
+
+      const css = await readFile(new URL('../public/styles/layout.css', import.meta.url), 'utf8');
+      assert.match(css, /\.git-commit-hover-foot\s*\{[^}]*border-top:\s*1px solid var\(--glass-border\)/, '页脚与正文之间有分隔线');
+      assert.match(css, /\.git-commit-hover-list\s*\{[^}]*padding-left:\s*\d+px[^}]*list-style:\s*disc/s, '列表项悬挂缩进');
+      assert.match(css, /body\[data-theme="light"\] \.git-commit-hover-avatar\s*\{/, '头像渐变底提供浅色主题伴生规则');
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
+  // 展开条目：弹窗立即关闭；指针离开条目区域（提交行 + 展开的文件清单）之前
+  // 不再启动悬停打开判定——区域内的移动、重绘后浏览器重新通告指针下的行，都
+  // 不算重新进入；移出区域后再进入，才重新按延迟打开。
+  it('展开提交条目：弹窗立即关闭，指针离开条目区域前不再悬停打开，移出后重新进入才重新计时', async () => {
+    const ctx = await makeSandbox({
+      fetchImpl: async (url) => {
+        if (url.endsWith('/commit_files')) {
+          return { ok: true, json: async () => ({ ok: true, files: [{ path: 'a.js', added: 3, removed: 2 }] }) };
+        }
+        return goodFetch()(url);
+      },
+    });
+    const hash = okGraph.commits[0].hash;
+    // 提交行 x∈[240,900] y∈[180,206]；展开的文件清单紧随其下 y∈[206,300]。
+    const row = makeHoverRow(hash, { top: 180, left: 240, right: 900, bottom: 206 });
+    row.nextElementSibling = {
+      matches: (selector) => selector === '.git-commit-files',
+      getBoundingClientRect: () => ({ top: 206, left: 300, right: 900, bottom: 300 }),
+    };
+    const popups = () => popupsOf(ctx);
+    const pointer = (...args) => firePointer(ctx, ...args);
+    const documentPointer = (y) => ctx.__fireDocument('pointermove', { clientX: 600, clientY: y });
+    const clickRow = () => ctx.__fireBody('click', {
+      target: { closest: (selector) => (selector === '[data-gp-commit]' ? row : null) },
+      preventDefault() {},
+    });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const popup = await openHoverPopup(ctx, row, TALL_POPUP_RECT);
+      assert.equal(popups().length, 1, '预置：悬停后弹窗已打开');
+
+      clickRow();
+      assert.ok(ctx.__gitPanel.render().includes('is-expanded" style=')
+        || /git-history-row[^"]*is-expanded[^"]*"[^>]*data-gp-commit="a1b2c3d4e5f6"/.test(ctx.__gitPanel.render()), '点击展开该条目');
+      assert.equal(popup.isConnected, false, '展开时弹窗立即关闭');
+
+      // 重绘后浏览器重新通告指针下的行；随后指针在行内、文件清单内移动。
+      pointer('pointerover', row, null, 600, 193);
+      documentPointer(193);
+      pointer('pointerover', row, null, 600, 193);
+      documentPointer(250);
+      pointer('pointerover', row, null, 600, 193);
+      ctx.__advanceTimers(2000);
+      assert.equal(popups().length, 1, '条目区域内不启动悬停打开判定');
+
+      // 移出条目区域（到下方相邻行），再重新进入：先等悬停延迟，停留后打开。
+      documentPointer(320);
+      assert.equal(ctx.__documentListenerCount('pointermove'), 0, '离开条目区域后不再跟踪指针');
+      pointer('pointerover', row, null, 600, 193);
+      assert.equal(popups().length, 1, '重新进入后先等待悬停延迟');
+      ctx.__advanceTimers(450);
+      assert.equal(popups().length, 2, '重新进入并停留后弹窗打开');
+      assert.equal(popups().at(-1).isConnected, true);
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
+  // 点击提交行之后（展开或折叠）弹窗都不再出现：鼠标按下带来的焦点（:focus-visible
+  // 不成立）不开卡，重绘后浏览器重新通告指针下的行也不计时——光标必须移出该行再
+  // 进入，才按延迟重新打开。键盘聚焦（:focus-visible 成立）照旧立即打开，见上面的
+  // 「提交历史悬浮卡可移入且复制完整提交号」用例。
+  const clickHarness = async () => {
+    const ctx = await makeSandbox({ fetchImpl: goodFetch() });
+    const row = makeHoverRow(okGraph.commits[0].hash); // 指针停在该行上；matches(':focus-visible') 为 false
+    row.isHovered = true;
+    const popups = () => popupsOf(ctx);
+    // 一次真实点击：按下（行获得焦点）→ 松开（click）→ 重绘后浏览器重新通告指针下的行
+    const clickRow = () => {
+      ctx.__fireBody('focusin', { type: 'focusin', target: { closest: () => row } });
+      ctx.__fireBody('click', {
+        target: { closest: (selector) => (selector === '[data-gp-commit]' ? row : null) },
+        preventDefault() {},
+      });
+      firePointer(ctx, 'pointerover', row, null, 600, 193);
+    };
+    const isExpanded = () => /git-history-row[^"]*is-expanded[^"]*"[^>]*data-gp-commit="a1b2c3d4e5f6"/.test(ctx.__gitPanel.render());
+    const leaveRow = () => ctx.__fireDocument('pointermove', { clientX: 600, clientY: 320 }); // 到下方相邻行
+    const enterRow = () => firePointer(ctx, 'pointerover', row, null, 600, 193);
+    const popupCountAfter = (ms) => { ctx.__advanceTimers(ms); return popups().length; };
+    ctx.__gitPanel.onOpen();
+    await tick(); await tick();
+    return { ctx, popups, clickRow, isExpanded, leaveRow, enterRow, popupCountAfter };
+  };
+
+  it('展开后光标没移出就再次点击折叠：弹窗始终不出现，移出再进入才打开', async () => {
+    const h = await clickHarness();
+    try {
+      h.clickRow();
+      assert.ok(h.isExpanded(), '第一次点击：展开');
+      assert.equal(h.popupCountAfter(2000), 0, '展开后弹窗没有出现');
+
+      h.clickRow();
+      assert.equal(h.isExpanded(), false, '第二次点击：折叠');
+      assert.equal(h.popups().length, 0, '按下到松开之间不新开弹窗');
+      assert.equal(h.popupCountAfter(2000), 0, '折叠后光标仍在行上：弹窗不出现');
+      assert.equal(h.ctx.__documentListenerCount('pointermove'), 1, '仍在等待光标移出该行');
+
+      h.leaveRow();
+      assert.equal(h.ctx.__documentListenerCount('pointermove'), 0, '移出后不再跟踪指针');
+      h.enterRow();
+      assert.equal(h.popups().length, 0, '重新进入后先等待悬停延迟');
+      assert.equal(h.popupCountAfter(450), 1, '移出再进入后弹窗打开');
+    } finally {
+      h.ctx.__disposeTimers();
+    }
+  });
+
+  it('弹窗已打开时点击折叠：弹窗立即关闭，光标移出再进入才重新打开', async () => {
+    const h = await clickHarness();
+    try {
+      h.clickRow();
+      assert.ok(h.isExpanded(), '预置：点击展开');
+      h.leaveRow();
+      h.enterRow();
+      assert.equal(h.popupCountAfter(450), 1, '预置：移出再进入后弹窗打开');
+
+      h.clickRow();
+      assert.equal(h.isExpanded(), false, '点击折叠');
+      assert.equal(h.popups()[0].isConnected, false, '折叠时弹窗立即关闭');
+      assert.equal(h.popups().length, 1, '按下到松开之间不新开弹窗');
+      assert.equal(h.popupCountAfter(2000), 1, '折叠后光标仍在行上：弹窗不再出现');
+
+      h.leaveRow();
+      assert.equal(h.ctx.__documentListenerCount('pointermove'), 0, '移出后不再跟踪指针');
+      h.enterRow();
+      assert.equal(h.popups().length, 1, '重新进入后先等待悬停延迟');
+      assert.equal(h.popupCountAfter(450), 2, '移出再进入后弹窗打开');
+    } finally {
+      h.ctx.__disposeTimers();
+    }
+  });
+
+  // 指针不在行上时展开（键盘 Enter / Space）：没有「还在条目区域内」可言，不
+  // 抑制悬停——下一次移入就是重新进入，照常按延迟打开。
+  it('指针不在行上时展开条目不抑制悬停，移入照常按延迟打开', async () => {
+    const ctx = await makeSandbox({ fetchImpl: goodFetch() });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const row = makeHoverRow(okGraph.commits[0].hash); // isHovered 为 false：指针不在行上
+      ctx.__fireBody('keydown', {
+        key: 'Enter',
+        target: { closest: (selector) => (selector === '[data-gp-commit]' ? row : null) },
+        preventDefault() {},
+      });
+      assert.ok(/git-history-row[^"]*is-expanded[^"]*"[^>]*data-gp-commit="a1b2c3d4e5f6"/.test(ctx.__gitPanel.render()), '键盘展开该条目');
+      assert.equal(ctx.__documentListenerCount('pointermove'), 0, '指针不在条目区域内：不跟踪指针');
+      row.isHovered = true;
+      firePointer(ctx, 'pointerover', row, null, 600, 193);
+      assert.equal(popupsOf(ctx).length, 0, '移入后先等待悬停延迟');
+      ctx.__advanceTimers(450);
+      assert.equal(popupsOf(ctx).length, 1, '停留后照常打开');
     } finally {
       ctx.__disposeTimers();
     }

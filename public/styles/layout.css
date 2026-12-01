@@ -8634,15 +8634,17 @@ body[data-theme="light"] .git-history-row:hover {
   font-weight: 600;
 }
 
-/* 提交悬浮信息卡：延迟展示，固定在视口中并优先出现在历史行右侧。 */
+/* 提交悬浮信息卡：延迟展示，固定在视口中并优先出现在历史行右侧。
+   版式按提交的阅读顺序：头行（头像 / 作者与邮箱 / 时间，单行）→ 标题 → 正文 →
+   变更统计 → 分隔线 → 页脚（缩写提交号 + 复制 / 引用 / 复制状态）。 */
 .git-commit-hover {
   position: fixed;
   z-index: 12000;
   box-sizing: border-box;
-  width: min(360px, calc(100vw - 16px));
+  width: min(480px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow-y: auto;
-  padding: 12px;
+  padding: 12px 16px 12px;
   border: 1px solid var(--glass-border);
   border-radius: 10px;
   background: var(--glass-bg);
@@ -8651,57 +8653,144 @@ body[data-theme="light"] .git-history-row:hover {
   box-shadow: 0 8px 28px rgba(0,0,0,0.3);
   pointer-events: auto;
   overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
 }
+
+/* 头行单行：作者首字头像 + 作者与邮箱 + 时间（靠右）。头像沿用
+   .ph-project-dropdown-avatar 配方（首字 + 渐变底），圆形对齐提交卡片的作者头像。 */
+.git-commit-hover-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.git-commit-hover-avatar {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: linear-gradient(135deg, rgba(255,255,255,0.1), rgba(255,255,255,0.04));
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+body[data-theme="light"] .git-commit-hover-avatar {
+  background: linear-gradient(135deg, rgba(0,0,0,0.06), rgba(0,0,0,0.02));
+}
+
+/* 空间不足时「作者 邮箱」整体省略号截断（完整内容在 title），时间不换行不截断。 */
+.git-commit-hover-author {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.git-commit-hover-email {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.git-commit-hover-time {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  line-height: 16px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.git-commit-hover-time svg { flex: none; }
 
 .git-commit-hover-subject {
+  margin-top: 10px;
   font-size: 13px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
+/* 正文：列表项悬挂缩进（折行与项首文字对齐），**粗体** 提亮；段落与列表
+   之间 6px，同列表项之间 2px。 */
 .git-commit-hover-body {
   margin-top: 6px;
   max-height: min(180px, 30vh);
   overflow-y: auto;
   color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 13px;
+  line-height: 1.55;
   white-space: pre-wrap;
 }
+
+.git-commit-hover-body strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.git-commit-hover-body > :first-child { margin-top: 0; }
+
+.git-commit-hover-p { margin: 6px 0 0; }
+
+.git-commit-hover-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  list-style: disc;
+}
+
+.git-commit-hover-list li + li { margin-top: 2px; }
 
 .git-commit-hover-stats {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 10px;
   color: var(--text-secondary);
   font-size: 12px;
 }
 
 .git-commit-hover-file-count { color: var(--text-secondary); }
-.git-commit-hover-stats .git-num { font-size: 12px; }
 
-.git-commit-hover-meta {
-  margin-top: 8px;
-  color: var(--text-secondary);
+/* .git-num 是列表里的数字胶囊（等宽字体）；卡片里「+N 新增」「-N 删除」是与
+   「N 个文件变更」并排的文字，须用同一字体，否则中文字形与基线都对不齐。 */
+.git-commit-hover-stats .git-num {
   font-size: 12px;
+  font-family: inherit;
+}
+
+/* 页脚：分隔线之下是提交号 + 复制、引用胶囊、复制状态 */
+.git-commit-hover-foot {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--glass-border);
 }
 
 .git-commit-hover-hash-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
   min-width: 0;
 }
 
 .git-commit-hover-hash {
-  min-width: 0;
-  color: var(--text-muted);
-  font-family: var(--font-monospace, monospace);
-  font-size: 11px;
+  flex: none;
+  /* 缩写提交号用项目紫色强调色（薰衣草紫，带浅色主题伴生值）标识 */
+  color: var(--accent-text);
+  /* 项目通行的代码等宽字体配方（同 .bash-command / .gen-ui-code-block） */
+  font-family: "Fira Code", "Cascadia Code", "Source Code Pro", "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
   user-select: text;
-  overflow-wrap: anywhere;
 }
 
 .git-commit-hover .git-commit-copy {
@@ -8728,12 +8817,15 @@ body[data-theme="light"] .git-history-row:hover {
   outline: none;
 }
 
+/* 读屏播报区常驻 DOM（不整体隐藏，插入文本时才能播报）；为空时不占高度，
+   页脚下方不留空白。 */
 .git-commit-hover-copy-status {
-  min-height: 16px;
-  margin-top: 4px;
   color: var(--text-secondary);
   font-size: 11px;
+  line-height: 16px;
 }
+
+.git-commit-hover-copy-status:not(:empty) { margin-top: 4px; }
 
 .git-commit-hover-refs {
   display: flex;
