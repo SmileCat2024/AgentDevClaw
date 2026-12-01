@@ -525,8 +525,8 @@ export function createPortalLines({
     log(`渠道 ${carrier} 无可用发送入口`, 'warn');
   }
 
-  /** 关闭全部连接与订阅（进程退出 / 测试收尾）。 */
-  function close() {
+  /** 停掉门户持有的出站订阅；渠道 Feature 各自管理网关。 */
+  function stopOutboundListener() {
     started = false;
     try { sseAbort?.abort(); } catch { /* 已断开 */ }
     sseAbort = null;
@@ -536,6 +536,11 @@ export function createPortalLines({
       reconnectWake = null;
       wake();
     }
+  }
+
+  /** 关闭订阅及门户登记的全部连接。 */
+  function close() {
+    stopOutboundListener();
     for (const carrier of [...connections.keys()]) {
       void disconnectCarrier(carrier);
     }
@@ -546,6 +551,7 @@ export function createPortalLines({
     disconnectCarrier,
     syncLines,
     startOutboundListener,
+    stopOutboundListener,
     close,
     /** 线路快照（供接线员工具与调试）。 */
     snapshot: () => [...connections.values()].map((c) => ({

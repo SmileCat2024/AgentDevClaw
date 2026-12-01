@@ -18,9 +18,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import net from 'node:net';
-import { fork, spawn } from 'node:child_process';
-import { once } from 'node:events';
+
+import { fork } from 'node:child_process';
+import { startRuntimeViewer } from './helpers/runtime-viewer.js';
+import { waitForChildMessage, stopChild } from './helpers/test-child-process.js';
 
 const DATA_ROOT = mkdtempSync(join(tmpdir(), 'claw-ph-project-config-runtime-'));
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
@@ -45,21 +46,8 @@ function writeLayer(filePath, content) {
   writeFileSync(filePath, JSON.stringify(content, null, 2), 'utf8');
 }
 
-function waitMessage(child, predicate) {
-  return new Promise((resolve, reject) => {
-    const clean = () => { clearTimeout(timer); child.off('message', message); child.off('exit', exit); };
-    const message = (value) => { if (predicate(value)) { clean(); resolve(value); } };
-    const exit = (code) => { clean(); reject(new Error(`Runtime exited: ${code}`)); };
-    const timer = setTimeout(() => { clean(); reject(new Error('Runtime evidence missing')); }, 5000);
-    child.on('message', message); child.on('exit', exit);
-  });
-}
-
-async function stop(child) {
-  if (!child || child.exitCode !== null) return;
-  const exited = once(child, 'exit');
-  child.kill();
-  await exited;
+function waitMessage(child, predicate, label = 'runtime fixture IPC') {
+  return waitForChildMessage(child, predicate, label);
 }
 
 test('real shared runtime: D / A / B sessions assemble isolated configs in one process', async () => {
@@ -83,35 +71,13 @@ test('real shared runtime: D / A / B sessions assemble isolated configs in one p
     { id: 'sessionB', workspaceAgentId: 'main', projectId: projectB.id },
   ] }), 'utf8');
 
-  const reserve = net.createServer();
-  reserve.listen(0, '127.0.0.1');
-  await once(reserve, 'listening');
-  const port = reserve.address().port;
-  await new Promise((resolve) => reserve.close(resolve));
-
-  const env = {
-    ...process.env,
-    AGENTDEV_DATA_DIR: DATA_ROOT,
-    AGENTDEV_PORT: String(port),
-    AGENTDEV_VIEWER_PORT: String(port),
-    AGENTDEV_OPEN_BROWSER: 'false',
-    FIXTURE_DIR_D: dirD,
-    AGENTDEV_UDS_PATH: process.platform === 'win32'
-      ? `\\\\.\\pipe\\claw-ph-fc-rt-${Date.now()}`
-      : join(DATA_ROOT, 'viewer.sock'),
-  };
-
   let viewer;
   let runtime;
   let output = '';
   try {
-    viewer = spawn(process.execPath, ['node_modules/@agentdevjs/viewer/dist/cli/viewer.js'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { clean(); reject(new Error('Viewer did not start')); }, 5000);
-      const data = (chunk) => { output += String(chunk); if (/listening|running|启动|started/i.test(output)) { clean(); resolve(); } };
-      const clean = () => { clearTimeout(timer); viewer.stdout.off('data', data); viewer.stderr.off('data', data); };
-      viewer.stdout.on('data', data); viewer.stderr.on('data', data);
-    });
+    const fixture = await startRuntimeViewer(DATA_ROOT, { FIXTURE_DIR_D: dirD });
+    viewer = fixture.viewer;
+    const { env } = fixture;
 
     runtime = fork('scripts/run-prebuilt-agent.js', ['test/fixtures/ph-project-config', agentId, 'Probe', 'sessionA'], { env, silent: true });
     runtime.stdout.on('data', (chunk) => { output += String(chunk); });
@@ -145,8 +111,11 @@ test('real shared runtime: D / A / B sessions assemble isolated configs in one p
     error.message += '\n' + output.slice(-2500);
     throw error;
   } finally {
-    await stop(runtime);
-    await stop(viewer);
+    try {
+      await stopChild(runtime, 'runtime fixture cleanup');
+    } finally {
+      await viewer?.stop();
+    }
     rmSync(DATA_ROOT, { recursive: true, force: true });
     for (const dir of EXTERNAL_ROOTS) rmSync(dir, { recursive: true, force: true });
   }

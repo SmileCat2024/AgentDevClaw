@@ -498,6 +498,12 @@ export class QQBotProgrammingHelperAgent extends BasicAgent {
     return connected;
   }
 
+  async onDestroy(ctx) {
+    // The outbound subscription otherwise holds the runtime open after disposal.
+    this._portalLines?.stopOutboundListener();
+    await super.onDestroy(ctx);
+  }
+
   async onInitiate(ctx) {
     await super.onInitiate(ctx);
 

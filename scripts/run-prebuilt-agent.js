@@ -770,6 +770,7 @@ class SessionLifecycle {
   async removeInternal() {
     this.disposed = true;
     this.inputLoopRunning = false;
+    this.passiveMailboxLoop?.stop();
     this.coderJobDispatch?.close();
     this.coderJobExecution?.close();
     this.coderJobFollowup?.close();
@@ -848,13 +849,10 @@ async function closeHostedSession(sessionId, { notify = true, expectedSession = 
           }
         }
       }
-      if (sessions.size === 0) {
-        console.log('[ProtoClaw Runtime] 最后一个 session 已退出，关闭进程');
-        process.exit(0);
-      }
       return true;
     } finally {
       closingSessions.delete(sessionId);
+      exitIfIdle();
     }
   })();
   closingSessions.set(sessionId, closePromise);
@@ -864,6 +862,30 @@ async function closeHostedSession(sessionId, { notify = true, expectedSession = 
 // ── Process-level signal handlers ─────────────────────────────
 let processDisposing = false;
 
+function finishRuntime(exitCode) {
+  // On Windows/Node 24, forcing exit after successful Fetch traffic can crash
+  // inside libuv. Close what owns the event loop, then let Node drain normally.
+  process.exitCode = exitCode;
+  DebugHub.getInstance().disconnect();
+  if (process.connected) process.disconnect();
+
+  // Only fires if a Feature or transport still keeps the process alive after
+  // disposal. A stuck runtime must not look like a successful shutdown.
+  setTimeout(() => {
+    console.error('[ProtoClaw Runtime] 退出清理超时，仍有活动资源:', process.getActiveResourcesInfo());
+    process.exit(1);
+  }, 5000).unref();
+}
+
+function exitIfIdle(exitCode = 0) {
+  // sessions tracks hosted instances; closingSessions also tracks notifications
+  // still in flight after those instances have been removed from sessions.
+  if (processDisposing || sessions.size || closingSessions.size) return;
+  processDisposing = true;
+  console.log('[ProtoClaw Runtime] 最后一个 session 已退出，关闭进程');
+  finishRuntime(exitCode);
+}
+
 async function disposeAllSessions(exitCode = 0) {
   if (processDisposing) return;
   processDisposing = true;
@@ -871,8 +893,8 @@ async function disposeAllSessions(exitCode = 0) {
   const allSessions = Array.from(sessions.values());
   sessions.clear();
 
-  await Promise.allSettled(allSessions.map(s => s.remove()));
-  process.exit(exitCode);
+  await Promise.allSettled([...closingSessions.values(), ...allSessions.map(s => s.remove())]);
+  finishRuntime(exitCode);
 }
 
 process.on('SIGINT', () => {
@@ -1634,7 +1656,7 @@ SessionLifecycle.prototype.runInputLoop = async function (userInput) {
 
 // ── Central IPC dispatcher ────────────────────────────────────
 process.on('message', async (msg) => {
-  if (!msg || typeof msg !== 'object') return;
+  if (processDisposing || !msg || typeof msg !== 'object') return;
 
   // ── add-session: request process to load a new session ──
   if (msg.type === 'add-session') {
@@ -1674,8 +1696,11 @@ process.on('message', async (msg) => {
       console.error(`[ProtoClaw Runtime] add-session 失败 (session=${newSessionId}):`, err);
       await newSession.remove();
       sessions.delete(newSessionId);
-      process.send({ type: 'session-error', sessionId: newSessionId, error: String(err?.message || err) });
-      if (sessions.size === 0) process.exit(1);
+      if (process.connected) {
+        // Queue the error before exiting; process.disconnect drains queued IPC.
+        process.send({ type: 'session-error', sessionId: newSessionId, error: String(err?.message || err) });
+      }
+      exitIfIdle(1);
     }
     return;
   }
@@ -1755,12 +1780,13 @@ async function main() {
     // 那条路不上报，宿主的停止持久化确认会失败（E2E S4b 实测）。
     // 本地形态不经此通道（宿主直接发信号 / IPC remove-session），不注册。
     DebugHub.getInstance().setStopHandler(() => {
+      if (processDisposing) return;
+      processDisposing = true;
       console.log('[ProtoClaw Runtime] 收到 stop-agent 指令，优雅退出');
-      const active = Array.from(sessions.keys());
-      void Promise.allSettled(active.map(id => closeHostedSession(id)))
-        .finally(() => {
-          if (!process.exitCode) process.exit(0);
-        });
+      void Promise.allSettled([
+        ...closingSessions.values(),
+        ...Array.from(sessions.keys(), id => closeHostedSession(id)),
+      ]).then(() => finishRuntime(0));
     });
   }
   // ADR-0037 开放点通道化：宿主定向请求回调。容器/外部 runtime 无父子

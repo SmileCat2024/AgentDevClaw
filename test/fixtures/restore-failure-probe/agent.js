@@ -39,4 +39,20 @@ export default class RestoreFailureProbeAgent extends BasicAgent {
     super({ ...options, llm: { modelName: 'fixture', async onCall() { throw new Error('Fixture must not call a model'); } } });
     this.use(new ProbeContinuityFeature());
   }
+
+  async onDestroy() {
+    if (process.env.FIXTURE_VERIFY_RUNTIME_DRAIN !== '1') return;
+    // Exercise the successful Fetch path just before runtime shutdown. On
+    // Windows, forcing process.exit here can abort Node's native teardown.
+    for (let i = 0; i < 4; i++) {
+      const response = await fetch(`http://127.0.0.1:${process.env.AGENTDEV_VIEWER_PORT}/api/agents`);
+      if (!response.ok) throw new Error(`Viewer probe failed: ${response.status}`);
+      await response.json();
+    }
+    console.log('FIXTURE_FETCH_DRAINED');
+  }
+}
+
+if (process.env.FIXTURE_VERIFY_RUNTIME_DRAIN === '1') {
+  process.once('beforeExit', () => console.log('FIXTURE_NATURAL_EXIT'));
 }

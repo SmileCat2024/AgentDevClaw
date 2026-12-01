@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, after } from 'node:test';
+import { buildIsolatedEnv } from '../scripts/isolated-claw-core.mjs';
+import { stopChild, waitForChildMessage } from './helpers/test-child-process.js';
 
 import { hashPassword, verifyPassword, sessionExpired, SESSION_IDLE_TTL_MS, SESSION_TTL_MS } from '../server/auth.js';
 
@@ -16,33 +18,20 @@ const CHILD_SOURCE = String.raw`
   app.use(authMiddleware);
   registerAuthRoutes(app, express);
   app.get('/api/protected', (_req, res) => res.json({ ok: true }));
-  const server = app.listen(0, '127.0.0.1', () => {
-    process.stdout.write(JSON.stringify({ port: server.address().port, token: getInternalAuthToken() }) + String.fromCharCode(10));
-  });
+  const { listenHttp } = await import('./local-features/http-test-listener.mjs');
+  const server = await listenHttp(app);
+  process.send({ type: 'ready', port: server.address().port, token: getInternalAuthToken() });
   process.on('SIGTERM', () => server.close(() => process.exit(0)));
 `;
 
 function startAuthServer(dataDir) {
   const child = spawn(process.execPath, ['--input-type=module', '--eval', CHILD_SOURCE, dataDir], {
     cwd: join(import.meta.dirname, '..'),
-    stdio: ['ignore', 'pipe', 'inherit'],
+    env: buildIsolatedEnv(process.env, {}).env,
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     windowsHide: true,
   });
-  const ready = new Promise((resolve, reject) => {
-    let output = '';
-    const onData = (chunk) => {
-      output += String(chunk);
-      const match = output.match(/\{"port":\d+,"token":"[a-f0-9]+"\}/);
-      if (!match) return;
-      child.stdout.off('data', onData);
-      resolve(JSON.parse(match[0]));
-    };
-    child.stdout.on('data', onData);
-    child.once('error', reject);
-    child.once('exit', (code) => {
-      if (code !== 0) reject(new Error(`auth test server exited with ${code}`));
-    });
-  });
+  const ready = waitForChildMessage(child, (message) => message.type === 'ready', 'auth fixture startup');
   return { child, ready };
 }
 
@@ -104,8 +93,7 @@ describe('service token bootstrap persistence', () => {
   let authServer;
 
   after(async () => {
-    authServer?.child.kill('SIGTERM');
-    await new Promise((resolve) => authServer?.child.once('exit', resolve));
+    await stopChild(authServer?.child, 'auth fixture shutdown');
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
   });
 
@@ -119,8 +107,7 @@ describe('service token bootstrap persistence', () => {
     const persisted = JSON.parse(await readFile(authPath, 'utf8'));
     assert.match(persisted.serviceToken, /^[a-f0-9]{64}$/);
 
-    authServer.child.kill('SIGTERM');
-    await new Promise((resolve) => authServer?.child.once('exit', resolve));
+    await stopChild(authServer?.child, 'auth fixture shutdown');
     authServer = startAuthServer(dataDir);
     const second = await authServer.ready;
 
@@ -133,8 +120,7 @@ describe('authentication HTTP boundary', () => {
   let authServer;
 
   after(async () => {
-    authServer?.child.kill('SIGTERM');
-    await new Promise((resolve) => authServer?.child.once('exit', resolve));
+    await stopChild(authServer?.child, 'auth fixture shutdown');
     if (dataDir) await rm(dataDir, { recursive: true, force: true });
   });
 
@@ -203,8 +189,7 @@ describe('authentication HTTP boundary', () => {
     assert.equal(touched.status, 200);
     await waitForFile(join(dataDir, 'auth-sessions.json'));
 
-    authServer.child.kill('SIGTERM');
-    await new Promise((resolve) => authServer.child.once('exit', resolve));
+    await stopChild(authServer?.child, 'auth fixture shutdown');
     authServer = startAuthServer(dataDir);
     ({ port, token } = await authServer.ready);
     baseUrl = `http://127.0.0.1:${port}`;

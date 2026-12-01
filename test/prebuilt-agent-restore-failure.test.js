@@ -30,9 +30,9 @@ import vm from 'node:vm';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import net from 'node:net';
-import { fork, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { fork } from 'node:child_process';
+import { startRuntimeViewer } from './helpers/runtime-viewer.js';
+import { stopChild, waitForChildExit, waitForChildMessage, waitForChildStdout } from './helpers/test-child-process.js';
 import { PROBE_FEATURE_NAME, PROBE_PROTOCOL } from './fixtures/restore-failure-probe/agent.js';
 
 // ── vm 层：真实 SessionLifecycle 的写盘闸门 ──────────────────────
@@ -178,55 +178,16 @@ function writeContinuityHandoff(name, marker) {
   return path;
 }
 
-function waitMessage(child, predicate, label = 'runtime message') {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      clean();
-      reject(new Error(`${label} evidence missing`));
-    }, 20000);
-    const message = (value) => { if (predicate(value)) { clean(); resolve(value); } };
-    const exit = (code) => { clean(); reject(new Error(`Runtime exited: ${code}`)); };
-    const clean = () => { clearTimeout(timer); child.off('message', message); child.off('exit', exit); };
-    child.on('message', message);
-    child.on('exit', exit);
-  });
+async function waitRuntimeExit(child, label) {
+  return (await waitForChildExit(child, label)).code;
 }
 
-async function waitRuntimeExit(child, label = 'runtime') {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      clean();
-      reject(new Error(`${label} exit evidence missing`));
-    }, 20000);
-    const clean = () => clearTimeout(timer);
-    once(child, 'exit').then(([code]) => { clean(); resolve(code); }, reject);
-  });
-}
-
-async function stop(child) {
-  if (!child || child.exitCode !== null) return;
-  const exited = once(child, 'exit');
-  child.kill();
-  await exited;
-}
+const waitMessage = waitForChildMessage;
 
 describe('预制 Agent 快照恢复失败不覆盖原快照（真实 runtime）', () => {
-  let viewer = null;
-  let viewerPort = null;
-  let sharedPipeName = null;
-
-  function runtimeEnv() {
-    return {
-      ...process.env,
-      AGENTDEV_DATA_DIR: DATA_ROOT,
-      AGENTDEV_PORT: String(viewerPort),
-      AGENTDEV_VIEWER_PORT: String(viewerPort),
-      AGENTDEV_OPEN_BROWSER: 'false',
-      AGENTDEV_UDS_PATH: sharedPipeName,
-      // 夹具元数据同步流量指向关闭端口：只走 warn 兜底，不落任何真实 server。
-      PROTOCLAW_SERVER_ORIGIN: 'http://127.0.0.1:1',
-    };
-  }
+  let viewer;
+  let env;
+  const children = new Set();
 
   before(async () => {
     mkdirSync(SESSIONS_DIR, { recursive: true });
@@ -242,41 +203,28 @@ describe('预制 Agent 快照恢复失败不覆盖原快照（真实 runtime）'
       { id: 'shared-continuity', workspaceAgentId: 'main' },
     ] }), 'utf8');
 
-    const reserve = net.createServer();
-    reserve.listen(0, '127.0.0.1');
-    await once(reserve, 'listening');
-    viewerPort = reserve.address().port;
-    await new Promise((resolvePort) => reserve.close(resolvePort));
-    sharedPipeName = process.platform === 'win32'
-      ? `\\\\.\\pipe\\claw-restore-failure-${Date.now()}`
-      : join(DATA_ROOT, 'viewer.sock');
-
-    viewer = spawn(process.execPath, ['node_modules/@agentdevjs/viewer/dist/cli/viewer.js'], {
-      env: runtimeEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-    });
-    let output = '';
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { clean(); reject(new Error(`Viewer did not start: ${output}`)); }, 10000);
-      const data = (chunk) => {
-        output += String(chunk);
-        if (/listening|running|启动|started/i.test(output)) { clean(); resolve(); }
-      };
-      const clean = () => { clearTimeout(timer); viewer.stdout.off('data', data); viewer.stderr.off('data', data); };
-      viewer.stdout.on('data', data);
-      viewer.stderr.on('data', data);
-    });
+    ({ viewer, env } = await startRuntimeViewer(DATA_ROOT, { FIXTURE_VERIFY_RUNTIME_DRAIN: '1' }));
   });
 
   after(async () => {
-    await stop(viewer);
-    rmSync(DATA_ROOT, { recursive: true, force: true });
+    try {
+      const results = await Promise.allSettled([...children].map((child) => stopChild(child, 'restore runtime cleanup')));
+      const failures = results.filter((result) => result.status === 'rejected');
+      if (failures.length) throw new AggregateError(failures.map((result) => result.reason), 'restore runtime cleanup failed');
+    } finally {
+      await viewer?.stop();
+      rmSync(DATA_ROOT, { recursive: true, force: true });
+    }
   });
 
   function forkRuntime(sessionId) {
-    return fork('scripts/run-prebuilt-agent.js', [FIXTURE_DIR, AGENT_ID, 'Probe', sessionId], {
-      env: runtimeEnv(),
+    const child = fork('scripts/run-prebuilt-agent.js', [FIXTURE_DIR, AGENT_ID, 'Probe', sessionId], {
+      env,
       silent: true,
     });
+    children.add(child);
+    child.once('exit', () => children.delete(child));
+    return child;
   }
 
   function captureRuntimeOutput(child) {
@@ -284,13 +232,6 @@ describe('预制 Agent 快照恢复失败不覆盖原快照（真实 runtime）'
     child.stdout.on('data', (chunk) => { output += String(chunk); });
     child.stderr.on('data', (chunk) => { output += String(chunk); });
     return () => output;
-  }
-
-  async function waitForOutput(getOutput, needle, label) {
-    for (let i = 0; i < 400 && !getOutput().includes(needle); i += 1) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.ok(getOutput().includes(needle), `${label}: ${getOutput().slice(-2000)}`);
   }
 
   it('恢复前失败（快照损坏 JSON）：拒绝启动、进程非零退出、原文件字节不变', async () => {
@@ -330,7 +271,7 @@ describe('预制 Agent 快照恢复失败不覆盖原快照（真实 runtime）'
     const getOutput = captureRuntimeOutput(child);
     // 初始会话不走 add-session（无 session-ready IPC）；以 stdout READY 行
     // （announceOnStdout）为就绪锚，避免与 start() 竞态。
-    await waitForOutput(getOutput, 'READY session=restore-success', '应进入 READY');
+    await waitForChildStdout(child, 'READY session=restore-success', '应进入 READY');
 
     const exited = waitMessage(child, (msg) => msg.type === 'session-exited' && msg.sessionId === 'restore-success',
       'restore-success session-exited');
@@ -353,7 +294,7 @@ describe('预制 Agent 快照恢复失败不覆盖原快照（真实 runtime）'
 
     // 1) 初始会话 ENOENT → 新会话路径 → preInjectCallStart + saveSession 落盘。
     //    初始会话无 session-ready IPC，以 stdout READY 行为就绪锚。
-    await waitForOutput(getOutput, 'READY session=shared-good', 'shared-good 应进入 READY');
+    await waitForChildStdout(child, 'READY session=shared-good', 'shared-good 应进入 READY');
     assert.ok(fs.existsSync(snapshotPath('shared-good')), 'ENOENT 新会话仍正常保存');
 
     // 2) 同进程加入损坏快照 + continuity handoff：恢复失败 → session-error，
@@ -361,10 +302,11 @@ describe('预制 Agent 快照恢复失败不覆盖原快照（真实 runtime）'
     const corrupted = Buffer.from(buildSnapshotJson('shared-corrupt', { poison: true, ...PROBE_DESCRIPTOR }), 'utf8');
     writeFileSync(snapshotPath('shared-corrupt'), corrupted);
     const corruptHandoff = writeContinuityHandoff('shared-corrupt', 'must-not-import');
-    child.send({ type: 'add-session', sessionId: 'shared-corrupt', handoffPath: corruptHandoff });
-    const error = await waitMessage(child,
+    const corruptReply = waitMessage(child,
       (msg) => msg.type === 'session-error' && msg.sessionId === 'shared-corrupt',
       'shared-corrupt session-error');
+    child.send({ type: 'add-session', sessionId: 'shared-corrupt', handoffPath: corruptHandoff });
+    const error = await corruptReply;
     assert.match(error.error, /恢复失败/);
     assert.match(error.error, /probe-continuity restoreState poisoned/);
     assert.deepEqual(readFileSync(snapshotPath('shared-corrupt')), corrupted,
@@ -373,40 +315,56 @@ describe('预制 Agent 快照恢复失败不覆盖原快照（真实 runtime）'
 
     // 3) 失败子会话已被移除：重试同名 add-session 走再次启动失败，而不是
     //    "session already exists"。
-    child.send({ type: 'add-session', sessionId: 'shared-corrupt' });
-    const retry = await waitMessage(child,
+    const retryReply = waitMessage(child,
       (msg) => msg.type === 'session-error' && msg.sessionId === 'shared-corrupt',
       'shared-corrupt retry');
+    child.send({ type: 'add-session', sessionId: 'shared-corrupt' });
+    const retry = await retryReply;
     assert.doesNotMatch(retry.error, /already exists/, '失败子会话必须已从进程移除');
     assert.deepEqual(readFileSync(snapshotPath('shared-corrupt')), corrupted);
 
     // 4) 兄弟会话不受影响：继续 add-session 成功。
-    child.send({ type: 'add-session', sessionId: 'shared-good2' });
-    await waitMessage(child, (msg) => msg.type === 'session-ready' && msg.sessionId === 'shared-good2',
+    const siblingReady = waitMessage(child, (msg) => msg.type === 'session-ready' && msg.sessionId === 'shared-good2',
       'shared-good2 session-ready');
+    child.send({ type: 'add-session', sessionId: 'shared-good2' });
+    await siblingReady;
 
     // 5) 对照组：同样的 handoff + ENOENT 新会话，continuity 导入 + 显式保存
     //    正常工作——证明第 2 步的"字节不变"是闸门拦截，不是夹具失效。
     const continuityHandoff = writeContinuityHandoff('shared-continuity', 'from-source');
-    child.send({ type: 'add-session', sessionId: 'shared-continuity', handoffPath: continuityHandoff });
-    await waitMessage(child, (msg) => msg.type === 'session-ready' && msg.sessionId === 'shared-continuity',
+    const continuityReady = waitMessage(child, (msg) => msg.type === 'session-ready' && msg.sessionId === 'shared-continuity',
       'shared-continuity session-ready');
+    child.send({ type: 'add-session', sessionId: 'shared-continuity', handoffPath: continuityHandoff });
+    await continuityReady;
     const continuitySnapshot = JSON.parse(readFileSync(snapshotPath('shared-continuity'), 'utf8'));
     const probeState = continuitySnapshot.runtime?.featureStates
       ?.find((entry) => entry.featureName === PROBE_FEATURE_NAME)?.snapshot;
     assert.equal(probeState?.restored?.marker, 'from-source',
       'continuity 导入 + 显式保存链路在非失败路径正常（对照）');
 
-    // 6) 收尾：兄弟会话逐个移除，最后一个退出后进程正常关闭。
-    const exited = waitMessage(child, (msg) => msg.type === 'session-exited' && msg.sessionId === 'shared-continuity',
+    // A single removal leaves the siblings available. Concurrent final removals
+    // must both acknowledge persistence before the process disconnects.
+    const retired = waitMessage(child, (msg) => msg.type === 'session-exited' && msg.sessionId === 'shared-continuity',
       'shared-continuity session-exited');
     child.send({ type: 'remove-session', sessionId: 'shared-continuity' });
-    const exitedMsg = await exited;
-    assert.equal(exitedMsg.persisted, true);
-    for (const id of ['shared-good2', 'shared-good']) {
-      child.send({ type: 'remove-session', sessionId: id });
-    }
-    const code = await waitRuntimeExit(child, 'shared process');
-    assert.equal(code, 0);
+    assert.equal((await retired).persisted, true);
+    assert.equal(child.exitCode, null);
+
+    const finalSessions = ['shared-good2', 'shared-good'];
+    const drained = waitForChildStdout(child, 'FIXTURE_NATURAL_EXIT', 'shared process event loop drain');
+    const results = Promise.all([
+      ...finalSessions.map((id) => waitMessage(child, (msg) => msg.type === 'session-exited' && msg.sessionId === id, `${id} session-exited`)),
+      waitRuntimeExit(child, 'shared process'),
+      drained,
+    ]);
+    for (const id of finalSessions) child.send({ type: 'remove-session', sessionId: id });
+    const [first, second, code] = await results;
+    assert.equal(first.persisted, true);
+    assert.equal(second.persisted, true);
+    assert.equal(code, 0, getOutput().slice(-4000));
+    assert.match(getOutput(), /FIXTURE_FETCH_DRAINED/, 'runtime must really complete successful HTTP traffic before exit');
+    const viewerResponse = await fetch(`http://127.0.0.1:${env.AGENTDEV_VIEWER_PORT}/api/agents`);
+    assert.equal(viewerResponse.status, 200, 'one runtime exiting must not stop the shared Viewer');
+    await viewerResponse.json();
   });
 });

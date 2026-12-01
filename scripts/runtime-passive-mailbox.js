@@ -219,5 +219,11 @@ export function createPassiveMailboxLoop(ctx) {
     }
   }
 
-  return { run, poke };
+  // The session sets isDisposed first; wake the loop so its idle timer does
+  // not keep a retired runtime alive until the next polling tick.
+  function stop() {
+    _wake?.();
+  }
+
+  return { run, poke, stop };
 }
