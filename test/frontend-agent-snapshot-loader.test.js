@@ -102,3 +102,60 @@ test('snapshot ESM host coalesces reads, preserves source identity, rejects stal
     c.window.queueSidebarDiagnosticEvent = realDiagnostic;
   });
 });
+
+test('default landing onto a Programming Helper conversation opens it through navigation, never by loading its data directly', async () => {
+  // 承诺（ADR-0064 决策 1：启动链不提供绕过导航打开对话的第二条路径）：页面没有
+  // 打开过对话、目录里也没有 home 可落时，默认落到一个编程小助手会话，必须经与
+  // 侧栏点击相同的导航入口 switchAgent(runtimeId)——对话访问在那里创建；直接
+  // loadData 会显示一个没有访问的会话，附件 / 草稿 / 引用的归属退回运行时组合键。
+  // 观察点是导航入口与数据加载两个边界（loader 对二者都是晚绑定调用）。
+  let release;
+  const switched = [];
+  const loaded = [];
+  const errors = [];
+  const scheduled = [];
+
+  await withP2EsmCase({
+    globals: {
+      ClawFW: { actions: { handlers: {}, registerMany(map) { Object.assign(this.handlers, map); } } },
+      performance,
+      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      isRemoteNamespaceAgentId: (id) => String(id).startsWith('remote:'),
+      console: { ...console, log() {}, warn() {}, error: (...args) => errors.push(args) },
+      fetch: async () => ({ ok: true, json: async () => ({ agents: [] }) }),
+    },
+    classic: (sandbox) => {
+      prepareClassicSandbox(sandbox);
+      sandbox.setInterval = () => 0;
+      sandbox.setTimeout = (callback, delay) => { scheduled.push({ callback, delay }); return 0; };
+      sandbox.invoke = async () => new Promise((resolve) => { release = resolve; });
+      sandbox.renderAgentList = () => {};
+      sandbox.renderFeaturePanel = () => {};
+      sandbox.isSseActive = () => true;
+    },
+  }, async (c) => {
+    const session = {
+      id: 'rt-session', source: 'child', parent_id: 'programming-helper',
+      active_workspace_session_id: 'session-A', name: 'Programming Helper session',
+      connected: true, messageCount: 2,
+    };
+    c.read('focusedAgentId = null;');
+    c.window.allAgents = [];
+
+    const { loadAgents } = await c.load(AGENT_SNAPSHOT_LOADER_HOST);
+    c.window.switchAgent = (id) => { switched.push(id); return Promise.resolve({ switched: true }); };
+    c.window.loadAgentData = (id) => { loaded.push(id); return Promise.resolve(); };
+
+    const pending = loadAgents();
+    release([session]);
+    await pending;
+
+    assert.deepEqual(switched, ['rt-session'],
+      'the landing must go through the navigation entry with the runtime id, exactly as clicking the entry does');
+    assert.deepEqual(loaded, [],
+      'the loader must not load the conversation data directly: that would open a conversation no visit owns');
+    assert.deepEqual(errors, [], 'the landing must complete without console errors');
+    assert.equal(c.timerCount(), 0, '用例结束不应残留计时器');
+    assert.equal(scheduled.length, 0, 'an uncontested landing must not reschedule itself');
+  });
+});

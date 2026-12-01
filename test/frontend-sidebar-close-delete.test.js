@@ -230,6 +230,12 @@ function it(name, fn) {
       await c.load('public/src/modules/project-data.js');
       await c.load(OPS);
       await c.load(CTX_MENU);
+      // 导航入口 switchAgent（owner: runtime-switch）：本文件的 runtime-switch 宿主是空替身
+      // （见 bootstrapClassic），真实 switchAgent 在这里本就跑不通。快照 loader 的默认落地
+      // 现在经它打开可编辑对话（ADR-0064 决策 1：启动链不绕过导航），而本链的沙箱没有
+      // home、目录里恰有编程小助手会话，默认落地会走到它；本文件不测导航，作为壳层缝给
+      // 空实现。导航契约由 frontend-agent-snapshot-loader.test.js 单独覆盖。
+      c.window.switchAgent = async () => ({ switched: false, reason: 'not-in-this-chain' });
       activeCase = { c, ctx: c.sandbox, fixture, fetchStub };
       try {
         const result = await fn(c.sandbox, fixture);

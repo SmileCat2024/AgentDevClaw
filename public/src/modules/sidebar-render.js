@@ -53,6 +53,7 @@ import { callActivity } from './p2-bootstrap-call-activity.js';
 import { domRefs } from './p2-bootstrap-dom.js';
 import { reconcileSidebarRows } from './sidebar-reconcile.js';
 import { createConversationRestore } from './conversation-restore.js';
+import { editableConversationKey } from './conversation-visit.js';
 import {
   _agentSuspended,
   collectRuntimeEntriesForPrebuilt,
@@ -592,6 +593,15 @@ export function createAgentSnapshotLoaderHost() {
     preferHome: (agent) => window.setPreferredUnitMode('home', agent),
     resolveFocus: (agents) => resolveFocusedAgentAfterRefresh(agents),
     clickPrebuilt: (id) => window.handlePrebuiltAgentClick(id),
+    // 默认落地若落在一个可编辑对话（编程小助手会话的 runtime 条目）上，必须走与
+    // 侧栏点击相同的导航入口：直接 loadData 会显示一个没有对话访问的会话，附件 /
+    // 草稿 / 引用的归属就退回运行时组合键（ADR-0064 决策 1：启动链不提供绕过
+    // 导航打开对话的第二条路径）。判定与读取侧同源（editableConversationKey）。
+    conversationKey: (agent) => editableConversationKey({
+      agentId: window.getLogicalAgentId(agent),
+      sessionId: String(agent?.active_workspace_session_id || '').trim(),
+    }),
+    switchRuntime: (runtimeId) => window.switchAgent(runtimeId),
     loadData: (id) => window.loadAgentData(id),
     // The page's own open conversation is restored before any default landing.
     // Navigation entries are late-bound like the click adapters above: the

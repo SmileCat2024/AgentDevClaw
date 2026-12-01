@@ -129,6 +129,11 @@ export function createAgentSnapshotLoader(host) {
             if (restore) {
               if (restore.agentId && restore.source === 'prebuilt') {
                 void host.clickPrebuilt(restore.id);
+              } else if (restore.source !== 'prebuilt' && host.conversationKey?.(restore)) {
+                // A runtime entry that owns an editable conversation opens through the
+                // same navigation entry as clicking it (the visit is created there);
+                // loading its data directly would show a conversation no visit owns.
+                await host.switchRuntime(host.agentRuntimeId(restore));
               } else {
                 state.focused = host.logicalId(restore) || null;
                 await host.loadData(host.agentRuntimeId(restore));
