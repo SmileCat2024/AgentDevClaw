@@ -823,8 +823,13 @@ export async function submitQueuedInput() {
   // 拿到 ReferenceError 而不是空数组——B1 审查修复）
   let sessionRefs = [];
   let topicRefs = [];
+  // 归还目标固定为发起时捕获的附件桶 key（targetImageKey），对所有访问形态一致：
+  // 它与引用桶 / 技能激活桶同源（都是 SessionReference.activeKey），且不随 await
+  // 期间的导航漂移。三类 restore(refs, key) 的 key 缺省时都落到「此刻的当前会话」，
+  // 响应未回时用户已切到别的对话，缺省就会把附件归还到无关对话（ADR-0064：
+  // 编辑状态属于对话，失败归还包括独立 Session 形态在内一律写回发起对话）。
   const restoreSubmittedMetadata = () => {
-    const origin = threadVisit ? targetImageKey : undefined;
+    const origin = targetImageKey;
     if (sessionRefs.length) window.SessionReference?.restore?.(sessionRefs, origin);
     if (topicRefs.length) restoreTopicReferences(topicRefs, origin);
     if (capabilityActivations?.length) window.ClawSlash?.restoreActivations?.(capabilityActivations, origin);

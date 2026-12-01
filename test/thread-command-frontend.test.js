@@ -12,11 +12,14 @@ import { consumePendingClassicPrep } from './p2-classic-hosts.js';
  * 线程寻址输入的前端契约（真实 ESM 交互域 + 真实 classic 提交链）：
  * - submitThreadInput 的字段透传：合法 metadata / 激活进入序列化 body，非法形态不产生字段
  * - submitQueuedInput 线程分支失败：已 consume 的会话引用与激活归还（P1 回归锁）
+ * - submitQueuedInput 独立 Session 访问（非线程 user-turn 路径）失败：已 consume 的
+ *   会话引用 / 主题引用 / 激活归还到**发起对话**的桶，而不是响应返回时恰好打开的
+ *   对话（ADR-0064：编辑状态属于对话；归还必须写回发起时捕获的 key）
  *
  * 装载路线（P2 测试迁移）：`submitThreadInput` 已迁 thread-store-domain（ESM 具名
- * 导出），classic 沙箱的源码切片 + 剥 `export ` 前缀不再成立——两个用例都在
+ * 导出），classic 沙箱的源码切片 + 剥 `export ` 前缀不再成立——用例都在
  * **每用例一份 window + 一张真实 ESM 图**的 case 里真实 import 交互域
- * （test/helpers/p2-esm-case.js 的唯一 query 语义）。第二个用例的提交链直接装载
+ * （test/helpers/p2-esm-case.js 的唯一 query 语义）。提交链直接装载
  * 真实 `persistent-input.js`（不再按标记切函数块），`window.submitThreadInput`
  * 是交互域注册的桥键、指向同一 ESM 实现，所以失败/成功两条路径都是生产 seam。
  */
@@ -42,6 +45,46 @@ function captureConsoleLogs() {
 
 function describeLogs(entries) {
   return entries.map((entry) => `${entry.kind}: ${String(entry.args[0])}`).join(' | ');
+}
+
+/** 提交链两组用例共用的 document 桩：只提供 submitQueuedInput 会触碰的面。 */
+function createDocumentStub(elements) {
+  const element = () => ({
+    style: {},
+    dataset: {},
+    children: [],
+    className: '',
+    innerHTML: '',
+    value: '',
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    appendChild() {},
+    insertBefore() {},
+    remove() {},
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    setAttribute() {},
+    removeAttribute() {},
+    closest() { return null; },
+  });
+  return {
+    getElementById(id) {
+      if (id === 'persistent-action-btn') return null; // 用例不渲染动作按钮
+      return elements[id] ?? element();
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    createElement: element,
+    createTextNode: (text) => ({ textContent: text }),
+    addEventListener() {},
+    removeEventListener() {},
+    body: element(),
+    documentElement: element(),
+    activeElement: null,
+    hidden: false,
+    readyState: 'complete',
+  };
 }
 
 describe('submitThreadInput field passthrough (real ESM thread domain)', () => {
@@ -113,45 +156,6 @@ describe('submitThreadInput field passthrough (real ESM thread domain)', () => {
 });
 
 describe('thread direct delivery restores consumed pills on failure (classic submit chain)', () => {
-  function createDocumentStub(elements) {
-    const element = () => ({
-      style: {},
-      dataset: {},
-      children: [],
-      className: '',
-      innerHTML: '',
-      value: '',
-      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
-      appendChild() {},
-      insertBefore() {},
-      remove() {},
-      addEventListener() {},
-      removeEventListener() {},
-      querySelector() { return null; },
-      querySelectorAll() { return []; },
-      setAttribute() {},
-      removeAttribute() {},
-      closest() { return null; },
-    });
-    return {
-      getElementById(id) {
-        if (id === 'persistent-action-btn') return null; // 用例不渲染动作按钮
-        return elements[id] ?? element();
-      },
-      querySelector() { return null; },
-      querySelectorAll() { return []; },
-      createElement: element,
-      createTextNode: (text) => ({ textContent: text }),
-      addEventListener() {},
-      removeEventListener() {},
-      body: element(),
-      documentElement: element(),
-      activeElement: null,
-      hidden: false,
-      readyState: 'complete',
-    };
-  }
-
   /**
    * 一个用例 = 真实 classic 先行脚本序 + 真实 persistent-input.js + 真实 ESM 交互域。
    *
@@ -279,5 +283,131 @@ describe('thread direct delivery restores consumed pills on failure (classic sub
     assert.equal(env.restoredActivations.length, 0);
     assert.equal(env.textarea.value, '');
     assert.deepEqual(env.logs, [], `unexpected console output: ${describeLogs(env.logs)}`);
+  });
+});
+
+describe('submitQueuedInput restores consumed attachments to the originating conversation when an independent Session send fails after navigation (classic submit chain)', () => {
+  /**
+   * 一个用例 = 真实 classic 先行脚本序 + 真实 persistent-input.js + 真实 ESM 交互域
+   * + 真实 conversation-visit / 两个引用 picker。
+   *
+   * 场景：编程小助手对话 A 以独立 Session 形态打开（kind: 'session'，没有线程
+   * 目标，发送走 user-turn 路径），输入框挂着一条会话引用、一条主题引用和一个
+   * 技能激活。请求已发出（三类附件已被 consume）、响应未回时，用户导航到对话 B；
+   * 随后服务端返回失败。
+   *
+   * 承诺（ADR-0064 决策 2：编辑状态属于对话）：归还写回**发起对话** A——此刻打开
+   * 的 B 一个附件都不出现；切回 A 后三类附件都在；输入文本保留。只看「调用了
+   * restore」不够：两个 picker 的 restore(refs, key) 在 key 缺省时落到此刻的
+   * 当前会话，所以断言的是 picker 公开 peek 接口回读出来的桶内容。
+   *
+   * 夹具分工与上一组一致：document / toast / 线程刷新按签名供桩；slash 激活的
+   * 观测面 ClawSlash 沿用桩，但记录收到的 key（它就是归还目标）；提交链、访问
+   * 状态、两个 picker、activeReferenceKey 全部真实。
+   */
+  async function submitQueuedInputInSessionVisitCase() {
+    const restoredActivations = [];
+    const toasts = [];
+    const userTurnCalls = [];
+    const textarea = {
+      value: '继续', dataset: { sessionKey: 'sk-1' }, isConnected: true, style: {}, scrollHeight: 40,
+    };
+    // fetch 桩在提交时才被调用，届时 async 体已把 conversation-visit 模块放进闭包。
+    let visit = null;
+    const logs = captureConsoleLogs();
+    let opened = null;
+    try {
+      await withP2EsmCase(threadCaseOptions({
+        label: 'thread-command:session-visit-fail',
+        globals: {
+          document: createDocumentStub({ 'input-persistent': textarea }),
+          ClawFW: { requestImmediatePoll() {} },
+          _requestNotifyPermission() {},
+          _sessionInputCache: {},
+          _clearRecapForNewMessage() {},
+          updateQueueIndicator() {},
+          clearInterruptSuppression() {},
+          _markAgentCallStartedForNotify() {},
+          _agentCallActive: new Map(),
+          beginFollowLatestEntryWindow() {},
+          requestFollowLatest() {},
+        },
+        fetch: async (url) => {
+          if (!String(url).includes('/user-turn')) {
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          userTurnCalls.push(String(url));
+          // 请求已带三类附件发出、响应未回：此刻用户导航到另一个对话。
+          visit.selectEditableConversation({ agentId: 'programming-helper', sessionId: 'session-B' });
+          return { ok: false, status: 500, json: async () => ({ error: 'user-turn unavailable' }) };
+        },
+      }), async (c) => {
+        prepareThreadClassicSandbox(c.sandbox, { renderAgentList: () => {} });
+        await consumePendingClassicPrep();
+        c.sandbox.run('requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 0);');
+        const persistent = await c.load('public/src/modules/persistent-input.js');
+        await c.load('public/src/modules/thread-store.js');
+        c.window.renderAgentList = () => {};
+        // 引擎装载后不再覆盖 getActiveThreadInputTarget：用真实实现——独立 Session
+        // 访问下它返回 null，提交链因此走 user-turn 路径而不是线程投递。
+        visit = await c.load('public/src/modules/conversation-visit.js');
+        const sessionPicker = await c.load('public/src/modules/session-reference-picker.js');
+        const topicPicker = await c.load('public/src/modules/topic-reference-picker.js');
+        c.expose('ClawToast', { show: (value) => toasts.push(value) });
+        c.expose('ClawSlash', {
+          consumeActivations: () => ['skill.grill-me'],
+          restoreActivations: (refs, key) => restoredActivations.push({ refs, key }),
+        });
+        const orchestration = await c.load('public/src/modules/orchestration-state.js');
+        orchestration.setCurrentRuntimeAgentId('rt-1');
+        orchestration.setSwitchEpoch(0);
+        c.window.ClawFW.requestImmediatePoll = () => {};
+        c.window.refreshThreads = () => Promise.resolve();
+
+        const visitA = visit.selectEditableConversation({ agentId: 'programming-helper', sessionId: 'session-A' });
+        assert.equal(visitA.kind, 'session');
+        assert.equal(sessionPicker.addSessionReference({ agentId: 'programming-helper', sessionId: 'session-X', title: '被引用的会话' }), true);
+        assert.equal(topicPicker.addTopicReference({ topicId: 'topic-1', title: '被引用的主题' }), true);
+
+        await persistent.submitQueuedInput();
+        opened = { visit, sessionPicker, topicPicker, visitA };
+      });
+    } finally {
+      logs.restore();
+    }
+    return { restoredActivations, toasts, textarea, logs: logs.entries, userTurnCalls, ...opened };
+  }
+
+  it('returns session references, topic references and activations to conversation A, not to the newly opened B', async () => {
+    const env = await submitQueuedInputInSessionVisitCase();
+    const { visit, sessionPicker, topicPicker, visitA } = env;
+
+    // 前置：确实走了非线程 user-turn 路径，且响应前已导航到 B。
+    assert.equal(env.userTurnCalls.length, 1, 'the send must take the user-turn route');
+    assert.notEqual(visit.readConversationVisit()?.key, visitA.key, 'navigation to B must have happened before the failure');
+
+    // 此刻打开的是 B：A 的附件一个都不能出现在这里。
+    assert.deepEqual(topicPicker.peekTopicReferences(), [],
+      'topic reference consumed in A must not be restored into the conversation open at failure time');
+    assert.deepEqual(sessionPicker.peekSessionReferences(), [],
+      'session reference consumed in A must not be restored into the conversation open at failure time');
+    assert.equal(env.restoredActivations.length, 1);
+    assert.equal(env.restoredActivations[0].key, visitA.key,
+      'activation restore must be addressed to the originating conversation key');
+
+    // 切回 A：三类附件都在原处，输入文本保留。
+    visit.selectEditableConversation({ agentId: 'programming-helper', sessionId: 'session-A' });
+    assert.deepEqual(topicPicker.peekTopicReferences().map((r) => r.topicId), ['topic-1']);
+    assert.deepEqual(sessionPicker.peekSessionReferences().map((r) => r.sessionId), ['session-X']);
+    assert.equal(env.textarea.value, '继续');
+    assert.ok(env.toasts.some((t) => t.status === 'error'));
+
+    // 失败来自注入的服务端错误：日志面必须正好一条。
+    assert.equal(env.logs.length, 1, `unexpected console output: ${describeLogs(env.logs)}`);
+    const [entry] = env.logs;
+    assert.equal(entry.kind, 'error');
+    assert.equal(String(entry.args[0]), '排队输入提交失败:');
+    assert.equal(entry.args[1] instanceof Error, true);
+    assert.equal(entry.args[1].message, 'user-turn unavailable');
   });
 });
