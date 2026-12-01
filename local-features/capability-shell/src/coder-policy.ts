@@ -58,7 +58,7 @@ export function createCoderShellPolicy(): CapabilityShellPolicy {
         adapter: { key: 'threads:create' },
       },
       'send': {
-        description: '提交指令并默认登记后台监视后返回；--dispatch-only 仅提交不监视。幂等键必填，提交成功不等于业务完成',
+        description: '提交指令后立即返回：默认本轮等待结果，--dispatch-only 本轮不等待。幂等键必填，提交成功不等于业务完成',
         params: [
           { name: 'threadId', kind: 'literal' },
           { name: 'idempotencyKey', kind: 'literal' },

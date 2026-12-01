@@ -438,8 +438,9 @@ export const staticFeatureManifest = [
     // feature-comms 寻址，不能创建要求 agentId/sessionId 的面板投影；明确会话
     // 仍保持原有实时面板行为。
     name: 'claw-coder-dispatch',
-    create: ({ runtimeIdentity }) => new CapabilityShellFeature({
+    create: ({ runtimeIdentity, config }) => new CapabilityShellFeature({
       ...runtimeIdentity,
+      jobs: config.runtime?.coderJobDispatch,
       panel: Boolean(runtimeIdentity.sessionId),
     }),
   },

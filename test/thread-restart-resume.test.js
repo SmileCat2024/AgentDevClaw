@@ -29,7 +29,7 @@ function makeTempRoot() {
 }
 
 let seq = 0;
-async function makeEnv() {
+async function makeEnv({ ownsDurableExecution } = {}) {
   const root = await makeTempRoot();
   const control = createThreadControl({
     rootDir: path.join(root, `env-${Date.now()}-${seq++}`),
@@ -51,7 +51,7 @@ async function makeEnv() {
   const submitUserTurn = async (params) => {
     calls.submit.push(params);
   };
-  const resume = createThreadRestartResume({ control: moduleControl, ensureHeadRuntime, submitUserTurn });
+  const resume = createThreadRestartResume({ control: moduleControl, ensureHeadRuntime, submitUserTurn, ownsDurableExecution });
   return { root, control, moduleControl, viewerIdBySession, calls, resume, setWakeResult: (fn) => { wakeResult = fn; } };
 }
 
@@ -78,6 +78,23 @@ async function setBoard(control, thread, status, via = 'events') {
 }
 
 describe('thread-restart-resume: 未完成事实判定', () => {
+  test('工单账本持有执行权时，running 看板不触发无授权续跑', async () => {
+    const owned = new Set();
+    const env = await makeEnv({ ownsDurableExecution: thread => owned.has(thread.threadId) });
+    try {
+      const job = await makeThread(env.control, 'coder', 'job-session');
+      const legacy = await makeThread(env.control, 'coder', 'legacy-session');
+      owned.add(job.threadId);
+      await setBoard(env.control, job, 'running');
+      await setBoard(env.control, legacy, 'running');
+      env.viewerIdBySession.set(job.headSessionId, 'agent-job');
+      env.viewerIdBySession.set(legacy.headSessionId, 'agent-legacy');
+      const report = await env.resume.resumeInterruptedThreads();
+      assert.deepEqual(report.skipped, [{ threadId: job.threadId, reason: 'durable_execution' }]);
+      assert.deepEqual(env.calls.wake.map(call => call.sessionId), [legacy.headSessionId]);
+      assert.deepEqual(env.calls.submit.map(turn => turn.agentId), ['agent-legacy']);
+    } finally { await fs.rm(env.root, { recursive: true, force: true }); }
+  });
   test('pending 指令 → 只拉起不续跑', async () => {
     const env = await makeEnv();
     try {

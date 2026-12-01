@@ -53,6 +53,7 @@ function pushLifecycleEvent(record, event) {
 export function createThreadLifecycleService({
   control,
   stopSession = null,
+  onArchive = null,
   publishThreadEvent = publishThreadEventDefault,
 } = {}) {
   const { core, board, archive } = control || {};
@@ -77,21 +78,21 @@ export function createThreadLifecycleService({
       throw lifecycleError('Thread is closed', 'thread_closed');
     }
 
-    // 归档标记先落（cleanup running）：routes 的 _assertNotArchived 与
-    // input-gateway 的 thread_archived 拒绝都以此标记为事实，先于 seal
-    // 生效——新 send 在清理期间即被拒绝。
-    const archiveEntry = await archive.archive(normalizedThreadId, {
-      cleanup: { status: 'running', startedAt: Date.now(), failures: [] },
-    });
-
     // seal 事务：hold / 取消 / 挡板收敛在同一次 store 落盘中完成，
     // 消除「setHold 之后、cancel 之前」的投递窗口；遍历的是事务内的
     // 最新 draft，覆盖归档期间并发 append 的 pending（快照循环做不到）。
     let commandsCancelled = 0;
     let handoffConverged = false;
     const inflightCommandIds = [];
-    const { record: sealed } = await core.store.update(normalizedThreadId, (draft) => {
+    let archiveEntry;
+    const { record: sealed } = await core.store.update(normalizedThreadId, async (draft) => {
+      // Keep the mark-before-hold crash semantics, but order both against
+      // Coder job admission, which checks eligibility under this same lock.
       const now = Date.now();
+      archiveEntry = await archive.archive(normalizedThreadId, {
+        cleanup: { status: 'running', startedAt: now, failures: [] },
+      });
+      onArchive?.(draft);
       draft.hold = true;
       if (draft.pendingSuccession) {
         draft.pendingSuccession = null;

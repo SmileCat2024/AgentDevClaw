@@ -75,7 +75,7 @@ async onHostRequest(requestType: string, payload: unknown) {
 | `claw.background.process` v1 | 沿用 BgTaskSnapshot + outputTail，事件 registered/output/report/ready/finalized/tuned；`list → {ok:true,tasks}`、count/status/report/kill | 沿用进程卡片、运行时长、立即汇报、手动打断 |
 | `claw.background.agent` v1 | AgentBackgroundTask：id/revision/title/agentId/threadId/commandId、可选 sessionId、status/summary、startedAt/updatedAt、可选 endedAt；`updated` 事件；只接受 `list → {ok:true,tasks}` | 仅显示身份、关联执行、状态、摘要与更新时间，无反向控制 |
 
-智能体状态为 submitted/executing/suspended/rotating/completed/failed/cancelled/blocked/monitor_lost。CoderMonitor 按真实关联事件与监视结果生成；线程 idle/delivered 不代表执行完成。monitor_lost 明示监视证据丢失，不等于业务失败；接续恢复仅投影已丢失监视意图，不假造活跃监视、不重发任务。
+Coder 沿用 `coder-executions` 通道和线程／指令卡片。`list` 返回受监视的派发：本地持久化派发从账本投影，面板定期刷新；容器及旧派发仍可发布 `updated` 事件。读取面板不接管结果，关闭面板也不影响通知。内部交付状态不进入面板协议，见 [ADR-0063](../adr/0063-coder-durable-job-delivery.md)。
 
 - 传输仍精确隔离四元组。卡片键 = 四元组 + 数据 id；独立 Bash/PowerShell 等来源即使协议与任务 id 相同也不冲突，操作路由使用卡片冻结的来源与原始任务 id。
 - 每个来源独立订阅 live-only SSE，连接建立、重连、resync/snapshot 时请求 list；有界增量超窗仍走既有 resync。逐项事件版本与逐来源请求版本阻止迟到列表回退新事件；智能体同一 startedAt 观察周期内 revision 单调递增，防止异步发布晚于更新列表时回退状态。finalized 后对账淘汰的进程任务。

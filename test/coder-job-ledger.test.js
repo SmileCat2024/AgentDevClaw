@@ -11,6 +11,7 @@ import { openCoderJobLedger } from '../server/coder-job-ledger.js';
 const worker = fileURLToPath(new URL('./helpers/coder-job-ledger-process.mjs', import.meta.url));
 const request = { recipientThreadId: 'origin', requestKey: 'key', targetThreadId: 'coder', instruction: 'make it work' };
 const predecessor = { targetThreadId: 'coder', runtimeIdentity: 'current-session:old-runtime' };
+const recipient = { recipientThreadId: 'origin', sessionId: 'head', generation: 1, runtimeIdentity: 'new-runtime' };
 
 async function withLedger(signal, run) {
   const dir = mkdtempSync(join(tmpdir(), 'claw-job-ledger-'));
@@ -63,11 +64,16 @@ async function withLedger(signal, run) {
   }
 }
 
-function publish(ledger) {
+// The runtime registers its report before the host publishes the result; finish
+// then publishes exactly what was registered (an unregistered payload is a
+// programming error, not a race).
+function publish(ledger, { register = true } = {}) {
   const { jobId } = ledger.submit(request);
   ledger.admitExecutionTarget(predecessor);
   const { executionId } = ledger.claimNext(predecessor);
-  return { jobId, executionId, outcome: 'completed', report: 'durable report' };
+  const result = { jobId, executionId, outcome: 'completed', report: 'durable report' };
+  if (register) ledger.registerExecutionReport({ ...predecessor, ...result });
+  return result;
 }
 
 const successor = 'current-session:next-runtime';
@@ -128,7 +134,9 @@ const scenarios = {
       ledger.admitExecutionTarget(predecessor);
       const grant = ledger.claimNext(predecessor);
       assert.equal(grant.job.jobId, receipt.jobId);
-      ledger.finish({ jobId: receipt.jobId, executionId: grant.executionId, outcome: 'completed', report: 'done' });
+      const done = { jobId: receipt.jobId, executionId: grant.executionId, outcome: 'completed', report: 'done' };
+      ledger.registerExecutionReport({ ...predecessor, ...done });
+      ledger.finish(done);
       assert.equal(ledger.claimNext(predecessor), null);
       assert.throws(() => ledger.submit({ ...payload, instruction: 'other' }), { code: 'request_conflict' });
     },
@@ -162,20 +170,21 @@ const scenarios = {
       assert.deepEqual(ledger.pendingAcceptance('origin').map(entry => entry.jobId), [jobId]);
     },
   },
-  acceptResult: {
+  acceptPendingResults: {
     setup(ledger) {
       const payload = publish(ledger);
       ledger.finish(payload);
-      return { jobId: payload.jobId, recipientThreadId: 'origin' };
+      // Acceptance is fenced on the recipient head, so the head must exist first.
+      ledger.bindRecipient(recipient);
+      return { ...recipient, jobId: payload.jobId };
     },
     verify(ledger, payload, committed) {
       const { jobId } = payload;
       assert.deepEqual(ledger.pendingAcceptance('origin').map(job => job.jobId), committed ? [] : [jobId]);
       assert.equal(ledger.get(jobId).delivery, committed ? 'pending_followup' : 'pending_acceptance');
       assert.deepEqual(ledger.pendingFollowups('origin').map(job => job.jobId), committed ? [jobId] : []);
-      const receipt = ledger.acceptResult(payload);
-      assert.equal(receipt.delivery, 'pending_followup');
-      assert.deepEqual(ledger.acceptResult(payload), receipt);
+      // Idempotent: a committed acceptance is not a second transition.
+      assert.equal(ledger.acceptPendingResults(payload), committed ? 0 : 1);
       assert.deepEqual(ledger.pendingAcceptance('origin'), []);
       assert.equal(ledger.get(jobId).result.report, 'durable report');
     },
@@ -266,7 +275,12 @@ test('publish and seal are mutually exclusive; the loser cannot change the outco
       const { grant } = reopened.activateExecutionHandoff(activation);
       assert.equal(grant.job.jobId, result.jobId);
       assert.throws(() => reopened.finish(result), { code: 'stale_execution' });
-      reopened.finish({ ...result, executionId: grant.executionId });
+      // The continuation grant is a new execution: its runtime registers its own
+      // report before the host publishes, exactly as the first one did.
+      const successorReport = { ...result, executionId: grant.executionId };
+      assert.throws(() => reopened.finish(successorReport), { code: 'report_not_registered' });
+      reopened.registerExecutionReport({ targetThreadId: 'coder', runtimeIdentity: successor, ...successorReport });
+      reopened.finish(successorReport);
       assert.equal(reopened.pendingAcceptance('origin')[0].jobId, result.jobId);
     }
   }));
@@ -363,4 +377,173 @@ test('same-key cross-process submissions return a single durable identity', { ti
     assert.equal(a.jobId, b.jobId);
     assert.notEqual(a.duplicate, b.duplicate);
     assert.deepEqual(open().submit(request), { jobId: a.jobId, duplicate: true });
+  }));
+
+// ADR-0019 挂起判定的权威口径：这条收件线程「还会收到一次唤醒」的工单。
+// 判错任一侧都有代价——多算会让会话永久停在等待态，少算会让轮次在还有
+// 结果没交时被当成做完。
+test('undelivered lists what still owes the recipient a wakeup, and nothing else', ({ signal }) =>
+  withLedger(signal, async ({ open, close }) => {
+    const ledger = open();
+    assert.deepEqual(ledger.listUndelivered('origin'), [], 'nothing is owed before anything is dispatched');
+
+    const result = publish(ledger);
+    ledger.registerExecutionReport({ ...predecessor, ...result });
+    assert.deepEqual(ledger.listUndelivered('origin').map(job => job.jobId), [result.jobId],
+      'a running job still owes a result');
+
+    ledger.finish(result);
+    assert.deepEqual(ledger.listUndelivered('origin').map(job => job.jobId), [result.jobId],
+      'a published result that has not been delivered yet still owes a wakeup');
+
+    // 唤醒正在投递（followup=running）时不能再算未交付：否则本轮会被判挂起，
+    // 而投递轮自己的收尾被自己打断，形成永远纠缠的正反馈。
+    const recipient = { recipientThreadId: 'origin', sessionId: 'head', generation: 1, runtimeIdentity: 'new-runtime' };
+    ledger.bindRecipient(recipient);
+    assert.equal(ledger.acceptPendingResults(recipient), 1);
+    const grant = ledger.claimFollowup(recipient);
+    assert.ok(grant, 'the delivered result is granted once');
+    assert.deepEqual(ledger.listUndelivered('origin'), [], 'a wakeup already being delivered is not pending work');
+
+    ledger.settleFollowup(recipient, { jobId: result.jobId, grantId: grant.grantId });
+    assert.deepEqual(ledger.listUndelivered('origin'), [], 'a settled job is never pending again');
+    close(ledger);
+  }));
+
+// Only the runtime's explicit report that nothing reached the session input
+// returns a one-shot grant. The job is then granted again later, while the
+// returned grant can never be returned twice and no other grant, runtime or
+// thread can return the live one.
+test('a returned followup grant is granted again later, and only its live owner can return it', ({ signal }) =>
+  withLedger(signal, async ({ open, close }) => {
+    const ledger = open();
+    const result = publish(ledger);
+    ledger.registerExecutionReport({ ...predecessor, ...result });
+    ledger.finish(result);
+    ledger.bindRecipient(recipient);
+    assert.equal(ledger.acceptPendingResults(recipient), 1);
+    const grant = ledger.claimFollowup(recipient);
+    assert.ok(grant, 'the result is granted once');
+    assert.equal(ledger.get(result.jobId).delivery, 'followup_running');
+
+    const returned = ledger.requeueFollowup(recipient, { jobId: result.jobId, grantId: grant.grantId });
+    assert.equal(returned.delivery, 'pending_followup');
+    assert.equal(ledger.inspectFollowup('origin'), null, 'no grant is outstanding');
+    assert.deepEqual(ledger.listUndelivered('origin').map(job => job.jobId), [result.jobId],
+      'the recipient owes the result again');
+    assert.throws(() => ledger.requeueFollowup(recipient, { jobId: result.jobId, grantId: grant.grantId }),
+      { code: 'stale_followup' }, 'a returned grant is no longer live and cannot be returned again');
+
+    const again = ledger.claimFollowup(recipient);
+    assert.ok(again, 'the job is granted again later');
+    assert.notEqual(again.grantId, grant.grantId);
+    assert.throws(() => ledger.requeueFollowup(recipient, { jobId: result.jobId, grantId: grant.grantId }),
+      { code: 'stale_followup' }, 'an older grant cannot return the live one');
+    const other = { recipientThreadId: 'other', sessionId: 'head', generation: 1, runtimeIdentity: 'other-runtime' };
+    ledger.bindRecipient(other);
+    assert.throws(() => ledger.requeueFollowup(other, { jobId: result.jobId, grantId: again.grantId }),
+      { code: 'wrong_recipient' }, "another thread's binding cannot touch this result");
+    assert.equal(ledger.get(result.jobId).delivery, 'followup_running', 'the live grant survived every refusal');
+    close(ledger);
+  }));
+
+test('undelivered counts only jobs the sender waits for: dispatch-only is excluded until watched', ({ signal }) =>
+  withLedger(signal, async ({ open, close }) => {
+    const ledger = open();
+    const silent = ledger.submit({ ...request, dispatchOnly: true });
+    assert.deepEqual(ledger.listUndelivered('origin'), [],
+      'dispatch-only does not make the turn wait; its result is still delivered');
+
+    // 显式 watch 声明「在等这个结果」：此后它才计入未交付。
+    ledger.observeDispatch({ recipientThreadId: 'origin', targetThreadId: 'coder', commandId: silent.jobId });
+    assert.deepEqual(ledger.listUndelivered('origin').map(job => job.jobId), [silent.jobId],
+      'watching makes the job one the turn waits for');
+    close(ledger);
+  }));
+
+// An interrupted dispatch-only job owes its recipient a stop notice like any
+// other: the sender did not wait for the result, but it must still learn that
+// the work stopped without one.
+test('an interrupted dispatch-only job is owed a stop notice', ({ signal }) =>
+  withLedger(signal, async ({ open, close }) => {
+    const ledger = open();
+    const silent = ledger.submit({ ...request, dispatchOnly: true });
+    ledger.admitExecutionTarget(predecessor);
+    const { executionId } = ledger.claimNext(predecessor);
+    ledger.markExecutionUncertain({ jobId: silent.jobId, executionId, reason: 'worker gone' });
+    assert.deepEqual(ledger.deliveryWorkRecipients(), ['origin'],
+      'the recipient is owed a stop notice without having watched the job');
+    ledger.bindRecipient(recipient);
+    const grant = ledger.claimFollowup(recipient);
+    assert.equal(grant.stopNotice, true, 'what is granted is the stop notice, not a result');
+    assert.equal(grant.job.jobId, silent.jobId);
+    ledger.settleFollowup(recipient, { jobId: silent.jobId, grantId: grant.grantId });
+    assert.deepEqual(ledger.deliveryWorkRecipients(), [], 'the processed notice is no longer owed');
+    assert.equal(ledger.hasUnsettledThreadJobs('origin'), true,
+      'the interrupted job itself keeps the thread until it is reviewed');
+    close(ledger);
+  }));
+
+// A checkpoint is evidence that the host verified the runtime before handoff,
+// not a seal. Recording one must not strand the execution: if the handoff then
+// fails, the job still has to be finishable (or cancellable) or the slot stays
+// occupied forever with no automatic way out.
+test('recording a checkpoint does not seal the execution', ({ signal }) =>
+  withLedger(signal, async ({ open, close }) => {
+    const ledger = open();
+    const result = publish(ledger);
+    ledger.recordExecutionCheckpoint({ ...predecessor, sessionId: 'head', generation: 1,
+      jobId: result.jobId, executionId: result.executionId, checkpoint: 'checkpoint-1' });
+    assert.equal(ledger.get(result.jobId).state, 'running', 'the execution keeps running after a checkpoint');
+
+    // The handoff never commits, so the same execution must still be able to
+    // close out instead of being stuck behind a seal it never received.
+    assert.deepEqual(ledger.finish(result), { jobId: result.jobId, result: { outcome: 'completed', report: 'durable report' } });
+    assert.equal(ledger.get(result.jobId).state, 'completed');
+    close(ledger);
+  }));
+
+// A thread cannot be deleted while a job still owes it a notification, or
+// will owe one on completion — however it was dispatched. `--dispatch-only`
+// only means the sender does not wait for the result; the result is still
+// delivered, so an unwatched dispatch-only job blocks deleting exactly like
+// a default one, until its result has been processed.
+test('deletion is blocked exactly while a job owes the thread a notification', ({ signal }) =>
+  withLedger(signal, async ({ open, close }) => {
+    const ledger = open();
+    const silent = ledger.submit({ ...request, dispatchOnly: true });
+    ledger.admitExecutionTarget(predecessor);
+    const { executionId } = ledger.claimNext(predecessor);
+    assert.equal(ledger.hasUnsettledThreadJobs('origin'), true,
+      'a dispatch-only job owes its recipient a result as much as a default one');
+    const result = { jobId: silent.jobId, executionId, outcome: 'completed', report: 'done' };
+    ledger.registerExecutionReport({ ...predecessor, ...result });
+    ledger.finish(result);
+    assert.equal(ledger.get(silent.jobId).result.report, 'done', 'the result itself stays on record');
+    assert.equal(ledger.get(silent.jobId).delivery, 'pending_acceptance',
+      'the published result is owed even though nobody watched the job');
+    assert.equal(ledger.hasUnsettledThreadJobs('origin'), true);
+
+    // No watch is needed: the unwatched result is deliverable like any other.
+    ledger.bindRecipient(recipient);
+    assert.equal(ledger.acceptPendingResults(recipient), 1, 'the unwatched result becomes deliverable');
+    assert.equal(ledger.hasUnsettledThreadJobs('origin'), true, 'still owed until the model processes it');
+
+    const grant = ledger.claimFollowup(recipient);
+    ledger.settleFollowup(recipient, { jobId: silent.jobId, grantId: grant.grantId });
+    assert.equal(ledger.hasUnsettledThreadJobs('origin'), false, 'a processed result no longer blocks deleting');
+
+    // An ordinary job owes a notification from submission, so its recipient and
+    // its target both stay until the result exists.
+    const owed = ledger.submit({ ...request, requestKey: 'owed' });
+    assert.equal(ledger.hasUnsettledThreadJobs('origin'), true, 'a job still running owes its recipient a result');
+    assert.equal(ledger.hasUnsettledThreadJobs('coder'), true, 'work is in flight on the target thread');
+    ledger.admitExecutionTarget(predecessor);
+    const owedResult = { jobId: owed.jobId, executionId: ledger.claimNext(predecessor).executionId,
+      outcome: 'completed', report: 'durable report' };
+    ledger.registerExecutionReport({ ...predecessor, ...owedResult });
+    ledger.finish(owedResult);
+    assert.equal(ledger.hasUnsettledThreadJobs('coder'), false, 'the target is free once the result exists');
+    assert.equal(ledger.hasUnsettledThreadJobs('origin'), true, 'the recipient stays until the result is processed');
+    close(ledger);
   }));

@@ -25,7 +25,7 @@
  * @param {Function} deps.ensureHeadRuntime head runtime 就绪闸（agentId, sessionId）→ { ok, ... } | { ok: false, code, message }
  * @param {Function} deps.submitUserTurn viewer user-turn 客户端（server/shared/user-turn.js），kind='resume' 时空 text 放行
  */
-export function createThreadRestartResume({ control, ensureHeadRuntime, submitUserTurn }) {
+export function createThreadRestartResume({ control, ensureHeadRuntime, submitUserTurn, ownsDurableExecution = () => false }) {
   if (!control?.core || !control?.board) {
     throw new Error('createThreadRestartResume: missing required dependency "control" (core/board)');
   }
@@ -100,11 +100,24 @@ export function createThreadRestartResume({ control, ensureHeadRuntime, submitUs
         continue;
       }
 
+      // ADR-0063: the board can still show a durable job's interrupted turn.
+      // An empty resume prompt would run that job outside its execution grant.
+      if (ownsDurableExecution(record)) {
+        skipped.push({ threadId, reason: 'durable_execution' });
+        continue;
+      }
+
       let boardState;
       try {
         boardState = await control.board.getState(threadId);
       } catch (error) {
         failed.push({ threadId, stage: 'board_state', error: String(error?.message || error) });
+        continue;
+      }
+      const lastStart = boardState?.executionEvents?.findLast((entry) => entry.event?.type === 'turn.started');
+      // The board can veto legacy recovery; it never authorizes a job grant.
+      if (['coder-job', 'coder-job-result'].includes(lastStart?.event?.source)) {
+        skipped.push({ threadId, reason: 'durable_execution' });
         continue;
       }
       if (boardState?.status !== 'running') {

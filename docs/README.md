@@ -29,7 +29,7 @@
 
 - [ADR 索引](adr/README.md) — 架构决策记录：分组索引、领域定位与状态（编号递增；改动相关领域前先读对应篇，各篇正文为唯一权威）
 - [模型选择 Feature 化](adr/0034-feature-owned-model-selection.md)（Accepted，已实施）— 选择意图与运行模型分层；选择为链级当前状态（接续/分支继承源当前值、回滚不撤销）、恢复失败回退全局默认、远程降级不可操作、凭证刷新经 feature-comms 请求面收编（决策 6a），以及框架生命周期改造约束；[文件级实施方案](plans/2026-10-28-model-selection-feature-implementation.md)
-- [后台接入与领域 Shell 分层](adr/0031-background-work-and-domain-shell.md) — 执行关联、Bash 薄接入与 Coder 监视已实现，领域 Bash 变量/循环/条件解释执行已实现（`just-bash` + 领域动词/参数约束）；面板协议接入已实现；[实施方案](plans/2026-10-21-background-work-and-coder-monitoring.md)：先验证 Bash/Coder 后台接入，再独立扩展 Shell 命令组合
+- [后台接入与领域 Shell 分层](adr/0031-background-work-and-domain-shell.md) — 通用后台接入、Bash 与领域命令解释器；Coder 工单派发和交付已改用 [ADR-0063](adr/0063-coder-durable-job-delivery.md)
 - [外部插件包与工作空间装配模型](adr/0045-external-plugin-package-and-workspace-assembly.md)（Accepted，P1–P3 已实施）— Plugin/feature 两层、单 tgz 三面（工具/UI/数据）、仓库导入与工作空间装配分离、呈现配置权威、三态处置（装配/禁用/卸载）；agentero 已出仓至 `D:\code\adv-plugin`；[实施计划 P1–P4](plans/2026-11-08-external-plugin-package-ui-binding.md)
 - [插件管理产品体系](adr/0046-plugin-management-product-system.md)（Accepted）— 两级装配（工作空间/对话）+ 默认装配源（global 层 $mount 经 `defaultMounts: true` opt-in 声明生效，2026-11-19 修订退役全局级装配；scope 降级为装配建议）、配置三层（插件参数/面板偏好 panelPrefs/呈现配置，按面寻址与分层原则）、版本钉精确版、ClawHost 面板协议 minor 冻结承诺、保守优先通用原则、Studio 过渡与插件化工作空间愿景；[产品蓝图](plans/2026-11-08-plugin-management-product-blueprint.md)
 - [运行中对话生命周期一致性](plans/2026-10-28-session-lifecycle-consistency.md) — 关闭与最终保存确认、归档/删除的启动互斥、分支完整快照边界及验证记录

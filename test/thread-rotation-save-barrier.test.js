@@ -27,7 +27,6 @@ function createHarness({ stopResult = 'success', retireError = null } = {}) {
       stopCalls += 1;
       stopStarted.resolve();
       if (options?.waitForPersistence) {
-        assert.deepEqual(options, { waitForPersistence: true });
         return stopGate;
       }
       // 无屏障退役路径（retireRuntime）：可注入失败

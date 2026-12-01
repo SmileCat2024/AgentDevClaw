@@ -164,7 +164,7 @@
 
 ### 3.11 Coder 监视链路（M9，ADR-0031）
 
-本节覆盖 §3.10 执行关联事实的消费链路，不新增线程状态。权威实现为 `coder-shell.ts`（提交与目标选择）、`thread-routes.js`（事件窗口）、`coder-monitor.ts`（关联与终态）、`coder-shell-feature.ts`（通知、连续性与面板装配）及 `bg-panel.js`（呈现）。
+本节覆盖容器与存量旧派发线程的监视链路，消费 §3.10 的执行关联事实，不新增线程状态。本地持久化派发的接续和交付验证见 [ADR-0063 的实验记录](../investigations/2026-11-30-coder-job-delivery-model.md)。旧链路的权威实现为 `coder-shell.ts`（提交与目标选择）、`thread-routes.js`（事件窗口）、`coder-monitor.ts`（关联与终态）、`coder-shell-feature.ts`（通知、连续性与面板装配）及 `bg-panel.js`（呈现）。
 
 **线程状态测试不能替代 HTTP → 监视 → 通知 → 面板的组合测试。** 空窗口必须与非空窗口遵守同一响应契约。历史漏检：路由测试曾将缺少 `baseOffset` 的空响应固化为预期，消费端测试却始终手写完整响应，两端分别通过而组合失败。
 

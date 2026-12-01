@@ -82,7 +82,7 @@ send wt-xxx progress-fix-001 '修复工具进度显示问题。目标、相关�
 
 `send` 很快返回，**不用等 Coder 做完**。默认会自动跟踪这次任务，完成、失败或需要你处理时会通知你。
 
-如果只想提交、不需要自动通知，使用：
+如果本轮不想等、要接着做别的，使用（结果出来后仍会自动通知；仅容器线程和旧的派发线程例外，那里不建立监视，按回执提示用 `watch` 补建）：
 
 ```bash
 send wt-xxx progress-fix-001 '任务指令' --dispatch-only
@@ -283,7 +283,7 @@ done
 |---|---|
 | `new-session coder <绝对目录> ['标题']` | 创建 Coder 会话和线程，返回 `sessionId`、`threadId` |
 | `create coder <sessionId> ['标题']` | 给已存在但尚无线程的 Coder 会话建立线程 |
-| `send <threadId> <幂等键> '<指令>' [--dispatch-only]` | 发送指令，默认自动跟踪并通知 |
+| `send <threadId> <幂等键> '<指令>' [--dispatch-only]` | 发送指令：默认本轮等待结果，`--dispatch-only` 本轮不等待；结果都会自动通知 |
 | `watch <threadId> [threadId...] [--command=<commandId>]` | 查看或建立跟踪，并在本次工具返回后等待通知；已结束则直接返回结果 |
 | `result <threadId> [--turn=N]` | 获取最后一轮或指定轮的完整回复 |
 | `list [agentId] [选项]` | 查找线程 |

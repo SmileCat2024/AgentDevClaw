@@ -4,7 +4,7 @@
 状态：已接受；执行关联、Bash/Coder 薄接入与面板协议已实施。领域 Shell 修订为 Bash AST 解释执行（变量、循环、条件等），取代早期字面量分段基座；构建及隔离定向验收已通过，扩大回归与本次改动重启后的在线验收另记实施计划。
 实施计划：[后台接入与 Coder 非阻塞监视](../plans/2026-10-21-background-work-and-coder-monitoring.md)
 
-> [ADR-0063](0063-coder-durable-job-delivery.md) 拟替换 §4、§6 的 Coder 工单监视与接续约定。新协议尚未实施；本文仍描述当前运行行为，通用后台接入和 Bash 不受影响。
+> §4、§6 的 Coder 工单监视与接续约定已由 [ADR-0063](0063-coder-durable-job-delivery.md) 取代。两节保留为历史决策；通用后台接入和 Bash 不受影响。
 
 ## 背景
 

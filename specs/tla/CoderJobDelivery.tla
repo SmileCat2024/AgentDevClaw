@@ -1,6 +1,6 @@
 -------------------------- MODULE CoderJobDelivery --------------------------
 EXTENDS Naturals, FiniteSets
-CONSTANTS JobsCount, MaxEpoch, Bug, FairDelivery
+CONSTANTS JobsCount, MaxEpoch, Bug, FairDelivery, FairHandoff
 VARIABLES book, host
 vars == <<book, host>>
 Jobs == 1..JobsCount
@@ -103,7 +103,8 @@ ChangeReceiver(crashed) ==
   /\ book' = [j \in Jobs |->
        IF book[j].receive = "running" THEN
          [book[j] EXCEPT !.receive = IF Bug = "replay-followup" /\ crashed THEN "ready" ELSE "review"]
-       ELSE book[j]]
+        ELSE book[j]]
+SettleFollowup(j) == \E e \in 1..host.receiver : FinishFollowup(j, e)
 PauseOrResume == host' = [host EXCEPT !.open = ~@] /\ UNCHANGED book
 DisconnectOrConnect == host' = [host EXCEPT !.online = ~@] /\ UNCHANGED book
 
@@ -112,11 +113,12 @@ Next == \/ \E j \in Jobs : Claim(j) \/ Effect(j) \/ Checkpoint(j) \/ StopQueued(
         \/ \E j \in Jobs, p \in Payloads : Submit(j, p) \/ RetrySubmit(j, p)
         \/ \E j \in Jobs, e \in 1..host.executor, r \in Results : Finish(j, e, r) \/ RetryFinish(j, e, r)
         \/ \E j \in Jobs, e \in 1..host.receiver, target \in Recipients : Accept(j, target, e)
-        \/ \E j \in Jobs, e \in 1..host.receiver : FinishFollowup(j, e)
+        \/ \E j \in Jobs : SettleFollowup(j)
         \/ Handoff \/ CrashExecutor \/ ChangeReceiver(TRUE) \/ ChangeReceiver(FALSE)
         \/ PauseOrResume \/ DisconnectOrConnect
 Spec == Init /\ [][Next]_vars
         /\ (FairDelivery => (\A j \in Jobs : WF_vars(AcceptCurrent(j)) /\ WF_vars(StartFollowup(j))))
+        /\ (FairHandoff => (\A j \in Jobs : WF_vars(SettleFollowup(j))))
 
 TypeOK == /\ host.executor \in 1..MaxEpoch /\ host.receiver \in 1..MaxEpoch
           /\ host.open \in BOOLEAN /\ host.online \in BOOLEAN
@@ -140,7 +142,11 @@ NoLostResult == \A j \in Jobs :
         THEN Terminal(j) /\ book[j].receive \in {"ready", "running", "handled", "review"}
         ELSE book[j].receive = "none"
 AtMostOneAutomaticFollowup == \A j \in Jobs : book[j].runs <= 1
-\* Acceptance is independent of a busy receiver; starting work is not.
+\* Acceptance and the notice hand-off are independent of a busy receiver: the
+\* notice joins the session input at its next step boundary. The recipient holds
+\* one grant at a time, so a later notice waits for the earlier hand-off to
+\* settle; delivery is bounded in the implementation, which is what FairHandoff
+\* stands for.
 EventuallyAccepts == (<>[]ReceiveReady) => (\A j \in Jobs : Terminal(j) ~> book[j].everAccepted)
 EventuallyResumes == EventuallyAccepts /\ ((<>[]ReceiveReady) => (\A j \in Jobs :
   (book[j].receive = "ready") ~> (book[j].runs > 0)))

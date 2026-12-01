@@ -159,6 +159,7 @@ export function createThreadSuccessionService({
     reason = 'manual',
     successorReady,
     seedContinuation = true,
+    allowJobResume = false,
   }, terminal) {
     const normalizedAgentId = String(agentId || '').trim();
     const from = String(fromSessionId || '').trim();
@@ -251,6 +252,7 @@ export function createThreadSuccessionService({
       toSessionId: to,
       reason,
       seedContinuation,
+      allowJobResume,
     });
     if (!outcome.applied) {
       // 两种「非失败」的 applied:false 透传：

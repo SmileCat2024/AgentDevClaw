@@ -745,5 +745,5 @@ Thread 化、跨目录对话转移、外围项目入口、远程项目管理、�
 
 ## Coder 工单与持久结果交付（2026-11-30）
 
-[实施工单](2026-11-30-coder-durable-job-delivery.md)（未开工）：账本 → 执行授权 → 结果接管和续办 → 入口切换。设计依据为 [ADR-0063](../adr/0063-coder-durable-job-delivery.md)。
+[实施工单](2026-11-30-coder-durable-job-delivery.md)（本地 `standard` 保持原操作，持久派发与接续已在隔离实例验证；兼容修订未部署）：账本 → 执行授权 → 结果接管和续办 → 入口切换。设计依据为 [ADR-0063](../adr/0063-coder-durable-job-delivery.md)。
 

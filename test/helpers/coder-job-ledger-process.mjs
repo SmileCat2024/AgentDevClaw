@@ -16,7 +16,10 @@ if (cut) {
 }
 process.once('message', () => {
   let response;
-  try { response = { value: ledger[operation](JSON.parse(payload)) }; }
+  try {
+    const input = JSON.parse(payload);
+    response = { value: operation === 'settleFollowup' ? ledger.settleFollowup(...input) : ledger[operation](input) };
+  }
   catch (error) { response = { code: error.code, error: error.message }; }
   ledger.close();
   process.send(response, () => process.disconnect());

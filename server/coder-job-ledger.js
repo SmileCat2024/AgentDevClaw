@@ -58,11 +58,96 @@ const SCHEMA = `
   PRAGMA user_version = 1;
 `;
 
-const viewSql = `SELECT j.*, f.job_id IS NOT NULL AS accepted
-  FROM jobs j LEFT JOIN job_followups f ON f.job_id = j.job_id`;
+// Migrate the original receipt rows in place: all were accepted but not started.
+const FOLLOWUP_SCHEMA = `
+  CREATE UNIQUE INDEX jobs_recipient_identity ON jobs(job_id, recipient_thread_id);
+  ALTER TABLE job_followups RENAME TO legacy_job_followups;
+  CREATE TABLE job_followups (
+    job_id TEXT PRIMARY KEY,
+    recipient_thread_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending',
+    grant_id TEXT UNIQUE,
+    owner TEXT,
+    reason TEXT,
+    FOREIGN KEY (job_id, recipient_thread_id) REFERENCES jobs(job_id, recipient_thread_id),
+    CHECK (state IN ('pending', 'running', 'processed', 'uncertain')),
+    CHECK ((state = 'pending') = (grant_id IS NULL)),
+    CHECK ((state = 'pending') = (owner IS NULL)),
+    CHECK ((state = 'uncertain') = (reason IS NOT NULL))
+  ) STRICT;
+  INSERT INTO job_followups (job_id, recipient_thread_id)
+    SELECT j.job_id, j.recipient_thread_id FROM jobs j JOIN legacy_job_followups f USING (job_id);
+  DROP TABLE legacy_job_followups;
+  CREATE TABLE recipient_heads (
+    thread_id TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL CHECK (generation >= 1),
+    session_id TEXT NOT NULL,
+    runtime_identity TEXT
+  ) STRICT;
+  CREATE UNIQUE INDEX followup_slot ON job_followups(recipient_thread_id) WHERE state = 'running';
+  CREATE INDEX followup_pending ON job_followups(recipient_thread_id) WHERE state = 'pending';
+  PRAGMA user_version = 2;
+`;
+const RECIPIENT_FENCE_SCHEMA = `
+  ALTER TABLE recipient_heads ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0 CHECK (sealed IN (0, 1));
+  PRAGMA user_version = 3;
+`;
+
+const FOLLOWUP_REVIEW_SCHEMA = `
+  ALTER TABLE job_followups ADD COLUMN review TEXT CHECK (review IS NULL OR state = 'processed');
+  PRAGMA user_version = 4;
+`;
+
+const EXECUTION_REPORT_SCHEMA = `
+  CREATE TABLE execution_reports (
+    execution_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES jobs(job_id),
+    payload TEXT NOT NULL
+  ) STRICT;
+  PRAGMA user_version = 5;
+`;
+
+const JOB_CONTROL_SCHEMA = `
+  ALTER TABLE jobs ADD COLUMN prior_job_id TEXT REFERENCES jobs(job_id);
+  ALTER TABLE jobs ADD COLUMN cancellation_reason TEXT;
+  CREATE TABLE execution_checkpoints (
+    execution_id TEXT PRIMARY KEY,
+    source_session_id TEXT NOT NULL,
+    source_generation INTEGER NOT NULL,
+    checkpoint TEXT NOT NULL UNIQUE
+  ) STRICT;
+  CREATE TABLE execution_review_notices (
+    job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'running', 'processed', 'uncertain')),
+    grant_id TEXT UNIQUE,
+    owner TEXT
+  ) STRICT;
+  INSERT INTO execution_review_notices (job_id) SELECT job_id FROM jobs WHERE state = 'uncertain';
+  CREATE TRIGGER record_execution_review_notice AFTER UPDATE OF state ON jobs
+    WHEN NEW.state = 'uncertain' AND OLD.state <> 'uncertain'
+    BEGIN INSERT INTO execution_review_notices (job_id) VALUES (NEW.job_id) ON CONFLICT DO NOTHING; END;
+  PRAGMA user_version = 6;
+`;
+
+// observed: whether the sender waits for this job's result. Default dispatch
+// sets it, `--dispatch-only` clears it, `watch` sets it. Notification does not
+// depend on it: every published result and every stop notice is owed to the
+// recipient thread. It only steers the suspension decision and the panel.
+const OBSERVATION_SCHEMA = `
+  ALTER TABLE jobs ADD COLUMN observed INTEGER NOT NULL DEFAULT 1 CHECK (observed IN (0, 1));
+  ALTER TABLE execution_review_notices RENAME TO execution_stop_notices;
+  CREATE INDEX jobs_dispatch_lookup ON jobs(recipient_thread_id, target_thread_id, seq);
+  PRAGMA user_version = 7;
+`;
+
+const viewSql = `SELECT j.*, f.state AS followup_state, f.reason AS followup_reason, f.review AS followup_review,
+    f.grant_id AS followup_grant_id, f.owner AS followup_owner, f.job_id IS NOT NULL AS accepted,
+    r.payload AS registered_report
+  FROM jobs j LEFT JOIN job_followups f ON f.job_id = j.job_id
+    LEFT JOIN execution_reports r ON r.execution_id = j.execution_id AND r.job_id = j.job_id`;
 const terminalStates = new Set(['completed', 'failed', 'canceled']);
 
-class CoderJobLedgerError extends Error {
+export class CoderJobLedgerError extends Error {
   constructor(code) {
     super(`Coder job ledger: ${code}`);
     this.code = code;
@@ -95,22 +180,35 @@ function encodeHeadTransition(transition) {
   return JSON.stringify({ fromSessionId, toSessionId, fromGeneration });
 }
 
+function deliveryState(hasResult, state, review) {
+  if (!hasResult) return null;
+  if (review) return 'followup_reviewed';
+  if (!state) return 'pending_acceptance';
+  return state === 'pending' ? 'pending_followup' : `followup_${state}`;
+}
+
 function view(row) {
   if (!row) return null;
+  const { originalReason = row.followup_reason, ...review } = JSON.parse(row.followup_review ?? '{}');
   return {
     jobId: row.job_id,
     recipientThreadId: row.recipient_thread_id,
     targetThreadId: row.target_thread_id,
     request: JSON.parse(row.request),
     state: row.state,
+    ...(row.prior_job_id ? { priorJobId: row.prior_job_id } : {}),
+    ...(row.cancellation_reason ? { cancellationReason: row.cancellation_reason } : {}),
     uncertainty: row.uncertainty === null ? null : JSON.parse(row.uncertainty),
     result: row.result === null ? null : JSON.parse(row.result),
-    delivery: row.result === null ? null : row.accepted ? 'pending_followup' : 'pending_acceptance',
+    ...(row.registered_report && row.state === 'uncertain' ? { registeredReport: JSON.parse(row.registered_report) } : {}),
+    delivery: deliveryState(row.result !== null, row.followup_state, row.followup_review),
+    ...(originalReason ? { followupReason: originalReason } : {}),
+    ...(row.followup_review ? { followupReview: review } : {}),
   };
 }
 
 /** Open the Coder workspace's ledger. No network, Viewer or runtime dependency. */
-export function openCoderJobLedger(coderWorkspaceDir) {
+export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
   mkdirSync(coderWorkspaceDir, { recursive: true });
   const db = new DatabaseSync(join(coderWorkspaceDir, 'jobs.db'), { timeout: 1000 });
   function transaction(fn) {
@@ -130,16 +228,44 @@ export function openCoderJobLedger(coderWorkspaceDir) {
   try {
     db.exec('PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;');
     const version = () => db.prepare('PRAGMA user_version').get().user_version;
-    if (version() === 0) transaction(() => { if (version() === 0) db.exec(SCHEMA); });
-    if (version() !== 1) refuse('unsupported_schema');
+    if (migrate) {
+      if (version() === 0) transaction(() => { if (version() === 0) db.exec(SCHEMA); });
+      if (version() === 1) transaction(() => { if (version() === 1) db.exec(FOLLOWUP_SCHEMA); });
+      if (version() === 2) transaction(() => { if (version() === 2) db.exec(RECIPIENT_FENCE_SCHEMA); });
+      if (version() === 3) transaction(() => { if (version() === 3) db.exec(FOLLOWUP_REVIEW_SCHEMA); });
+      if (version() === 4) transaction(() => { if (version() === 4) db.exec(EXECUTION_REPORT_SCHEMA); });
+      if (version() === 5) transaction(() => { if (version() === 5) db.exec(JOB_CONTROL_SCHEMA); });
+      if (version() === 6) transaction(() => { if (version() === 6) db.exec(OBSERVATION_SCHEMA); });
+    }
+    if (version() !== 7) refuse('unsupported_schema');
 
     const byId = db.prepare(`${viewSql} WHERE j.job_id = ?`);
     const required = (jobId) => byId.get(jobId) ?? refuse('unknown_job');
     const byKey = db.prepare('SELECT * FROM jobs WHERE recipient_thread_id = ? AND request_key = ?');
+    function dispatchRequest({ recipientThreadId, requestKey, targetThreadId, instruction, priorJobId = null }) {
+      if (priorJobId !== null) id(priorJobId, 'prior_job_id');
+      id(recipientThreadId, 'recipient_thread_id');
+      id(requestKey, 'request_key');
+      id(targetThreadId, 'target_thread_id');
+      return JSON.stringify({ instruction: text(instruction, 'instruction') });
+    }
+    function submittedJob({ recipientThreadId, requestKey, targetThreadId, priorJobId = null }, request) {
+      const existing = byKey.get(recipientThreadId, requestKey);
+      if (!existing) return null;
+      if (existing.target_thread_id !== targetThreadId || existing.request !== request
+          || existing.prior_job_id !== priorJobId) refuse('request_conflict');
+      return { jobId: existing.job_id, duplicate: true };
+    }
     const insert = db.prepare(`INSERT INTO jobs
-      (job_id, recipient_thread_id, request_key, target_thread_id, request) VALUES (?, ?, ?, ?, ?)`);
+      (job_id, recipient_thread_id, request_key, target_thread_id, request, prior_job_id, observed) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    const lastDispatch = db.prepare(`${viewSql} WHERE j.recipient_thread_id = ? AND j.target_thread_id = ? ORDER BY j.seq DESC LIMIT 1`);
+    const observeJob = db.prepare('UPDATE jobs SET observed = 1 WHERE job_id = ?');
+    const requestCancellation = db.prepare('UPDATE jobs SET cancellation_reason = ? WHERE job_id = ?');
+    const checkpointByExecution = db.prepare('SELECT * FROM execution_checkpoints WHERE execution_id = ?');
+    const insertCheckpoint = db.prepare('INSERT INTO execution_checkpoints VALUES (?, ?, ?, ?)');
     const occupied = db.prepare(`SELECT 1 FROM jobs WHERE target_thread_id = ? AND state IN ('running', 'uncertain')`);
     const next = db.prepare(`SELECT job_id FROM jobs WHERE target_thread_id = ? AND state = 'queued' ORDER BY seq LIMIT 1`);
+    const cancelTargetQueue = db.prepare(`UPDATE jobs SET state = 'canceled', result = ? WHERE target_thread_id = ? AND state = 'queued'`);
     const grant = db.prepare(`UPDATE jobs SET state = 'running', execution_id = ? WHERE job_id = ?`);
     const setUncertain = db.prepare(`UPDATE jobs SET state = 'uncertain', uncertainty = ? WHERE job_id = ?`);
     const byHandoffId = db.prepare('SELECT * FROM execution_handoffs WHERE handoff_id = ?');
@@ -154,31 +280,318 @@ export function openCoderJobLedger(coderWorkspaceDir) {
       (handoff_id, target_thread_id, job_id, retired_execution_id, checkpoint, head_transition, predecessor_identity, successor_identity)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     const settleHandoff = db.prepare('UPDATE execution_handoffs SET phase = ? WHERE handoff_id = ?');
+    const byTargetJob = db.prepare('SELECT 1 FROM jobs WHERE target_thread_id = ? LIMIT 1');
+    const targetCounts = db.prepare(`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE state = 'queued') AS pending,
+      COUNT(*) FILTER (WHERE state = 'running') AS running, COUNT(*) FILTER (WHERE state = 'uncertain') AS interrupted
+      FROM jobs WHERE target_thread_id = ?`);
+    const workTargets = db.prepare(`SELECT target_thread_id FROM jobs WHERE state IN ('queued', 'running')
+      UNION SELECT target_thread_id FROM execution_handoffs WHERE phase = 'sealed'
+      ORDER BY target_thread_id`);
     const handoffView = (row) => ({
       handoffId: row.handoff_id, targetThreadId: row.target_thread_id, jobId: row.job_id, checkpoint: row.checkpoint,
       predecessorIdentity: row.predecessor_identity, successorIdentity: row.successor_identity, phase: row.phase,
       ...(row.head_transition === null ? {} : { headTransition: JSON.parse(row.head_transition) }),
     });
     const publish = db.prepare('UPDATE jobs SET state = ?, uncertainty = NULL, result = ? WHERE job_id = ?');
-    const accept = db.prepare('INSERT INTO job_followups (job_id) VALUES (?) ON CONFLICT (job_id) DO NOTHING');
+    const insertReport = db.prepare('INSERT INTO execution_reports (execution_id, job_id, payload) VALUES (?, ?, ?)');
+    const allReports = db.prepare('SELECT execution_id, payload FROM execution_reports WHERE job_id = ? ORDER BY rowid');
+    // 可发布 = 仍在运行且未被交接退役。检查点不是封存：它只是「接管前已
+    // 核对过现场」的证据（ADR-0063 §1），记录之后执行照样要能收尾。把检查点
+    // 当封存会让一次成功的 checkpoint 之后所有 finish / 取消 / 报告登记全部
+    // 被拒，执行槽永久占用且没有自动出路。
+    function assertPublishable(row) {
+      if (row.state !== 'running') refuse('execution_not_running');
+      if (byRetiredExecution.get(row.execution_id)) refuse('execution_sealed');
+    }
+    function validateExecution(jobId, executionId) {
+      id(jobId, 'job_id');
+      id(executionId, 'execution_id');
+      const row = required(jobId);
+      if (row.execution_id !== executionId) refuse('stale_execution');
+      return row;
+    }
+    function publishResult(row, result) {
+      if (row.result !== null) {
+        if (row.result !== result) refuse('result_conflict');
+      } else {
+        assertPublishable(row);
+        publish.run(JSON.parse(result).outcome, result, row.job_id);
+      }
+      return { jobId: row.job_id, result: JSON.parse(result) };
+    }
+    // Every published result is owed to its recipient thread, however it was
+    // dispatched. `--dispatch-only` only means the sender does not wait for it.
+    const accept = db.prepare(`INSERT INTO job_followups (job_id, recipient_thread_id)
+      SELECT j.job_id, j.recipient_thread_id FROM jobs j LEFT JOIN job_followups f USING(job_id)
+       WHERE j.recipient_thread_id = ? AND j.result IS NOT NULL AND f.job_id IS NULL`);
+    const recipientHead = db.prepare('SELECT * FROM recipient_heads WHERE thread_id = ?');
+    const setRecipientHead = db.prepare(`INSERT INTO recipient_heads (thread_id, session_id, generation, runtime_identity, sealed)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET session_id = excluded.session_id,
+      generation = excluded.generation, runtime_identity = excluded.runtime_identity, sealed = excluded.sealed`);
+    const runningFollowup = db.prepare(`${viewSql} WHERE f.recipient_thread_id = ? AND f.state = 'running'`);
+    const nextFollowup = db.prepare(`${viewSql} WHERE f.recipient_thread_id = ? AND f.state = 'pending' ORDER BY j.seq LIMIT 1`);
+    const startFollowup = db.prepare("UPDATE job_followups SET state = 'running', grant_id = ?, owner = ? WHERE job_id = ?");
+    const settleFollowup = db.prepare('UPDATE job_followups SET state = ?, reason = ? WHERE job_id = ?');
+    const requeueFollowupRow = db.prepare("UPDATE job_followups SET state = 'pending', grant_id = NULL, owner = NULL WHERE job_id = ?");
+    const runningNotice = db.prepare(`SELECT n.* FROM execution_stop_notices n JOIN jobs j USING (job_id)
+      WHERE j.recipient_thread_id = ? AND n.state = 'running'`);
+    const nextNotice = db.prepare(`SELECT n.job_id FROM execution_stop_notices n JOIN jobs j USING (job_id)
+      WHERE j.recipient_thread_id = ? AND j.state = 'uncertain' AND n.state = 'pending' ORDER BY j.seq LIMIT 1`);
+    const startNotice = db.prepare("UPDATE execution_stop_notices SET state = 'running', grant_id = ?, owner = ? WHERE job_id = ?");
+    const settleNotice = db.prepare('UPDATE execution_stop_notices SET state = ? WHERE job_id = ?');
+    const requeueNoticeRow = db.prepare("UPDATE execution_stop_notices SET state = 'pending', grant_id = NULL, owner = NULL WHERE job_id = ?");
+    function retireNotice(threadId) {
+      const row = runningNotice.get(threadId);
+      if (row) settleNotice.run('uncertain', row.job_id);
+    }
+    const reviewFollowup = db.prepare("UPDATE job_followups SET state = 'processed', reason = NULL, review = ? WHERE job_id = ?");
+    const reviewRows = db.prepare(`SELECT j.job_id, j.target_thread_id, j.recipient_thread_id, j.state,
+      f.state AS followup_state, f.reason AS followup_reason, j.result IS NOT NULL AS has_result, j.uncertainty
+      FROM jobs j LEFT JOIN job_followups f USING(job_id)
+      WHERE j.state = 'uncertain' OR f.state = 'uncertain' ORDER BY j.seq`);
+    const recipientWork = db.prepare(`SELECT DISTINCT j.recipient_thread_id FROM jobs j LEFT JOIN job_followups f USING(job_id)
+      WHERE j.result IS NOT NULL AND (f.job_id IS NULL OR f.state IN ('pending', 'running'))
+      UNION SELECT j.recipient_thread_id FROM jobs j JOIN execution_stop_notices n USING(job_id)
+      WHERE n.state = 'running' OR (n.state = 'pending' AND j.state = 'uncertain') ORDER BY recipient_thread_id`);
+    // A thread cannot be deleted while a job still owes it a notification, or
+    // will owe one when it completes: the delivery loop would otherwise keep
+    // a recipient that no longer exists. This is the same criterion
+    // deliveryWorkRecipients uses. A job without a result also keeps its
+    // target thread: work is in flight there.
+    const blocksDeletion = db.prepare(`SELECT 1 FROM jobs j LEFT JOIN job_followups f USING(job_id)
+      WHERE (j.recipient_thread_id = ?
+          AND (j.result IS NULL OR f.job_id IS NULL OR f.state <> 'processed'))
+        OR (j.target_thread_id = ? AND j.result IS NULL) LIMIT 1`);
+    function checkRecipient({ recipientThreadId, sessionId, generation }, runtimeIdentity) {
+      id(recipientThreadId, 'recipient_thread_id');
+      const head = recipientHead.get(recipientThreadId);
+      if (!head || head.session_id !== sessionId || head.generation !== generation
+          || (runtimeIdentity !== undefined && head.runtime_identity !== runtimeIdentity)) refuse('stale_recipient');
+      if (head.sealed) refuse('recipient_sealed');
+      return head;
+    }
     const pending = db.prepare(`${viewSql} WHERE j.recipient_thread_id = ? AND j.result IS NOT NULL
       AND f.job_id IS NULL ORDER BY j.seq`);
     const followups = db.prepare(`${viewSql} WHERE j.recipient_thread_id = ? AND f.job_id IS NOT NULL ORDER BY j.seq`);
+    const panelRows = db.prepare(`SELECT job_id, target_thread_id, state, observed FROM jobs
+      WHERE recipient_thread_id = ? ORDER BY seq DESC LIMIT 100`);
+    // 未交付工单：派发方在等、且还没等到结果的工单（ADR-0019 挂起判定的
+    // 权威口径，feature 用它决定登记，不自己另算一遍）。
+    //
+    // observed=1 的含义是「派发方在等这个结果」（默认派发，或经 watch 转为
+    // 等待）。dispatch-only 不等：它的结果照样自动通知——通知不看 observed——
+    // 但不构成「这条会话没做完」。
+    //
+    // 与 panelRows 的三点差别，都是判定正确性所需：
+    // - 不隐含 LIMIT 100：判定不能因为工单多而漏掉早先那笔。
+    // - 只看「还会来」而不看「已来过」：followup 已进入 running 说明唤醒
+    //   正在投递，此刻不能算未交付，否则本轮会被判挂起，投递轮的正常收尾
+    //   被自己打断（自查发现的正反馈环）。
+    // - 不含「已 uncertain 且通知已交付」的工单：它等人工核对，不会再自动
+    //   唤醒，把它算进来会让会话永久停在等待态。
+    const undelivered = db.prepare(`SELECT j.job_id, j.state FROM jobs j
+      WHERE j.recipient_thread_id = ? AND j.observed = 1
+        AND (j.state IN ('queued', 'running')
+          OR (j.state = 'uncertain' AND EXISTS (
+            SELECT 1 FROM execution_stop_notices n
+            WHERE n.job_id = j.job_id AND n.state = 'pending'))
+          OR (j.result IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM job_followups f
+            WHERE f.job_id = j.job_id AND f.state IN ('running', 'processed', 'uncertain'))))
+      ORDER BY j.seq`);
+    const ownsRecipient = db.prepare('SELECT 1 FROM jobs WHERE recipient_thread_id = ? LIMIT 1');
     const active = db.prepare(`${viewSql} WHERE j.target_thread_id = ? AND j.state IN ('running', 'uncertain')`);
     const inspect = db.prepare(`SELECT j.*, t.target_thread_id AS inspected_target_id, t.runtime_identity,
         h.job_id AS handoff_job_id, h.handoff_id, h.checkpoint, h.head_transition,
-        h.predecessor_identity, h.successor_identity, h.phase, 0 AS accepted
+        h.predecessor_identity, h.successor_identity, h.phase, 0 AS accepted, r.payload AS registered_report
       FROM execution_targets t
       LEFT JOIN jobs j ON j.target_thread_id = t.target_thread_id AND j.state IN ('running', 'uncertain')
+      LEFT JOIN execution_reports r ON r.execution_id = j.execution_id AND r.job_id = j.job_id
       LEFT JOIN execution_handoffs h ON h.target_thread_id = t.target_thread_id AND h.phase = 'sealed'
       WHERE t.target_thread_id = ?`);
 
     return Object.freeze({
       close: () => db.close(),
       get: (jobId) => view(byId.get(id(jobId, 'job_id'))),
+      listForPanel: (recipientThreadId) => panelRows.all(id(recipientThreadId, 'recipient_thread_id')).map(row => ({
+        jobId: row.job_id, targetThreadId: row.target_thread_id, state: row.state,
+        observed: Boolean(row.observed),
+      })),
+      // 展示投影（listForPanel）与挂起判定（undelivered）刻意分开：前者是给
+      // 人看的最近 100 条，后者是状态机的判定依据，口径不同不共用。
+      listUndelivered: (recipientThreadId) => undelivered.all(id(recipientThreadId, 'recipient_thread_id'))
+        .map(row => ({ jobId: row.job_id, state: row.state })),
+      commandCounts: threadId => targetCounts.get(id(threadId, 'thread_id')),
+      ownsRecipient: threadId => Boolean(ownsRecipient.get(id(threadId, 'thread_id'))),
+      listNeedingReview: () => reviewRows.all().map(row => ({
+        jobId: row.job_id, targetThreadId: row.target_thread_id, recipientThreadId: row.recipient_thread_id,
+        state: row.state, delivery: deliveryState(row.has_result, row.followup_state),
+        reason: row.followup_reason ?? JSON.parse(row.uncertainty ?? 'null'),
+      })),
       pendingAcceptance: (recipientThreadId) => pending.all(id(recipientThreadId, 'recipient_thread_id')).map(view),
       pendingFollowups: (recipientThreadId) => followups.all(id(recipientThreadId, 'recipient_thread_id')).map(view),
+      deliveryWorkRecipients: () => recipientWork.all().map(row => row.recipient_thread_id),
+      cancelQueuedForTarget(threadId) {
+        return transaction(() => Number(cancelTargetQueue.run(JSON.stringify({ outcome: 'canceled', report: '目标线程已归档，尚未开始的指令已取消。' }), id(threadId, 'thread_id')).changes));
+      },
+      hasUnsettledThreadJobs(threadId) {
+        id(threadId, 'thread_id');
+        return Boolean(blocksDeletion.get(threadId, threadId));
+      },
+      inspectFollowup(recipientThreadId) {
+        const row = runningFollowup.get(id(recipientThreadId, 'recipient_thread_id'));
+        if (row) return { jobId: row.job_id, grantId: row.followup_grant_id, runtimeIdentity: row.followup_owner };
+        const notice = runningNotice.get(recipientThreadId);
+        return notice ? { jobId: notice.job_id, grantId: notice.grant_id, runtimeIdentity: notice.owner, stopNotice: true } : null;
+      },
+
+      // Host holds the WorkThread write lock while binding an observed head.
+      // The ledger checks the exact binding on all subsequent writes.
+      bindRecipient({ recipientThreadId, sessionId, generation, runtimeIdentity }, { reopenSealedHead = false } = {}) {
+        id(recipientThreadId, 'recipient_thread_id');
+        id(sessionId, 'session_id');
+        if (!Number.isSafeInteger(generation) || generation < 1) refuse('invalid_head_generation');
+        if (runtimeIdentity != null) id(runtimeIdentity, 'runtime_identity');
+        return transaction(() => {
+          const previous = recipientHead.get(recipientThreadId);
+          if (previous && (generation < previous.generation
+              || (generation === previous.generation && sessionId !== previous.session_id))) refuse('stale_recipient');
+          const sameHead = previous?.generation === generation;
+          if (sameHead && previous.sealed && !reopenSealedHead) refuse('recipient_sealed');
+          // A head-only observation (acceptance does not inspect the runtime)
+          // leaves the existing runtime binding alone. Null explicitly revokes it.
+          const owner = runtimeIdentity === undefined && sameHead ? previous.runtime_identity : runtimeIdentity ?? null;
+          if (sameHead && !previous.sealed && previous.runtime_identity === owner) return;
+          const running = previous && runningFollowup.get(recipientThreadId);
+          if (running) settleFollowup.run('uncertain', 'recipient_changed', running.job_id);
+          if (previous) retireNotice(recipientThreadId);
+          setRecipientHead.run(recipientThreadId, sessionId, generation, owner, 0);
+        });
+      },
+
+      retireRecipientRuntime(recipient) {
+        id(recipient.runtimeIdentity, 'runtime_identity');
+        return transaction(() => {
+          const head = recipientHead.get(recipient.recipientThreadId);
+          if (!head || head.session_id !== recipient.sessionId || head.generation !== recipient.generation
+              || head.runtime_identity !== recipient.runtimeIdentity || head.sealed) return;
+          const running = runningFollowup.get(recipient.recipientThreadId);
+          if (running) settleFollowup.run('uncertain', 'recipient_runtime_retired', running.job_id);
+          retireNotice(recipient.recipientThreadId);
+          setRecipientHead.run(recipient.recipientThreadId, head.session_id, head.generation, null, 0);
+        });
+      },
+
+      sealRecipient({ recipientThreadId, sessionId, generation }) {
+        id(recipientThreadId, 'recipient_thread_id');
+        id(sessionId, 'session_id');
+        if (!Number.isSafeInteger(generation) || generation < 1) refuse('invalid_head_generation');
+        return transaction(() => {
+          const head = recipientHead.get(recipientThreadId);
+          if (head && (head.generation > generation
+              || (head.generation === generation && head.session_id !== sessionId))) refuse('stale_recipient');
+          const running = runningFollowup.get(recipientThreadId);
+          if (running) settleFollowup.run('uncertain', 'recipient_head_sealed', running.job_id);
+          retireNotice(recipientThreadId);
+          setRecipientHead.run(recipientThreadId, sessionId, generation, null, 1);
+        });
+      },
+
+      acceptPendingResults(recipient) {
+        return transaction(() => {
+          checkRecipient(recipient);
+          return Number(accept.run(recipient.recipientThreadId).changes);
+        });
+      },
+
+      claimFollowup(recipient) {
+        id(recipient.runtimeIdentity, 'runtime_identity');
+        return transaction(() => {
+          checkRecipient(recipient, recipient.runtimeIdentity);
+          if (runningFollowup.get(recipient.recipientThreadId) || runningNotice.get(recipient.recipientThreadId)) return null;
+          const row = nextFollowup.get(recipient.recipientThreadId);
+          const grantId = randomUUID();
+          if (row) {
+            startFollowup.run(grantId, recipient.runtimeIdentity, row.job_id);
+            return { grantId, job: view(required(row.job_id)) };
+          }
+          const notice = nextNotice.get(recipient.recipientThreadId);
+          if (!notice) return null;
+          startNotice.run(grantId, recipient.runtimeIdentity, notice.job_id);
+          return { grantId, job: view(required(notice.job_id)), stopNotice: true };
+        });
+      },
+
+      settleFollowup(recipient, { jobId, grantId, reason = null }) {
+        id(recipient.runtimeIdentity, 'runtime_identity');
+        id(jobId, 'job_id');
+        id(grantId, 'grant_id');
+        if (reason !== null) id(reason, 'reason');
+        return transaction(() => {
+          checkRecipient(recipient, recipient.runtimeIdentity);
+          const row = required(jobId);
+          if (row.recipient_thread_id !== recipient.recipientThreadId) refuse('wrong_recipient');
+          const state = reason === null ? 'processed' : 'uncertain';
+          if (row.followup_grant_id !== grantId || row.followup_owner !== recipient.runtimeIdentity) {
+            const notice = runningNotice.get(recipient.recipientThreadId);
+            if (notice?.grant_id !== grantId || notice.owner !== recipient.runtimeIdentity || notice.job_id !== jobId) {
+              refuse('stale_followup');
+            }
+            settleNotice.run(state, jobId);
+            return view(row);
+          }
+          if (row.followup_review) refuse('followup_not_running');
+          if (row.followup_state === state && row.followup_reason === reason) return view(row);
+          if (row.followup_state !== 'running') refuse('followup_not_running');
+          settleFollowup.run(state, reason, jobId);
+          return view(required(jobId));
+        });
+      },
+      // The runtime explicitly reported that nothing reached the session input.
+      // That is positive evidence of non-delivery from the current binding, so
+      // the one-shot grant is returned and the job is granted again later. A
+      // lost reply or an absent runtime is never that evidence.
+      requeueFollowup(recipient, { jobId, grantId }) {
+        id(recipient.runtimeIdentity, 'runtime_identity');
+        id(jobId, 'job_id');
+        id(grantId, 'grant_id');
+        return transaction(() => {
+          checkRecipient(recipient, recipient.runtimeIdentity);
+          const row = required(jobId);
+          if (row.recipient_thread_id !== recipient.recipientThreadId) refuse('wrong_recipient');
+          if (row.followup_grant_id === grantId && row.followup_owner === recipient.runtimeIdentity) {
+            if (row.followup_state !== 'running') refuse('followup_not_running');
+            requeueFollowupRow.run(jobId);
+            return view(required(jobId));
+          }
+          const notice = runningNotice.get(recipient.recipientThreadId);
+          if (notice?.grant_id !== grantId || notice.owner !== recipient.runtimeIdentity || notice.job_id !== jobId) {
+            refuse('stale_followup');
+          }
+          requeueNoticeRow.run(jobId);
+          return view(row);
+        });
+      },
+      // Manual settlement does not assert that a model turn completed and
+      // does not enqueue another turn. Keep the original reason for audit.
+      resolveFollowup({ jobId, operatorId, evidence }) {
+        id(jobId, 'job_id');
+        id(operatorId, 'operator_id');
+        text(evidence, 'evidence');
+        return transaction(() => {
+          const row = required(jobId);
+          if (row.followup_review) {
+            const prior = JSON.parse(row.followup_review);
+            if (prior.operatorId !== operatorId || prior.evidence !== evidence) refuse('followup_review_conflict');
+            return view(row);
+          }
+          if (row.followup_state !== 'uncertain') refuse('followup_not_uncertain');
+          reviewFollowup.run(JSON.stringify({ operatorId, evidence, originalReason: row.followup_reason }), jobId);
+          return view(required(jobId));
+        });
+      },
       activeExecution: (targetThreadId) => view(active.get(id(targetThreadId, 'target_thread_id'))),
+      executionWorkTargets: () => workTargets.all().map(row => row.target_thread_id),
       // Host-only recovery lookup. This observes a grant; it must not be used
       // to start or restart execution. Model/UI queries use activeExecution/get.
       inspectExecution(targetThreadId) {
@@ -188,25 +601,46 @@ export function openCoderJobLedger(coderWorkspaceDir) {
           executionId: row.execution_id,
           handoff: row.handoff_id ? handoffView({ ...row, target_thread_id: row.inspected_target_id, job_id: row.handoff_job_id }) : null };
       },
+      ownsExecutionTarget(threadId) {
+        id(threadId, 'target_thread_id');
+        return Boolean(byTargetJob.get(threadId));
+      },
       getExecutionHandoff(handoffId) {
         const row = byHandoffId.get(id(handoffId, 'handoff_id'));
         return row ? handoffView(row) : null;
       },
 
-      submit({ recipientThreadId, requestKey, targetThreadId, instruction }) {
+      observeDispatch({ recipientThreadId, targetThreadId, commandId }) {
         id(recipientThreadId, 'recipient_thread_id');
-        id(requestKey, 'request_key');
         id(targetThreadId, 'target_thread_id');
-        // Explicit, fixed-order payload; preserve the instruction verbatim.
-        const request = JSON.stringify({ instruction: text(instruction, 'instruction') });
+        if (commandId !== undefined) id(commandId, 'command_id');
         return transaction(() => {
-          const existing = byKey.get(recipientThreadId, requestKey);
-          if (existing) {
-            if (existing.target_thread_id !== targetThreadId || existing.request !== request) refuse('request_conflict');
-            return { jobId: existing.job_id, duplicate: true };
+          const row = commandId === undefined ? lastDispatch.get(recipientThreadId, targetThreadId) : byId.get(commandId);
+          if (row?.recipient_thread_id !== recipientThreadId || row.target_thread_id !== targetThreadId) return null;
+          // Watching turns the job into one the sender waits for, whether or
+          // not its result is already published. The result is owed to the
+          // recipient either way; `observed` only decides whether the sender's
+          // turn holds for it and whether it shows on the panel.
+          if (row.state !== 'uncertain') observeJob.run(row.job_id);
+          return view(row);
+        });
+      },
+      lookupSubmission(input) { return submittedJob(input, dispatchRequest(input)); },
+
+      submit(input) {
+        const { recipientThreadId, requestKey, targetThreadId, priorJobId = null } = input;
+        const request = dispatchRequest(input);
+        return transaction(() => {
+          const existing = submittedJob(input, request);
+          if (existing) return existing;
+          if (priorJobId !== null) {
+            const prior = byId.get(priorJobId);
+            if (prior?.recipient_thread_id !== recipientThreadId) refuse('coder_job_not_found');
+            if (prior.result === null) refuse('coder_prior_job_unsettled');
           }
+          if (active.get(targetThreadId)?.state === 'uncertain') refuse('coder_target_needs_review');
           const jobId = randomUUID();
-          insert.run(jobId, recipientThreadId, requestKey, targetThreadId, request);
+          insert.run(jobId, recipientThreadId, requestKey, targetThreadId, request, priorJobId, input.dispatchOnly === true ? 0 : 1);
           return { jobId, duplicate: false };
         });
       },
@@ -217,6 +651,53 @@ export function openCoderJobLedger(coderWorkspaceDir) {
         return transaction(() => {
           admitTarget.run(targetThreadId, runtimeIdentity);
           if (target.get(targetThreadId).runtime_identity !== runtimeIdentity) refuse('stale_target');
+        });
+      },
+
+      // Prevent any later grant from this incarnation at the same commit
+      // point that revokes an unresolved grant. The host calls this before
+      // stopping the session, so a competing claim cannot slip past stop.
+      retireExecutionRuntime({ targetThreadId, runtimeIdentity, reason }) {
+        id(targetThreadId, 'target_thread_id');
+        id(runtimeIdentity, 'runtime_identity');
+        const uncertainty = JSON.stringify(text(reason, 'reason'));
+        return transaction(() => {
+          if (target.get(targetThreadId)?.runtime_identity !== runtimeIdentity || targetFence.get(targetThreadId)) return;
+          const row = active.get(targetThreadId);
+          const running = row?.state === 'running';
+          const fenceId = randomUUID();
+          insertHandoff.run(fenceId, targetThreadId, running ? row.job_id : null,
+            running ? row.execution_id : null, null, null, runtimeIdentity, `retired:${fenceId}`);
+          if (running) setUncertain.run(uncertainty, row.job_id);
+          advanceTarget.run(`retired:${fenceId}`, targetThreadId);
+          settleHandoff.run('activated', fenceId);
+        });
+      },
+
+      // Same committed head, different HostedSession incarnation. Neither an
+      // exit notification nor the replacement's readiness proves old work stopped.
+      // Keep an unresolved job occupying the slot and never return its grant.
+      replaceExecutionRuntime({ targetThreadId, predecessorIdentity, successorIdentity, handoffId }) {
+        id(targetThreadId, 'target_thread_id');
+        id(predecessorIdentity, 'predecessor_identity');
+        id(successorIdentity, 'successor_identity');
+        id(handoffId, 'handoff_id');
+        return transaction(() => {
+          if (target.get(targetThreadId)?.runtime_identity !== predecessorIdentity) refuse('stale_target');
+          if (targetFence.get(targetThreadId)) refuse('execution_sealed');
+          if (predecessorIdentity === successorIdentity || retiredIdentity.get(targetThreadId, successorIdentity)) {
+            refuse('stale_successor');
+          }
+          if (byHandoffId.get(handoffId)) refuse('handoff_conflict');
+          const row = active.get(targetThreadId);
+          // Retire the identity in the same transaction as rebind. An uncertain
+          // execution has already been revoked; do not reassign its identity.
+          const running = row?.state === 'running';
+          insertHandoff.run(handoffId, targetThreadId, running ? row.job_id : null,
+            running ? row.execution_id : null, null, null, predecessorIdentity, successorIdentity);
+          if (running) setUncertain.run(JSON.stringify('execution_runtime_replaced'), row.job_id);
+          advanceTarget.run(successorIdentity, targetThreadId);
+          settleHandoff.run('activated', handoffId);
         });
       },
 
@@ -234,6 +715,23 @@ export function openCoderJobLedger(coderWorkspaceDir) {
           // permission after an ambiguous response.
           return { job: view(required(candidate.job_id)), executionId };
         });
+      },
+
+      recordExecutionCheckpoint({ targetThreadId, runtimeIdentity, jobId, executionId, sessionId, generation, checkpoint }) {
+        id(checkpoint, 'checkpoint');
+        id(sessionId, 'session_id');
+        return transaction(() => {
+          const row = validateExecution(jobId, executionId);
+          assertPublishable(row);
+          if (row.target_thread_id !== targetThreadId || target.get(targetThreadId)?.runtime_identity !== runtimeIdentity
+              || row.cancellation_reason) refuse('stale_execution');
+          insertCheckpoint.run(executionId, sessionId, generation, checkpoint);
+        });
+      },
+      getExecutionCheckpoint(executionId, sessionId, generation) {
+        const row = executionId && checkpointByExecution.get(executionId);
+        return row?.source_session_id === sessionId && row.source_generation === generation
+          ? { executionId, checkpoint: row.checkpoint } : undefined;
       },
 
       // Storage half of the handoff. Only the host may supply the stopped
@@ -279,11 +777,34 @@ export function openCoderJobLedger(coderWorkspaceDir) {
         });
       },
 
+      // The host has verified that the original head remains and its
+      // WorkThread handoff is no longer pending. Keep the execution revoked.
+      abandonExecutionHandoff({ handoffId, originalHead }) {
+        id(handoffId, 'handoff_id');
+        return transaction(() => {
+          const handoff = byHandoffId.get(handoffId) ?? refuse('unknown_handoff');
+          const transition = handoff.head_transition && JSON.parse(handoff.head_transition);
+          if (!transition || originalHead?.sessionId !== transition.fromSessionId
+              || originalHead.generation !== transition.fromGeneration) refuse('handoff_head_mismatch');
+          if (handoff.phase !== 'sealed') return;
+          if (handoff.checkpoint !== null) {
+            const row = required(handoff.job_id);
+            if (row.state === 'running' && row.execution_id === handoff.retired_execution_id) {
+              setUncertain.run(JSON.stringify('checkpoint_handoff_aborted'), row.job_id);
+            }
+          }
+          // An uncommitted head never grants an execution. The predecessor's
+          // grant (if any) was revoked when the slot was sealed.
+          settleHandoff.run('activated', handoffId);
+        });
+      },
+
       // Caller must attest the matching identity AFTER the WorkThread commit.
       // Reading a completed handoff is safe; repeating a grant is not.
-      activateExecutionHandoff({ handoffId, committedIdentity, committedHead = null }) {
+      activateExecutionHandoff({ handoffId, committedIdentity, committedHead = null, runtimeIdentity = committedIdentity }) {
         id(handoffId, 'handoff_id');
         id(committedIdentity, 'committed_identity');
+        id(runtimeIdentity, 'runtime_identity');
         return transaction(() => {
           const handoff = byHandoffId.get(handoffId) ?? refuse('unknown_handoff');
           if (handoff.successor_identity !== committedIdentity) refuse('handoff_identity_mismatch');
@@ -298,12 +819,21 @@ export function openCoderJobLedger(coderWorkspaceDir) {
           if (handoff.job_id !== null) {
             const row = required(handoff.job_id);
             if (row.state === 'running' && row.execution_id === handoff.retired_execution_id) {
-              const executionId = randomUUID();
-              grant.run(executionId, handoff.job_id);
-              nextGrant = { job: view(required(handoff.job_id)), executionId };
+              if (row.cancellation_reason) {
+                // The sealed checkpoint proves the predecessor stopped. A
+                // newer cancellation wins without starting the successor.
+                publish.run('canceled', JSON.stringify({ outcome: 'canceled', report: row.cancellation_reason }), row.job_id);
+              } else {
+                const executionId = randomUUID();
+                grant.run(executionId, handoff.job_id);
+                nextGrant = { job: view(required(handoff.job_id)), executionId };
+              }
             } else if (row.state !== 'uncertain' && row.result === null) refuse('stale_execution');
           }
-          advanceTarget.run(committedIdentity, handoff.target_thread_id);
+          if (runtimeIdentity !== committedIdentity && (handoff.checkpoint === null
+              || retiredIdentity.get(handoff.target_thread_id, runtimeIdentity)
+              || runtimeIdentity === handoff.predecessor_identity)) refuse('stale_successor');
+          advanceTarget.run(runtimeIdentity, handoff.target_thread_id);
           settleHandoff.run('activated', handoffId);
           return { handoff: handoffView(byHandoffId.get(handoffId)), grant: nextGrant };
         });
@@ -324,23 +854,44 @@ export function openCoderJobLedger(coderWorkspaceDir) {
         });
       },
 
-      finish({ jobId, executionId, outcome, report }) {
-        id(jobId, 'job_id');
-        id(executionId, 'execution_id');
-        if (!terminalStates.has(outcome)) refuse('invalid_outcome');
-        const payload = { outcome, report: text(report, 'report') };
-        const result = JSON.stringify(payload);
+      registerExecutionReport({ jobId, executionId, targetThreadId, runtimeIdentity, outcome, report }) {
+        if (outcome !== 'completed' && outcome !== 'failed') refuse('invalid_outcome');
+        const result = JSON.stringify({ outcome, report: text(report, 'report') });
         return transaction(() => {
-          const row = required(jobId);
-          if (row.execution_id !== executionId) refuse('stale_execution');
-          if (row.result !== null) {
-            if (row.result !== result) refuse('result_conflict');
-          } else {
-            if (row.state !== 'running') refuse('execution_not_running');
-            if (byRetiredExecution.get(executionId)) refuse('execution_sealed');
-            publish.run(outcome, result, jobId);
+          const row = validateExecution(jobId, executionId);
+          if (row.target_thread_id !== targetThreadId || target.get(targetThreadId)?.runtime_identity !== runtimeIdentity) {
+            refuse('stale_target');
           }
-          return { jobId, result: payload };
+          if (row.registered_report === result) return;
+          assertPublishable(row);
+          if (row.registered_report !== null) refuse('report_conflict');
+          insertReport.run(executionId, jobId, result);
+        });
+      },
+
+      listExecutionReports(jobId) {
+        return allReports.all(id(jobId, 'job_id')).map(row => ({
+          executionId: row.execution_id, ...JSON.parse(row.payload),
+        }));
+      },
+
+      confirmCancellation({ jobId, executionId }) {
+        return transaction(() => {
+          const row = validateExecution(jobId, executionId);
+          if (!row.cancellation_reason) refuse('cancellation_not_requested');
+          return publishResult(row, JSON.stringify({ outcome: 'canceled', report: row.cancellation_reason }));
+        });
+      },
+
+      finish({ jobId, executionId, outcome, report }) {
+        return transaction(() => {
+          const row = validateExecution(jobId, executionId);
+          if (row.result === null) assertPublishable(row);
+          if (row.registered_report === null) refuse('report_not_registered');
+          if (outcome !== undefined || report !== undefined) {
+            if (row.registered_report !== JSON.stringify({ outcome, report })) refuse('result_conflict');
+          }
+          return publishResult(row, row.registered_report);
         });
       },
 
@@ -373,6 +924,23 @@ export function openCoderJobLedger(coderWorkspaceDir) {
         });
       },
 
+      requestCancellation({ jobId, recipientThreadId, reason }) {
+        id(jobId, 'job_id');
+        id(recipientThreadId, 'recipient_thread_id');
+        text(reason, 'reason');
+        return transaction(() => {
+          const row = required(jobId);
+          if (row.recipient_thread_id !== recipientThreadId) refuse('coder_job_not_found');
+          if (row.state === 'queued') {
+            publish.run('canceled', JSON.stringify({ outcome: 'canceled', report: reason }), jobId);
+          } else if (row.state === 'running') {
+            if (row.cancellation_reason && row.cancellation_reason !== reason) refuse('cancellation_conflict');
+            requestCancellation.run(reason, jobId);
+          }
+          return view(required(jobId));
+        });
+      },
+
       cancelQueued({ jobId, recipientThreadId, report }) {
         id(jobId, 'job_id');
         id(recipientThreadId, 'recipient_thread_id');
@@ -387,19 +955,7 @@ export function openCoderJobLedger(coderWorkspaceDir) {
         });
       },
 
-      // J1 tests the storage primitive. Before wiring this to a host in J3,
-      // the same transaction must also check a persisted current receiver grant.
-      acceptResult({ jobId, recipientThreadId }) {
-        id(jobId, 'job_id');
-        id(recipientThreadId, 'recipient_thread_id');
-        return transaction(() => {
-          const row = required(jobId);
-          if (row.recipient_thread_id !== recipientThreadId) refuse('wrong_recipient');
-          if (row.result === null) refuse('result_not_published');
-          accept.run(jobId);
-          return view(required(jobId));
-        });
-      },
+
     });
   } catch (error) {
     db.close();

@@ -163,7 +163,7 @@ export function createThreadRotationService({
     }
 
     try {
-      await stopManagedAgent(agentId, sessionId, { waitForPersistence: true });
+      await stopManagedAgent(agentId, sessionId, { waitForPersistence: true, forSuccession: true });
       const result = await sessionApi.compactAndResumeCurrentSession({
         preferredAgentId: agentId,
         sessionId,
@@ -199,6 +199,7 @@ export function createThreadRotationService({
           toSessionId: nextSessionId,
           reason: executedTier,
           successorReady: result?.agent != null,
+          allowJobResume: true,
         })
         : await threadIntegration.applySessionSuccession({
           agentId,

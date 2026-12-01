@@ -13,7 +13,7 @@ const action = fc.oneof(
   { weight: 4, arbitrary: fc.record({ op: fc.constant('submit'), recipientThreadId: fc.constantFrom(...recipients),
     targetThreadId: fc.constantFrom(...targets), requestKey: fc.constantFrom('one', 'two', 'three'), instruction: body }) },
   fc.record({ op: fc.constant('claim'), target: fc.constantFrom(...targets) }),
-  fc.record({ op: fc.constantFrom('finish', 'uncertain', 'accept', 'cancel', 'retry'), select: fc.nat(10),
+  fc.record({ op: fc.constantFrom('register', 'finish', 'uncertain', 'accept', 'cancel', 'retry'), select: fc.nat(10),
     recipientThreadId: fc.constantFrom(...recipients), stale: fc.boolean(),
     outcome: fc.constantFrom('completed', 'failed', 'canceled'), report: body }),
   fc.constant({ op: 'reopen' }),
@@ -33,11 +33,14 @@ test('ledger matches reachable request, execution and acceptance histories acros
     let ledger = openCoderJobLedger(dir);
     const admission = targetThreadId => ({ targetThreadId, runtimeIdentity: `runtime-${targetThreadId}` });
     for (const target of targets) ledger.admitExecutionTarget(admission(target));
+    const receiver = recipientThreadId => ({ recipientThreadId, sessionId: `session-${recipientThreadId}`, generation: 1 });
+    for (const recipient of recipients) ledger.bindRecipient(receiver(recipient));
     const jobs = [];
     const accepted = new Set();
     const bySlot = new Map();
-    const expectedView = ({ jobId, recipientThreadId, targetThreadId, instruction, state, result, uncertainty }) => ({
+    const expectedView = ({ jobId, recipientThreadId, targetThreadId, instruction, state, result, uncertainty, registered }) => ({
       jobId, recipientThreadId, targetThreadId, request: { instruction }, state, result, uncertainty,
+      ...(state === 'uncertain' && registered ? { registeredReport: registered } : {}),
       delivery: !result ? null : accepted.has(jobId) ? 'pending_followup' : 'pending_acceptance',
     });
     try {
@@ -51,6 +54,8 @@ test('ledger matches reachable request, execution and acceptance histories acros
           if (prior) {
             const conflict = ['targetThreadId', 'instruction'].some(field => prior[field] !== step[field]);
             expect(() => ledger.submit(step), conflict && 'request_conflict', { jobId: prior.jobId, duplicate: true });
+          } else if (jobs.some(j => j.targetThreadId === step.targetThreadId && j.state === 'uncertain')) {
+            assert.throws(() => ledger.submit(step), { code: 'coder_target_needs_review' });
           } else {
             const submitted = ledger.submit(step);
             assert.equal(submitted.duplicate, false);
@@ -74,30 +79,38 @@ test('ledger matches reachable request, execution and acceptance histories acros
           if (step.op === 'retry') {
             assert.deepEqual(ledger.submit(job), { jobId: job.jobId, duplicate: true });
           } else if (step.op === 'accept') {
-            const refusal = job.recipientThreadId !== step.recipientThreadId ? 'wrong_recipient'
-              : !job.result ? 'result_not_published' : null;
-            if (!refusal) accepted.add(job.jobId);
-            expect(() => ledger.acceptResult(input), refusal, expectedView(job));
+            const pending = jobs.filter(j => j.recipientThreadId === step.recipientThreadId && j.result && !accepted.has(j.jobId));
+            assert.equal(ledger.acceptPendingResults(receiver(step.recipientThreadId)), pending.length);
+            for (const entry of pending) accepted.add(entry.jobId);
           } else if (step.op === 'uncertain') {
             const refusal = input.executionId !== job.executionId ? 'stale_execution'
               : job.state !== 'running' && job.uncertainty !== step.report ? 'execution_not_running' : null;
             if (!refusal) Object.assign(job, { state: 'uncertain', uncertainty: step.report });
             expect(() => ledger.markExecutionUncertain({ ...input, reason: step.report }), refusal, expectedView(job));
+          } else if (step.op === 'register') {
+            const report = { outcome: step.outcome, report: step.report };
+            const same = job.registered?.outcome === report.outcome && job.registered?.report === report.report;
+            const refusal = step.outcome === 'canceled' ? 'invalid_outcome'
+              : input.executionId !== job.executionId ? 'stale_execution'
+                : same ? null : job.state !== 'running' ? 'execution_not_running'
+                  : job.registered ? 'report_conflict' : null;
+            expect(() => ledger.registerExecutionReport({ ...input, ...admission(job.targetThreadId) }), refusal, undefined);
+            if (!refusal) job.registered = report;
           } else {
             const isCancel = step.op === 'cancel';
-            const result = { outcome: isCancel ? 'canceled' : step.outcome, report: step.report };
-            const same = job.result?.outcome === result.outcome && job.result?.report === result.report;
+            const result = isCancel ? { outcome: 'canceled', report: step.report } : job.registered;
+            const same = job.result?.outcome === result?.outcome && job.result?.report === result?.report;
             const refusal = isCancel
               ? job.recipientThreadId !== step.recipientThreadId ? 'wrong_recipient'
                 : job.state !== 'queued' && (job.executionId || !same) ? 'job_not_queued' : null
               : input.executionId !== job.executionId ? 'stale_execution'
-                : job.result ? !same && 'result_conflict'
-                  : job.state !== 'running' ? 'execution_not_running' : null;
+                : !job.result && job.state !== 'running' ? 'execution_not_running'
+                  : !job.registered ? 'report_not_registered' : null;
             if (!refusal && !job.result) {
               if (!isCancel) bySlot.delete(job.targetThreadId);
               Object.assign(job, { state: result.outcome, result });
             }
-            expect(() => isCancel ? ledger.cancelQueued(input) : ledger.finish(input), refusal, { jobId: job.jobId, result });
+            expect(() => isCancel ? ledger.cancelQueued(input) : ledger.finish({ jobId: input.jobId, executionId: input.executionId }), refusal, { jobId: job.jobId, result });
           }
         }
         for (const job of jobs) assert.deepEqual(ledger.get(job.jobId), expectedView(job));
@@ -162,6 +175,7 @@ test('repeated runtime replacements preserve the same job and revoke every earli
         assert.equal(ledger.claimNext({ targetThreadId, runtimeIdentity }), null);
         assert.deepEqual(ledger.pendingAcceptance('origin'), []);
       }
+      ledger.registerExecutionReport({ ...result, executionId, targetThreadId, runtimeIdentity });
       ledger.finish({ ...result, executionId });
       assert.deepEqual(ledger.pendingAcceptance('origin').map(job => ({ jobId: job.jobId, ...job.result })), [result]);
     } finally {

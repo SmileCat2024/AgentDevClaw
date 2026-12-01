@@ -587,7 +587,12 @@ async function discover() {
     const key = JSON.stringify(Object.values(target));
     found.add(key);
     const existing = channels.get(key);
-    if (existing && JSON.stringify(existing.presentation) === JSON.stringify(declaration.presentation)) continue;
+    if (existing && JSON.stringify(existing.presentation) === JSON.stringify(declaration.presentation)) {
+      // The Coder job channel lists a compact ledger projection. Unlike
+      // process output it has no runtime-owned stream of business events.
+      if (target.featureId === 'claw-coder-dispatch' && target.channelId === 'coder-executions') void refreshChannel(existing);
+      continue;
+    }
     if (existing) removeChannel(existing);
     const presentation = declaration.presentation;
     const supported = presentation.version === 1 && [PROCESS_PROTOCOL, AGENT_PROTOCOL].includes(presentation.protocol);

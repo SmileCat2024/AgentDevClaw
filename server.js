@@ -142,6 +142,10 @@ import { getThreadControl } from './server/thread-control/thread-controller.js';
 import { getThreadIntegration } from './server/thread-control/thread-integration.js';
 import { onRuntimeReady } from './server/shared/runtime-hooks.js';
 import { setupThreadRoutes } from './server/thread-control/thread-routes.js';
+import { openCoderJobLedger } from './server/coder-job-ledger.js';
+import { createCoderJobDispatch, createCoderJobDispatchIPC } from './server/coder-job-dispatch.js';
+import { createCoderJobExecutor } from './server/coder-job-executor.js';
+import { createCoderJobDelivery } from './server/coder-job-delivery.js';
 import { registerThreadHostAgents, isThreadHostSession } from './server/thread-control/host-agents.js';
 import { registerSessionBundleAgents, deriveSessionBundleAgentIds } from './server/shared/session-storage.js';
 import { runSessionStoreMigration } from './server/shared/session-storage-migration.js';
@@ -346,6 +350,11 @@ const agentLifecycle = createAgentLifecycleModule({
   readViewerJson, getPendingInputCount, resolveAgentModelPresets,
   getRuntimeNotification: inProcessViewerNotification,
   getInflightDeleteSessionIds,
+  onCoderJobDispatch: (child, message) => coderJobDispatchIPC?.(child, message),
+  beforeSessionStop: (runtime, options) => {
+    coderJobDelivery?.retireRuntime(runtime);
+    return coderJobExecutor?.retireRuntime(runtime, options);
+  },
 });
 const {
   getConnectedAgents, waitForProcessExit,
@@ -477,6 +486,7 @@ const threadLifecycle = createThreadLifecycleService({
   // / SIGTERM → agent dispose 收敛），由归档的 hold 保证收尾后不再消费
   // 下一条 Inbox command。
   stopSession: stopManagedAgent,
+  onArchive: thread => { if (thread.workspaceId === 'coder') coderJobLedger?.cancelQueuedForTarget(thread.threadId); },
 });
 // T005：线程直接删除与级联清理（带确认的破坏性操作，服务端是最终安全边界）。
 // 运行中调用判定 = 锚点 in_flight 命令 + 看板 running（runtime turn 事件流
@@ -484,6 +494,12 @@ const threadLifecycle = createThreadLifecycleService({
 // stopManagedAgent 幂等收敛（remove-session / SIGTERM，长活进程不绑已删会话）。
 const threadDelete = createThreadDeleteService({
   control: threadControl,
+  assertDeletable: ({ threadId }) => {
+    if (coderJobLedger?.hasUnsettledThreadJobs(threadId)) {
+      throw Object.assign(new Error('该线程仍有 Coder 指令或结果尚未处理，暂不能删除。可以先归档保留记录；结果仍归原调度线程。'),
+        { code: 'thread_has_unsettled_coder_jobs', status: 409 });
+    }
+  },
   locateBySession: (agentId, sessionId) => threadLifecycle.findThreadBySession(agentId, sessionId),
   stopSession: stopManagedAgent,
   // drain 快速通道：成员全部无活 runtime 时，board running 必为陈旧观测
@@ -842,11 +858,53 @@ const ensureHeadRuntime = async (agentId, sessionId) => {
 };
 
 // ADR-0047 阶段 5 换头身份采纳：successor 在 READY 门前拉起时不是 head，
-// spawn 身份不含线程信息；换头提交后（applySessionSuccession / 手动换头
-// 端点）经 runtime IPC 令 runtime 采纳新 head 身份并向 Viewer 重注册，
-// WorkThread fencing 对齐后线程指令才可投递。失败不回滚换头——指令保持
-// retryable-pending，重启路径在 spawn 时注入身份（headSessionId 已指向
-// 新 head）自然收敛。
+// ADR-0063: pause new admission independently of persisted execution and delivery.
+let coderJobExecutor = null;
+let coderJobDelivery = null;
+let coderJobLedger = null;
+let coderJobDispatchIPC = null;
+let coderJobDispatch = null;
+const coderJobWorkspace = path.join(USER_DATA_ROOT, 'workspaces', 'coder');
+// Admission can be paused independently of execution and delivery.
+function connectedJobRuntime(agentId, sessionId) {
+  const runtime = getAgentRuntime(agentId, sessionId);
+  return isManagedRuntimeRunning(runtime) && runtime.process.connected === true && runtime.viewerAgentId ? runtime : null;
+}
+function assembleCoderJobExecutor() {
+  const ledger = openCoderJobLedger(coderJobWorkspace);
+  coderJobLedger = ledger;
+  coderJobDispatch = createCoderJobDispatch({ ledger, core: threadControl.core, archive: threadControl.archive,
+    isCurrentRuntime: runtime => connectedJobRuntime(runtime.agentId, runtime.selectedSessionId) === runtime,
+    isAccepting: () => process.env.CLAW_CODER_JOB_ADMISSION_PAUSED !== '1',
+    supportsTransport: async (_source, target) => {
+      const record = await findPrebuiltSessionRecordShared('coder', target.headSessionId);
+      const runtime = getAgentRuntime('coder', target.headSessionId);
+      if (!record || record.archived) return false;
+      if (record.metadata?.runtimeMode === 'container' || (isManagedRuntimeRunning(runtime) && runtime.process.__isContainerRuntime)) return 'container';
+      return (record.metadata?.runtimeMode || 'standard') === 'standard';
+    },
+  });
+  coderJobDispatchIPC = createCoderJobDispatchIPC({ dispatch: coderJobDispatch,
+    resolveRuntime: sessionId => connectedJobRuntime('programming-helper', sessionId),
+    resolveExecutor: sessionId => connectedJobRuntime('coder', sessionId),
+    registerReport: (runtime, report) => coderJobExecutor.registerReport(runtime, report),
+    onError: error => console.warn('[coder-job-dispatch]', error?.message || error),
+  });
+  coderJobDelivery = createCoderJobDelivery({ ledger, core: threadControl.core, archive: threadControl.archive,
+    getRuntime: connectedJobRuntime,
+    onError: (error, threadId) => console.warn(`[coder-job-delivery] ${threadId}:`, error?.message || error),
+    onRetry: (threadId, jobId) => console.warn(`[coder-job-delivery] ${threadId}: notice channel unavailable for job ${jobId}; will retry`),
+  });
+  return createCoderJobExecutor({
+    ledger,
+    core: threadControl.core,
+    archive: threadControl.archive,
+    getRuntime: (sessionId) => connectedJobRuntime('coder', sessionId),
+    wakeRuntime: (sessionId) => ensureHeadRuntime('coder', sessionId),
+    onError: (error, threadId) => console.warn(`[coder-job] ${threadId}:`, error?.message || error),
+  });
+}
+
 const adoptHeadIdentity = async (agentId, sessionId, { threadId, headGeneration } = {}) => {
   const runtime = getAgentRuntime(agentId, sessionId);
   if (!runtime || !isManagedRuntimeRunning(runtime)) {
@@ -885,10 +943,21 @@ threadIntegration.setRetiredSessionSnapshotLoader(loadSessionSnapshot);
 
 // C2 重启自动恢复：未完成事实判定（pending 指令 / 看板 running 残留）
 // → 拉起 +（后者）kind='resume' 空消息续跑。启动时挂接续收敛之后执行。
+const ownsDurableCoderExecution = (thread) => Boolean(coderJobLedger && (
+  thread.workspaceId === 'coder' && coderJobLedger.activeExecution(thread.threadId)
+));
+const coderJobHeadGate = {
+  authorizeHeadCommit: (commit) => coderJobExecutor.authorizeHeadCommit(commit),
+  sealRecipientHead: (commit) => coderJobDelivery.sealRecipientHead(commit),
+  abandonHeadCommit: (commit) => coderJobExecutor.abandonHeadCommit(commit),
+};
+threadIntegration.setCoderJobHandoff(coderJobHeadGate, ownsDurableCoderExecution);
+
 const threadRestartResume = createThreadRestartResume({
   control: threadControl,
   ensureHeadRuntime,
   submitUserTurn,
+  ownsDurableExecution: ownsDurableCoderExecution,
 });
 
 setupThreadRoutes(app, express, {
@@ -926,6 +995,17 @@ setupThreadRoutes(app, express, {
   // ADR-0047 实施修订：手动换头端点与 applySessionSuccession 共用同一
   // 快照证据补全（augmentEvidenceWithRetiredSnapshot），证据口径同一。
   retiredSessionSnapshotLoader: loadSessionSnapshot,
+  coderJobHandoff: coderJobHeadGate,
+  appendCoderDispatch: input => coderJobDispatch.appendLegacy(input),
+  coderCommandCounts: threadId => coderJobLedger.commandCounts(threadId),
+  deliverCoderCommands: async (threadId) => {
+    if (!coderJobLedger.commandCounts(threadId).pending) return null;
+    // The ordinary Inbox can also contain ACP / Web commands. Drain it first;
+    // a durable dispatch uses the same runtime and must wait for its own slot.
+    const inbox = await threadIntegration.tryDeliver(threadId, { force: true });
+    if (inbox.attempted) return inbox;
+    return await coderJobExecutor.tick(threadId) ?? { attempted: 0, delivered: 0, reason: 'pending' };
+  },
   rotationService: threadRotation,
   threadDelete,
   // head 会话 → 项目目录（PH 项目卡片 coder tab 的线程归属）；会话不存在时返回 null。
@@ -1970,6 +2050,7 @@ async function main() {
   // 现存数据一次性遗弃搬移，任何一步失败拒绝启动（回滚以遗弃目录为基础
   // 人工整体还原）。
   await runCoderIdentityRetirement();
+  coderJobExecutor = assembleCoderJobExecutor();
 
   // coder 工作空间 feature 预设一次性出厂预填（agent.json 不存在时写入，
   // 已存在不动——用户配置优先）。失败告警不阻断启动。
@@ -2190,6 +2271,23 @@ async function main() {
     httpServer.once('listening', onListening);
   });
   serviceLifecycle.markReady();
+  if (coderJobExecutor) {
+    let scanning = false;
+    const scan = async () => {
+      if (scanning || serviceLifecycle.getState() !== 'ready') return;
+      scanning = true;
+      try {
+        const scans = await Promise.allSettled([coderJobExecutor.scan(), coderJobDelivery.scan()]);
+        for (const result of scans) if (result.status === 'rejected') {
+          console.warn('[coder-job] scan:', result.reason?.message || result.reason);
+        }
+      }
+      catch (error) { console.warn('[coder-job] scan:', error?.message || error); }
+      finally { scanning = false; }
+    };
+    setInterval(scan, 500).unref();
+    void scan();
+  }
   log('server', `product ui: http://127.0.0.1:${APP_PORT}`);
   log('server', `viewer worker: ${VIEWER_ORIGIN}`);
   remoteClawContext = {

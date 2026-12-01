@@ -147,6 +147,7 @@ export function createAgentStartupFns(deps) {
     resolveRuntimeDisplayName,
     readViewerJson,
     exitCallbacks,
+    onCoderJobDispatch,
   } = deps;
 
   async function waitForProcessExit(child, timeoutMs = PROCESS_EXIT_WAIT_MS) {
@@ -627,6 +628,11 @@ export function createAgentStartupFns(deps) {
     };
 
     managedAgents.set(runtime.key, runtime);
+    if (onCoderJobDispatch && ['programming-helper', 'coder'].includes(agent.id) && typeof child.send === 'function') {
+      child.on('message', (message) => {
+        if (message?.type === 'coder-job-dispatch-request') void onCoderJobDispatch(child, message);
+      });
+    }
     releaseRuntimeSlot?.();
     // 语义事件消费面（执行后端翻译；本地 IPC 与容器注册协议 M6 共用同一消费
     // 面，tail 维护与消息翻译见 runtime-executor/local-backend.js）。

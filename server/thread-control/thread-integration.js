@@ -215,7 +215,7 @@ export function composeUnresolvedNotice(unresolved, retiredSessionId) {
 // Both the succession orchestrator and the explicit head route cross this
 // seam. Keep the expectedRevision from the caller: the evidence reads do not
 // grant permission to commit against a newer head revision.
-export async function commitThreadHead({ core, board, agentId, snapshotLoader, coderJobHandoff, ...commit }) {
+export async function commitThreadHead({ core, board, agentId, snapshotLoader, coderJobHandoff, allowJobResume, ...commit }) {
   const evidence = await buildSuccessionEvidence(board, commit.threadId);
   const fullEvidence = await augmentEvidenceWithRetiredSnapshot({
     evidence,
@@ -223,9 +223,12 @@ export async function commitThreadHead({ core, board, agentId, snapshotLoader, c
     retiredSessionId: commit.fromSessionId,
     snapshotLoader,
   });
-  const expectedRevision = agentId === 'coder' && coderJobHandoff
-    ? await coderJobHandoff.authorizeHeadCommit(commit)
+  let expectedRevision = agentId === 'coder' && coderJobHandoff
+    ? await coderJobHandoff.authorizeHeadCommit({ ...commit, ...(allowJobResume ? { allowJobResume: true } : {}) })
     : commit.expectedRevision;
+  if (coderJobHandoff?.sealRecipientHead) {
+    expectedRevision = await coderJobHandoff.sealRecipientHead({ ...commit, expectedRevision });
+  }
   return core.commitSessionSuccession({ ...commit, expectedRevision, evidence: fullEvidence });
 }
 
@@ -253,6 +256,23 @@ export function createThreadIntegration({
   // 存储 IO，单例创建顺序不影响装配；未装配 / 返回 null / 抛错都不影响
   // 换头（augmentEvidenceWithRetiredSnapshot 内收敛）。
   let retiredSessionSnapshotLoader = null;
+  let jobHandoff = coderJobHandoff;
+  let ownsDurableExecution = () => false;
+
+  /**
+   * 接续失败收敛的收尾：挡板已清、原 head 重新成为权威， durable 执行在换头
+   * 前封存的闸门就没有可守的变更了。在失败点即时放弃（不等下一轮扫描），
+   * 这样紧接着的手动重试不会撞上为上一次失败接力封存的闸门。失败不改变
+   * 换头结果：扫描收敛会按持久记录补齐。
+   */
+  async function abandonCoderFence(threadId, reason) {
+    if (typeof jobHandoff?.abandonHeadCommit !== 'function') return;
+    try {
+      await jobHandoff.abandonHeadCommit({ threadId, reason });
+    } catch (failure) {
+      console.error(`[thread-integration] failed to abandon Coder fence (thread=${threadId}):`, failure?.message || failure);
+    }
+  }
 
   /**
    * 向新 head runtime 推送线程身份（宿主组合根装配）。
@@ -324,6 +344,11 @@ export function createThreadIntegration({
      */
     setRetiredSessionSnapshotLoader(fn) {
       retiredSessionSnapshotLoader = typeof fn === 'function' ? fn : null;
+    },
+
+    setCoderJobHandoff(adapter, ownsExecution) {
+      jobHandoff = adapter;
+      ownsDurableExecution = ownsExecution;
     },
 
     async assertSessionStartable(agentId, sessionId) {
@@ -429,7 +454,7 @@ export function createThreadIntegration({
           threadId: thread.threadId,
           fromSessionId: from,
           reason,
-          seedContinuation,
+          seedContinuation: !ownsDurableExecution(thread) && seedContinuation,
         });
         // 在办登记：挡板已立、本编排开始。必须在同一微任务链内同步登记
         // （此处到 registry.begin 之间无 await）：并发幽灵扫描若观察到本笔
@@ -474,7 +499,7 @@ export function createThreadIntegration({
      *     rotation_failed + 错误 code 作 stage，并显式收敛挡板（不靠
      *     stale TTL）。
      */
-    async applySessionSuccession({ agentId, fromSessionId, toSessionId, reason = 'manual', seedContinuation = true }) {
+    async applySessionSuccession({ agentId, fromSessionId, toSessionId, reason = 'manual', seedContinuation = true, allowJobResume = false }) {
       const normalizedAgentId = String(agentId || '').trim();
       const from = String(fromSessionId || '').trim();
       const to = String(toSessionId || '').trim();
@@ -501,11 +526,12 @@ export function createThreadIntegration({
           board,
           agentId: normalizedAgentId,
           snapshotLoader: retiredSessionSnapshotLoader,
-          coderJobHandoff,
+          coderJobHandoff: jobHandoff,
           threadId: thread.threadId,
           fromSessionId: from,
           toSessionId: to,
           endKind: String(reason || 'manual').trim() || 'manual',
+          ...(allowJobResume ? { allowJobResume: true } : {}),
           ...(seedContinuation !== false
             ? {
               composeNotice: (unresolved) => (Array.isArray(unresolved) && unresolved.length > 0
@@ -584,6 +610,7 @@ export function createThreadIntegration({
           }).catch((failure) => {
             console.error('[thread-integration] failed to converge handoff barrier:', failure?.message || failure);
           });
+          await abandonCoderFence(thread.threadId, 'handoff_failed');
         }
         return { applied: false, reason: 'handoff_failed', stage, error: error?.message || String(error), thread: failed };
       }
@@ -613,6 +640,7 @@ export function createThreadIntegration({
         }
         const failed = await core.failSessionHandoff(thread.threadId, { reason, stage, error });
         await abortPendingSuccession(core, thread.threadId, { stage, reason, error });
+        await abandonCoderFence(thread.threadId, reason);
 
         return { applied: true, thread: failed, threadId: thread.threadId };
       } catch (failure) {

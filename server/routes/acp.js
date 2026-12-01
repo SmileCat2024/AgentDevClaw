@@ -381,13 +381,18 @@ export function setupAcpRoutes(app, express, ctx) {
         });
         state.session = session;
 
+        // 容器没有父子进程 IPC，不能在启动后采纳线程身份。先提交初始 head，
+        // 由启动器把已提交的身份传给容器；失败仍走同一条回滚路径。
+        if (runtimeMode === 'container') {
+          await threadIntegration.onSessionCreated(agent.id, session);
+          if (!await threadControl.core.findThreadByHeadSession(agent.id, session.id)) {
+            throw acpError(500, 'thread_missing', `session created but no thread anchor holds it as head (session=${session.id})`);
+          }
+        }
         state.runtimeStartAttempted = true;
         await startManagedAgent(agent, session.id, { runtimeMode });
 
-        // 线程宿主（coder）：新会话自动成为新线程初始 head（与既有
-        // /protoclaw/prebuilt_sessions 同一钩子；失败不阻断，由下方
-        // store 解析兜底判定 thread_missing）。
-        await threadIntegration.onSessionCreated(agent.id, session);
+        if (runtimeMode !== 'container') await threadIntegration.onSessionCreated(agent.id, session);
 
         const readyTimeoutMs = resolveAcpReadyTimeoutMs();
         const ready = await waitForManagedRuntimeReady(agent.id, readyTimeoutMs, session.id);

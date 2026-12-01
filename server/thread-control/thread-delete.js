@@ -127,6 +127,7 @@ function memberSessionIds(thread) {
 export function createThreadDeleteService({
   control,
   locateBySession = null,
+  assertDeletable = () => {},
   stopSession = null,
   hasLiveRuntime = null,
   removeSessions = null,
@@ -351,26 +352,28 @@ export function createThreadDeleteService({
       // 此刻看板不 closed：runtime 的 turn.completed 事件仍能收敛 board
       // running → idle，「优先等待自然完成」才真正可达（若此刻就 closed，
       // 框架 board 拒绝迟到事件，自然收尾路径永不可达，每次删除必然强停）。
-      let began = null;
+      let began;
+      let guardError;
       try {
-        const outcome = await core.store.update(normalizedThreadId, (draft) => {
+        ({ record: began } = await core.store.update(normalizedThreadId, draft => {
+          // The guard shares the write lock with durable work acceptance.
+          try { assertDeletable(draft); } catch (error) { guardError = error; throw error; }
           const now = Date.now();
           draft.hold = true;
           draft.deleting = true;
-          pushLifecycleEvent(draft, {
-            type: 'deleting',
-            status: draft.status,
-            at: now,
-            reason,
-          });
+          pushLifecycleEvent(draft, { type: 'deleting', status: draft.status, at: now, reason });
           return draft;
-        });
-        began = outcome.record;
+        }));
         cleanup.steps.begin = { ok: true };
       } catch (error) {
+        if (guardError) throw guardError;
         const message = String(error?.message || error);
         cleanup.steps.begin = { ok: false, error: message };
-        failures.push({ stage: 'begin', error: message });
+        cleanup.failures = [{ stage: 'begin', error: message }];
+        cleanup.steps.record = { skipped: true, note: 'retained_for_retry' };
+        cleanup.status = 'partial';
+        cleanup.completedAt = Date.now();
+        return { threadId: normalizedThreadId, deleted: false, idempotent: false, status: 'partial', cleanup };
       }
 
       // ── 运行中调用收尾（优先等待，超时强停）────────────────────────
@@ -396,7 +399,7 @@ export function createThreadDeleteService({
 
       // No destructive cleanup may cross an unconfirmed retirement. Keep the
       // deleting/hold facts and all resources so retry has the same target.
-      if (!cleanup.steps.begin?.ok || !cleanup.steps.drain?.ok) {
+      if (!cleanup.steps.drain?.ok) {
         cleanup.status = 'partial';
         cleanup.completedAt = Date.now();
         cleanup.failures = failures;

@@ -66,6 +66,7 @@ export function createAgentLifecycleModule(ctx) {
     readViewerJson, getPendingInputCount, resolveAgentModelPresets,
     serviceLifecycle = null,
     getInflightDeleteSessionIds,
+    beforeSessionStop,
   } = ctx;
 
   const _exitCallbacks = [];
@@ -296,11 +297,12 @@ export function createAgentLifecycleModule(ctx) {
     resolveRuntimeDisplayName,
     readViewerJson,
     exitCallbacks: _exitCallbacks,
+    onCoderJobDispatch: ctx.onCoderJobDispatch,
   });
 
   // ── Stop managed agent ────────────────────────────────────────
 
-  async function stopManagedAgent(agentId, sessionId = undefined, { waitForPersistence = false, operationTrace = null } = {}) {
+  async function stopManagedAgent(agentId, sessionId = undefined, { waitForPersistence = false, operationTrace = null, forSuccession = false } = {}) {
     if (sessionId !== undefined) assertSessionNotStarting(agentId, sessionId);
     const runtimes = sessionId === undefined ? listAgentRuntimes(agentId) : [getAgentRuntime(agentId, sessionId)].filter(Boolean);
     if (runtimes.length === 0) {
@@ -316,6 +318,8 @@ export function createAgentLifecycleModule(ctx) {
     }
 
     for (const runtime of runtimes) {
+      const preparation = beforeSessionStop?.(runtime, { forSuccession });
+      if (preparation) await preparation;
       if (!isChildProcessRunning(runtime?.process) || runtime.stopped) {
         if (runtime.persistenceConfirmed === false) {
           throw new Error(`Failed to confirm session persistence before stopping: ${agentId}::${runtime.selectedSessionId}`);

@@ -27,6 +27,7 @@
 
 import type { BackgroundAccess } from '@agentdevjs/core';
 import type { CoderMonitor } from './coder-monitor.js';
+import { describeDispatch, type CoderJobClient } from './coder-job-shell.js';
 
 /** 落定报文附带的事件尾条数（取证用，防长文本撑爆上下文）。 */
 const TAIL_EVENT_COUNT = 5;
@@ -67,6 +68,9 @@ export function createThreadsAdapters(deps: {
   fetchImpl?: FetchLike;
   monitor?: CoderMonitor;
   access?: BackgroundAccess;
+  jobs?: CoderJobClient;
+  /** 声明本条会话还欠这个工单一个结果（ADR-0019 pending-work 登记）。 */
+  holdJob?: (jobId: string) => void;
 }): Record<string, ThreadAdapter> {
   const adapter = createThreadsAdapter(deps).threads;
   const verbs = ['new-session', 'runtime-policy', 'create', 'send', 'watch', 'result', 'list', 'show', 'archive', 'unarchive', 'deliver', 'resume-rotation'] as const;
@@ -95,6 +99,9 @@ export function createThreadsAdapter(deps: {
   fetchImpl?: FetchLike;
   monitor?: CoderMonitor;
   access?: BackgroundAccess;
+  jobs?: CoderJobClient;
+  /** 声明本条会话还欠这个工单一个结果（ADR-0019 pending-work 登记）。 */
+  holdJob?: (jobId: string) => void;
 }): { threads: ThreadAdapter } {
   const origin = deps.serverOrigin.replace(/\/+$/, '');
   const fetchImpl: FetchLike = deps.fetchImpl
@@ -188,7 +195,8 @@ export function createThreadsAdapter(deps: {
     const status = String(thread?.status || 'open');
     if (status && status !== 'open') parts.push(`status=${status}`);
     const commands = Array.isArray(thread?.commands) ? thread.commands : [];
-    const pendingCount = commands.filter((command: any) => command?.status === 'pending').length;
+    const pendingCount = commands.filter((command: any) => command?.status === 'pending').length
+      + (Number(thread.commandCounts?.pending) || 0);
     if (pendingCount > 0) parts.push(`pending=${pendingCount}`);
     parts.push(`title=${thread?.title ? ellipsize(String(thread.title)) : '(无标题)'}`);
     if (thread?.headProjectDir) parts.push(`dir=${thread.headProjectDir}`);
@@ -465,6 +473,20 @@ export function createThreadsAdapter(deps: {
       case 'send': {
         const dispatchOnly = rest.includes('--dispatch-only');
         const [threadId, idempotencyKey, text] = rest.filter((token) => token !== '--dispatch-only');
+        if (deps.jobs) {
+          context?.signal?.throwIfAborted();
+          const receipt = await deps.jobs('submit', { targetThreadId: threadId, requestKey: idempotencyKey, instruction: text, dispatchOnly });
+          if (!('legacy' in receipt)) {
+            const commandId = receipt.jobId;
+            // 默认派发：本轮等结果，此刻就登记。dispatch-only：不挂起本轮，
+            // 不登记——它的结果照样自动通知，只是不构成「这条会话没做完」。
+            if (!dispatchOnly) deps.holdJob?.(commandId);
+            return `sent ${commandId} duplicate=${receipt.duplicate} delivered=0\n${dispatchOnly
+              ? 'dispatch-only：本轮不等待；结果出来后自动通知，需要立即等待可用 watch。'
+              : describeDispatch(threadId, { commandId, state: 'queued' })}`;
+          }
+          context?.signal?.throwIfAborted();
+        }
         const payload = await clawFetch(`/protoclaw/threads/${encodeURIComponent(threadId)}/commands`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text, idempotencyKey, source: 'coder_shell' }),
@@ -491,6 +513,22 @@ export function createThreadsAdapter(deps: {
         const lines: string[] = [];
         let waiting = false;
         for (const threadId of threads) {
+          context?.signal?.throwIfAborted();
+          if (deps.jobs) {
+            const dispatch = await deps.jobs('watch', { targetThreadId: threadId, commandId });
+            if ('commandId' in dispatch) {
+              lines.push(describeDispatch(threadId, dispatch));
+              if (dispatch.state === 'queued' || dispatch.state === 'running') {
+                // 显式 watch 就是在声明「我还在等这个工单」：先登记（让
+                // consumeStandbyRequest 有真实待办可依，否则空待命），再登记
+                // 框架的一次性待命意图。与监视器路径共用同一个机制。
+                deps.holdJob?.(dispatch.commandId);
+                waiting = true;
+              }
+              continue;
+            }
+            if (!dispatch.legacy) throw new Error(`线程 ${threadId} 没有可关联的派发指令。请核对线程与 commandId。`);
+          }
           const thread = (await clawFetch(`/protoclaw/threads/${encodeURIComponent(threadId)}`, { signal: context?.signal })).thread;
           const commands = (thread?.commands || []).filter((c: any) => c.source === 'coder_shell');
           const ids = commandId ? [commandId] : commands.slice(-1).map((c: any) => c.commandId);
@@ -626,12 +664,14 @@ export function createThreadsAdapter(deps: {
         const tail = ((eventsPayload?.events as Array<Record<string, any>>) || [])
           .slice(-TAIL_EVENT_COUNT);
         const commands = Array.isArray(thread.commands) ? thread.commands : [];
-        const pendingCount = commands.filter((command: any) => command?.status === 'pending').length;
+        const pendingCount = commands.filter((command: any) => command?.status === 'pending').length
+          + (Number(thread.commandCounts?.pending) || 0);
+        const commandCount = commands.length + (Number(thread.commandCounts?.total) || 0);
         const failureLine = handoffFailureLine(thread);
         return [
           threadLine(thread),
           ...(failureLine ? [failureLine] : []),
-          ...(commands.length > 0 ? [`commands=${commands.length} (${pendingCount} pending)`] : []),
+          ...(commandCount > 0 ? [`commands=${commandCount} (${pendingCount} pending)`] : []),
           ...(tail.length > 0 ? ['事件尾：', ...tail.map(eventLine)] : []),
         ].join('\n');
       }

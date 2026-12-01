@@ -8,9 +8,159 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { openCoderJobLedger } from '../server/coder-job-ledger.js';
 import { createCoderJobThreadHandoff } from '../server/coder-job-thread-handoff.js';
+import { createCoderJobExecutor } from '../server/coder-job-executor.js';
+import { createCoderJobDispatch } from '../server/coder-job-dispatch.js';
+import { createThreadLifecycleService } from '../server/thread-control/thread-lifecycle.js';
 import { commitThreadHead, createThreadIntegration } from '../server/thread-control/thread-integration.js';
 import { setupThreadRoutes } from '../server/thread-control/thread-routes.js';
 import { makeThreadEnv, startCoderThread } from './t007-helpers.js';
+import { abortPendingSuccession } from '../server/thread-control/thread-succession.js';
+
+test('a conversation-only Coder can change heads without job IPC', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'claw-job-conversation-head-'));
+  const { core, archive, board } = makeThreadEnv({ baseDir, suffix: 'threads' });
+  const ledger = openCoderJobLedger(join(baseDir, 'coder'));
+  try {
+    const { threadId } = await startCoderThread({ core }, 'first');
+    const source = await core.start({ sessionRef: { agentId: 'programming-helper', sessionId: 'origin' } });
+    const caller = { agentId: source.agentId, sessionId: source.headSessionId };
+    const dispatch = createCoderJobDispatch({ ledger, core, archive, isCurrentRuntime: rt => rt === caller,
+      supportsTransport: async () => true });
+    const host = createCoderJobExecutor({ ledger, core, archive,
+      getRuntime: () => assert.fail('ordinary succession does not depend on job transport') });
+    const begun = await core.beginSessionHandoff({ threadId, fromSessionId: 'first', reason: 'trim' });
+    const input = { targetThreadId: threadId, requestKey: 'first-order', instruction: 'fixture work' };
+    const { jobId } = await dispatch.submit(caller, input);
+    assert.equal(ledger.get(jobId).state, 'queued');
+    await commitThreadHead({ core, board, agentId: 'coder', threadId, fromSessionId: 'first', toSessionId: 'second',
+      expectedRevision: begun.revision, coderJobHandoff: host });
+    assert.equal((await core.getThread(threadId)).headSessionId, 'second');
+    assert.equal(ledger.get(jobId).state, 'queued');
+    assert.equal(ledger.inspectExecution(threadId), null);
+    assert.deepEqual(await dispatch.submit(caller, input), { jobId, duplicate: true });
+  } finally {
+    ledger.close();
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+for (const barrier of ['archive', 'pause', 'advance-head', 'retire']) {
+  test(`a delayed idle receipt cannot claim a job after ${barrier}`, async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), 'claw-job-stale-idle-'));
+    const { control, core } = makeThreadEnv({ baseDir, suffix: 'threads' });
+    const ledger = openCoderJobLedger(join(baseDir, 'coder'));
+    const receiving = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const old = { sessionId: 'first', id: 'runtime-A' };
+    const successor = { sessionId: 'second', id: 'runtime-B' };
+    const starts = [];
+    let work;
+    try {
+      const { threadId, headGeneration } = await startCoderThread({ core }, old.sessionId);
+      const submit = () => ledger.submit({ targetThreadId: threadId, recipientThreadId: 'origin', requestKey: 'one', instruction: 'work' });
+      const { jobId } = submit();
+      const host = createCoderJobExecutor({ ledger, core, archive: control.archive,
+        getRuntime: sessionId => sessionId === old.sessionId ? old : successor,
+        wakeRuntime: async () => assert.fail('head already online'),
+        request: async (runtime, msg) => {
+          if (msg.operation === 'start') { starts.push(runtime.id); runtime.activeExecutionId = msg.executionId; return { ok: true }; }
+          if (runtime === old) { receiving.resolve(); await release.promise; }
+          return { ok: true, meta: { runtimeIdentity: runtime.id, idle: !runtime.activeExecutionId, threadId,
+            activeExecutionId: runtime.activeExecutionId,
+            sessionId: runtime.sessionId, headGeneration: runtime === old ? headGeneration : headGeneration + 1 } };
+        },
+      });
+      work = host.tick(threadId);
+      await receiving.promise;
+      if (barrier === 'archive') await createThreadLifecycleService({ control }).archiveThread(threadId);
+      if (barrier === 'pause') await core.setHold(threadId, true);
+      if (barrier === 'retire') host.retireRuntime(old);
+      if (barrier === 'advance-head') {
+        await core.beginSessionHandoff({ threadId, fromSessionId: old.sessionId, reason: 'trim' });
+        await commitThreadHead({ core, board: control.board, agentId: 'coder', threadId,
+          fromSessionId: old.sessionId, toSessionId: successor.sessionId, coderJobHandoff: host });
+      }
+      release.resolve();
+      await work;
+      assert.deepEqual(starts, [], 'no work was sent to the stale runtime');
+      assert.equal(ledger.get(jobId).state, 'queued', 'no durable grant was taken on a stale observation');
+      if (barrier === 'pause' || barrier === 'archive') {
+        if (barrier === 'pause') await core.setHold(threadId, false);
+        else await createThreadLifecycleService({ control }).unarchiveThread(threadId);
+        await host.tick(threadId);
+        assert.deepEqual(starts, [old.id], 'the same observation seam sends real work once eligible');
+        assert.equal(ledger.get(jobId).state, 'running');
+      }
+      if (barrier === 'advance-head') {
+        await host.tick(threadId); // recover the committed seal
+        await host.tick(threadId); // grant once to the actual head
+        assert.deepEqual(starts, [successor.id]);
+        assert.equal(ledger.get(jobId).state, 'running');
+      }
+    } finally {
+      release.resolve();
+      await work?.catch(() => {});
+      ledger.close();
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+}
+
+test('restarting after an abandoned head change keeps the first job under review and does not replay it', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'claw-job-abandoned-head-'));
+  let env = makeThreadEnv({ baseDir, suffix: 'threads' });
+  let ledger = openCoderJobLedger(join(baseDir, 'coder'));
+  try {
+    const first = await startCoderThread(env, 'first');
+    const { threadId } = first;
+    const old = { targetThreadId: threadId, runtimeIdentity: 'retired-child' };
+    ledger.admitExecutionTarget(old);
+    const submit = key => ledger.submit({ targetThreadId: threadId, recipientThreadId: 'origin', requestKey: key, instruction: key }).jobId;
+    const jobId = submit('one');
+    const nextId = submit('two');
+    const { executionId } = ledger.claimNext(old);
+    await env.core.beginSessionHandoff({ threadId, fromSessionId: 'first', reason: 'trim' });
+    await createCoderJobThreadHandoff({ core: env.core, ledger }).seal({ threadId,
+      fromSessionId: 'first', toSessionId: 'second', successorIdentity: 'uncommitted-child', handoffId: 'sealed' });
+    await createThreadLifecycleService({ control: env.control }).archiveThread(threadId);
+    ledger.close();
+    ledger = null;
+    env = makeThreadEnv({ baseDir, suffix: 'threads' });
+    ledger = openCoderJobLedger(join(baseDir, 'coder'));
+    const starts = [];
+    const replacement = {};
+    const host = createCoderJobExecutor({ ledger, core: env.core, archive: env.archive,
+      getRuntime: sessionId => sessionId === 'first' ? replacement : null,
+      wakeRuntime: async () => assert.fail('no successor may be woken'),
+      request: async (_runtime, msg) => {
+        if (msg.operation === 'start') { starts.push(msg.jobId); return { ok: true }; }
+        return { ok: true, meta: { runtimeIdentity: 'new-child', idle: true,
+          threadId, sessionId: 'first', headGeneration: first.headGeneration } };
+      },
+    });
+    await host.scan();
+    // Archiving ended the head change, so its fence has nothing left to guard:
+    // the first scan releases it instead of keeping a sealed target on a held thread.
+    assert.equal(ledger.inspectExecution(threadId).handoff, null);
+    assert.equal(ledger.get(jobId).state, 'uncertain');
+    assert.equal((await env.core.getThread(threadId)).headSessionId, 'first');
+    await createThreadLifecycleService({ control: env.control }).unarchiveThread(threadId);
+    await host.scan();
+    await host.scan();
+    assert.equal((await env.core.getThread(threadId)).headSessionId, 'first');
+    assert.equal(ledger.inspectExecution(threadId).handoff, null);
+    assert.equal(ledger.get(jobId).state, 'uncertain');
+    assert.equal(ledger.get(nextId).state, 'queued');
+    assert.deepEqual(starts, []);
+    assert.throws(() => ledger.finish({ jobId, executionId, outcome: 'completed', report: 'late' }), { code: 'execution_not_running' });
+    ledger.resolveExecution({ jobId, operatorId: 'operator', outcome: 'failed', report: 'abandoned', evidence: 'confirmed' });
+    await host.scan();
+    assert.deepEqual(starts, [nextId]);
+  } finally {
+    ledger?.close();
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
 
 // Run the host adapter against both real stores. The driver supplies the
 // runtime identity and stand-in checkpoint; it does not model process shutdown.
@@ -101,7 +251,9 @@ for (const [cut, proof] of [
       assert.equal(grant.job.jobId, jobId);
       assert.equal((await adapter.activate(activation)).grant, null);
       assert.throws(() => ledger.finish(result), { code: 'stale_execution' });
-      ledger.finish({ ...result, executionId: grant.executionId });
+      const successorReport = { ...result, executionId: grant.executionId };
+      ledger.registerExecutionReport({ ...successor, ...successorReport });
+      ledger.finish(successorReport);
       assert.throws(() => ledger.claimNext(previous), { code: 'stale_target' });
       assert.equal(ledger.claimNext(successor).job.jobId, next.jobId);
       assert.deepEqual(ledger.pendingAcceptance('origin').map(job => job.jobId), [jobId]);
@@ -269,3 +421,104 @@ for (const entry of ['integration', 'route']) {
     }
   });
 }
+
+test('a failed head commit releases its fence at the failure point, so an immediate retry is not refused', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'claw-job-failed-commit-'));
+  const env = makeThreadEnv({ baseDir, suffix: 'threads' });
+  const ledger = openCoderJobLedger(join(baseDir, 'coder'));
+  const commit = env.core.commitSessionSuccession.bind(env.core);
+  const errors = [];
+  try {
+    const initial = await startCoderThread(env, 'first');
+    const { threadId, headGeneration } = initial;
+    const targetThreadId = threadId;
+    const prior = { targetThreadId: threadId, runtimeIdentity: 'runtime-A' };
+    const successor = { targetThreadId: threadId, runtimeIdentity: 'runtime-B' };
+    ledger.admitExecutionTarget(prior);
+    const jobId = ledger.submit({ targetThreadId, recipientThreadId: 'origin', requestKey: 'one', instruction: 'work' }).jobId;
+    const { executionId } = ledger.claimNext(prior);
+    ledger.recordExecutionCheckpoint({ ...prior, jobId, executionId, sessionId: 'first',
+      generation: headGeneration, checkpoint: 'stopped-checkpoint' });
+    const host = createCoderJobExecutor({ ledger, core: env.core, archive: env.archive,
+      getRuntime: sessionId => sessionId === 'second' ? successor : null,
+      wakeRuntime: async () => assert.fail('nothing to wake'),
+      request: async (_runtime, msg) => msg.operation === 'inspect'
+        ? { ok: true, meta: { ...successor, idle: true, threadId, sessionId: 'second', headGeneration: headGeneration + 1 } }
+        : assert.fail(`no execution may be started: ${msg.operation}`),
+      onError: error => errors.push(error),
+    });
+    const integration = createThreadIntegration({ control: env.control, coderJobHandoff: host, publishThreadEvent: () => {} });
+    // The automatic rotation is the path that offers a running grant a resume.
+    const succession = { agentId: 'coder', threadId, fromSessionId: 'first', toSessionId: 'second',
+      seedContinuation: false, allowJobResume: true };
+    await env.core.beginSessionHandoff({ threadId, fromSessionId: 'first', reason: 'trim' });
+    let failures = 1;
+    env.core.commitSessionSuccession = async (draft) => {
+      if (failures-- > 0) throw Object.assign(new Error('store write failed'), { code: 'EIO' });
+      return commit(draft);
+    };
+    const failed = await integration.applySessionSuccession(succession);
+    env.core.commitSessionSuccession = commit;
+    assert.equal(failed.reason, 'handoff_failed');
+    assert.equal((await env.core.getThread(threadId)).headSessionId, 'first');
+    // The failure ended the head change: the fence has nothing left to guard and
+    // the interrupted grant stays under review instead of being resumed or replayed.
+    assert.equal(ledger.inspectExecution(threadId).handoff, null);
+    assert.equal(ledger.get(jobId).state, 'uncertain');
+    assert.equal(ledger.get(jobId).uncertainty, 'checkpoint_handoff_aborted');
+
+    await env.core.beginSessionHandoff({ threadId, fromSessionId: 'first', reason: 'trim' });
+    const retried = await integration.applySessionSuccession(succession);
+    assert.equal(retried.applied, true, retried.reason);
+    assert.equal((await env.core.getThread(threadId)).headSessionId, 'second');
+    assert.equal(ledger.get(jobId).state, 'uncertain', 'the new head does not inherit the interrupted grant');
+    // The retry's own fence needs no checkpoint for a job under review and converges on the next scan.
+    await host.scan();
+    assert.equal(ledger.inspectExecution(threadId).handoff, null);
+    assert.equal(ledger.get(jobId).state, 'uncertain');
+    assert.deepEqual(errors, []);
+  } finally {
+    env.core.commitSessionSuccession = commit;
+    ledger.close();
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('a coordinator that dies between the thread failure and the fence release is converged by the next scan', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'claw-job-crashed-fence-'));
+  const env = makeThreadEnv({ baseDir, suffix: 'threads' });
+  const ledger = openCoderJobLedger(join(baseDir, 'coder'));
+  try {
+    const initial = await startCoderThread(env, 'first');
+    const { threadId, headGeneration } = initial;
+    const targetThreadId = threadId;
+    const prior = { targetThreadId: threadId, runtimeIdentity: 'runtime-A' };
+    ledger.admitExecutionTarget(prior);
+    const jobId = ledger.submit({ targetThreadId, recipientThreadId: 'origin', requestKey: 'one', instruction: 'work' }).jobId;
+    const { executionId } = ledger.claimNext(prior);
+    ledger.recordExecutionCheckpoint({ ...prior, jobId, executionId, sessionId: 'first',
+      generation: headGeneration, checkpoint: 'stopped-checkpoint' });
+    await env.core.beginSessionHandoff({ threadId, fromSessionId: 'first', reason: 'trim' });
+    // The coordinator sealed the grant and recorded the thread's failure, then died
+    // before it could release the fence it had raised for a head change that never happened.
+    await createCoderJobThreadHandoff({ core: env.core, ledger }).seal({ threadId,
+      fromSessionId: 'first', toSessionId: 'second', successorIdentity: 'runtime-B', handoffId: 'crashed',
+      stoppedCheckpoint: { executionId, checkpoint: 'stopped-checkpoint' } });
+    await env.core.failSessionHandoff(threadId, { reason: 'handoff_failed', stage: 'advance_head', error: 'coordinator died' });
+    await abortPendingSuccession(env.core, threadId, { stage: 'advance_head', reason: 'handoff_failed', error: 'coordinator died' });
+    assert.equal(ledger.inspectExecution(threadId).handoff.handoffId, 'crashed');
+    const host = createCoderJobExecutor({ ledger, core: env.core, archive: env.archive,
+      getRuntime: () => null,
+      wakeRuntime: async () => assert.fail('a failed thread does not wake a runtime'),
+      request: async () => assert.fail('nothing to inspect'),
+    });
+    await host.scan();
+    assert.equal(ledger.inspectExecution(threadId).handoff, null);
+    assert.equal(ledger.get(jobId).state, 'uncertain');
+    assert.equal(ledger.get(jobId).uncertainty, 'checkpoint_handoff_aborted');
+    assert.equal((await env.core.getThread(threadId)).headSessionId, 'first');
+  } finally {
+    ledger.close();
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});

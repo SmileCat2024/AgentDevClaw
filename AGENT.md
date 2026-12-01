@@ -131,6 +131,8 @@ AI 标题是**应用职责**（[ADR-0041](docs/adr/0041-title-generation-as-app-
 
 入口 `prebuilt-agents/official/coder/`（`agent.js` + `metadata.json`，`host: programming-helper` / `visibility: on-demand`）。无人值守自主编码 APP（权威：[ADR-0025](docs/adr/0025-coder-workspace-promotion.md)，含旧身份迁入与入口可见性合流规则）。配置层 `workspaces/coder/feature-config/agent.json`（`readAgentLayer('coder')`）。关键行为：线程宿主（自动建 WorkThread，`workspaceId=coder`，上下文过阈值自动接力）；接续策略声明驱动三选一（自适应 / 精简优先 / 摘要优先，声明式配置、`rotate()` 时现读生效，见 [docs/plans/2026-10-18-coder-adaptive-rotation.md](docs/plans/2026-10-18-coder-adaptive-rotation.md)）；只能由调度面创建（ACP / `claw threads` / claw-coder-dispatch 技能），UI 不能直接创建；Web UI 左侧入口是其线程列表投影（on-demand 可见性服务端合流 + 用户覆盖，规则见 ADR-0025）；线程归档是生命周期事务（执行中归档打断当前轮并收纳，任何状态不拒绝归档；已归档拒绝新指令）。coder 会话直接以 `agentId=coder` 寻址（会话身份投影机制已退役）。
 
+派发与交付遵循 [ADR-0063](docs/adr/0063-coder-durable-job-delivery.md)：`coder_shell` 对外沿用线程与指令寻址；本地 `standard` 新线程的派发、执行和通知由 `workspaces/coder/jobs.db` 持久化。`CLAW_CODER_JOB_ADMISSION_PAUSED=1` 只暂停新账本受理，不停止已受理的派发或通知。后台任务面板仍显示 Coder 执行状态，不提供人工结清操作。
+
 ### Agent Studio（agent-studio）★
 
 feature-first 工作空间（[ADR-0022](docs/adr/0022-agent-studio-feature-first-model.md)）：feature 是唯一一级实体，会话绑定 feature（`studioFeatureIds` 多对多，`studio_create_feature` / `studio_add_feature` 自动回写），目录只是会话运行环境（一个目录可开发多个 feature）。feature 状态与验证账本在全局注册表 `~/.agentdev/AgentDevClaw/workspaces/agent-studio/features.json`；目录内 `agent-studio.json`（schema 5）只是环境清单（工具链 / 测试 / agent 登记），懒创建，无「初始化」步骤。

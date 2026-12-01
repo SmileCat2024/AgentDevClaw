@@ -25,6 +25,9 @@ import { mapEnvelopeToTurnEvent } from './turn-event-mapping.js';
 import { createTurnEventBus } from '../server/shared/turn-event-bus.js';
 import { CallArbiter } from '../server/call-arbiter.js';
 import { createRuntimeIPC } from './runtime-im-bridge.js';
+import { createCoderJobExecution } from './coder-job-execution.js';
+import { createCoderJobFollowup } from './coder-job-followup.js';
+import { createCoderJobDispatchClient } from './coder-job-dispatch-client.js';
 import { dispatchCapabilityRequest, handleCapabilityIPC } from './capability-ipc.js';
 import { createSummaryHandlers } from './runtime-summary.js';
 import { createPassiveMailboxLoop } from './runtime-passive-mailbox.js';
@@ -367,12 +370,17 @@ class SessionLifecycle {
     this.managedRuntimeIdentity = opts.managedRuntimeIdentity?.enabled === true
       ? { agentId: opts.managedRuntimeIdentity.agentId, sessionId: opts.managedRuntimeIdentity.sessionId }
       : null;
+    this.coderJobDispatch = ['programming-helper', 'coder'].includes(agentId) && process.connected
+      ? createCoderJobDispatchClient(this.sessionId, () => this.agent?.agentId) : null;
     this.runtime = {
       agentId,
       sessionId: this.sessionId,
       serverOrigin: SERVER_ORIGIN,
       sessionType: opts.runtime?.sessionType || null,
       modelPresetRole: opts.runtime?.modelPresetRole || null,
+      ...(this.coderJobDispatch ? {
+        coderJobDispatch: this.coderJobDispatch.request,
+      } : {}),
     };
 
     // Populated during start()
@@ -577,8 +585,12 @@ class SessionLifecycle {
     }
   }
 
-  handleIPC(msg) {
+  async handleIPC(msg) {
     if (!msg || typeof msg !== 'object') return Promise.resolve();
+    if (msg.type === 'coder-job-dispatch-response') {
+      this.coderJobDispatch?.receive(msg);
+      return Promise.resolve();
+    }
     if (this.disposed) {
       if (msg.requestId && process.connected) {
         const type = msg.type === 'feature-comms-request' ? 'feature-comms-result'
@@ -693,6 +705,37 @@ class SessionLifecycle {
       return;
     }
 
+    // Only the managing parent can start a durable Coder job. Do not route
+    // this message through Viewer host requests or ordinary thread input.
+    if (msg.type === 'coder-job-control-request') {
+      if (!process.connected || !msg.requestId) return;
+      const control = this.coderJobExecution;
+      let result;
+      try {
+        result = !control ? { ok: false, error: 'coder_job_runtime_unavailable' }
+          : msg.operation === 'inspect' ? control.inspect(msg)
+          : msg.operation === 'start' ? control.start(msg)
+          : msg.operation === 'cancel' ? control.cancel(msg)
+          : msg.operation === 'checkpoint' ? await control.checkpoint(msg)
+          : { ok: false, error: 'coder_job_unknown_operation' };
+      } catch (error) {
+        result = { ok: false, error: error?.message || 'coder_job_checkpoint_failed' };
+      }
+      process.send({ type: 'coder-job-control-result', requestId: msg.requestId, sessionId: this.sessionId, ...result }, () => {});
+      return;
+    }
+
+    if (msg.type === 'coder-job-followup-request') {
+      if (!process.connected || !msg.requestId) return;
+      const receiver = this.coderJobFollowup;
+      const result = !receiver ? { ok: false, error: 'coder_followup_runtime_unavailable' }
+        : msg.operation === 'inspect' ? receiver.inspect(msg)
+        : msg.operation === 'start' ? await receiver.start(msg)
+        : { ok: false, error: 'coder_followup_unknown_operation' };
+      process.send({ type: 'coder-job-followup-result', requestId: msg.requestId, sessionId: this.sessionId, ...result }, () => {});
+      return;
+    }
+
     // ── Generic capability IPC (request/ack) ──────────────────
     // Registry 传输面：server /protoclaw/capability_invoke 与 /protoclaw/commands
     // 的子进程端点。宿主前端转发视为 slash 入口。原计划的"专用 IPC 分支由这
@@ -727,6 +770,9 @@ class SessionLifecycle {
   async removeInternal() {
     this.disposed = true;
     this.inputLoopRunning = false;
+    this.coderJobDispatch?.close();
+    this.coderJobExecution?.close();
+    this.coderJobFollowup?.close();
     // 去抖窗口内的变更由下方 saveSession 覆盖；清掉 pending 定时器，
     // 避免 remove 保存完成后再多跑一次写盘。
     if (this._commsSaveTimer) { clearTimeout(this._commsSaveTimer); this._commsSaveTimer = null; }
@@ -1172,6 +1218,44 @@ SessionLifecycle.prototype.start = async function () {
 
   // ── CallArbiter ──
   this.callArbiter = new CallArbiter(this.agent);
+  if (agentId === 'coder' && this.sessionId && process.connected) {
+    const hasLiveBackground = () => {
+      const registry = this.agent.features?.get('shell')?.getBgRegistry?.();
+      return registry?.list().some(task => task.status === 'running'
+        && (task.sessionId == null || task.sessionId === this.sessionId)) ?? false;
+    };
+    this.coderJobExecution = createCoderJobExecution({ agent: this.agent, arbiter: this.callArbiter,
+      persist: () => this.agent.saveSession(this.sessionId, sessionStore), hasLiveBackground,
+      registerReport: (report) => this.coderJobDispatch.request('registerReport', report),
+    });
+    this.agent.features?.get('context-rotation-trigger')?.setRotationEligibility?.(
+      () => !hasLiveBackground() && this.agent.collectPendingWakeups().length === 0,
+    );
+    this.callArbiter.on('callFinished', (envelope) => this.coderJobExecution.onCallFinished(envelope));
+  }
+  if (this.sessionId && process.connected) {
+    // The result's last hop is the session's own input queue, reached the way
+    // the input loop re-posts an interjection: the viewer merges the reminder
+    // into a running turn at the next step boundary and starts a turn when
+    // idle. That is a capability of every session, so it must not depend on
+    // which tools the recipient's agent assembles (Coder itself mounts no
+    // coder_shell feature). The ledger records the handoff, not the reaction.
+    this.coderJobFollowup = createCoderJobFollowup({ agent: this.agent, deliver: async (event) => {
+      const viewerAgentId = this.agent?.agentId;
+      if (!event.sessionId || !viewerAgentId) throw new Error('Coder 通知缺少显式收件会话');
+      const posted = await postUserTurnToViewerMailbox({
+        agentId: viewerAgentId, viewerPort: VIEWER_PORT,
+        // Bounded like every other notice hand-off: a hung request must not hold
+        // the grant (and the recipient's next notice) forever.
+        fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }),
+        turn: {
+          text: event.text, source: 'claw-coder-dispatch', sourceRef: event.eventId, kind: 'reminder',
+          sessionId: event.sessionId, metadata: { 'claw-coder-dispatch': { workIds: event.workIds } },
+        },
+      });
+      if (!posted.ok) throw Object.assign(new Error(`Coder 通知未进入会话输入队列（${posted.status}）`), { status: posted.status });
+    } });
+  }
   // 上下文过界的两个策略壳都需要仲裁器执行「打断当前轮 + 退回排队消息」。
   for (const guardFeatureName of ['context-guard', 'context-rotation-trigger']) {
     const guardFeature = this.agent.features?.get?.(guardFeatureName);

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { runCapabilityShellPipeline } from '../src/tool-factory.js';
 import { parseBashProgram } from '../src/bash-program.js';
 import { createCoderShellPolicy } from '../src/coder-policy.js';
+import type { CoderJobClient } from '../src/coder-job-shell.js';
 import { createThreadsAdapters } from '../src/coder-shell.js';
 import type { CapabilityShellPolicy } from '../src/types.js';
 import type { AdapterMap } from '../src/dispatch.js';
@@ -35,17 +36,19 @@ it('sequences execute all commands and retain every receipt; && skips failure un
 
 it('two real coder submissions keep both receipts without waiting for either execution', async () => {
   const submissions: string[] = [];
-  const adapters = createThreadsAdapters({ serverOrigin: 'http://test', fetchImpl: async (_url, init) => {
-    const body = JSON.parse(String(init.body));
-    submissions.push(body.idempotencyKey);
-    return { ok: true, status: 201, json: async () => ({ ok: true, command: { commandId: `c${submissions.length}` } }) };
-  } });
+  const jobs = (async (op: string, input: { requestKey: string }) => {
+    assert.equal(op, 'submit');
+    submissions.push(input.requestKey);
+    return { jobId: `job-${submissions.length}`, duplicate: false };
+  }) as CoderJobClient;
+  const adapters = createThreadsAdapters({ serverOrigin: 'http://test', jobs,
+    fetchImpl: async () => assert.fail('accepted dispatch must not be sent again over HTTP') });
   const result = await runCapabilityShellPipeline(createCoderShellPolicy(),
-    "send wt1 k1 'A' --dispatch-only && send wt2 k2 'B' --dispatch-only", { adapters });
+    "send wt1 k1 'A' && send wt2 k2 'B'", { adapters });
   assert.equal(result.ok, true);
   assert.deepEqual(submissions, ['k1', 'k2']);
-  assert.match(result.output, /sent c1/);
-  assert.match(result.output, /sent c2/);
+  assert.match(result.output, /sent job-1 duplicate=false/);
+  assert.match(result.output, /sent job-2 duplicate=false/);
 });
 
 it('conditional success follows result contract, not words in text', async () => {

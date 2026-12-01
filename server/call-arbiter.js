@@ -122,6 +122,7 @@ export class CallArbiter {
       sourceRef: envelope.sourceRef || '',
       text: envelope.text,
       ...(envelope.kind === 'reminder' ? { kind: 'reminder' } : {}),
+      ...(envelope.deferOnDenied === false ? { deferOnDenied: false } : {}),
       status: 'queued',
       createdAt: Date.now(),
       result: null,
@@ -234,10 +235,10 @@ export class CallArbiter {
    * its checkpoint positions). clearQueued() keeps its synchronous sweep
    * semantics. Returns { active, cleared } synchronously as before.
    */
-  interruptActive(reason = 'cancelled by interrupt', { clearQueue = true } = {}) {
+  interruptActive(reason = 'cancelled by interrupt', { clearQueue = true, cause } = {}) {
     const envelope = this._activeEnvelope;
     if (envelope) {
-      this._interruptEvents.push({ target: envelope, reason });
+      this._interruptEvents.push({ target: envelope, reason, cause });
     }
     const cleared = clearQueue ? this.clearQueued(reason) : 0;
     return { active: Boolean(envelope), cleared };
@@ -352,7 +353,7 @@ export class CallArbiter {
     // Run asynchronously so enqueue() returns immediately
     this._execution = this._runEnvelope(envelope, onAdmitted)
       .catch((err) => {
-        if (err?.code === 'call_admission_denied') {
+        if (err?.code === 'call_admission_denied' && envelope.deferOnDenied !== false) {
           envelope._segmentCount = Math.max(0, envelope._segmentCount - 1);
           applyEnvelopeEvent(envelope, 'deferred');
           envelope.error = err.reason || err.message;
@@ -492,6 +493,7 @@ export class CallArbiter {
           reason: outcome.reason,
           steps: outcome.steps,
           ...(outcome.error ? { error: outcome.error } : {}),
+          ...(outcome.interruptedBy ? { interruptedBy: outcome.interruptedBy } : {}),
           ...(outcome.model ? { model: outcome.model } : {}),
           // 输入身份透传（ADR-0031 步骤一）：sourceRef 关联回触发提交，
           // consumedSourceRefs 是本回合 busy 排队消费的输入身份列表
@@ -600,11 +602,13 @@ export class CallArbiter {
   _drainInterrupts(envelope) {
     if (this._interruptEvents.length === 0) return false;
     let reason;
+    let cause;
     let matched = false;
     for (const event of this._interruptEvents) {
       if (event.target === envelope) {
         matched = true;
         reason = event.reason;
+        cause = event.cause;
       }
     }
     this._interruptEvents.length = 0;
@@ -616,6 +620,7 @@ export class CallArbiter {
     }
     applyEnvelopeEvent(envelope, 'cancelled');
     envelope.error = reason || envelope.error || 'cancelled by interrupt';
+    if (cause) envelope.interruptedBy = cause;
     return true;
   }
 

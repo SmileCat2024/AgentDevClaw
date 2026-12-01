@@ -1,6 +1,7 @@
 import { checkProtocolModel } from './protocol-model-runner.mjs';
 
-const checks = ['HeadRequiresSeal', 'NewGrantRequiresHead', 'NewGrantRequiresCheckpoint', 'AtMostOneNewGrant', 'RetiredCannotPublish'];
+const checks = ['HeadRequiresSeal', 'NewGrantRequiresHead', 'NewGrantRequiresCheckpoint', 'AtMostOneNewGrant',
+  'RetiredCannotPublish', 'FailedHeadChangeNeverGrants'];
 checkProtocolModel('CoderJobExecutionHandoff', [
   { name: 'recoverable-handoff', constants: { Bug: 'none' }, checks },
   ...[
@@ -10,5 +11,7 @@ checkProtocolModel('CoderJobExecutionHandoff', [
     ['grant-without-checkpoint', 'NewGrantRequiresCheckpoint'],
     ['repeat-grant', 'AtMostOneNewGrant'],
     ['submit-through-seal', 'RetiredCannotPublish'],
+    ['stale-fence', 'FailedHeadChangeNeverGrants'],
+    ['abandon-revives-grant', 'RetiredCannotPublish'],
   ].map(([bug, violation]) => ({ name: bug, constants: { Bug: bug }, checks: [violation], violation })),
 ]);

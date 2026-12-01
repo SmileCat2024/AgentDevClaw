@@ -70,7 +70,7 @@ const TURN_TERMINAL_FACT_STATUS = Object.freeze({
  *   重复读索引（PH 线程化后 1400+ 线程 → 近 3000 次 mkdir+stat），是列表
  *   延迟的主要组成。不注入时回退逐线程解析（保持既有注入方兼容）。
  */
-export function setupThreadRoutes(app, express, { control, lifecycle, threadDelete, resolveSessionOpenDirectory, resolveSessionTitle, resolveSessionChainMeta, resolveHeadSessionFields, tryDeliver, ensureHeadRuntime, rotationService, deliverInput = deliverThreadInput, publishThreadEvent = publishThreadEventDefault, onTurnTerminalFact, adoptHeadIdentity, stopManagedAgent, retiredSessionSnapshotLoader = null, coderJobHandoff = null } = {}) {
+export function setupThreadRoutes(app, express, { control, lifecycle, threadDelete, resolveSessionOpenDirectory, resolveSessionTitle, resolveSessionChainMeta, resolveHeadSessionFields, tryDeliver, ensureHeadRuntime, rotationService, deliverInput = deliverThreadInput, publishThreadEvent = publishThreadEventDefault, onTurnTerminalFact, adoptHeadIdentity, stopManagedAgent, retiredSessionSnapshotLoader = null, coderJobHandoff = null, appendCoderDispatch = null, coderCommandCounts = null, deliverCoderCommands = null } = {}) {
   if (!control?.core || !control?.board || !control?.archive) {
     throw new Error('setupThreadRoutes requires a control ({core, board, archive})');
   }
@@ -102,10 +102,12 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
   /** 为线程附带合成生命状态（归档标记 + 看板状态 + 锚点指令拼装）。 */
   const _attachLifeState = async (thread, archiveEntries) => {
     const boardState = await board.getState(thread.threadId).catch(() => null);
+    const dispatch = thread.workspaceId === 'coder' ? coderCommandCounts?.(thread.threadId) : null;
     const life = synthesizeThreadLifeState({
       thread,
       boardState,
       archiveEntry: archiveEntries?.[thread.threadId] || null,
+      dispatch,
     });
     // head runtime 进程存活事实（managed runtimes 扫描：运行中且当前绑定
     // head 会话）：watch 侧 stalled 判定的直接死亡证据。事件停滞只说明
@@ -127,6 +129,7 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
     return {
       ...thread,
       ...life,
+      ...(dispatch?.total ? { commandCounts: { total: dispatch.total, pending: dispatch.pending } } : {}),
       headRuntimeRunning,
       handoffStartedAt,
     };
@@ -525,7 +528,9 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
           runtimeWake = { ok: false, code: wake?.code || 'runtime_wake_failed', message: wake?.message || 'head runtime not available' };
         }
       }
-      const result = await core.appendCommand({
+      const append = typeof source === 'string' && source.trim() === 'coder_shell' && appendCoderDispatch
+        ? appendCoderDispatch : input => core.appendCommand(input);
+      const result = await append({
         threadId: req.params.threadId,
         kind,
         text,
@@ -855,6 +860,8 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
       await _assertNotArchived(req.params.threadId);
       await _assertNotDeleting(req.params.threadId);
       await _assertNotClosed(req.params.threadId);
+      const coderDelivery = await deliverCoderCommands?.(req.params.threadId);
+      if (coderDelivery) return res.json({ ok: true, ...coderDelivery });
       let result = await core.deliverPendingCommands(req.params.threadId);
       // 与 send 同源的恢复闸：裸投递撞上 runtime_not_accepting（head runtime
       // 不在）时先唤起再重投一次，deliver 从"只会重复报错的手动动作"变成
