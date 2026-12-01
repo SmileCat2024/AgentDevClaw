@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { mkdtemp, mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -101,8 +102,7 @@ test(containerProbe ? 'public coder_shell still dispatches and delivers replies 
   try {
     await mkdir(cwd);
     await writeFile(join(cwd, 'probe.cjs'), `const fs = require('node:fs');\nconst born = Date.now();\nfs.writeFileSync('probe-started', String(process.pid));\nconst timer = setInterval(() => {\n  if (fs.existsSync('probe-release') || Date.now() - born > 20000) clearInterval(timer);\n  else if (fs.existsSync('probe-after-stop')) fs.appendFileSync('probe-effects', 'x');\n}, 100);\n`);
-    provider.listen(0, containerProbe ? '0.0.0.0' : '127.0.0.1');
-    await once(provider, 'listening');
+    await listenHttp(provider, containerProbe ? '0.0.0.0' : '127.0.0.1');
     const containerArgs = [];
     if (containerProbe) {
       const portProbe = http.createServer().listen(0, '0.0.0.0');

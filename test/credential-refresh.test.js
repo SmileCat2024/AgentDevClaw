@@ -14,6 +14,7 @@
  * 之前设置（constants 在模块加载期解析 USER_DATA_ROOT）。
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -70,8 +71,7 @@ function credentialRefreshMessages(child) {
 async function withServer(handler) {
   const app = express();
   handler(app);
-  const server = app.listen(0);
-  await new Promise((resolve) => server.on('listening', resolve));
+  const server = await listenHttp(app);
   return { server, baseUrl: `http://127.0.0.1:${server.address().port}` };
 }
 

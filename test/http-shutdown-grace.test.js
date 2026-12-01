@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -14,7 +15,7 @@ test('shutdown close completes despite a hung in-flight request', async () => {
   let requestArrived;
   const arrived = new Promise((resolve) => { requestArrived = resolve; });
   const server = http.createServer(() => { requestArrived(); /* 故意挂起：永不响应 */ });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenHttp(server);
   const port = server.address().port;
 
   const req = http.get({ host: '127.0.0.1', port, path: '/hang' }, () => {});

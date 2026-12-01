@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'fs';
@@ -674,8 +675,7 @@ describe('remote Claw model calls', () => {
           + '\n\ndata: [DONE]\n\n');
       });
     });
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    await listenHttp(server);
     const origin = 'http://127.0.0.1:' + server.address().port;
     const relayFile = join(DATA_DIR, 'remote-relay-local.json');
     writeFileSync(relayFile, JSON.stringify({ origin, apiKey: 'claw_' + 'c'.repeat(64) }));

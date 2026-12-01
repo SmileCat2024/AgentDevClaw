@@ -9,6 +9,7 @@
  * - Parent navigation works correctly
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'http';
@@ -22,7 +23,7 @@ let tempDir;
 let app;
 let server;
 
-beforeEach(() => {
+beforeEach(async () => {
   tempDir = mkdtempSync(join(tmpdir(), 'browse-dirs-test-'));
 
   // Create structure:
@@ -38,7 +39,7 @@ beforeEach(() => {
 
   app = express();
   setupSystemFeatureConfigRoutes(app, express);
-  server = app.listen(0);
+  server = await listenHttp(app);
 });
 
 afterEach(() => {

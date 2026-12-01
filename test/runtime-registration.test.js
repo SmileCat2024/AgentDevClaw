@@ -10,6 +10,7 @@
  *  - stop 只对已注册 runtime 受理，把停止指令转投 ViewerWorker
  *    POST /api/agents/:id/stop；viewer 报 404/409 时收敛注册记录并回 409。
  */
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -64,7 +65,7 @@ before(async () => {
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'not found' }));
   });
-  await new Promise((resolve) => viewerStub.listen(0, '127.0.0.1', resolve));
+  await listenHttp(viewerStub);
   viewerPort = viewerStub.address().port;
 
   app = express();
@@ -72,9 +73,7 @@ before(async () => {
     viewerOrigin: `http://127.0.0.1:${viewerPort}`,
     getPrebuiltAgentIds: async () => PREBUILT_IDS,
   });
-  server = await new Promise((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
+  server = await listenHttp(app);
   baseUrl = `http://127.0.0.1:${server.address().port}`;
   token = getInternalAuthToken();
   authedHeaders = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };

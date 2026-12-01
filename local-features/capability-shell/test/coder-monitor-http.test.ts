@@ -1,7 +1,8 @@
+import { listenHttp } from '#test-http-listener';
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { once } from 'node:events';
+
 import { CapabilityShellFeature } from '../src/coder-shell-feature.js';
 import { runCapabilityShellPipeline } from '../src/tool-factory.js';
 import { createCoderShellPolicy } from '../src/coder-policy.js';
@@ -49,8 +50,7 @@ it(`real HTTP: receipt → autonomous observer → explicit-session reminder (su
       commands: [{ commandId: 'c1', source: 'coder_shell', status: 'delivered' },
         ...(succession ? [{ commandId: 'next', kind: 'system_continuation', idempotencyKey: 'succession:wt1:s1', status: 'delivered' }] : [])] } }));
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  await listenHttp(server);
   const port = (server.address() as any).port;
   const origin = `http://127.0.0.1:${port}`;
   // Both HTTP destinations use the actual transport; the viewer port is test-local.
@@ -129,8 +129,7 @@ it('real HTTP: Bash for dispatches distinct receipts; watch inside loop never tr
       res.end(JSON.stringify({ ok: true, thread: { commands: [{ commandId: `c-${threadId}`, source: 'coder_shell' }] } }));
     }
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  await listenHttp(server);
   t.after(async () => { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
   let standbyRequests = 0;
   const observed: string[] = [];

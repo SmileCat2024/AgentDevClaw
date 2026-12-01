@@ -4,6 +4,7 @@
  * Tests the full chain: mock MCP server (stdio) → GatewayManager → HTTP proxy → MCPClient
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, mkdtempSync, rmSync } from 'fs';
@@ -100,7 +101,6 @@ before(async () => {
   const conn = _manager.connections.get('mock-stdio');
   await conn.connect();
 
-  await new Promise((resolve) => {
     _httpServer = createServer(async (req, res) => {
       const match = req.url.match(/^\/protoclaw\/mcp-gateway\/([^/]+)$/);
       if (match) {
@@ -110,11 +110,8 @@ before(async () => {
       res.writeHead(404);
       res.end('Not found');
     });
-    _httpServer.listen(0, '127.0.0.1', () => {
-      _httpPort = _httpServer.address().port;
-      resolve();
-    });
-  });
+  await listenHttp(_httpServer);
+  _httpPort = _httpServer.address().port;
 });
 
 after(async () => {

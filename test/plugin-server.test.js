@@ -8,6 +8,7 @@
  * registerRoutes 形状校验、连续异常熔断、unmount/remount 重建）。
  * 不读真实用户数据目录；全部 fixture 在临时目录构造。
  */
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'child_process';
@@ -103,7 +104,7 @@ function makeHttpApp() {
   const server = http.createServer(app);
   return {
     app,
-    listen: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
+    listen: () => listenHttp(server).then(() => server.address().port),
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

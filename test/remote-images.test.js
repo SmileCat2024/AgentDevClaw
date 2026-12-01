@@ -18,6 +18,7 @@
  * root is never touched.
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -45,9 +46,7 @@ const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk
 function startImageServer(imagesDir) {
   const app = express();
   setupImageRoutes(app, { imagesDir });
-  return new Promise((resolve) => {
-    const server = app.listen(0, () => resolve(server));
-  });
+  return listenHttp(app);
 }
 
 // ── 1. Asset route forwarding (/r/<connId>/protoclaw/images/…) ───────────
@@ -292,9 +291,7 @@ describe('local image serving', () => {
     writeFileSync(join(tempDir, 'stored.png'), Buffer.from(PNG_BASE64, 'base64'));
     const app = express();
     setupImageRoutes(app, { imagesDir: tempDir });
-    server = await new Promise((resolve) => {
-      const listener = app.listen(0, () => resolve(listener));
-    });
+    server = await listenHttp(app);
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   });
 

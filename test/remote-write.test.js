@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import assert from 'node:assert/strict';
 import { describe, it, before, after, afterEach } from 'node:test';
 import http from 'node:http';
@@ -734,9 +735,7 @@ describe('model-config remote namespace branches', () => {
   before(async () => {
     const app = express();
     setupModelConfigRoutes(app, express);
-    await new Promise((resolve) => {
-      server = app.listen(0, resolve);
-    });
+    server = await listenHttp(app);
     port = server.address().port;
     setProxyConnectionLookup(FIND_CONNECTION);
     fetchMock = mockFetch();

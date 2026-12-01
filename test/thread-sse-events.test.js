@@ -18,6 +18,7 @@
  * 无真实 sleep > 500ms；after 钩子清理连接、定时器与临时目录。
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -74,7 +75,7 @@ function makeSseHarness(t, { coalesceMs = 5 } = {}) {
   mod.setupRoutes(app);
   const server = http.createServer(app);
   const streams = [];
-  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const start = () => listenHttp(server);
   const url = (p = '/protoclaw/events') => `http://127.0.0.1:${server.address().port}${p}`;
   const openStream = async (p = '/protoclaw/events', opts = {}) => {
     const s = await openRawStream(url(p), opts);

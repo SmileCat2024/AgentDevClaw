@@ -5,6 +5,7 @@
  * 验证 porcelain 解析（移植自 simple-git）与各操作的端到端行为。
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
@@ -40,8 +41,7 @@ async function api(url, body) {
 before(async () => {
   const app = express();
   setupGitRoutes(app, express);
-  server = app.listen(0);
-  await new Promise((resolve) => server.on('listening', resolve));
+  server = await listenHttp(app);
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
 

@@ -18,6 +18,7 @@
  * 测试不依赖真实远程服务器：fetch 全程 mock，连接表注入替身。
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import assert from 'node:assert/strict';
 import { describe, it, before, after } from 'node:test';
 import http from 'node:http';
@@ -96,9 +97,7 @@ describe('git route remote namespace branches (R2-06)', () => {
   before(async () => {
     const app = express();
     setupGitRoutes(app, express);
-    await new Promise((resolve) => {
-      server = app.listen(0, resolve);
-    });
+    server = await listenHttp(app);
     port = server.address().port;
     setProxyConnectionLookup(FIND_CONNECTION);
     fetchMock = mockFetch(() => ({ status: 200, body: JSON.stringify({ ok: true, source: 'remote' }) }));

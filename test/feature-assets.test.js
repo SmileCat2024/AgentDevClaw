@@ -19,6 +19,7 @@
  * 归档形态），不读真实用户数据目录。
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'child_process';
@@ -1178,7 +1179,7 @@ async function startAssetServer(options) {
   const app = express();
   setupFeatureAssetRoutes(app, options);
   const server = http.createServer(app);
-  const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+  const port = await listenHttp(server).then(() => server.address().port);
   return {
     base: `http://127.0.0.1:${port}`,
     close: () => new Promise((resolve) => server.close(resolve)),

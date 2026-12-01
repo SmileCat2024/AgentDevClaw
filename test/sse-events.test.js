@@ -17,6 +17,7 @@
  * Uses node:test format per project convention (test/*.test.js).
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -64,7 +65,7 @@ function makeHarness(t, { worker, useCompression = false, ...moduleOpts } = {}) 
   mod.setupRoutes(app);
   const server = http.createServer(app);
   const streams = [];
-  const start = () => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const start = () => listenHttp(server);
   const url = (p = '/protoclaw/events') => `http://127.0.0.1:${server.address().port}${p}`;
   /** 持久流：后台 pump 持续收字节，readUntil 轮询谓词（3ms tick）。 */
   const openStream = async (opts = {}) => {

@@ -17,6 +17,7 @@
  *   interrupt hits the 018 route
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -135,7 +136,7 @@ function startMockClawServer() {
   return {
     record,
     startEventsScript: () => { eventsMode = 'script'; eventsCallCount = 0; },
-    listen: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
+    listen: () => listenHttp(server).then(() => server.address().port),
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }

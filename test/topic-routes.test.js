@@ -4,6 +4,7 @@
  * 跑在隔离临时数据根上，不读真实用户数据目录。
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
@@ -45,8 +46,7 @@ before(async () => {
   await writeFixture();
   const app = express();
   setupSessionRelationsRoutes(app, { dataRoot });
-  server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
+  server = await listenHttp(app);
   baseUrl = `http://127.0.0.1:${server.address().port}`;
   const initial = await (await fetch(`${baseUrl}/protoclaw/topic_groups?agentId=programming-helper`)).json();
   clusterId = initial.groups[0].id;

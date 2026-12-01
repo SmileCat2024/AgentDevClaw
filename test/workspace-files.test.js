@@ -1,10 +1,10 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import express from 'express';
-import { once } from 'node:events';
 import { createWorkspaceFileService, setupWorkspaceFileRoutes } from '../server/routes/workspace-files.js';
 
 async function fixture(t) {
@@ -68,9 +68,9 @@ test('HTTP routes parse session identity and return the authorized directory lis
     assert.equal(sessionId, 'session-1');
     return { root };
   } });
-  const server = app.listen(0, '127.0.0.1');
+  const server = await listenHttp(app);
   t.after(() => new Promise(resolve => server.close(resolve)));
-  await once(server, 'listening');
+
   const { port } = server.address();
   const request = (action, filePath) => fetch(`http://127.0.0.1:${port}/protoclaw/workspace-files/${action}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
@@ -191,9 +191,9 @@ test('raw endpoint streams media bytes with fixed content type and rejects non-m
   const { root } = await fixture(t);
   const app = express();
   setupWorkspaceFileRoutes(app, { resolveRoot: async () => ({ root }) });
-  const server = app.listen(0, '127.0.0.1');
+  const server = await listenHttp(app);
   t.after(() => new Promise(resolve => server.close(resolve)));
-  await once(server, 'listening');
+
   const { port } = server.address();
   const params = new URLSearchParams({ agentId: 'programming-helper', sessionId: 'session-1', path: 'doc.pdf' });
   const pdf = await fetch(`http://127.0.0.1:${port}/protoclaw/workspace-files/raw?${params}`);
@@ -225,9 +225,9 @@ test('office-pdf endpoint converts doc/ppt/pptx through the injected converter',
   const converter = fakeConverter();
   const app = express();
   setupWorkspaceFileRoutes(app, { resolveRoot: async () => ({ root }), officeConverter: converter });
-  const server = app.listen(0, '127.0.0.1');
+  const server = await listenHttp(app);
   t.after(() => new Promise(resolve => server.close(resolve)));
-  await once(server, 'listening');
+
   const { port } = server.address();
   const officePdf = (filePath) => fetch(`http://127.0.0.1:${port}/protoclaw/workspace-files/office-pdf?${new URLSearchParams({
     agentId: 'programming-helper', sessionId: 'session-1', path: filePath,

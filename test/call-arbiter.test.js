@@ -8,6 +8,7 @@
  * Imports the REAL CallArbiter class — no inline mirror.
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { CallArbiter } from '../server/call-arbiter.js';
@@ -816,7 +817,7 @@ describe('CallArbiter', () => {
       }
     });
 
-    await new Promise(resolve => server.listen(0, resolve));
+    await listenHttp(server);
     const port = server.address().port;
     const prevViewerPort = process.env.AGENTDEV_VIEWER_PORT;
     const prevInternalToken = process.env.PROTOCLAW_INTERNAL_TOKEN;
@@ -898,7 +899,7 @@ describe('CallArbiter', () => {
         res.end();
       }
     });
-    await new Promise(resolve => server.listen(0, resolve));
+    await listenHttp(server);
     const prevViewerPort = process.env.AGENTDEV_VIEWER_PORT;
     process.env.AGENTDEV_VIEWER_PORT = String(server.address().port);
 

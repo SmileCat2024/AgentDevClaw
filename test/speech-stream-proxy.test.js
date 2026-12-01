@@ -7,6 +7,7 @@
  * protocol: ready → start/binary/stop upstream passthrough → normalized
  * partial/committed/final events → close-code contract.
  */
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'http';
@@ -26,12 +27,11 @@ function startUpstreamMock(handler) {
   });
 }
 
-function startProxy(speechModel) {
+async function startProxy(speechModel) {
   const server = createServer();
   setupSpeechStreamProxy(server, { readSpeechConfig: async () => ({ speechModel }) });
-  return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
-  });
+  await listenHttp(server);
+  return { server, port: server.address().port };
 }
 
 function connect(port) {
@@ -190,7 +190,7 @@ describe('speech-stream proxy', () => {
   it('closes with 4001 when the upstream is unreachable', async () => {
     // reserve then release a port so nothing listens on it
     const dummy = track(createServer());
-    await new Promise((res) => dummy.listen(0, '127.0.0.1', res));
+    await listenHttp(dummy);
     const deadPort = dummy.address().port;
     await new Promise((res) => dummy.close(res));
 

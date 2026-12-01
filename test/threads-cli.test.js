@@ -5,6 +5,7 @@
  * covered by test/thread-control.test.js.
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -23,7 +24,7 @@ after(async () => {
   await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
 });
 
-function startFakeClawServer() {
+async function startFakeClawServer() {
   const requests = [];
   const watchState = { showCalls: 0 };
   let status = 200;
@@ -116,11 +117,9 @@ function startFakeClawServer() {
     res.statusCode = status;
     res.end(JSON.stringify(payload));
   });
+  await listenHttp(server);
   servers.push(server);
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
-    port: server.address().port,
-    requests,
-  })));
+  return { port: server.address().port, requests };
 }
 
 function runCli(port, args) {

@@ -12,6 +12,7 @@
  * PLAYWRIGHT_SHELL_E2E_BROWSERS 环境变量放行（指向浏览器注册目录）。
  */
 
+import { listenHttp } from '#test-http-listener';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, symlinkSync, readdirSync } from 'node:fs';
@@ -783,7 +784,7 @@ describe('playwright_shell 真实端到端（需浏览器资产，缺失自动�
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end('<html><body><h1>forensic-e2e</h1></body></html>');
     });
-    await new Promise<void>((res) => server.listen(0, '127.0.0.1', () => res()));
+    await listenHttp(server);
     const port = (server.address() as { port: number }).port;
     try {
       const adapters = createPlaywrightAdapters({ browsersPath: E2E_BROWSERS_DIR, workdir });
@@ -804,7 +805,7 @@ describe('playwright_shell 真实端到端（需浏览器资产，缺失自动�
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end('<html><body>slow page</body></html>');
     });
-    await new Promise<void>((res) => server.listen(0, '127.0.0.1', () => res()));
+    await listenHttp(server);
     const port = (server.address() as { port: number }).port;
     const ac = new AbortController();
     const adapters = createPlaywrightAdapters({ browsersPath: E2E_BROWSERS_DIR, workdir });

@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { createServer } from 'node:http';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -85,7 +86,7 @@ describe('proxy connectivity diagnostics', () => {
         });
       });
       server.on('clientError', (_err, socket) => socket.destroy());
-      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      await listenHttp(server);
       try {
         const proxyUrl = `http://127.0.0.1:${server.address().port}`;
         const result = await testProxyConnectivity('http://example.invalid/', proxyUrl);
@@ -101,7 +102,7 @@ describe('proxy connectivity diagnostics', () => {
     it('reports a failure when the proxy address is unreachable', async () => {
       // Reserve a port, release it, then target it — nothing listens there.
       const probe = createServer();
-      await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+      await listenHttp(probe);
       const port = probe.address().port;
       await new Promise((resolve) => probe.close(resolve));
 

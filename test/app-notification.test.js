@@ -11,6 +11,7 @@
  * Uses node:test format per project convention (test/*.test.js).
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -89,7 +90,7 @@ before(async () => {
   sse.app = express();
   sse.mod.setupRoutes(sse.app);
   sse.server = http.createServer(sse.app);
-  await new Promise((resolve) => sse.server.listen(0, '127.0.0.1', resolve));
+  await listenHttp(sse.server);
   const controller = new AbortController();
   const res = await fetch(`http://127.0.0.1:${sse.server.address().port}/protoclaw/events`, {
     signal: controller.signal,
@@ -830,7 +831,7 @@ describe('POST /protoclaw/app_notifications', () => {
   const server = http.createServer(app);
 
   before(async () => {
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await listenHttp(server);
   });
   after(async () => {
     server.closeAllConnections?.();

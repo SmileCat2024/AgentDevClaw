@@ -12,6 +12,7 @@
  * \\.\pipe\agentdev-viewer（可能与正在运行的 Claw server 冲突）。
  */
 
+import { allocateHttpPort } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork, spawn } from 'child_process';
@@ -24,17 +25,6 @@ import { PROJECT_ROOT, RUNTIME_SCRIPT } from '../server/shared/constants.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VIEWER_CLI = path.join(PROJECT_ROOT, 'node_modules', '@agentdevjs', 'viewer', 'dist', 'cli', 'viewer.js');
 const FIXTURE_AGENT_DIR = path.join(__dirname, 'fixtures', 'model-swap-smoke-agent');
-
-function getRandomPort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-    server.on('error', reject);
-  });
-}
 
 function waitForTcp(port, timeoutMs = 8000) {
   const start = Date.now();
@@ -97,7 +87,7 @@ describe('model hot-swap smoke (real runtime process)', () => {
   let child;
 
   before(async () => {
-    const port = await getRandomPort();
+    const port = await allocateHttpPort();
     const udsPath = `\\\\.\\pipe\\agentdev-smoke-${Date.now()}`;
     const sharedEnv = {
       ...process.env,

@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import fs from 'node:fs/promises';
@@ -102,8 +103,7 @@ test('HTTP route round trip uses injected data root and validates request body',
   const settingsPath = path.join(root, 'http.json');
   const app = express();
   setupWorkspaceSettingsRoutes(app, express, { settingsPath });
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
+  const server = await listenHttp(app);
   const url = `http://127.0.0.1:${server.address().port}/protoclaw/workspace_settings/sidebar_layout`;
   try {
     const response = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sidebarLayout: layout() }) });

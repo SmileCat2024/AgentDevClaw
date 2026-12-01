@@ -15,6 +15,7 @@
  * 不加载真实 prebuilt-agents。注册表在 after() 里恢复默认两条。
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -85,7 +86,7 @@ function makeHttpApp() {
   const server = http.createServer(app);
   return {
     app,
-    listen: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
+    listen: () => listenHttp(server).then(() => server.address().port),
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

@@ -9,6 +9,7 @@
  *    （makeHttpApp + 内存 Map IO 注入，不触碰真实用户数据目录）
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -35,7 +36,7 @@ function makeHttpApp() {
   return {
     app,
     store,
-    listen: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
+    listen: () => listenHttp(server).then(() => server.address().port),
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

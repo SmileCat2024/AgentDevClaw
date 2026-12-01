@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -37,7 +38,7 @@ describe('feature_repository chunked upload', () => {
     const app = express();
     setupFeatureRepositoryRoutes(app, express, { uploadsRoot });
     server = http.createServer(app);
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await listenHttp(server);
     base = `http://127.0.0.1:${server.address().port}`;
   });
 

@@ -13,7 +13,7 @@
 // 参数与退出码见 --help；适用场景、边界与验证路线见项目技能 claw-test-isolation。
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
+import { allocateHttpPort as allocatePort } from '../local-features/http-test-listener.mjs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
@@ -125,18 +125,6 @@ function shellArg(value) {
 }
 
 // ── 进程与网络（按平台分支的实际操作） ─────────────────────────────────────
-
-function allocatePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-}
 
 /**
  * 读实例的 /protoclaw/health。返回 status：

@@ -11,6 +11,7 @@
  * 不触碰真实用户数据。
  */
 
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -52,7 +53,7 @@ describe('feature_repository/delete（装配引用保护）', () => {
     const app = express();
     setupFeatureRepositoryRoutes(app, express, { uploadsRoot: path.join(DATA_DIR, 'uploads') });
     server = http.createServer(app);
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await listenHttp(server);
     base = `http://127.0.0.1:${server.address().port}`;
   });
 

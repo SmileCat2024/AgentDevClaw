@@ -9,6 +9,7 @@
  * 数据隔离：AGENTDEV_DATA_DIR 指向空临时目录（无 presets、无 oauth-tokens），
  * 必须在任何 server 模块 import 之前设置（constants 在模块加载期解析）。
  */
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -27,8 +28,7 @@ let baseUrl;
 before(async () => {
   const app = express();
   setupModelConfigRoutes(app, express);
-  server = app.listen(0);
-  await new Promise((resolve) => server.on('listening', resolve));
+  server = await listenHttp(app);
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
 

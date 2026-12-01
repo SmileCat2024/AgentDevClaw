@@ -1,17 +1,10 @@
+import { allocateHttpPort, closeListener, listenHttp } from '../local-features/http-test-listener.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { ensureAppPortAvailable } from '../server/boot/port-recovery.js';
 
 const quietLog = () => {};
-
-async function getFreePort() {
-  const probe = createServer();
-  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
-  const { port } = probe.address();
-  await new Promise((resolve) => probe.close(resolve));
-  return port;
-}
 
 function fakeClawServer({ pid, state = 'ready', onShutdown }) {
   return createServer((req, res) => {
@@ -30,23 +23,24 @@ function fakeClawServer({ pid, state = 'ready', onShutdown }) {
 }
 
 test('clear when port is free', async () => {
-  const port = await getFreePort();
+  const port = await allocateHttpPort();
   const result = await ensureAppPortAvailable({ port, log: quietLog });
   assert.deepEqual(result, { action: 'clear' });
 });
 
 test('refuses an occupied Claw port without requesting shutdown', async (t) => {
-  const port = await getFreePort();
   let shutdownRequested = false;
   const server = fakeClawServer({
     pid: process.pid,
     onShutdown: () => { shutdownRequested = true; },
   });
-  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+  await listenHttp(server);
   t.after(() => {
-    server.close();
-    server.closeAllConnections?.();
+    const closed = closeListener(server);
+    server.closeAllConnections();
+    return closed;
   });
+  const { port } = server.address();
 
   await assert.rejects(
     () => ensureAppPortAvailable({ port, log: quietLog }),
@@ -58,16 +52,17 @@ test('refuses an occupied Claw port without requesting shutdown', async (t) => {
 });
 
 test('rejects when a non-Claw process holds the port without stopping it', async (t) => {
-  const port = await getFreePort();
   const server = createServer((_req, res) => {
     res.statusCode = 404;
     res.end('{}');
   });
-  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+  await listenHttp(server);
   t.after(() => {
-    server.close();
-    server.closeAllConnections?.();
+    const closed = closeListener(server);
+    server.closeAllConnections();
+    return closed;
   });
+  const { port } = server.address();
 
   await assert.rejects(
     () => ensureAppPortAvailable({ port, log: quietLog }),

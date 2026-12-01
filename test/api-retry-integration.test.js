@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Agent } from '@agentdevjs/core';
@@ -77,7 +78,7 @@ for (const [protocol, factory] of [['chat', createOpenAILLM], ['responses', crea
           server.close(resolve);
           server.closeAllConnections();
         }));
-        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        await listenHttp(server);
         const llm = factory({
           apiKey: 'test', model: 'test', baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
           timeoutMs: policy === 'cancel' ? 1000 : 100, maxRetries: 3,

@@ -1,3 +1,4 @@
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -101,7 +102,7 @@ describe('feature communication routes', () => {
     const store = new FeatureCommunicationStore({ eventLimit: 2 });
     const storeRoutes = setupFeatureCommunicationRoutes(app, express, { communicationStore: store });
     const server = http.createServer(app);
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await listenHttp(server);
     t.after(() => { server.close(); server.closeAllConnections?.(); });
     const target = { agentId: 'stream-agent', sessionId: 'stream-session', featureId: 'shell', channelId: 'task-1' };
     store.declareChannel(target);
@@ -144,7 +145,7 @@ describe('feature communication routes', () => {
     const store = new FeatureCommunicationStore();
     setupFeatureCommunicationRoutes(app, express, { communicationStore: store });
     const server = http.createServer(app);
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    await listenHttp(server);
     t.after(() => { server.close(); server.closeAllConnections?.(); });
     const target = { agentId: 'stream-agent', sessionId: 'stream-session', featureId: 'shell', channelId: 'shell-bg' };
     store.declareChannel(target);
@@ -186,7 +187,7 @@ describe('feature communication routes', () => {
     const store = new FeatureCommunicationStore({ eventBytesLimit: 150 });
     setupFeatureCommunicationRoutes(app, express, { communicationStore: store });
     const server = http.createServer(app);
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    await listenHttp(server);
     t.after(() => { server.close(); server.closeAllConnections?.(); });
     const target = { agentId: 'stream-agent', sessionId: 'stream-session', featureId: 'shell', channelId: 'shell-bg' };
     store.declareChannel(target);
@@ -324,7 +325,7 @@ describe('feature communication routes', () => {
       const store = new FeatureCommunicationStore();
       setupFeatureCommunicationRoutes(app, express, { communicationStore: store });
       const server = http.createServer(app);
-      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      await listenHttp(server);
       t.after(() => { server.close(); server.closeAllConnections?.(); });
       const base = `http://127.0.0.1:${server.address().port}`;
       const target = { agentId: 'open-agent', sessionId: 'open-session', featureId: 'shell', channelId: 'task-1' };
