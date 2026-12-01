@@ -12,6 +12,8 @@
  *   composerCardFromEvent / sidebarItemFromEvent / sidebarItemIdentity /
  *   sidebarItemTitle / clearDropTargetHighlights — 投放目标定位（同 selectors、
  *   同禁用/远程排除，两类引用的 drop 行为保持一致）
+ *   sidebarItemReferenceKey — 侧栏条目（未打开的会话）的引用桶 key，与打开
+ *     该会话后 activeReferenceKey 的返回值同源
  *   activeReferenceKey — 附件类会话态的组合 key 权威实现（共享 lastKnown）
  *   notifyReferencePreviewChanged — 附件预览重渲染通知（晚绑定）
  *   setReferenceDragImage — 拖拽影像换成离屏引用 pill（三类 dragstart 源共用：
@@ -20,11 +22,14 @@
 
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { getRuntimeWorkspaceSessionId } from './identity.js';
-import { readConversationVisit } from './conversation-visit.js';
+import { readConversationVisit, editableConversationKey } from './conversation-visit.js';
 import { escapeHtml } from './markdown-utils.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 
 // ── 会话 key（原实现迁移自 session-reference-picker，语义与注释原样保留）──
+// 有打开的可编辑对话（conversation-visit）时 key 就是对话键：以线程身份为锚，
+// 接续换头后同一对话的附件不丢；没有访问时才回落到运行时绑定。往「未打开
+// 的会话」写附件（左栏投放）必须经 sidebarItemReferenceKey 取同一推导。
 // key 必须在挂载/提交/渲染三个时刻读出同一值：
 //   - currentRuntimeAgentId：同步全局，switchAgent / loadAgentData 同步写入；
 //   - getRuntimeWorkspaceSessionId(runtimeId)：读 viewer 绑定（switchAgent /
@@ -35,6 +40,15 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 // chipsHtml 渲染又漂回有引用的桶（pill 残留）。
 let _lastKnownRefKey = null;
 
+/**
+ * 运行时绑定组合键：没有对话访问时附件类会话态的归属 key（非编程小助手
+ * 工作空间、只读浏览等）。格式只此一份——activeReferenceKey 的回落与
+ * sidebarItemReferenceKey 的回落共用，不得各写字面量。
+ */
+function runtimeAttachmentKey(runtimeId, sessionId) {
+  return `${runtimeId}::${sessionId}`;
+}
+
 export function activeReferenceKey() {
   const visit = readConversationVisit();
   if (visit) return visit.key;
@@ -44,7 +58,7 @@ export function activeReferenceKey() {
     ? String(getRuntimeWorkspaceSessionId(runtimeId) || '').trim()
     : '';
   if (runtimeId && sessionId) {
-    _lastKnownRefKey = `${runtimeId}::${sessionId}`;
+    _lastKnownRefKey = runtimeAttachmentKey(runtimeId, sessionId);
     return _lastKnownRefKey;
   }
   if (runtimeId) {
@@ -77,13 +91,44 @@ export function sidebarItemFromEvent(event) {
   return item;
 }
 
-/** 侧栏条目的会话身份（条目 data-agent-id 是 runtimeId，寻址用二元组）。 */
+/**
+ * 侧栏条目的会话身份（条目 data-agent-id 是 runtimeId，寻址用二元组）。
+ * threadId 只在条目自带时非空；运行中条目通常不带，由使用方按会话查线程
+ * 索引（见 sidebarItemReferenceKey）。
+ */
 export function sidebarItemIdentity(item) {
   return {
     runtimeId: String(item?.dataset?.agentId || '').trim(),
     agentId: String(item?.dataset?.ctxNs || '').trim(),
     sessionId: String(item?.dataset?.ctxSessionId || '').trim(),
+    threadId: String(item?.dataset?.threadId || item?.dataset?.ctxThreadId || '').trim(),
   };
+}
+
+/**
+ * 侧栏条目所代表会话的引用桶 key。条目是「尚未打开的会话」，写进去的引用
+ * 要等用户切过去后才被读到，所以 key 必须等于打开后 activeReferenceKey()
+ * 的返回值：
+ *   - 编程小助手的可编辑对话 → 对话键（线程 `thread:<threadId>`，独立
+ *     Session `host:<agentId>|session:<sessionId>`），与导航打开时的推导同源
+ *     （editableConversationKey，ADR-0064：编辑状态属于对话，换头不变）。
+ *     线程身份优先取条目 data-thread-id，缺省按会话查线程索引——与
+ *     switchAgent 打开时的 threadForSession 是同一数据源
+ *   - 其余工作空间尚无对话访问，沿用运行时绑定的组合 key（即
+ *     activeReferenceKey 在无访问时的回落格式）
+ * 身份不全（缺 runtimeId / sessionId）返回空串，调用方据此拒绝投放。
+ */
+export function sidebarItemReferenceKey(identity) {
+  const runtimeId = String(identity?.runtimeId || '').trim();
+  const agentId = String(identity?.agentId || '').trim();
+  const sessionId = String(identity?.sessionId || '').trim();
+  if (!runtimeId || !sessionId) return '';
+  // 晚绑定：getThreadForSession 是 thread-store 的桥键；静态 import 会把
+  // thread-store 的装载顺序约束（须先于 thread-store-domain 求值）拉进本模块
+  // 的每个消费方，且该模块自身经 window 晚绑定读 SessionReference.activeKey。
+  const threadId = String(identity?.threadId || '').trim()
+    || String(window.getThreadForSession?.(agentId, sessionId)?.threadId || '').trim();
+  return editableConversationKey({ agentId, sessionId, threadId }) || runtimeAttachmentKey(runtimeId, sessionId);
 }
 
 /** 侧栏条目标题（首文本节点，避开「正在关闭」等过渡标签），与 dragstart 读法一致。 */

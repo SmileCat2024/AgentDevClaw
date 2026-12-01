@@ -29,6 +29,7 @@ import {
   composerCardFromEvent,
   sidebarItemFromEvent,
   sidebarItemIdentity,
+  sidebarItemReferenceKey,
   sidebarItemTitle,
   clearDropTargetHighlights,
   setReferenceDragImage,
@@ -118,16 +119,17 @@ export function addSessionReference(entry) {
 /**
  * 「会话拖到会话」的投放入口（侧栏条目 / 工作空间会话记录两类源共用）：
  * 把被拖会话的引用挂到「目标会话」的输入框。目标不一定是当前活跃会话
- * ——引用写入目标会话自己的桶（key 与 activeReferenceKey 的组合格式一致），
- * 切换过去后 pill 自然显示。自引用按目标会话身份判定：被拖会话恰好是
- * 目标条目自身时拦截（dragover 悬停期已先行禁止，这里是兜底）。
+ * ——引用写入目标会话自己的桶，key 经 sidebarItemReferenceKey 推导（与
+ * 用户随后打开该会话时 activeReferenceKey 的返回值同源），切换过去后
+ * pill 自然显示。自引用按目标会话身份判定：被拖会话恰好是目标条目自身
+ * 时拦截（dragover 悬停期已先行禁止，这里是兜底）。
  */
 export function addSessionReferenceToTarget(entry, target) {
   if (!entry || typeof entry.sessionId !== 'string' || !entry.sessionId.trim()) return false;
-  const runtimeId = String(target?.runtimeId || '').trim();
   const targetAgentId = String(target?.agentId || '').trim();
   const targetSessionId = String(target?.sessionId || '').trim();
-  if (!runtimeId || !targetAgentId || !targetSessionId) return false;
+  const targetKey = sidebarItemReferenceKey(target);
+  if (!targetKey || !targetAgentId || !targetSessionId) return false;
   const ref = {
     agentId: String(entry.agentId || '').trim() || 'programming-helper',
     sessionId: entry.sessionId.trim(),
@@ -144,7 +146,7 @@ export function addSessionReferenceToTarget(entry, target) {
     toast('warning', zh ? '会话不能引用自身' : 'Cannot reference the session itself');
     return false;
   }
-  if (_appendRefToKey(`${runtimeId}::${targetSessionId}`, ref)) {
+  if (_appendRefToKey(targetKey, ref)) {
     notifyReferencePreviewChanged(); // 目标恰为活跃会话时 pill 立即出现
     const label = String(target?.title || '').trim() || targetSessionId;
     toast('success', zh ? `已把会话引用挂到「${label}」的输入框` : `Reference attached to "${label}"`);

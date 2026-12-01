@@ -11,8 +11,9 @@
  *   - 拖拽源：委托 dragstart 从 DOM 读出 payload（topicId / 标题 / 面板
  *     归属 agentId），写专用 MIME；
  *   - 投放目标：当前输入卡（引用进活跃桶 + 聚焦输入框）与左栏会话条目
- *     （引用进目标会话自己的桶——经 setViewerSessionBinding 切换 activeKey
- *     后正向验证，不靠「活跃桶没被污染」的反证独撑）；
+ *     （引用进目标会话自己的桶——经导航入口打开目标会话后正向验证，不靠
+ *     「活跃桶没被污染」的反证独撑；投放 key 与对话键的同源契约另见
+ *     frontend-reference-drop-conversation-key.test.js）；
  *   - metadata 键契约 = 'topic-management'（feature 注册名，忙时排队路径
  *     dispatchTurnMetadata 按「键 = feature 名」派发）。
  *
@@ -24,96 +25,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { APP_CORE_DOMAIN, prepareEsmModules } from './p2-classic-hosts.js';
+import {
+  FakeNode, FakeElement, makeDocumentStub, dispatch, makeDataTransfer, makeTopicCardSource,
+} from './helpers/reference-drag-stubs.js';
 
 const PICKER = 'public/src/modules/topic-reference-picker.js';
-
-/** 浏览器 Node 类的测试替身（globals 注入后 ESM 与事件目标共享同一类）。 */
-class FakeNode {}
-class FakeElement extends FakeNode {
-  constructor(props = {}) {
-    super();
-    this.dataset = props.dataset || {};
-    this.textContent = props.textContent ?? '';
-    this.innerHTML = '';
-    this.className = '';
-    this.style = {};
-    this._selectorMap = props.selectorMap || null;
-    this._closestMap = props.closestMap || null;
-    this._focused = false;
-    this.classList = {
-      add(cls) { (this._set ||= new Set()).add(cls); },
-      remove(cls) { this._set?.delete(cls); },
-      contains(cls) { return this._set?.has(cls) || false; },
-    };
-  }
-  closest(selector) { return this._closestMap ? (this._closestMap[selector] || null) : null; }
-  querySelector(selector) { return this._selectorMap ? (this._selectorMap[selector] || null) : null; }
-  querySelectorAll() { return []; }
-  appendChild(child) { return child; }
-  addEventListener() {}
-  setAttribute() {}
-  focus() { this._focused = true; }
-}
-
-/** createElement 产物：querySelector 返回宽松子元素（toast 构建链需要
- *  closeBtn.addEventListener 等子面），不匹配选择器也不返回 null。 */
-function makeLooseElement() {
-  const el = new FakeElement();
-  el.querySelector = () => makeLooseElement();
-  return el;
-}
-
-/** document 桩：记录委托监听器（合成 drag/drop 事件的派发面），其余查询为空。 */
-function makeDocumentStub() {
-  const listeners = new Map();
-  const doc = {
-    listeners,
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    removeEventListener() {},
-    querySelectorAll() { return []; },
-    querySelector() { return null; },
-    getElementById() { return null; },
-    createElement() { return makeLooseElement(); },
-    createTextNode(text) { return { textContent: text }; },
-    body: new FakeElement(),
-    head: new FakeElement(),
-    documentElement: new FakeElement(),
-    readyState: 'complete',
-    activeElement: null,
-  };
-  return doc;
-}
-
-function dispatch(doc, type, event) {
-  for (const fn of doc.listeners.get(type) || []) fn(event);
-}
-
-function makeDataTransfer(types, data = {}) {
-  const store = { ...data };
-  return {
-    types: [...types],
-    dropEffect: null,
-    setData(type, value) { store[type] = value; },
-    getData(type) { return store[type] || ''; },
-  };
-}
-
-/** 组装 Topic 看板卡片拖拽源（面板归属 → 卡片身份 → 标题元素的 closest 链）。 */
-function makeTopicCardSource({ topicId, title, agentId }) {
-  const panel = new FakeElement({ dataset: { topicAgentId: agentId } });
-  const titleEl = new FakeElement({ textContent: title });
-  const card = new FakeElement({
-    dataset: { topicId },
-    selectorMap: { '.ph-topic-card-title': titleEl },
-  });
-  card._closestMap = { '.ph-topic-panel': panel };
-  const inner = new FakeElement();
-  inner._closestMap = { '.ph-topic-card': card };
-  return { panel, card, inner };
-}
 
 describe('topic-reference-picker', () => {
   it('metadata key is the feature registration name (dispatchTurnMetadata contract)', async () => {
@@ -280,7 +196,7 @@ describe('topic-reference-picker', () => {
     });
   });
 
-  it('drop onto a sidebar session item lands in that session bucket (verified by switching activeKey)', async () => {
+  it('drop onto a sidebar session item lands in that session bucket (verified by opening it)', async () => {
     const document = makeDocumentStub();
     const previewCalls = { count: 0 };
     await withP2EsmCase({
@@ -292,8 +208,7 @@ describe('topic-reference-picker', () => {
     }, async (c) => {
       c.window._renderAttachmentPreview = () => { previewCalls.count += 1; };
       const picker = await c.load(PICKER);
-      const identity = await c.load('public/src/modules/identity.js');
-      const orchestration = await c.load('public/src/modules/orchestration-state.js');
+      const ownership = await c.load('public/src/modules/conversation-visit.js');
       const agentName = new FakeElement({ textContent: '目标会话' });
       agentName.childNodes = [{ textContent: '目标会话' }];
       const item = new FakeElement({
@@ -309,9 +224,10 @@ describe('topic-reference-picker', () => {
       // 活跃桶未被污染：引用挂到目标会话自己的桶
       assert.equal(picker.peekTopicReferences().length, 0);
 
-      // 正向验证：切换到目标会话（runtime-1 / s-9 的 viewer 绑定），pill 恢复显示
-      identity.setViewerSessionBinding('runtime-1', 's-9');
-      orchestration.setCurrentRuntimeAgentId('runtime-1');
+      // 正向验证：经导航入口打开目标会话（ADR-0064 起编程小助手的打开必经
+      // selectEditableConversation，与 switchAgent 打开独立 Session 的入参相同），
+      // pill 恢复显示
+      ownership.selectEditableConversation({ agentId: 'programming-helper', sessionId: 's-9' });
       assert.deepEqual(picker.peekTopicReferences(), [{ agentId: 'programming-helper', topicId: 'relation_b', title: '主题B' }]);
       assert.match(picker.topicReferenceChipsHtml(), />主题B</);
       assert.ok(previewCalls.count >= 1, 'preview re-render notified on attach');

@@ -19,16 +19,32 @@ function forgetTarget() {
   try { window.sessionStorage.removeItem(REMEMBERED_TARGET); } catch { /* ignore */ }
 }
 
+// The key belongs to the conversation: a thread keeps one key across its
+// Sessions, an independent Session is keyed by its own identity.
+export function conversationKey({ agentId, sessionId, threadId }) {
+  return threadId ? `thread:${threadId}` : `host:${agentId}|session:${sessionId}`;
+}
+
+// The key an editable conversation owns once opened, derived from the target
+// alone — the same derivation navigation applies, so state filed for a
+// conversation that is not open yet (a reference dropped on its sidebar
+// entry) lands in the bucket the open conversation reads. Null when the
+// target cannot own an editable conversation.
+export function editableConversationKey({ agentId, sessionId, threadId }) {
+  if (agentId !== 'programming-helper' || !sessionId) return null;
+  return conversationKey({ agentId, sessionId, threadId });
+}
+
 // The first migration covers local Programming Helper conversations only.
 export function selectEditableConversation({ agentId, sessionId, threadId, readOnly, loadBaseline = false }) {
-  if (agentId !== 'programming-helper' || !sessionId || readOnly) {
+  const key = editableConversationKey({ agentId, sessionId, threadId });
+  if (key === null || readOnly) {
     closeConversationVisit();
     return null;
   }
   const conversation = threadId ? { kind: 'thread', agentId, threadId, initialSessionId: sessionId, ...(loadBaseline ? { loadBaseline } : {}) }
     : { kind: 'session', agentId, sessionId };
-  activeVisit = Object.freeze({ ...conversation,
-    key: threadId ? `thread:${threadId}` : `host:${agentId}|session:${sessionId}` });
+  activeVisit = Object.freeze({ ...conversation, key });
   rememberTarget(threadId ? { kind: 'thread', agentId, threadId, sessionId } : { kind: 'session', agentId, sessionId });
   return activeVisit;
 }

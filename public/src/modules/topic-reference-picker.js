@@ -30,6 +30,7 @@ import {
   composerCardFromEvent,
   sidebarItemFromEvent,
   sidebarItemIdentity,
+  sidebarItemReferenceKey,
   sidebarItemTitle,
   clearDropTargetHighlights,
   setReferenceDragImage,
@@ -94,16 +95,17 @@ export function addTopicReference(entry) {
 }
 
 /**
- * 「主题拖到会话」的投放入口：把主题引用挂到「目标会话」的输入框（key 与
- * activeReferenceKey 的组合格式一致），切换过去后 pill 自然显示。
+ * 「主题拖到会话」的投放入口：把主题引用挂到「目标会话」的输入框，key 经
+ * sidebarItemReferenceKey 推导（与用户随后打开该会话时 activeReferenceKey
+ * 的返回值同源），切换过去后 pill 自然显示。
  */
 export function addTopicReferenceToTarget(entry, target) {
   const ref = _normalizeEntry(entry);
   if (!ref) return false;
-  const runtimeId = String(target?.runtimeId || '').trim();
   const targetSessionId = String(target?.sessionId || '').trim();
-  if (!runtimeId || !targetSessionId) return false;
-  if (_appendRefToKey(`${runtimeId}::${targetSessionId}`, ref)) {
+  const targetKey = sidebarItemReferenceKey(target);
+  if (!targetKey || !targetSessionId) return false;
+  if (_appendRefToKey(targetKey, ref)) {
     notifyReferencePreviewChanged(); // 目标恰为活跃会话时 pill 立即出现
     const zh = getCurrentLanguage() === 'zh';
     const label = String(target?.title || '').trim() || targetSessionId;
