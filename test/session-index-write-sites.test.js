@@ -206,6 +206,11 @@ describe('ADR-0062 门禁 2：索引写入点清单', () => {
       const rel = path.relative(PROJECT_ROOT, file).replaceAll('\\', '/');
       if (rel === STORAGE_MODULE) continue;
       for (const v of findRawIndexWriteCalls(readFileSync(file, 'utf8'))) {
+        // ADR-0064 journal is not a Session index. Exempt only this exact
+        // handle with its fixed database basename (not SQL writes or this file generally).
+        if (rel === 'server/thread-control/manual-handoff-operations.js'
+            && v.rule === 'read-write-index-db-handle'
+            && v.text === "const db = new DatabaseSync(path.join(directory, 'manual-handoffs.sqlite'));") continue;
         violations.push(`${rel} L${v.line}: [${v.rule}] ${v.text}`);
       }
     }

@@ -52,6 +52,7 @@ import { activeFeaturePanel } from './render-entry-state.js';
 import { callActivity } from './p2-bootstrap-call-activity.js';
 import { domRefs } from './p2-bootstrap-dom.js';
 import { reconcileSidebarRows } from './sidebar-reconcile.js';
+import { createConversationRestore } from './conversation-restore.js';
 import {
   _agentSuspended,
   collectRuntimeEntriesForPrebuilt,
@@ -592,6 +593,27 @@ export function createAgentSnapshotLoaderHost() {
     resolveFocus: (agents) => resolveFocusedAgentAfterRefresh(agents),
     clickPrebuilt: (id) => window.handlePrebuiltAgentClick(id),
     loadData: (id) => window.loadAgentData(id),
+    // The page's own open conversation is restored before any default landing.
+    // Navigation entries are late-bound like the click adapters above: the
+    // switch entry imports this module's loader, so a static import would close
+    // a value cycle.
+    restoreConversation: createConversationRestore({
+      mayOpen: () => !focusedAgentId,
+      findWorkspace: (agentId) => allAgents.find((agent) => agent.id === agentId) || null,
+      loadThreads: () => window.refreshThreads(),
+      findThread: (agentId, sessionId) => window.getThreadForSession?.(agentId, sessionId)?.threadId || null,
+      findRuntime: (agentId, sessionId) => {
+        const entry = allAgents.find((agent) => agent.parent_id === agentId
+          && agent.active_workspace_session_id === sessionId && agent.connected !== false);
+        return entry ? window.getAgentRuntimeId(entry) : null;
+      },
+      fetch: (...args) => window.fetch(...args),
+      open: (agentId, conversation) => {
+        window.selectWorkspaceSurface(agentId, { conversation });
+        if (typeof window._syncActiveThreadSubscription === 'function') window._syncActiveThreadSubscription();
+      },
+      switchAgent: (runtimeId) => window.switchAgent(runtimeId),
+    }).restoreConversation,
     warn: (...args) => console.warn(...args),
     error: (...args) => console.error(...args),
     log: (...args) => console.log(...args),

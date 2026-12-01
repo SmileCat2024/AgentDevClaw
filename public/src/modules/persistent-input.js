@@ -126,7 +126,9 @@ import {
   showPersistentComposerCard,
   applyComposerMode,
   syncPersistentComposerSessionCard,
+  readDraftEdit,
 } from './input-composer.js';
+import { readConversationVisit } from './conversation-visit.js';
 import { normalizeAgentIdentity } from './identity.js';
 import {
   peekTopicReferences,
@@ -461,9 +463,9 @@ export function _renderAttachmentPreview() {
  * 返回可直接随消息发送的 images；failedCount > 0 时调用方必须显式中止——
  * 附件绝不静默丢弃。
  */
-export async function _resolvePendingImagesForTarget(targetAgentId, bucketKey = _imageBucketKey()) {
+export async function _resolvePendingImagesForTarget(targetAgentId, bucketKey = _imageBucketKey(), capturedEntries) {
   let failedCount = 0;
-  const images = [];
+  const ready = [];
   const targetHostKey = _imageHostKey(targetAgentId);
   // 只消费发送时刻捕获的会话桶：await 期间切换会话后，新会话挂载的图片
   // 绝不混入本次发送。桶数组身份不变（remove 用 splice / clear 用 delete），
@@ -471,7 +473,7 @@ export async function _resolvePendingImagesForTarget(targetAgentId, bucketKey = 
   const bucket = _pendingImageBuckets.get(bucketKey) || [];
   // await 期间用户可能移除附件（splice 移动索引）：快照迭代 + push 前
   // 成员校验，已移除者既不发送也不计入失败。
-  const snapshot = bucket.slice();
+  const snapshot = capturedEntries ?? bucket.slice();
   for (const entry of snapshot) {
     try {
       if (!bucket.includes(entry)) {
@@ -490,7 +492,7 @@ export async function _resolvePendingImagesForTarget(targetAgentId, bucketKey = 
       if (!bucket.includes(entry)) {
         continue; // 转存 await 期间被移除：已转存副本留在远端无副作用，但不随消息发送
       }
-      images.push({ path: entry.path, mediaType: entry.mediaType, source: entry.source });
+      ready.push(entry);
     } catch (err) {
       if (!bucket.includes(entry)) {
         continue; // 转存失败与移除同窗口：用户已移除的附件不算失败，剩余附件照常发送
@@ -499,7 +501,19 @@ export async function _resolvePendingImagesForTarget(targetAgentId, bucketKey = 
       failedCount += 1;
     }
   }
-  return { images, failedCount };
+  const entries = ready.filter(entry => bucket.includes(entry));
+  const images = entries.map(({ path, mediaType, source }) => ({ path, mediaType, source }));
+  return { images, failedCount, entries };
+}
+
+function removeSubmittedImages(key, entries) {
+  const bucket = _pendingImageBuckets.get(key);
+  if (!bucket || !entries.length) return;
+  for (let index = bucket.length - 1; index >= 0; index--) {
+    if (entries.includes(bucket[index])) bucket.splice(index, 1);
+  }
+  if (!bucket.length) _pendingImageBuckets.delete(key);
+  if (_imageBucketKey() === key) _renderAttachmentPreview();
 }
 
 /**
@@ -783,10 +797,20 @@ export async function submitQueuedInput() {
   // 当前视图不符（用户已切走、残留未清）时为 null——消息走当前视图常规
   // 路径，绝不串到别的线程（会话绝对隔离）。
   const activeConversation = window.getActiveThreadInputTarget?.();
+  const visit = readConversationVisit();
+  const threadVisit = visit?.kind === 'thread' ? visit : null;
+  if (threadVisit && (threadVisit.threadId !== activeConversation?.threadId
+      || typeof window.submitThreadInput !== 'function')) return;
+  if (!targetRuntimeId && !activeConversation?.threadId) return;
   const targetCacheKey = textarea.dataset.sessionKey || window._getSessionInputCacheKey();
   // 图片桶 key 同步捕获（与 targetCacheKey 同款防漂移语义）：await 期间切换
   // 会话后，resolve / 成功清空只作用于发起会话的桶。
   const targetImageKey = _imageBucketKey();
+  const draft = threadVisit ? { value: textarea.value, edit: readDraftEdit(textarea) } : null;
+  const submittedImageCandidates = threadVisit ? (_pendingImageBuckets.get(targetImageKey) || []).slice() : undefined;
+  const ownsVisit = () => !threadVisit || readConversationVisit() === threadVisit;
+  const ownsDraft = () => ownsVisit() && textarea === document.getElementById('input-persistent')
+    && textarea.value === draft.value && readDraftEdit(textarea) === draft.edit;
 
   _submitInFlight = true;
   // 乐观 UI：立即进入 sending 态（spinner），覆盖点击 → user-turn 落定的
@@ -799,21 +823,34 @@ export async function submitQueuedInput() {
   // 拿到 ReferenceError 而不是空数组——B1 审查修复）
   let sessionRefs = [];
   let topicRefs = [];
+  const restoreSubmittedMetadata = () => {
+    const origin = threadVisit ? targetImageKey : undefined;
+    if (sessionRefs.length) window.SessionReference?.restore?.(sessionRefs, origin);
+    if (topicRefs.length) restoreTopicReferences(topicRefs, origin);
+    if (capabilityActivations?.length) window.ClawSlash?.restoreActivations?.(capabilityActivations, origin);
+  };
   try {
+    if (threadVisit) {
+      sessionRefs = window.SessionReference?.consume?.() || [];
+      topicRefs = consumeTopicReferences();
+      capabilityActivations = window.ClawSlash?.consumeActivations?.() || null;
+    }
     // paint 门槛：spinner 画出来之后再发请求，杜绝"类设置了但从未绘制"
     // 导致点击无反馈、消息直接蹦出的间歇性空窗
     await _nextPaint();
     // 图片就绪：等待后台上传，并把宿主与发送目标不一致的附件转存过去。
     // 任何附件失败都显式中止（输入与预览保留，供用户重试），绝不静默丢弃。
-    const resolved = await _resolvePendingImagesForTarget(targetRuntimeId, targetImageKey);
+    const resolved = await _resolvePendingImagesForTarget(targetRuntimeId, targetImageKey, submittedImageCandidates);
     if (resolved.failedCount > 0) {
       throw new Error(getCurrentLanguage() === 'zh'
         ? '部分图片上传失败：请重试或移除失败的附件'
         : 'Some image uploads failed: retry or remove the failed attachments');
     }
     const images = resolved.images;
-    // 准备阶段尚未投递；导航后保留原草稿，不读取新会话的线程或附件。
-    if (!isSessionViewTokenCurrent(viewToken)) {
+    // Thread routing survives a head change, but not a navigation. Legacy
+    // runtime-addressed sends must still own their original Session view.
+    if (threadVisit ? !ownsVisit() : !isSessionViewTokenCurrent(viewToken)) {
+      if (threadVisit) restoreSubmittedMetadata();
       window.ClawToast?.show?.({
         id: `input-navigation-${targetRuntimeId}`,
         status: 'info',
@@ -824,9 +861,11 @@ export async function submitQueuedInput() {
     }
 
     if (activeConversation?.threadId && typeof window.submitThreadInput === 'function') {
-      sessionRefs = window.SessionReference?.consume?.() || [];
-      topicRefs = consumeTopicReferences();
-      capabilityActivations = window.ClawSlash?.consumeActivations?.() || null;
+      if (!threadVisit) {
+        sessionRefs = window.SessionReference?.consume?.() || [];
+        topicRefs = consumeTopicReferences();
+        capabilityActivations = window.ClawSlash?.consumeActivations?.() || null;
+      }
       // 两类引用同一条 user-turn 可同时携带：metadata 键各归其消费 feature
       // （'session-reference' / 'topic-management'，后者键 = feature 注册名）。
       const threadMetadata = {
@@ -840,14 +879,26 @@ export async function submitQueuedInput() {
         ...(capabilityActivations?.length ? { capabilityActivations } : {}),
         ...(Object.keys(threadMetadata).length ? { metadata: threadMetadata } : {}),
       });
-      const liveTextarea = document.getElementById('input-persistent')
-        || document.querySelector('.user-input-textarea:not([disabled])');
-      if (liveTextarea && (liveTextarea.dataset?.sessionKey || window._getSessionInputCacheKey()) === targetCacheKey) {
-        liveTextarea.value = '';
-        autoResize(liveTextarea);
+      if (threadVisit) {
+        // Acknowledgment consumes only what this submission owned. A newer
+        // draft can even contain identical text after retyping or undo.
+        if (ownsDraft()) {
+          textarea.value = '';
+          autoResize(textarea);
+          delete sessionInputCache[targetCacheKey];
+        }
+        removeSubmittedImages(targetImageKey, resolved.entries);
+        if (!ownsVisit()) return;
+      } else {
+        const liveTextarea = document.getElementById('input-persistent')
+          || document.querySelector('.user-input-textarea:not([disabled])');
+        if (liveTextarea && (liveTextarea.dataset?.sessionKey || window._getSessionInputCacheKey()) === targetCacheKey) {
+          liveTextarea.value = '';
+          autoResize(liveTextarea);
+        }
+        clearPendingInputImages(targetImageKey);
+        if (targetCacheKey) delete sessionInputCache[targetCacheKey];
       }
-      clearPendingInputImages(targetImageKey);
-      if (targetCacheKey) delete sessionInputCache[targetCacheKey];
       // 桥接期：定义于 recap-hint（recap-hint 域桥键，离开摘要域收敛时改 import）
       window._clearRecapForNewMessage();
       window.refreshThreads?.(true);
@@ -866,7 +917,9 @@ export async function submitQueuedInput() {
         // 跟随最新。线程域投递经 bridge 转 viewer user-turn，无法区分 viewer
         // 直投与忙时排队，故不做乐观回显（避免与排队气泡重复），消息由
         // 立即轮询 / SSE 回流。
-        if (targetRuntimeId) {
+        // Thread delivery may have used a different head than the one at
+        // click time. Only the legacy path infers a Runtime from the request.
+        if (!threadVisit && targetRuntimeId) {
           clearInterruptSuppression(targetRuntimeId);
           window._markAgentCallStartedForNotify(targetRuntimeId); // 桥接期：desktop-notify（classic）
           callActivity._agentCallActive.set(targetRuntimeId, true);
@@ -1011,15 +1064,8 @@ export async function submitQueuedInput() {
   } catch (e) {
     console.error('排队输入提交失败:', e);
     // 消息未发出：归还激活 refs 与会话引用，输入框重试发送时仍携带
-    if (capabilityActivations?.length) {
-      window.ClawSlash?.restoreActivations?.(capabilityActivations);
-    }
-    if (sessionRefs?.length) {
-      window.SessionReference?.restore?.(sessionRefs);
-    }
-    if (topicRefs?.length) {
-      restoreTopicReferences(topicRefs);
-    }
+    restoreSubmittedMetadata();
+    if (!ownsVisit()) return;
     const isChoiceConflict = e?.legacyCode === 'input_mode_conflict' || e?.code === 'input_mode_conflict';
     window.ClawToast?.show({
       id: `user-turn-failed-${targetRuntimeId}`,

@@ -63,7 +63,7 @@
  * test/p2-thread-store-graph.test.js 求值验证。命名导出保留给 ESM 消费方。
  */
 
-import { currentRuntimeAgentId } from './orchestration-state.js';
+import { currentRuntimeAgentId, _navigationGuardEpoch } from './orchestration-state.js';
 import { allAgents } from './agent-store-state.js';
 import { setLastRenderedChatSig } from './render-entry-state.js';
 import { switchAgent } from './runtime-switch-host.js';
@@ -71,6 +71,8 @@ import { clearChatLoadingSession } from './chat-loading-host.js';
 import { commitSessionViewPatch } from './session-view-commit-host.js';
 import { runWorkspaceAction } from './workspace-actions.js';
 import { setViewerSessionBinding } from './identity.js';
+import { selectEditableConversation } from './conversation-visit.js';
+import { selectWorkspaceSurface } from './workspace-surface-host.js';
 
 /** 唯一窄宿主：实时状态引用 + 引擎内部操作（无副本、无 mirror）。 */
 const host = window.createThreadStoreHost();
@@ -101,7 +103,13 @@ export function getThreadPendingTexts() {
  * head 上线后投递。
  */
 async function enterThreadAwaitSurface(agentId, thread, sessionId) {
-  await switchAgent(agentId, { awaitSessionId: sessionId });
+  const switching = switchAgent(agentId, { awaitSessionId: sessionId });
+  const visitEpoch = _navigationGuardEpoch;
+  const result = await switching;
+  if (result?.switched === false || visitEpoch !== _navigationGuardEpoch) {
+    return { ok: false, reason: 'superseded' };
+  }
+  selectEditableConversation({ agentId, sessionId, threadId: thread.threadId });
   host.getState().activeConversation = {
     agentId,
     threadId: thread.threadId,
@@ -122,20 +130,31 @@ async function enterThreadAwaitSurface(agentId, thread, sessionId) {
 }
 
 /**
- * 按 threadId 进入等待表面（供「服务端已判定接续中」的调用方使用）。
+ * 按 threadId 打开「服务端已判定接续中」的线程（供 open_session 的 409 分支等
+ * 调用方使用）。
  *
  * 与 openConversationTarget 的区别：本入口不做前置判定、不再发起 activate
- * 请求。调用方（如 open_session 的 409 分支）已经拿到服务端权威结论，再走
- * openConversationTarget 会先读本地线程缓存判断挡板，构成「请求 → 409 →
- * 再请求」的可循环路径。此处只负责挂视图。
+ * 请求。调用方已经拿到服务端权威结论，再走 openConversationTarget 会先读
+ * 本地线程缓存判断挡板，构成「请求 → 409 → 再请求」的可循环路径。
+ *
+ * 编程小助手（ADR-0064）：按显式目标进入普通聊天页，不进入等待页面；激活
+ * 响应给出的目标已经足够，正文由呈现读取器按线程获取，head 未变也会读。
+ * 其他工作空间仍挂等待表面（enterThreadAwaitSurface）。
  *
  * 命名必须区别于内部 enterThreadAwaitSurface（classic 时代两者同处一个
  * 文件，classic 顶层函数声明是 window 属性，同名 window 赋值会把内部函数
  * 覆盖成包装器 → 自递归、点击线程一律 thread_missing）。本模块内两者仍是
  * 不同绑定，保持该命名区分。
  */
-export async function enterThreadAwaitView(target) {
+export async function openThreadDuringHandoff(target) {
   const threadId = String(target?.threadId || '').trim();
+  if (target?.agentId === 'programming-helper' && threadId && target.sessionId) {
+    // The explicit target from the activation response is sufficient. The
+    // presentation reader fetches the baseline even if the head is unchanged.
+    selectWorkspaceSurface(target.agentId, { conversation: { threadId, sessionId: target.sessionId } });
+    host.syncActiveThreadSubscription();
+    return { ok: true };
+  }
   const thread = threadId ? window.getThreadById(threadId) : null;
   if (!thread) return { ok: false, reason: 'thread_missing' };
   const agentId = String(target?.agentId || thread.agentId || '').trim();
@@ -184,7 +203,7 @@ export async function openConversationTarget(target) {
   // 切换落在该会话的聊天加载表面（等待视图）而不是工作空间首页——用户
   // 点的导航目标是这条线程，不是首页。
   if (thread && host.isHandoffActive(thread)) {
-    return enterThreadAwaitSurface(agentId, thread, sessionId);
+    return openThreadDuringHandoff({ agentId, threadId, sessionId });
   }
 
   // Leave the previous conversation selected while navigation saves its draft.
@@ -202,7 +221,8 @@ export async function openConversationTarget(target) {
     setViewerSessionBinding(runtimeId, sessionId);
   }
   if (runtimeId) {
-    await switchAgent(runtimeId);
+    const result = await switchAgent(runtimeId, { threadId });
+    if (result?.switched === false) return { ok: false, reason: result.reason };
   } else {
     // 无 runtime 可直接切换：交给工作空间动作的 open_session（服务端 activate
     // 决定挂载）。原实现在此还有一层 `typeof` 守卫与 runtime_missing 返回，

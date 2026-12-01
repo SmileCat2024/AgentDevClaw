@@ -19,7 +19,9 @@ test('cache restores synchronously with session identity, follow mode and bounde
     },
     globals: {
       getCurrentAgentRecord: () => ({ id: 'host' }),
-      notifyInputSurfaceChanged: () => events.push(sandbox.run('followLatestEnabled')),
+      notifyInputSurfaceChanged: () => events.push({
+        follow: sandbox.run('followLatestEnabled'), view: sandbox.readCurrentSessionViewState(),
+      }),
     },
   }, async (c) => {
     const ctx = c.sandbox;
@@ -40,8 +42,11 @@ test('cache restores synchronously with session identity, follow mode and bounde
     assert.strictEqual(ctx.currentMessages, messages);
     assert.equal(ctx.run('readCurrentSessionViewState().identity.sessionId'), 'a');
     assert.equal(ctx.currentInputRequests[0].requestId, 'a');
-    assert.ok(events.length > 0, 'input notification observation is active');
-    assert.ok(events.every((follow) => follow === false), 'notifications see restored follow mode');
+    assert.equal(events.length, 1, 'the input observer never sees an intermediate empty view');
+    assert.equal(events[0].follow, false);
+    assert.equal(events[0].view.identity.sessionId, 'a');
+    assert.strictEqual(events[0].view.messages, messages);
+    assert.equal(events[0].view.inputRequests[0].requestId, 'a');
     assert.equal(module.restoreRuntimeFromCache('other-runtime', 'host:host|session:a'), false);
     assert.equal(module.restoreRuntimeFromCache('runtime', 'host:host|session:a'), false, 'collision evicts invalid entry');
 

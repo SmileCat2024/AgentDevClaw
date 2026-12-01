@@ -723,10 +723,8 @@ async function submitTrimPage() {
       title: result?.session?.title || trimOperation?.title || '',
       serverRevision: result?.revision ?? null,
     });
-    // 线程接续（ADR-0032）：同步模式下响应返回时服务端已推进 head、
-    // successor READY。视图不做导航切换——保持原会话身份，refreshThreads
-    // 事实对账经 thread-store 唯一重绑实现原地换头（SSE head-advanced 已
-    // 处理过则幂等），滚动位置与输入草稿由重绑链路保留。
+    // A completed handoff invalidates the selected thread read even without SSE.
+    // Sidebar refresh only updates its own projection.
     if (result?.threadSuccession?.applied === true) {
       finishSidebarOperation(trimOperation?.operationId, 'settled');
       window.clearSessionLoading(agentId);
@@ -796,7 +794,10 @@ async function submitTrimPage() {
       } else if (trimOperation?.operationId) {
         finishSidebarOperation(trimOperation.operationId, 'failed', { errorCode: 'trim_failed' });
       }
-      window.alert((getCurrentLanguage() === 'zh' ? '精简失败：' : 'Trim failed: ') + (error?.message || error));
+      // The selected chat already shows these states without taking focus.
+      if (!error?.manualHandoff && _navGuard === _navigationGuardEpoch) {
+        window.alert((getCurrentLanguage() === 'zh' ? '精简失败：' : 'Trim failed: ') + (error?.message || error));
+      }
     } else {
       finishSidebarOperation(trimOperation?.operationId, 'settled');
       archiveRollback = null;

@@ -75,6 +75,7 @@ import { refreshMeasuredChatRows } from './chat-row-visibility.js';
 import { chatSurface } from './p2-bootstrap-chat-surface.js';
 import { assemblyUi } from './p2-bootstrap-assembly.js';
 import { getRuntimeContextKey } from './identity.js';
+import { readConversationVisit } from './conversation-visit.js';
 
 // 等价重建 app-core 的两个 DOM 引用（见头注 R3：元素从不替换）。
 const container = document.getElementById('chat-container');
@@ -498,6 +499,8 @@ function consumePendingChatViewportAnchor() {
 }
 
 function getChatViewportContextKey() {
+  const visit = readConversationVisit();
+  if (visit) return visit.key;
   if (!currentRuntimeAgentId) return null;
   return getRuntimeContextKey(currentRuntimeAgentId);
 }

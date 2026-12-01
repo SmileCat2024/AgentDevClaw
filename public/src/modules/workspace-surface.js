@@ -1,3 +1,5 @@
+import { closeConversationVisit, selectEditableConversation } from './conversation-visit.js';
+
 // Synchronous navigation into a workspace or its waiting-conversation surface.
 export function createWorkspaceSurface(host) {
   function selectWorkspaceSurface(agentId, options = {}) {
@@ -24,13 +26,21 @@ export function createWorkspaceSurface(host) {
     const context = host.contextKey(runtime);
     host.saveScroll();
     if (runtime && !host.readOnlyMode()) host.saveCache(runtime, context);
+    closeConversationVisit();
     host.bindWorkspace(agentId, tab, previousAgent, runtime);
     host.setFollowLatest(true);
     // 渲染缓存交由内容去重裁决：表面 HTML 是 agent + scope + 数据的纯投影，
     // 同目标重入 HTML 相同（0 次重建），跨目标/从对话切回 HTML 不同（1 次必
     // 要重建）。其余 runtime backed 会话态照常重置。
     host.resetRuntimeState({ keepWorkspaceRenderCache: true });
-    if (options.awaitSession) {
+    if (options.conversation) {
+      host.clearPending();
+      const visit = selectEditableConversation({ agentId, ...options.conversation, loadBaseline: true });
+      if (visit) {
+        host.setTab('chat');
+        host.bindConversation(agentId, options.conversation.sessionId);
+      }
+    } else if (options.awaitSession) {
       host.beginPending(agentId, options.awaitSession, 'committing');
       host.setTab('chat');
       host.beginLoading();

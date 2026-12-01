@@ -52,7 +52,7 @@
  *         remote-connections：isRemoteNamespaceAgentId / splitRemoteNamespaceId
  *       thread-store（R4：刷新引擎仍 classic）：refreshThreads /
  *         isThreadHostAgentId；交互入口（openConversationTarget /
- *         enterThreadAwaitView / registerSessionActivateTarget）已迁
+ *         openThreadDuringHandoff / registerSessionActivateTarget）已迁
  *         thread-store-domain，具名 import
  *       im-ui / im-actions（悬置域）：getIMWorkspaceDraft /
  *         ensureIMWorkspaceLoaded / saveIMWorkspaceConfig
@@ -91,6 +91,7 @@
 
 import { allAgents, setReadOnlyMode } from './agent-store-state.js';
 import { currentRuntimeAgentId, _navigationGuardEpoch } from './orchestration-state.js';
+import { selectEditableConversation } from './conversation-visit.js';
 import {
   currentWorkspaceArtifactDetail,
   currentWorkspaceDocsetDetail,
@@ -150,7 +151,7 @@ import { ctxArchiveSession } from './ctx-menu-items.js';
 import { ClawToast } from './toast-notify.js';
 import { newIdempotencyKey } from './input-actions.js';
 import {
-  enterThreadAwaitView,
+  openThreadDuringHandoff,
   openConversationTarget,
   registerSessionActivateTarget,
 } from './thread-store-domain.js';
@@ -517,6 +518,11 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       applySidebarMutationDeltaWithDiagnostics(compactOperation.operationId, activeAgent.id, result);
       const targetSessionId = String(result?.session?.id || '').trim();
       compactSessionCommitted = Boolean(targetSessionId);
+      if (result?.threadSuccession?.applied === true) {
+        finishSidebarOperation(compactOperation.operationId, 'settled');
+        ClawToast.update(toastId, { status: 'success', title: isZh ? '接续完成' : 'Handoff completed' });
+        return;
+      }
       updateSidebarOperation(compactOperation.operationId, {
         phase: 'target-starting',
         targetSessionId,
@@ -698,8 +704,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         title: result?.session?.title || _csOperation?.title || '',
         serverRevision: result?.revision ?? null,
       });
-      // 线程接续（ADR-0032）：响应返回时 head 已推进，视图不导航切换——
-      // refreshThreads 事实对账经 thread-store 唯一重绑原地换头（幂等）。
+      // Re-read the selected thread independently of the sidebar after commit.
       if (result?.threadSuccession?.applied === true) {
         finishSidebarOperation(_csOperation?.operationId, 'settled');
         window.clearSessionLoading(_csAgent.id);
@@ -793,7 +798,8 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         }
         ClawToast.update(_csToastId, {
           status: 'error',
-          title: _csFailTitle,
+          title: error?.code === 'handoff_check_paused'
+            ? (_csIsZh ? '接续结果尚未确认' : 'Handoff outcome not confirmed') : _csFailTitle,
           description: (error?.message || String(error)),
         });
       } else {
@@ -1103,7 +1109,8 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
             targetDir: action.targetDir,
       };
       const runSessionOpen = async () => {
-        const _navGuard = _navigationGuardEpoch;
+        const _navGuard = managedNavigationEpoch;
+        if (_navGuard !== _navigationGuardEpoch) return;
         const previousRuntimeId = normalizeAgentIdentity(activeAgent.runtime_session_id || activeAgent.runtimeSessionId || currentRuntimeAgentId);
         const sourceSessionId = String(getHostSelectedSessionId(activeAgent) || '').trim();
         const knownTargetSession = sessionAction.type === 'open_session'
@@ -1137,6 +1144,11 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           saveCurrentRuntimeToCache(departingRuntimeId, getRuntimeContextKey(departingRuntimeId, activeAgent));
         }
         const result = await openPrebuiltWorkspaceSession(activeAgent.id, sessionAction);
+        applySessionMutationDelta(activeAgent.id, result);
+        if (_navGuard !== _navigationGuardEpoch) {
+          finishSidebarOperation(sidebarOperation.operationId, 'settled');
+          return;
+        }
         // T006 / T003：activate 响应按 Thread 成员关系解析目标（target shape）。
         // 历史成员返回 browseOnly=true——挂载只读、绝不推进 head；登记只读
         // 事实（顶栏「只读 · 前往当前 head」+ 输入守卫）并强制 readOnlyMode，
@@ -1153,11 +1165,16 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         if (typeof window.refreshThreads === 'function') {
           window.refreshThreads(true).catch(() => {});
         }
-        applySessionMutationDelta(activeAgent.id, result);
         const optimisticAgent = result?.session
           ? (window.applyOptimisticWorkspaceSession(activeAgent.id, result.session) || activeAgent)
           : activeAgent;
         const targetSessionId = String(result?.session?.id || sessionAction.sessionId || '').trim();
+        const threadId = String(result?.target?.threadId ?? result?.threadId ?? '').trim();
+        const selectTarget = () => selectEditableConversation({ agentId: activeAgent.id, sessionId: targetSessionId,
+          threadId, readOnly: _activateBrowseOnly });
+        if (!currentRuntimeAgentId && selectTarget()) {
+          window.applySessionViewPatch({ identity: { agentId: activeAgent.id, sessionId: targetSessionId }, connected: false });
+        }
         window.updatePendingSessionNavigation(targetSessionId, 'starting-runtime');
         updateSidebarOperation(sidebarOperation.operationId, {
           phase: 'target-starting',
@@ -1167,8 +1184,10 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           title: result?.session?.title || sidebarOperation.title,
           serverRevision: result?.revision ?? null,
         });
-        // Immediately render the workspace surface so the user sees the new
-        // session appear in the list without waiting for the runtime to start.
+        // Render right away without waiting for the runtime to start: an
+        // editable conversation (ADR-0064) opens its chat page from the visit
+        // created above; otherwise the workspace surface shows the new session
+        // in the list.
         // Guard: skip render if user already navigated to a different surface.
         if (!currentRuntimeAgentId && _navGuard === _navigationGuardEpoch) {
           setLastRenderedWorkspaceHtml('');
@@ -1187,9 +1206,10 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
             nextAgent?.runtime_session_id || nextAgent?.runtimeSessionId || previousRuntimeId || '',
           ).trim();
           if (bindRuntimeId) {
+            if (bindRuntimeId === currentRuntimeAgentId) selectTarget();
             setViewerSessionBinding(bindRuntimeId, targetSessionId);
             const ownerAgentId = String(nextAgent?.parent_id || activeAgent?.id || '').trim();
-            if (ownerAgentId) {
+            if (ownerAgentId && (ownerAgentId !== 'programming-helper' || bindRuntimeId === currentRuntimeAgentId)) {
               window.applySessionViewPatch({ identity: { agentId: ownerAgentId, sessionId: targetSessionId } });
             }
           }
@@ -1220,7 +1240,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
             window.beginFollowLatestEntryWindow();
             window.renderCurrentMainView();
           } else {
-            switchSettled = (await requestSwitch(nextRuntimeId, 'session-open'))?.switched === true;
+            switchSettled = (await requestSwitch(nextRuntimeId, 'session-open', { threadId }))?.switched === true;
           }
           if (managedNavigationEpoch === _navigationGuardEpoch) {
             window.clearPendingSessionNavigation();
@@ -1317,6 +1337,10 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         await runSessionOpen();
       }
     } catch (error) {
+      if (managedNavigationEpoch !== _navigationGuardEpoch) {
+        if (sidebarOperation) finishSidebarOperation(sidebarOperation.operationId, 'superseded');
+        return;
+      }
       // 接续挡板 409（activate 竞态：点击时挡板已立但 threads wire 尚未
       // 刷新）：不是失败——转入线程等待表面（挂上一棒消息 + 接力指示），
       // 由 head-advanced 重绑接管。服务端 409 响应设计即为此（携带目标
@@ -1336,8 +1360,12 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           finishSidebarOperation(sidebarOperation.operationId, 'settled');
         }
         try {
-          if (typeof window.refreshThreads === 'function') await window.refreshThreads(true).catch(() => {});
-          await enterThreadAwaitView({
+          if (activeAgent.id !== 'programming-helper') {
+            await window.refreshThreads?.(true).catch(() => {});
+          }
+          if (managedNavigationEpoch !== _navigationGuardEpoch) return;
+          await openThreadDuringHandoff({
+            agentId: activeAgent.id,
             threadId: error.handoff.threadId,
             sessionId: error.handoff.sessionId,
           });

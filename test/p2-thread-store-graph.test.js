@@ -223,7 +223,7 @@ test('以交互域为入口先求值：静态环反向闭合，同样可导出�
     // 环内顶层零解引用 → 不应抛 TDZ。
     const domain = await c.load(DOMAIN);
     assert.equal(typeof domain.openConversationTarget, 'function');
-    assert.equal(typeof domain.enterThreadAwaitView, 'function');
+    assert.equal(typeof domain.openThreadDuringHandoff, 'function');
 
     // 再求值生产入口：同一张图里两模块仍是同一实例
     await c.load(KERNEL_ENTRY);
@@ -232,7 +232,7 @@ test('以交互域为入口先求值：静态环反向闭合，同样可导出�
     assert.equal(c.window.openConversationTarget, domain.openConversationTarget);
 
     // 环内的实际调用在反向求值下同样成立
-    const awaited = await domain.enterThreadAwaitView({ threadId: 'wt-graph' });
+    const awaited = await domain.openThreadDuringHandoff({ threadId: 'wt-graph' });
     assert.equal(awaited?.ok, true);
     assert.equal(c.read('window.ClawThreads.activeConversation?.awaitSurface'), true);
     await new Promise((resolve) => setTimeout(resolve, 0));

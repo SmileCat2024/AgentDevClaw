@@ -254,7 +254,7 @@ export async function withThreadDomainCase(options, fn) {
  */
 export const THREAD_BASE_ENDPOINTS = [
   /^\/protoclaw\/threads$/,
-  /^\/protoclaw\/threads\/[^/]+\/(input|head)$/,
+  /^\/protoclaw\/threads\/[^/]+\/(input|head|presentation)$/,
   /^\/protoclaw\/prebuilt_sessions\/activate$/,
   /^\/protoclaw\/prebuilt_sessions\/session_messages\?/,
   /^\/protoclaw\/prebuilt_sessions(\/|$)/,
@@ -334,10 +334,11 @@ export async function withThreadCaseEnv(options, fn) {
   const { endpoints = [], fetch: fetchImpl, globals = {}, ...rest } = options || {};
   const guard = createThreadConsoleGuard();
   const requests = [];
-  const baseFetch = fetchImpl || (async () => ({
+  const baseFetch = fetchImpl || (async (url) => ({
     ok: true,
     status: 200,
-    json: async () => ({ ok: true, agents: [], connected: [], threads: [], sessions: [], logs: [] }),
+    json: async () => String(url).split('?')[0].endsWith('/messages') ? { messages: [] }
+      : ({ ok: true, agents: [], connected: [], threads: [], sessions: [], logs: [] }),
     text: async () => '',
   }));
   const fetch = async (url, init) => {

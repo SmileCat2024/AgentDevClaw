@@ -5,7 +5,7 @@
  * 前端等待表面从本端点读上一棒会话文件消息。契约：
  * - 纯只读：读 runtime.context.messages（与 viewer /messages 同源同形），
  *   不启动 runtime、不改 head
- * - 缺参 400；文件缺失/无消息 → 空数组（200，等待表面降级挂 spinner）
+ * - 缺参 400；缺失基线与已知空正文均返回空数组，以 snapshotAvailable 区分
  * - agentId 经 requireAgentLight 归一（错误 agentId 由其抛错）
  */
 
@@ -79,7 +79,7 @@ test('session_messages：透传会话文件的 runtime.context.messages（与 vi
     { role: 'user', turn: 1, content: 'do work' },
     { role: 'tool', turn: 1, toolCallId: 'call-1', content: 'ok' },
   ];
-  const app = setup({ snapshot: { runtime: { context: { messages } } } });
+  const app = setup({ snapshot: { runtime: { context: { messages, enrichedMessages: [{}, { timestamp: 12345 }] } } } });
 
   const res = await app.invoke('GET', '/protoclaw/prebuilt_sessions/session_messages', {
     query: { agentId: 'coder', sessionId: 'session-1' },
@@ -90,17 +90,21 @@ test('session_messages：透传会话文件的 runtime.context.messages（与 vi
   assert.equal(res.body.agentId, 'coder');
   assert.equal(res.body.sessionId, 'session-1');
   assert.deepEqual(res.body.messages, messages);
+  assert.deepEqual(res.body.timestamps, [null, 12345, null]);
+  assert.equal(res.body.snapshotAvailable, true);
   assert.equal(res.body.messageCount, 3);
 });
 
-test('session_messages：文件缺失或无消息 → 空数组（等待表面降级，不报错）', async () => {
-  for (const snapshot of [null, {}, { runtime: {} }, { runtime: { context: {} } }]) {
+test('session_messages：缺失基线不能冒充已知空正文', async () => {
+  const empty = { runtime: { context: { messages: [] } } };
+  for (const snapshot of [null, {}, { runtime: {} }, { runtime: { context: {} } }, empty]) {
     const app = setup({ snapshot });
     const res = await app.invoke('GET', '/protoclaw/prebuilt_sessions/session_messages', {
       query: { agentId: 'coder', sessionId: 'session-1' },
     });
     assert.equal(res.statusCode, 200, `snapshot=${JSON.stringify(snapshot)}`);
     assert.deepEqual(res.body.messages, []);
+    assert.equal(res.body.snapshotAvailable, snapshot === empty);
     assert.equal(res.body.messageCount, 0);
   }
 });

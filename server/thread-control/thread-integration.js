@@ -380,13 +380,19 @@ export function createThreadIntegration({
      * 缺省播种，新 head 以恢复指令续跑。挡板与 Inbox 暂存语义两者相同。
      * 纯 session 会话（无线程）：no-op（纯会话语义，行为与未接入线程一致）。
      */
-    async beginSessionSuccession({ agentId, sessionId, reason = 'manual', seedContinuation = true }) {
+    async beginSessionSuccession({ agentId, sessionId, reason = 'manual', seedContinuation = true, operationId, expectedThreadId }) {
       const normalizedAgentId = String(agentId || '').trim();
       const from = String(sessionId || '').trim();
       if (!from) return { applied: false, reason: 'invalid_session' };
       try {
         const thread = await core.findThreadByHeadSession(normalizedAgentId, from);
+        if (expectedThreadId && thread?.threadId !== expectedThreadId) {
+          return { applied: false, reason: 'head_mismatch', status: 409, code: 'head_mismatch' };
+        }
         if (!thread) return { applied: false, reason: 'no_thread_for_session' };
+        if (thread.status === 'rotating' && registry.isActive(thread.threadId)) {
+          return { applied: false, reason: 'error', status: 409, code: 'handoff_in_progress' };
+        }
         // T004：归档线程拒绝新的上下文变换派发（与 thread_archived 的
         // send / deliver 拒绝同源）——归档表达取消意图，不再发起接力。
         if (archive && typeof archive.isArchived === 'function'
@@ -401,7 +407,7 @@ export function createThreadIntegration({
         if (thread.deleting === true) {
           return { applied: false, reason: 'thread_deleting', threadId: thread.threadId };
         }
-        await core.beginSessionHandoff({
+        const admitted = await core.beginSessionHandoff({
           threadId: thread.threadId,
           fromSessionId: from,
           reason,
@@ -420,11 +426,13 @@ export function createThreadIntegration({
           agentId: normalizedAgentId,
           fromSessionId: from,
           reason,
+          ...(operationId ? { operationId, revision: admitted.revision,
+            startedAt: admitted.pendingSuccession?.startedAt } : {}),
         });
         return { applied: true, threadId: thread.threadId };
       } catch (error) {
         console.error(`[thread-integration] beginSessionSuccession failed for session=${from}:`, error?.message || error);
-        return { applied: false, reason: 'error', error: error?.message || String(error) };
+        return { applied: false, reason: 'error', code: error?.code, status: error?.status, error: error?.message || String(error) };
       }
     },
 

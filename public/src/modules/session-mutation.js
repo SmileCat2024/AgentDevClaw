@@ -146,8 +146,7 @@ async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId)
 
   window.setPreferredUnitMode('chat', connectedTarget);
   beginChatLoadingSession();
-  await requestSwitch(targetRuntimeId, 'session-mutation-target');
-  return true;
+  return (await requestSwitch(targetRuntimeId, 'session-mutation-target')).switched;
 }
 
 function markSessionArchivedForMutation(agentId, sessionId, kind = 'summary') {

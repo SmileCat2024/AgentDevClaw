@@ -121,6 +121,11 @@ test('identity-changing patch wipes all prior session snapshots', async () => {
       overview: { modelName: 'A' }, todoPlan: { tasks: [{ id: 'a' }] },
       sessionMeta: { sessionId: 'session-a' }, connected: true,
     })`);
+    const previous = ctx.run('readCurrentSessionViewState()');
+    assert.equal(previous.messages[0].content, 'A');
+    assert.equal(previous.inputRequests[0].requestId, 'a');
+    assert.equal(previous.sessionMeta.sessionId, 'session-a');
+    assert.equal(previous.connected, true);
     ctx.run("applySessionViewPatch({ identity: { agentId: 'host-a', sessionId: 'session-b' } })");
     const view = ctx.run('readCurrentSessionViewState()');
     assert.equal(view.identity.sessionId, 'session-b');

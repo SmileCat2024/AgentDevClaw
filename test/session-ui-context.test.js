@@ -292,6 +292,7 @@ test('persistent input render signature changes with session context', () => {
     currentRuntimeAgentId: 'runtime-1',
     readOnlyMode: false,
     getRuntimeContextKey: () => 'host:flow-workspace|session:session-a',
+    readConversationVisit: () => null,
   };
   vm.createContext(context);
   context.window = context;

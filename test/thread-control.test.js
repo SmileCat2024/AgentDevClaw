@@ -1596,8 +1596,10 @@ describe('pendingSuccession handoff guard', () => {
     });
     const thread = await control.core.start({ sessionRef: { agentId: 'coder', sessionId: 'hs-s1' } });
 
-    const begun = await integration.beginSessionSuccession({ agentId: 'coder', sessionId: 'hs-s1', reason: 'trim' });
+    const begun = await integration.beginSessionSuccession({ agentId: 'coder', sessionId: 'hs-s1', reason: 'trim', operationId: 'op-trim' });
     assert.equal(begun.applied, true);
+    const admitted = await control.core.getThread(thread.threadId);
+    assert.equal(admitted.status, 'rotating');
     assert.equal(published.length, 1);
     assert.equal(published[0][0], thread.threadId);
     assert.deepEqual(
@@ -1607,6 +1609,9 @@ describe('pendingSuccession handoff guard', () => {
         agentId: 'coder',
         fromSessionId: 'hs-s1',
         reason: 'trim',
+        operationId: 'op-trim',
+        revision: admitted.revision,
+        startedAt: admitted.pendingSuccession.startedAt,
       },
     );
 

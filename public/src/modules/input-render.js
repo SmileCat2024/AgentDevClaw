@@ -65,6 +65,7 @@ import {
   writePartialCompactStartedAt,
 } from './p2-w2-3b-rollback-domain.js';
 import { getRuntimeContextKey } from './identity.js';
+import { readConversationVisit } from './conversation-visit.js';
 
 // 渲染去重签名（渲染器内部状态）：声明式入口下由本模块统一维护，
 // 外部不再手动 reset（工单 037 退役 lastRenderedInputSignature 的手动协议）。
@@ -103,6 +104,8 @@ function _notifyLeaseActionError(lease) {
 function getInputRenderSignature(requests, renderMode) {
   const runtimeId = window.currentRuntimeAgentId || 'none';
   if (renderMode === 'persistent') {
+    const visit = readConversationVisit();
+    if (visit) return `persistent|${visit.key}`;
     const contextKey = getRuntimeContextKey(runtimeId) || `runtime:${runtimeId}`;
     // 接续等待表面（无 runtime 态）：签名携带等待会话身份，等待会话之间
     // 切换时触发 composer 会话卡重绑（草稿按会话迁移），不残留上一条
@@ -302,7 +305,7 @@ function renderInputRequests(requests = window.readCurrentSessionViewState().inp
   // 文本 lease 不改变普通发言输入面：输入框始终 persistent，空闲发言经
   // user-turn 由 viewer 转为 lease 应答（ADR-0035）。
   runSuppressed(() => window.detachTransientInputContent(inputContainer));
-  if (hasRuntimeSelected || hasThreadAwaitTarget()) {
+  if (readConversationVisit() || hasRuntimeSelected || hasThreadAwaitTarget()) {
     window.renderPersistentInput(inputContainer);
   } else {
     window.hidePersistentComposerCard();

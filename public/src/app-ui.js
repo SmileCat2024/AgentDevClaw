@@ -31,6 +31,7 @@
  */
 import { t } from './i18n.js';
 import { getHostSelectedSessionId, getRuntimeBoundSessionId } from './modules/identity.js';
+import { readConversationVisit } from './modules/conversation-visit.js';
 import { escapeHtml } from './modules/markdown-utils.js';
 import { getCurrentLanguage } from './modules/i18n-environment-state.js';
 import { allAgents, expandedProjectIds, focusedAgentId, readOnlyMode,
@@ -206,6 +207,7 @@ export function createWorkspaceSurfaceHost() {
       setCurrentWorkspaceTab(tab);
       setShouldAnimateWorkspaceSurface(previousAgentId !== agentId);
     },
+    bindConversation: (agentId, sessionId) => applySessionViewPatch({ identity: { agentId, sessionId } }),
     setFollowLatest: (value) => setFollowLatest(value),
     resetRuntimeState: (options) => resetRuntimeBackedSurfaceState(options),
     beginPending: (...args) => window.beginPendingSessionNavigation(...args),
@@ -336,7 +338,7 @@ export function ensureUnitMode(agent = window.getCurrentAgentRecord()) {
   }
 
   if (window.isTablessHostSurface(agent)) {
-    setCurrentWorkspaceTab((readOnlyMode || currentRuntimeAgentId || window.hasPendingSessionNavigation(agent))
+    setCurrentWorkspaceTab(isChatSurfaceActive(agent)
       ? 'chat'
       : getPassiveWorkspaceSurfaceMode(agent));
     return currentWorkspaceTab;
@@ -518,20 +520,27 @@ export function getRuntimeAwareAgentName() {
 // ── IM Workspace Data -> modules/im-ui.js ──
 
 export function shouldRenderWorkspaceSurface(agent = window.getCurrentAgentRecord()) {
+  if (ownsConversationSurface(agent)) return false;
   const ui = window.getCurrentUnitUi(agent);
   if (!ui) {
     return false;
   }
 
   if (window.isTablessHostSurface(agent)) {
-    return !(readOnlyMode || currentRuntimeAgentId || window.hasPendingSessionNavigation(agent));
+    return !isChatSurfaceActive(agent);
   }
 
   const mode = ensureUnitMode(agent);
   return mode && mode !== 'chat';
 }
 
+function ownsConversationSurface(agent) {
+  const visit = readConversationVisit();
+  return !!visit && (!agent || agent.id === visit.agentId);
+}
+
 export function isChatSurfaceActive(agent = window.getCurrentAgentRecord()) {
+  if (ownsConversationSurface(agent)) return true;
   const ui = window.getCurrentUnitUi(agent);
   if (!ui) return true;
   if (window.isTablessHostSurface(agent)) {
@@ -1496,6 +1505,7 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
   if (typeof window.applyRailConfig === 'function') window.applyRailConfig();
   // ── 根据表面类型控制 rail button 可见性 ──
   const inChat = isChatSurfaceActive(agent);
+  window.updateThreadHeaderIndicator?.();
   const availablePanelIds = new Set(window.ClawPanels.getAvailable({
     agentId: agent?.id || null,
     surface: inChat ? 'chat' : 'workspace',

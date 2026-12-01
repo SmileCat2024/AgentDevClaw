@@ -488,20 +488,20 @@ function _renderPillBar() {
 // 发送时统一触发：逐个 invoke（选中校验 + 审计），成功后把激活 refs 移交
 // 发送管线（consumeActivations），消息文本仍写短名前缀保持会话流可读。
 // 消息真正触发技能注入的是随 user-turn 流动的结构化通知，不是文本解析
-let _handoffActivations = null;
+const _handoffActivations = new Map();
 let _promptSubmitInFlight = false;
 
 export const ClawSlash = {
   /** 发送管线取走并清空本次发送携带的激活 refs（无则返回 null） */
-  consumeActivations() {
-    const refs = _handoffActivations;
-    _handoffActivations = null;
+  consumeActivations(key = _activePromptKey()) {
+    const refs = _handoffActivations.get(key) || null;
+    _handoffActivations.delete(key);
     return refs;
   },
-  /** 发送失败时归还激活 refs，重试发送仍携带 */
-  restoreActivations(refs) {
+  /** 发送失败时归还发起对话的激活，不覆盖期间新增的激活。 */
+  restoreActivations(refs, key = _activePromptKey()) {
     if (Array.isArray(refs) && refs.length > 0) {
-      _handoffActivations = refs;
+      _handoffActivations.set(key, [...new Set([...(_handoffActivations.get(key) || []), ...refs])]);
     }
   },
   /**
@@ -541,7 +541,7 @@ export const ClawSlash = {
       if (_activePromptKey() !== submitKey) return false;
       // 激活成功：refs 移交发送管线；已消费 pill 从提交会话的桶移除
       //（非"当前桶"——invoke await 期间会话可能已切换）
-      _handoffActivations = pills.map(function (c) { return c.ref || c.name; }).filter(Boolean);
+      ClawSlash.restoreActivations(pills.map(function (c) { return c.ref || c.name; }).filter(Boolean), submitKey);
       const bucket = _pendingPromptBuckets.get(submitKey);
       if (Array.isArray(bucket)) {
         _pendingPromptBuckets.set(submitKey, bucket.filter(function (p) { return !pills.includes(p); }));

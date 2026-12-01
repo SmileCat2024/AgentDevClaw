@@ -1,10 +1,23 @@
-// A retired runtime during handoff is not a disappeared conversation. Thread
-// facts own successor rebinding; this policy only preserves or clears the view.
+import { readConversationVisit } from './conversation-visit.js';
+
+// Migrated conversations keep their navigation target and last readable body.
+// The legacy recovery branch remains for workspaces not migrated to that owner.
 export function createRuntimeNotFound(host) {
   async function handleCoreResponsesNotFound(token) {
     if (!host.isCurrent(token)) return true;
     const runtimeId = token.runtimeId;
     host.clearCompact(runtimeId);
+    const visit = readConversationVisit();
+    if (visit) {
+      // The legacy fallback may navigate. It is never an option while an
+      // explicit visit owns the page, even during a binding transition.
+      if (visit.agentId === token.identity?.agentId && token.identity.sessionId
+          && (visit.kind === 'thread' || visit.sessionId === token.identity.sessionId)) {
+        host.detachRuntime(runtimeId);
+      }
+      host.schedule(host.fastInterval());
+      return true;
+    }
     if (host.switching()) { host.schedule(host.fastInterval()); return true; }
     const sessionId = String(host.sessionId(runtimeId) || '').trim();
     const record = host.hostRecord();

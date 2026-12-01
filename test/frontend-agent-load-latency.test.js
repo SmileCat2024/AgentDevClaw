@@ -200,6 +200,19 @@ test('cold host detail enriches the selected session without invalidating its me
   });
 });
 
+test('live messages 404 cannot replace an already published baseline with an empty body', async () => {
+  await withLoadHarness(async (h) => {
+    h.ctx.run("applySessionViewPatch({ messages: [{ role: 'assistant', content: 'persisted baseline' }] })");
+    const fetch = h.ctx.fetch;
+    h.ctx.fetch = async (url) => String(url).endsWith('/messages')
+      ? { ok: false, status: 404, json: async () => ({ error: 'agent not found' }) }
+      : fetch(url);
+    await h.load();
+    assert.equal(h.view().messages.at(-1)?.content, 'persisted baseline');
+    assert.ok(h.errors.some(([, error]) => error?.message?.includes('404')));
+  });
+});
+
 test('a detail slice missing the selected session never borrows the host active session', async () => {
   await withLoadHarness(async (h) => {
     const originalFetch = h.ctx.fetch;

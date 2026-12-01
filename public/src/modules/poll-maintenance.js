@@ -1,6 +1,7 @@
 // Low-frequency reconciliation. Runtime views are token-guarded; the workspace
 // surface retains its existing no-runtime refresh and soft group update rules.
 import { collectOpenSessionIds } from './runtime-open-sessions.js';
+import { readConversationVisit } from './conversation-visit.js';
 
 export function createPollMaintenance(host) {
   const revisions = new Map();
@@ -82,8 +83,10 @@ export function createPollMaintenance(host) {
   }
 
   async function refreshUnfocusedPoll() {
-    host.apply({ connected: true });
-    host.notify(null);
+    if (!readConversationVisit()) {
+      host.apply({ connected: true });
+      host.notify(null);
+    }
     const interval = host.sseActive() ? 30000 : 3000;
     if (host.now() - host.lastAgentRefresh() > interval) {
       host.setAgentRefresh(host.now());

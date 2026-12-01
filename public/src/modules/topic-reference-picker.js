@@ -49,8 +49,7 @@ export const TOPIC_REF_METADATA_KEY = 'topic-management';
 
 const _topicReferences = new Map(); // key → [{ agentId, topicId, title }]
 
-function _refs() {
-  const key = activeReferenceKey();
+function _refs(key = activeReferenceKey()) {
   let refs = _topicReferences.get(key);
   if (!Array.isArray(refs)) {
     refs = [];
@@ -137,9 +136,9 @@ export function consumeTopicReferences() {
 }
 
 /** 发送失败归还（consume 取走的引用原样放回），不覆盖期间新挂的引用。 */
-export function restoreTopicReferences(refs) {
+export function restoreTopicReferences(refs, key = activeReferenceKey()) {
   if (!Array.isArray(refs) || refs.length === 0) return;
-  const current = _refs();
+  const current = _refs(key);
   for (const ref of refs) {
     const normalized = _normalizeEntry(ref);
     if (normalized && !current.some(r => _refKey(r) === _refKey(normalized))) {

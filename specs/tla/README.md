@@ -10,7 +10,9 @@
 
 换棒时已投递指令的处置规则对照见 [SuccessionRule.tla](SuccessionRule.tla)：单条指令、单个退役棒，对照三种规则——只看看板轮次事件、看板加保存记录正向补全、保存记录为准。第三种是拟议规则，尚未实施，也未获产品裁决。模型覆盖投递、进入上下文、保存、事件迟到与丢失、截断归档、整体恢复、崩溃、停机失败、换棒提交、未结清通知重复、转交、处置，以及规则升级后对存量记录的重新核对；18 个场景（9 个通过项，9 个预期反例探针，其中 2 个活性），运行 `node specs/tla/check-succession-rule.mjs`。场景全部符合预期只说明规则在模型假设下自洽，不等于生产实现已被证明。
 
-本试验检查“领取命令 → 写入内存 Context → 保存 Session 快照 → ack”与保存失败、取消、runtime 重启的交错。它是诊断工具，不是新的产品契约，也不代表整个命令系统已获证明。生产实现未因本试验改变。
+聊天宿主连续性见 [ChatHostContinuity.tla](ChatHostContinuity.tla) 与 [重构计划和实验结果](../../docs/plans/2026-11-30-chat-host-continuity.md)。模型区分当前打开的对话、已展示的 Session、已观察的 head 和运行时目录，检查视图安全性与有条件收敛。运行 `node specs/tla/check-chat-host-continuity.mjs`。草稿结算的细化模型见 [ThreadDraftReceipt.tla](ThreadDraftReceipt.tla)：准备期间换头、回执晚于编辑或再次访问，以及发送后新增附件；运行 `node specs/tla/check-thread-draft-receipt.mjs`。它不建模服务端命令消费回执。手动接续的持久对账见 [ManualHandoffRecovery.tla](ManualHandoffRecovery.tla)，运行 `node specs/tla/check-manual-handoff-recovery.mjs`。该模型将保留操作、立挡板、写入受理、换头与回执落盘分别建模；接口用例另行验证实际读写和故障收敛。页面重载后的对话恢复见 [ConversationRestore.tla](ConversationRestore.tla)，运行 `node specs/tla/check-conversation-restore.mjs`：启动时读取权威期间用户离开、默认落地与恢复的先后、只有权威确认结束才放弃目标。接续反馈按访问归属见 [HandoffVisitPresentation.tla](HandoffVisitPresentation.tla)，运行 `node specs/tla/check-handoff-visit-presentation.mjs`：已结算的结果不跨访问重现，进行中与未确认的操作被新访问接管。
+
+下文的命令回执试验检查“领取命令 → 写入内存 Context → 保存 Session 快照 → ack”与保存失败、取消、runtime 重启的交错。它是诊断工具，不是新的产品契约，也不代表整个命令系统已获证明。生产实现未因本试验改变。
 
 ## 基准与前置条件
 

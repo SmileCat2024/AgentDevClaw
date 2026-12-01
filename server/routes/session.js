@@ -70,6 +70,8 @@ import { readWorkspaceResourcePolicies } from './workspace-settings.js';
 import { readSessionSnapshotFile, decodeSessionSnapshotRaw } from '../shared/session-file-reader.js';
 import { FileSessionStore } from '@agentdevjs/core';
 import { getThreadIntegration, isSuccessionGateFailure } from '../thread-control/thread-integration.js';
+import { getThreadControl } from '../thread-control/thread-controller.js';
+import { createManualHandoffOperations } from '../thread-control/manual-handoff-operations.js';
 import { getInternalAuthToken } from '../auth.js';
 import {
   createSessionTitleService,
@@ -271,6 +273,68 @@ export function setupSessionRoutes(app, express, ctx) {
       headSessionId: target.headSessionId ?? null,
     },
   });
+
+// Local PH manual succession is a short command; the existing Session
+// endpoint retains its contract for remote and standalone callers.
+const manualHandoffs = createManualHandoffOperations({
+  directory: ctx.manualHandoffDirectory || path.join(USER_DATA_ROOT, 'threads'),
+  readThread: threadId => (ctx.threadControl || getThreadControl()).core.getThread(threadId),
+  admit: async ({ agentId, threadId, expectedHead, operationId, spec }) => {
+    const begun = await (ctx.threadIntegration || getThreadIntegration()).beginSessionSuccession({ agentId, sessionId: expectedHead,
+      expectedThreadId: threadId, operationId, reason: spec.reason, seedContinuation: false });
+    if (!begun.applied) throw Object.assign(new Error(begun.error || begun.code || begun.reason), {
+      code: begun.code || begun.reason, status: begun.status || 409,
+    });
+  },
+  release: ({ agentId, expectedHead }, error) => threadSuccession.failSuccession({
+    agentId, fromSessionId: expectedHead, reason: 'handoff_journal_write_failed',
+    stage: 'manual_admission', error: error.message,
+  }),
+  execute: async ({ agentId, expectedHead, operationId, spec }, prepareSuccessor) => {
+    const trace = createOperationTrace({ operationId, agentId, sessionId: expectedHead, operation: `${spec.reason}_session` });
+    let result;
+    let commit;
+    try {
+      await stopManagedAgent(agentId, expectedHead, { operationTrace: trace });
+      result = await compactAndResumeCurrentSession({ preferredAgentId: agentId, sessionId: expectedHead,
+        policy: spec.policy, appendSummary: spec.appendSummary, startRuntime: true, trace });
+      if (!result?.session?.id || result.session.id === expectedHead) {
+        throw Object.assign(new Error('The transformation did not produce a new Session'), { code: 'invalid_handoff_successor' });
+      }
+      prepareSuccessor(result.session.id);
+      commit = await threadSuccession.commitSuccession({ agentId, fromSessionId: expectedHead, toSessionId: result.session.id,
+        reason: spec.reason, successorReady: result.agent != null, seedContinuation: false });
+    } catch (error) {
+      await threadSuccession.failSuccession({ agentId, fromSessionId: expectedHead, reason: 'compact_failed',
+        stage: error?.code || 'compact_or_successor', error: error?.message || String(error) });
+      throw error;
+    }
+    if (!commit.applied) throw Object.assign(new Error(commit.error || commit.reason), { code: commit.reason });
+    let archiveError = null;
+    if (spec.archiveOriginal) {
+      try { await archivePrebuiltSession(agentId, expectedHead, true, { includeSessions: false }); }
+      catch (error) { archiveError = error?.message || String(error); }
+    }
+    return { operationId, session: result.session, threadSuccession: { applied: true, thread: { revision: commit.thread.revision } },
+      archive: { requested: spec.archiveOriginal, succeeded: spec.archiveOriginal ? !archiveError : null, error: archiveError } };
+  },
+});
+
+const handoffPath = '/protoclaw/threads/:threadId/manual_handoffs/:operationId';
+function sendManualHandoffError(res, error) {
+  res.status(error.status || 500).json({ ok: false, code: error.code || 'handoff_query_failed', message: error.message });
+}
+app.post(handoffPath, express.json(), async (req, res) => {
+  try {
+    const operation = await manualHandoffs.submit(req.params.threadId, req.params.operationId, req.body);
+    res.status(operation.state === 'accepted' ? 202 : 200).json({ ok: true, operation });
+  } catch (error) { sendManualHandoffError(res, error); }
+});
+app.get(handoffPath, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try { res.json({ ok: true, operation: await manualHandoffs.read(req.params.threadId, req.params.operationId) }); }
+  catch (error) { sendManualHandoffError(res, error); }
+});
 
 // Automation trigger from thread-host runtimes (ContextRotationTriggerFeature):
 // the event is ephemeral and thread-rotation is its only consumer. Interactive
@@ -1770,6 +1834,7 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
   });
   trace.mark('server_received');
   let onClientClosed = null;
+  let admittedByThisRequest = false;
   try {
     const { agentId: preferredAgentId, sessionId } = target;
 
@@ -1856,15 +1921,17 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
       sessionId,
       reason: lineageReason,
       seedContinuation: false,
+      operationId: trace.operationId,
     });
     trace.mark('thread_succession_gate_completed', {
       applied: successionBegun?.applied === true,
       gateReason: successionBegun?.reason || '',
     });
+    admittedByThisRequest = successionBegun.applied === true;
     if (isSuccessionGateFailure(successionBegun)) {
       const error = new Error(`Thread handoff gate write failed for session=${sessionId}: ${successionBegun.error || 'unknown error'}`);
-      error.code = 'thread_handoff_gate_failed';
-      error.status = 500;
+      error.code = successionBegun.code || 'thread_handoff_gate_failed';
+      error.status = successionBegun.status || 500;
       throw error;
     }
 
@@ -2092,15 +2159,17 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
     // 底层即 integration 的 failSessionSuccession，此处直接走 integration
     // 兜底：K3 守卫对未立挡板场景 no-op；target 在 try 外声明，catch 内
     // 不引用 try 作用域标识。detached 分支的生成失败在各自 catch 内收敛。
-    await getThreadIntegration().failSessionSuccession({
-      agentId: target?.agentId || '',
-      sessionId: target?.sessionId || '',
-      reason: 'compact_failed',
-      stage: error?.code || 'compact_or_successor',
-      error: error instanceof Error ? error.message : String(error),
-    }).catch((failure) => {
-      console.error('[compact_and_resume] failed to persist rotation_failed:', failure?.message || failure);
-    });
+    if (admittedByThisRequest) {
+      await getThreadIntegration().failSessionSuccession({
+        agentId: target.agentId,
+        sessionId: target.sessionId,
+        reason: 'compact_failed',
+        stage: error?.code || 'compact_or_successor',
+        error: error instanceof Error ? error.message : String(error),
+      }).catch((failure) => {
+        console.error('[compact_and_resume] failed to persist rotation_failed:', failure?.message || failure);
+      });
+    }
     next(error);
   } finally {
     if (onClientClosed) {
@@ -2217,10 +2286,14 @@ app.get('/protoclaw/prebuilt_sessions/session_messages', async (req, res, next) 
     }
     const agent = await requireAgentLight(agentId);
     const snapshot = await readSessionSnapshotForContinuity(agent.id, sessionId);
-    const messages = Array.isArray(snapshot?.runtime?.context?.messages)
-      ? snapshot.runtime.context.messages
-      : [];
-    res.json({ ok: true, agentId: agent.id, sessionId, messages, messageCount: messages.length });
+    const context = snapshot?.runtime?.context;
+    const snapshotAvailable = Array.isArray(context?.messages);
+    const messages = snapshotAvailable ? context.messages : [];
+    const timestamps = messages.map((_, index) => {
+      const timestamp = context.enrichedMessages?.[index]?.timestamp;
+      return Number.isFinite(timestamp) ? timestamp : null;
+    });
+    res.json({ ok: true, agentId: agent.id, sessionId, snapshotAvailable, messages, timestamps, messageCount: messages.length });
   } catch (error) {
     next(error);
   }

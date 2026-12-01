@@ -12,15 +12,21 @@ export function createCompactResume(host) {
     const operationId = options.operationId || host.createOperationId(options.reason === 'trim' ? 'trim' : 'summary');
     const startedAt = host.now();
     const stopObservation = host.observe(operationId);
-    host.checkpoint(operationId, 'request_dispatched');
+    const body = { agentId: requestAgentId, sessionId, detached: false, policy,
+      ...(options.archiveOriginal ? { archiveOriginal: true } : {}),
+      ...(options.reason ? { reason: options.reason } : {}),
+      ...(options.appendSummary ? { appendSummary: true } : {}), operationId, responseMode: 'delta' };
     try {
+      const operation = !remote && host.submitThreadHandoff?.(body);
+      host.checkpoint(operationId, 'request_dispatched');
+      if (operation) {
+        const result = await operation;
+        host.refreshThreads();
+        return result;
+      }
       const response = await host.fetch('/protoclaw/context_handoffs/compact_and_resume', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-idempotency-key': host.idempotencyKey() },
-        body: JSON.stringify({ agentId: requestAgentId, sessionId, detached: false, policy,
-          ...(options.archiveOriginal ? { archiveOriginal: true } : {}),
-          ...(options.reason ? { reason: options.reason } : {}),
-          ...(options.appendSummary ? { appendSummary: true } : {}), operationId, responseMode: 'delta',
-        }),
+        body: JSON.stringify(body),
       });
       const headersAt = host.now();
       const responseBytes = Number(response.headers?.get?.('content-length')) || 0;

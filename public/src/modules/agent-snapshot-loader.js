@@ -1,3 +1,5 @@
+import { readConversationVisit } from './conversation-visit.js';
+
 // One authoritative connected snapshot plus Viewer liveness. Empty or rejected
 // reads must not erase previously confirmed workspace identities.
 export function createAgentSnapshotLoader(host) {
@@ -95,21 +97,31 @@ export function createAgentSnapshotLoader(host) {
           if (!['resources', 'viewer', 'settings'].includes(state.activePanel)) host.renderPanel();
         }
         await host.refreshCalls(state.agents);
+        if (readConversationVisit()) return;
         if (state.focused && !host.isRemote(state.focused)
           && !state.agents.some((agent) => agent.id === state.focused || host.agentRuntimeId(agent) === state.focused)) {
           const fallback = host.fallback();
           if (fallback) {
+            const focused = state.focused;
             await host.loadDetail(fallback);
-            host.selectSurface(fallback, { skipFeaturePanel: true });
+            if (!readConversationVisit() && state.focused === focused) {
+              host.selectSurface(fallback, { skipFeaturePanel: true });
+            }
             return;
           }
         }
         if (!state.focused) {
+          // A reload re-opens the conversation this page had open, through the
+          // same navigation entry as an explicit open. A default landing
+          // applies only when there is none.
+          if (await host.restoreConversation()) return;
           const home = state.agents.find((agent) => agent.id === 'home' && agent.source === 'prebuilt');
           if (home) {
             host.preferHome(home);
             await host.loadDetail(home.id);
-            host.selectSurface(home.id, { skipFeaturePanel: true });
+            if (!readConversationVisit() && !state.focused) {
+              host.selectSurface(home.id, { skipFeaturePanel: true });
+            }
             return;
           }
           if (!state.focused) {

@@ -176,6 +176,7 @@ function createHarness() {
       id: 'runtime-1', name: 'PH', source: 'prebuilt', runtime_session_id: 'runtime-1',
       connected: true, message_count: 2,
     }])],
+    ['/api/agents/runtime-1/messages', () => jsonResponse({ messages: [] })],
     ['/api/agents', () => jsonResponse({ agents: [{ id: 'runtime-1', connected: true, messageCount: 2 }] })],
     ['/protoclaw/agent_detail', () => jsonResponse({ workspace_state: {}, name: 'PH' })],
     ['/api/templates/feature', () => jsonResponse({})],

@@ -1,3 +1,5 @@
+import { readConversationVisit, selectEditableConversation } from './conversation-visit.js';
+
 // Navigation owns the synchronous view binding; network completion may only
 // finish the switch whose epoch is still current.
 export function createRuntimeSwitch(host) {
@@ -8,21 +10,21 @@ export function createRuntimeSwitch(host) {
       resolve({ switched: false, reason: 'superseded' });
       return;
     }
-    const { runtimeId, navEpoch } = state.pendingSwitchTarget;
+    const { runtimeId, navEpoch, options } = state.pendingSwitchTarget;
     state.pendingSwitchTarget = null;
     if (navEpoch !== state.navigationEpoch) {
       resolve({ switched: false, reason: 'nav-guard-stale' });
       return;
     }
-    host.switchAgent(runtimeId).then(
-      () => resolve({ switched: true }),
+    host.switchAgent(runtimeId, options).then(
+      resolve,
       error => resolve({ switched: false, reason: error?.message }),
     );
   }
 
-  function requestSwitch(runtimeId, source) {
+  function requestSwitch(runtimeId, source, options) {
     const serial = ++state.pendingSwitchSerial;
-    state.pendingSwitchTarget = { runtimeId, serial, source, navEpoch: state.navigationEpoch };
+    state.pendingSwitchTarget = { runtimeId, serial, source, options, navEpoch: state.navigationEpoch };
     return new Promise(resolve => host.setTimeout(() => flushPendingSwitch(serial, resolve), 0));
   }
 
@@ -30,7 +32,8 @@ export function createRuntimeSwitch(host) {
     const hadPendingNavigation = host.hasPendingNavigation();
     host.bumpNavigationGuard();
     state.pendingSwitchTarget = null;
-    const epoch = ++state.switchEpoch;
+    ++state.switchEpoch;
+    const navigationEpoch = state.navigationEpoch;
     host.closeContextMenu();
     const target = host.findAgent(newAgentId);
     const requestedRuntime = !!(target && host.isWorkspaceHost(target) && newAgentId
@@ -43,13 +46,16 @@ export function createRuntimeSwitch(host) {
     if (host.isWorkspaceSurface(target) && !requestedRuntime) {
       const awaitingSame = options.awaitSessionId && target?.id === state.focusedAgentId
         && !state.runtimeId && host.hasPendingNavigation(target);
-      if (awaitingSame) return;
-      if (target?.id === state.focusedAgentId && !state.runtimeId && !options.awaitSessionId) return;
-      host.selectWorkspace(target.id, options.awaitSessionId ? { awaitSession: options.awaitSessionId } : undefined);
-      return;
+      if (!awaitingSame && (target?.id !== state.focusedAgentId || state.runtimeId || options.awaitSessionId
+        || readConversationVisit())) {
+        host.selectWorkspace(target.id, options.awaitSessionId ? { awaitSession: options.awaitSessionId } : undefined);
+      }
+      return { switched: true };
     }
-    if (!runtimeId) return;
-    if (target?.id === state.focusedAgentId && runtimeId === state.runtimeId) return;
+    if (!runtimeId) return { switched: false, reason: 'missing-runtime' };
+    if (target?.id === state.focusedAgentId && runtimeId === state.runtimeId) return { switched: true };
+    const isCurrent = () => navigationEpoch === state.navigationEpoch
+      && host.normalize(state.runtimeId) === host.normalize(runtimeId);
     host.storeDraft();
     host.saveWorkspaceScroll();
     if (state.runtimeId && !state.readOnlyMode) host.saveCache(state.runtimeId);
@@ -66,11 +72,13 @@ export function createRuntimeSwitch(host) {
       const sessionId = host.deriveSession(runtimeId);
       const hostId = String(target?.parent_id || target?.id || state.focusedAgentId || runtimeId).trim();
       host.bindSession(runtimeId, sessionId);
-      host.updateThreadIndicators();
       state.readOnlyMode = target ? target.input_accepted === false
         : (host.isRemote(newAgentId) || host.isRemote(runtimeId))
           && host.remote()?.isRemoteWriteEnabled?.(newAgentId) !== true;
       if (host.browseOnly()) state.readOnlyMode = true;
+      selectEditableConversation({ agentId: hostId, sessionId, readOnly: state.readOnlyMode,
+        threadId: options.threadId ?? host.threadForSession?.(hostId, sessionId)?.threadId });
+      host.updateThreadIndicators();
       host.resetSurface();
       host.resetScroll();
       host.resetStatus();
@@ -91,29 +99,33 @@ export function createRuntimeSwitch(host) {
       host.beginFollowWindows();
       host.renderAgents();
 
-      // Pre-warm independently; preserve the runtime check and original error
-      // semantics rather than making the switch wait for this request.
+      // The same Runtime can be selected again before the body is parsed.
+      // A matching Runtime ID cannot authorize work from a navigation that has
+      // already been left.
       host.fetch(`/api/agents/${encodeURIComponent(runtimeId)}/notification`)
-        .then(res => res.ok ? res.json() : null)
+        .then(res => isCurrent() && res.ok ? res.json() : null)
         .then(data => {
-          if (!data || host.normalize(state.runtimeId) !== host.normalize(runtimeId)) return;
+          if (!data || !isCurrent()) return;
           host.applyCalling(runtimeId, host.isCalling(data));
           host.syncActionButton();
           host.renderAgents();
         })
-        .catch(error => host.warn(error));
+        .catch(error => { if (isCurrent()) host.warn(error); });
       host.persistFocus(host.isRemote(newAgentId) ? newAgentId : runtimeId);
       await host.loadData(runtimeId);
-      if (epoch === state.switchEpoch) {
-        host.loadAgents().catch(error => host.error('Failed to refresh agents after switch:', error));
-      }
-      if (hadPendingNavigation && epoch === state.switchEpoch) {
+      if (!isCurrent()) return { switched: false, reason: 'superseded' };
+      host.loadAgents().catch(error => host.error('Failed to refresh agents after switch:', error));
+      if (hadPendingNavigation) {
         host.clearLoading();
         host.render();
       }
+      return { switched: true };
     } catch (error) {
       host.error('Failed to switch agent:', error);
-      host.alert(`Switch failed: ${error && error.message ? error.message : error}`);
+      if (navigationEpoch !== state.navigationEpoch) return { switched: false, reason: 'superseded' };
+      const reason = error?.message || String(error);
+      host.alert(`Switch failed: ${reason}`);
+      return { switched: false, reason };
     }
   }
 

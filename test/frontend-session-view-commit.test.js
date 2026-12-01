@@ -58,6 +58,52 @@ test('ESM commit host rejects stale visits without effects while preserving newe
   });
 });
 
+test('synchronous input and identity observers see the new baseline and a usable token', async () => {
+  const observations = [];
+  let ctx;
+  const observe = (source) => observations.push({ source,
+    view: ctx.readCurrentSessionViewState(), token: ctx.captureSessionViewToken() });
+  await withP2EsmCase({
+    label: 'session-view-publication',
+    globals: {
+      CustomEvent: class { constructor(type) { this.type = type; } },
+      dispatchEvent(event) { if (event.type === 'claw:session-view-changed') observe('event'); return true; },
+      notifyInputSurfaceChanged() { observe('input'); },
+    },
+    classic: (sandbox) => {
+      prepareEsmModules(sandbox, APP_CORE_DOMAIN);
+      sandbox.run("currentRuntimeAgentId = 'runtime'; focusedAgentId = 'host';");
+      prepareEsmModules(sandbox, SESSION_VIEW_DOMAIN);
+    },
+  }, async (c) => {
+    ctx = c.sandbox;
+    const commit = await c.load('public/src/modules/session-view-commit-host.js');
+    const a = { agentId: 'host', sessionId: 'a' };
+    const b = { agentId: 'host', sessionId: 'b' };
+    ctx.applySessionViewPatch({ identity: a, messages: [{ content: 'A' }],
+      inputRequests: [{ requestId: 'a' }], overview: { modelName: 'old model' }, connected: true });
+    const previousVisit = ctx.captureSessionViewToken();
+    observations.length = 0;
+    const messages = [{ content: 'B' }];
+    ctx.applySessionViewPatch({ identity: b, messages, sessionMeta: { sessionId: 'b' } });
+    assert.deepEqual(observations.map(row => row.source).sort(), ['event', 'input']);
+    for (const { view, token } of observations) {
+      assert.equal(view.identity.sessionId, 'b');
+      assert.strictEqual(view.messages, messages);
+      assert.equal(view.inputRequests.length, 0);
+      assert.equal(view.sessionMeta.sessionId, 'b');
+      assert.notEqual(view.overview.modelName, 'old model');
+      assert.equal(view.connected, false);
+      assert.equal(commit.isSessionViewTokenCurrent(token), true);
+    }
+    const empty = [];
+    ctx.applySessionViewPatch({ identity: a, messages: empty });
+    assert.strictEqual(ctx.readCurrentSessionViewState().messages, empty, 'known empty baseline survives');
+    assert.equal(commit.commitSessionViewPatch(previousVisit, { messages: [{ content: 'stale A' }] }), false);
+    assert.strictEqual(ctx.readCurrentSessionViewState().messages, empty);
+  });
+});
+
 test('applySessionViewPatch broadcasts claw:session-view-changed only when the effective identity changes', async () => {
   const events = [];
   await withP2EsmCase({

@@ -78,6 +78,7 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { readOnlyMode } from './agent-store-state.js';
 import { getRuntimeContextKey } from './identity.js';
+import { readConversationVisit } from './conversation-visit.js';
 import { sessionInputCache } from './p2-w2-3a-composer-state.js';
 import {
   localQueuedInputPending,
@@ -110,8 +111,15 @@ import {
 // 届时可直接删）。
 window.KernelState.defineKey('input-composer', '_sessionInputCache', {}); // { cacheKey: text } — 每个会话 persistent 输入框内容缓存
 
+// An editing revision is independent of both the conversation key and the
+// Session being displayed. Equal text after undo/retyping is still a new edit.
+const draftEdits = new WeakMap();
+function noteDraftEdit(textarea) { draftEdits.set(textarea, {}); }
+export function readDraftEdit(textarea) { return draftEdits.get(textarea); }
+
 // Real-time cache for the persistent composer draft per session.
 export function _cacheSessionInput(textarea) {
+  if (textarea) noteDraftEdit(textarea);
   const key = textarea?.dataset?.sessionKey || window._getSessionInputCacheKey();
   if (!key) return;
   sessionInputCache[key] = textarea.value || '';
@@ -320,7 +328,7 @@ export function resolveInputSurfaceMode(state) {
   // 级 7 requests 已退役（ADR-0035）：文本 lease 不再翻转 composer，
   // 空闲发言恒走 user-turn 由 viewer 转 lease 回填；lease 快照仅供
   // rollback 按钮可见性与伴生反馈（动作失败 toast / 草稿回填）消费。
-  if (state.hasRuntimeSelected || state.hasThreadAwaitTarget) return 'persistent'; // 8 选中 runtime / 接续等待会话
+  if (state.hasConversationVisit || state.hasRuntimeSelected || state.hasThreadAwaitTarget) return 'persistent';
   return 'hidden';                                                                 // 9 都不满足
 }
 
@@ -341,6 +349,7 @@ export function readInputSurfaceModeState(requests, chatActive) {
     compactRuntimeMatches: hasRuntimeSelected
       && currentRuntimeAgentId === partialCompactRuntimeId,
     hasRuntimeSelected,
+    hasConversationVisit: !!readConversationVisit(),
     hasThreadAwaitTarget,
     hasChoiceRequest: Array.isArray(requests)
       // 桥接期：定义于 choice-input（选择卡域收敛时改 import）
@@ -386,6 +395,7 @@ function buildComposerCard() {
   ta.rows = 1;
   ta.id = 'input-persistent';
   ta.oninput = function() { autoResize(this); _cacheSessionInput(this); };
+  ta.oncompositionstart = () => noteDraftEdit(ta);
   ta.onpaste = handleInputPaste;
   taArea.appendChild(ta);
   body.appendChild(taArea);

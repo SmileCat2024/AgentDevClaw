@@ -379,6 +379,25 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
 
   // ── 详情 ─────────────────────────────────────────────────────────
 
+  // Read one selected thread without building the sidebar or its history metadata.
+  app.get('/protoclaw/threads/:threadId/presentation', async (req, res) => {
+    try {
+      const thread = await core.getThread(req.params.threadId);
+      if (!thread) {
+        return res.status(404).json({ ok: false, code: 'thread_not_found' });
+      }
+      const archived = await archive.isArchived(thread.threadId);
+      res.json({ ok: true, thread: {
+        agentId: thread.agentId, threadId: thread.threadId, revision: thread.revision,
+        headSessionId: thread.headSessionId, status: thread.status, archived,
+        handoffStartedAt: Number(thread.pendingSuccession?.startedAt) || 0,
+        headViewerAgentId: control.resolveSessionViewerId?.(thread.agentId, thread.headSessionId) ?? null,
+      } });
+    } catch (err) {
+      _errorResponse(res, err);
+    }
+  });
+
   app.get('/protoclaw/threads/:threadId', async (req, res) => {
     try {
       const thread = await core.getThread(req.params.threadId);

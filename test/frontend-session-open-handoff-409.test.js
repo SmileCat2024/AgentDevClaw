@@ -12,8 +12,8 @@
 //
 // 装载路线（P2 ESM 配方第三节 + thread-store 交互域拆分）：ESM 全部经
 // withThreadCaseEnv 的 `c.load` 真实 import；classic 相装真实先行脚本序 +
-// classic 刷新引擎（prepareThreadClassicSandbox），因此等待表面入口
-// （enterThreadAwaitView）是真实实现，不再是可替换的 window 桩。该外壳同时
+// classic 刷新引擎（prepareThreadClassicSandbox），因此 409 分支的打开入口
+// （openThreadDuringHandoff）是真实实现，不再是可替换的 window 桩。该外壳同时
 // 断言本用例零非预期 warn/error、且请求只落在已登记端点上。
 //
 // 观察点（迁移后重钉，均为真实 IO / 公开状态）：
@@ -31,11 +31,11 @@ const OPS = 'public/src/modules/sidebar-operations.js';
 const WORKSPACE_ACTIONS = 'public/src/modules/workspace-actions.js';
 const THREAD_DOMAIN = 'public/src/modules/thread-store-domain.js';
 
-async function withActionsCase(fn) {
+async function withActionsCase(fn, { beforeActivateReply = async () => {}, agentId = 'coder', indexed = true } = {}) {
   const requests = [];
   const events = { alerts: [] };
   const host = {
-    id: 'coder',
+    id: agentId,
     source: 'prebuilt',
     kind: 'workspace',
     runtime_session_id: '',
@@ -48,12 +48,13 @@ async function withActionsCase(fn) {
   };
   // 409 指明的目标线程（服务端结论）：等待表面按 threadId 挂视图。
   const thread = {
-    threadId: 'wt-1', agentId: 'coder', headSessionId: 'sess-head',
+    threadId: 'wt-1', agentId, headSessionId: 'sess-head', revision: 2,
     sessionIds: ['sess-head'], status: 'rotating', handoffStartedAt: Date.now(),
   };
   const fetchStub = async (url, init) => {
     requests.push({ url: String(url), init });
     if (String(url).includes('/protoclaw/prebuilt_sessions/activate')) {
+      await beforeActivateReply();
       return {
         ok: false,
         status: 409,
@@ -67,6 +68,11 @@ async function withActionsCase(fn) {
         text: async () => 'conflict',
       };
     }
+    if (String(url).endsWith('/presentation')) return { ok: true, json: async () => ({ ok: true, thread }) };
+    if (String(url).includes('/session_messages?')) return { ok: true, json: async () => ({
+      ok: true, agentId, sessionId: 'sess-head', snapshotAvailable: true,
+      messages: [{ role: 'assistant', content: 'saved source body' }],
+    }) };
     return { ok: true, status: 200, json: async () => ({ ok: true, messages: [] }), text: async () => '' };
   };
 
@@ -76,21 +82,21 @@ async function withActionsCase(fn) {
     classic: (sandbox) => {
       prepareThreadClassicSandbox(sandbox, {
         getCurrentAgentRecord: () => host,
-        getCurrentHostAgentRecord: () => ({ id: 'coder', source: 'prebuilt', kind: 'workspace' }),
+        getCurrentHostAgentRecord: () => host,
         getRuntimeWorkspaceSessionId: () => '',
         setViewerSessionBinding: () => {},
         renderAgentList: () => {},
         renderCurrentMainView: () => {},
         updateQueueIndicator: () => {},
         updateThreadHeaderIndicator: () => {},
-        focusedAgentId: 'coder',
+        focusedAgentId: agentId,
         currentRuntimeAgentId: '',
         allAgents: [host],
       });
-      seedThreadFacts(sandbox, [thread]);
+      if (indexed) seedThreadFacts(sandbox, [thread]);
       sandbox.window.alert = (msg) => { events.alerts.push(String(msg)); };
       sandbox.run('window.ClawFW = window.ClawFW || {};'
-        + ' window.ClawFW.workspaceAgents = { selectForNewSession: function (agent, action) { return action; } };');
+        + ' window.ClawFW.workspaceAgents = { selectForNewSession: function (agent, action) { return action; }, getWelcomeName: function () { return "Fixture"; } };');
     },
     globals: {
       t: (key) => key,
@@ -104,6 +110,57 @@ async function withActionsCase(fn) {
     return fn({ c, requests, events, operations });
   });
 }
+
+test('迟到的 409 结算原操作，但不会把已离开的用户拉回等待表面', async () => {
+  const request = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  await withActionsCase(async ({ c, requests, events, operations }) => {
+    const opened = c.sandbox.run('window.runWorkspaceAction(\'{"type":"open_session","sessionId":"sess-head"}\', null)');
+    await request.promise;
+    c.sandbox.run('window.bumpNavigationGuard()');
+    reply.resolve();
+    await opened;
+    assert.equal(c.read('window.ClawThreads.activeConversation'), null);
+    assert.equal(requests.filter(row => row.url.includes('session_messages')).length, 0);
+    assert.deepEqual(events.alerts, []);
+    assert.equal(operations.listSidebarOperations().length, 0);
+  }, { beforeActivateReply: () => { request.resolve(); return reply.promise; } });
+});
+
+test('409 后等待线程刷新期间切走，刷新完成也不再进入旧对话', async () => {
+  const refreshStarted = Promise.withResolvers();
+  const refresh = Promise.withResolvers();
+  await withActionsCase(async ({ c, requests, events, operations }) => {
+    c.window.refreshThreads = () => { refreshStarted.resolve(); return refresh.promise; };
+    const action = { type: 'open_session', sessionId: 'sess-head' };
+    const opened = c.sandbox.run(`window.runWorkspaceAction(${JSON.stringify(action)}, null)`);
+    await refreshStarted.promise;
+    c.sandbox.run('window.bumpNavigationGuard()');
+    refresh.resolve();
+    await opened;
+    assert.equal(c.read('window.ClawThreads.activeConversation'), null);
+    assert.equal(requests.filter(row => row.url.includes('session_messages')).length, 0);
+    assert.deepEqual(events.alerts, []);
+    assert.equal(operations.listSidebarOperations().length, 0);
+  });
+});
+
+test('PH opens the ordinary thread chat from 409 without consulting the sidebar', async () => {
+  await withActionsCase(async ({ c, requests, events, operations }) => {
+    c.window.refreshThreads = () => { throw new Error('navigation must not refresh the sidebar'); };
+    const view = await c.load('public/src/modules/session-view-state.js');
+    const visits = await c.load('public/src/modules/conversation-visit.js');
+    const threadStore = await c.load('public/src/modules/thread-store.js');
+    await c.sandbox.run(`window.runWorkspaceAction(${JSON.stringify({ type: 'open_session', sessionId: 'sess-head' })}, null)`);
+    assert.equal(visits.readConversationVisit()?.threadId, 'wt-1');
+    assert.notEqual(c.window.ClawThreads.activeConversation?.awaitSurface, true);
+    await threadStore.refreshThreadPresentation();
+    assert.equal(view.readCurrentSessionViewState().messages[0]?.content, 'saved source body');
+    assert.equal(requests.filter(r => r.url.includes('/activate')).length, 1);
+    assert.equal(operations.listSidebarOperations().length, 0);
+    assert.deepEqual(events.alerts, []);
+  }, { agentId: 'programming-helper', indexed: false });
+});
 
 test('409 挡板：结算侧栏操作、只发起一次 activate、直接进等待表面', async () => {
   await withActionsCase(async ({ c, requests, events, operations }) => {

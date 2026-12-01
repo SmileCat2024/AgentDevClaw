@@ -321,8 +321,9 @@ describe('remote session history merge (R2-01)', () => {
     // 就绪观察按集成期契约留空（目录未出现）：激活请求形状与命名空间寻址才是本用例断言点。
     await withRemoteActivateCase({
       fetchStub: async (url, init) => {
-        requests.push({ url: String(url).split('?')[0], init });
-        return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' };
+        const pathname = String(url).split('?')[0];
+        requests.push({ url: pathname, init });
+        return { ok: true, status: 200, json: async () => pathname.endsWith('/messages') ? { messages: [] } : { ok: true }, text: async () => '' };
       },
     }, async (c, { consoleLines }) => {
       c.window.RemoteConnections.getEntryHostNamespaceId = (id) => (

@@ -98,6 +98,7 @@ async function withPersistentInputCase(fn) {
   let attachmentKey = 'runtime-1::session-old';
   const submitCalls = [];
   let fetchImpl = async () => { throw new Error('unexpected fetch'); };
+  let submitImpl = async () => ({ ok: true, deliveryAttempt: { delivered: 1 } });
   const logs = captureConsoleLogs();
   try {
     const result = await withP2EsmCase({
@@ -110,7 +111,7 @@ async function withPersistentInputCase(fn) {
         getActiveThreadInputTarget: () => ({ threadId: 'th-1' }),
         submitThreadInput: async (threadId, payload) => {
           submitCalls.push({ threadId, payload });
-          return { ok: true, deliveryAttempt: { delivered: 1 } };
+          return submitImpl();
         },
         SessionReference: {
           activeKey: () => attachmentKey,
@@ -178,6 +179,7 @@ async function withPersistentInputCase(fn) {
         textarea,
         submitCalls,
         setFetch: (impl) => { fetchImpl = impl; },
+        setSubmit: (impl) => { submitImpl = impl; },
         setAttachmentKey: (key) => { attachmentKey = key; },
       });
     });
@@ -226,6 +228,63 @@ test('thread direct-delivery submit clears pending images on success', async () 
     assert.equal(textarea.value, '', 'the sent draft is cleared with its attachments');
   });
 
+  assert.deepEqual(logs, [], `unexpected console output: ${describeLogs(logs)}`);
+});
+
+for (const scenario of ['unchanged', 'retyped same text', 'reopened same thread']) {
+  test(`thread acknowledgment only consumes the submitted draft and images: ${scenario}`, async () => {
+    const { logs } = await withPersistentInputCase(async ({ c, persistent, textarea, submitCalls, setSubmit }) => {
+      const { selectEditableConversation, closeConversationVisit } = await c.load('public/src/modules/conversation-visit.js');
+      const composer = await c.load('public/src/modules/input-composer.js');
+      const open = () => selectEditableConversation({ agentId: 'programming-helper', sessionId: 'session-old', threadId: 'th-1' });
+      open();
+      const posted = Promise.withResolvers();
+      const receipt = Promise.withResolvers();
+      setSubmit(() => { posted.resolve(); return receipt.promise; });
+      const original = { path: '/uploads/original.png', mediaType: 'image/png', _hostKey: 'local' };
+      const later = { path: '/uploads/later.png', mediaType: 'image/png', _hostKey: 'local' };
+      persistent.__testInputState.imageBucket.push(original);
+      const submission = persistent.submitQueuedInput();
+      await posted.promise;
+      assert.equal(submitCalls[0].threadId, 'th-1');
+      assert.deepEqual(submitCalls[0].payload.images.map(image => image.path), [original.path]);
+      if (scenario === 'reopened same thread') { closeConversationVisit(); open(); }
+      if (scenario === 'retyped same text') {
+        textarea.value = 'intermediate edit';
+        composer._cacheSessionInput(textarea);
+        textarea.value = '看看这张图';
+        composer._cacheSessionInput(textarea);
+      }
+      persistent.__testInputState.imageBucket.push(later);
+      receipt.resolve({ ok: true, deliveryAttempt: { delivered: 0 } });
+      await submission;
+      assert.equal(textarea.value, scenario === 'unchanged' ? '' : '看看这张图');
+      assert.deepEqual(persistent.__testInputState.imageBucket, [later]);
+    });
+    assert.deepEqual(logs, [], `unexpected console output: ${describeLogs(logs)}`);
+  });
+}
+
+test('a thread send waiting for an attachment is not canceled by a runtime binding change', async () => {
+  const { logs } = await withPersistentInputCase(async ({ c, persistent, submitCalls }) => {
+    const { selectEditableConversation } = await c.load('public/src/modules/conversation-visit.js');
+    const orchestration = await c.load('public/src/modules/orchestration-state.js');
+    selectEditableConversation({ agentId: 'programming-helper', sessionId: 'session-old', threadId: 'th-1' });
+    const started = Promise.withResolvers();
+    const uploaded = Promise.withResolvers();
+    const entry = { mediaType: 'image/png', _hostKey: 'local', get _uploadPromise() { started.resolve(); return uploaded.promise; } };
+    persistent.__testInputState.imageBucket.push(entry);
+    const submission = persistent.submitQueuedInput();
+    await started.promise;
+    orchestration.setCurrentRuntimeAgentId(null);
+    orchestration.setSwitchEpoch(1);
+    entry.path = '/uploads/original.png';
+    uploaded.resolve();
+    await submission;
+    assert.equal(submitCalls.length, 1);
+    assert.equal(submitCalls[0].threadId, 'th-1');
+    assert.equal(submitCalls[0].payload.images[0].path, entry.path);
+  });
   assert.deepEqual(logs, [], `unexpected console output: ${describeLogs(logs)}`);
 });
 

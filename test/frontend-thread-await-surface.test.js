@@ -8,7 +8,7 @@
 //      挡板仍在新鲜窗 → 继续等待（不误杀慢接续）。
 //
 // 装载路线（P2 配方第三节 + thread-store 交互域拆分）：交互入口
-// （openConversationTarget / enterThreadAwaitView）已迁 thread-store-domain，
+// （openConversationTarget / openThreadDuringHandoff）已迁 thread-store-domain，
 // 经 withP2EsmCase 的 `c.load` 真实 import；刷新引擎与事实对账仍是 classic，
 // 用 `prepareThreadClassicSandbox` 装同一沙箱（真实先行脚本序提供宿主工厂）。
 // 等待表面用到的会话视图原语（captureSessionViewToken / commitSessionViewPatch）
@@ -242,7 +242,7 @@ test('挡板长时间未收敛（status 仍 rotating）→ 继续等待，不得
   });
 });
 
-test('enterThreadAwaitView：按 threadId 直接挂等待表面，不发起 activate 请求', async () => {
+test('openThreadDuringHandoff：按 threadId 直接挂等待表面，不发起 activate 请求', async () => {
   // 409 分支的专用入口：服务端已判定接续中，前端只挂视图。若此处再走
   // openConversationTarget，会重新读本地线程缓存判挡板并再次发起请求，
   // 与 409 构成循环（一次点击堆出大量「正在启动新会话…」占位）。
@@ -258,7 +258,7 @@ test('enterThreadAwaitView：按 threadId 直接挂等待表面，不发起 acti
       return okJson({ ok: true, messages: HANDOFF_MSGS });
     },
   }, async ({ c, domain }) => {
-    const result = await domain.enterThreadAwaitView({ threadId: 'wt-1' });
+    const result = await domain.openThreadDuringHandoff({ threadId: 'wt-1' });
     assert.equal(result.ok, true);
 
     const selected = c.window.ClawThreads.activeConversation;

@@ -9,7 +9,10 @@ function fixture(overrides = {}) {
     switchEpoch: 0, runtimeId: 'old', focusedAgentId: 'old', readOnlyMode: false,
     followLatest: false, restoredScrollTop: 120 };
   const host = {
-    state, setTimeout: fn => { timers.push(fn); }, switchAgent: async id => calls.push(['switch', id]),
+    state, setTimeout: fn => { timers.push(fn); }, switchAgent: async id => {
+      calls.push(['switch', id]);
+      return { switched: true };
+    },
     hasPendingNavigation: () => true, bumpNavigationGuard: () => { state.navigationEpoch++; },
     closeContextMenu() {}, findAgent: () => null, isWorkspaceHost: () => false,
     runtimeId: agent => agent.id, agentRuntimeId: agent => agent.id, isRemote: () => false,
@@ -34,9 +37,7 @@ function fixture(overrides = {}) {
 }
 
 function deferred() {
-  let resolve;
-  const promise = new Promise(done => { resolve = done; });
-  return { promise, resolve };
+  return Promise.withResolvers();
 }
 
 test('deferred switches coalesce to the newest request and preserve caller results', async () => {
@@ -99,6 +100,44 @@ test('late notification cannot change calling state after another runtime is sel
   await Promise.resolve();
   assert.deepEqual(f.calls.filter(c => c[0] === 'calling'), []);
 });
+
+test('notification parsed after leaving and returning to the same runtime is ignored', async () => {
+  const body = deferred();
+  const parsing = deferred();
+  let fetches = 0;
+  const f = fixture({
+    fetch: async () => ++fetches === 1 ? { ok: true, json: () => { parsing.resolve(); return body.promise; } }
+      : { ok: true, json: async () => ({ calling: false }) },
+    isCalling: data => data.calling,
+  });
+  await f.switchAgent('a');
+  await parsing.promise;
+  await f.switchAgent('b');
+  await f.switchAgent('a');
+  await new Promise(setImmediate);
+  assert.ok(f.calls.some(c => c[0] === 'calling' && c[1] === 'a' && c[2] === false));
+  const before = f.calls.length;
+  body.resolve({ calling: true });
+  await new Promise(setImmediate);
+  assert.equal(f.state.runtimeId, 'a');
+  assert.equal(f.calls.length, before);
+});
+
+for (const outcome of ['success', 'error']) {
+  test(`a newer navigation without a runtime switch fences old ${outcome} and its caller receipt`, async () => {
+    const load = deferred();
+    const f = fixture({ switchAgent: id => f.switchAgent(id), loadData: () => load.promise });
+    const switching = f.requestSwitch('a', 'search-result');
+    f.timers[0]();
+    assert.equal(f.state.runtimeId, 'a');
+    // A new navigation can begin while the existing runtime is still bound.
+    f.state.navigationEpoch++;
+    if (outcome === 'success') load.resolve();
+    else load.reject(new Error('old network failure'));
+    assert.deepEqual(await switching, { switched: false, reason: 'superseded' });
+    assert.deepEqual(f.calls.filter(c => ['clearLoading', 'loadAgents', 'alert'].includes(c[0])), []);
+  });
+}
 
 test('notification prewarm updates calling state for the still-selected runtime', async () => {
   const f = fixture({ fetch: async () => ({ ok: true, json: async () => ({ calling: true }) }), isCalling: () => true });

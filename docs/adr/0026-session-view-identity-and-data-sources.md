@@ -3,6 +3,8 @@
 日期：2026-10-11  
 状态：已接受
 
+> 本地编辑与视口状态的目标归属，以及页面寿命与换头呈现的后续裁决，见 [ADR-0064](0064-chat-host-conversation-lifetime.md)（已实施于本地编程小助手；验证证据与限制见 [实施计划](../plans/2026-11-30-chat-host-continuity.md)）。Session 内容权威与数据隔离不变。
+
 ## 背景与问题
 
 Claw 的聊天界面以 Viewer runtime 为主要数据入口：消息、工具、输入请求、概览、待办与运行状态由多个端点读取，再写入前端当前视图。另一方面，Session 的持久快照由服务端保存，Thread 维护 head、接续状态与待投递输入。接续期间旧 head runtime 已退役而 successor 尚未就绪，用户仍应能查看上一棒 Session 的历史内容；此时 runtime 不是可用的消息读取源。

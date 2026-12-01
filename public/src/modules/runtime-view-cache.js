@@ -58,8 +58,7 @@ export function createRuntimeViewCache(host) {
     const match = /^host:([^|]+)\|session:(.+)$/.exec(String(contextKey || '').trim());
     const agent = match?.[1].trim();
     const session = match?.[2].trim();
-    if (agent && session) host.patch({ identity: host.normalizeIdentity({ agentId: agent, sessionId: session }) });
-    // Identity changes clear previous content. Restore the snapshot separately.
+    if (agent && session) restorePatch.identity = host.normalizeIdentity({ agentId: agent, sessionId: session });
     host.patch(restorePatch);
     host.setRestoredScrollTop(typeof cached.scrollTop === 'number' ? cached.scrollTop : null);
     if (cached.scrollAnchor) host.restoreAnchor(cached.scrollAnchor);

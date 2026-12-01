@@ -83,6 +83,8 @@ import { t } from './i18n.js';
 import { escapeHtml } from './modules/markdown-utils.js';
 import { getCurrentLanguage, showAgentStartError } from './modules/i18n-environment-state.js';
 import { invoke } from './modules/transport.js';
+import { closeConversationVisit, notifyConversationHandoffChanged, readConversationVisit } from './modules/conversation-visit.js';
+import { submitManualHandoff } from './modules/manual-thread-handoff.js';
 import { domRefs } from './modules/p2-bootstrap-dom.js';
 import { callActivity } from './modules/p2-bootstrap-call-activity.js';
 import { chatSurface } from './modules/p2-bootstrap-chat-surface.js';
@@ -543,6 +545,17 @@ function createCompactResumeHost() {
     // window.fetch 时两条通道分叉。
     fetch: (...args) => window.fetch(...args),
     idempotencyKey: () => newIdempotencyKey(),
+    submitThreadHandoff: body => {
+      const visit = readConversationVisit();
+      const threadId = visit?.kind === 'thread' && visit.agentId === body.agentId
+        && readCurrentSessionViewState().identity?.sessionId === body.sessionId
+        ? visit.threadId : window.getThreadForSession?.(body.agentId, body.sessionId)?.threadId;
+      if (!threadId || body.agentId !== 'programming-helper') return;
+      return submitManualHandoff(threadId, body, {
+        fetch: (...args) => window.fetch(...args),
+        changed: id => notifyConversationHandoffChanged(id),
+      }, visit);
+    },
     refreshThreads: () => { if (typeof window.refreshThreads === 'function') window.refreshThreads(true).catch(() => {}); },
   };
 }
@@ -580,6 +593,7 @@ function createWorkspaceSessionNavigationHost() {
     saveCache: (id, key) => saveCurrentRuntimeToCache(id, key),
     contextKey: (id) => getRuntimeContextKey(id),
     selectLoading: (agentId) => {
+      closeConversationVisit();
       setFocusedAgentId(agentId);
       setCurrentRuntimeAgentId(null);
       applySessionViewPatch({ identity: { agentId, sessionId: '' } });
@@ -709,7 +723,7 @@ function createRuntimeSwitchHost() {
       get restoredScrollTop() { return _restoredScrollTop; },
       set restoredScrollTop(value) { setRestoredScrollTop(value); },
     },
-    switchAgent: (id) => window.switchAgent(id),
+    switchAgent: (id, options) => window.switchAgent(id, options),
     setTimeout: (callback, delay) => setTimeout(callback, delay),
     hasPendingNavigation: (agent) => typeof window.hasPendingSessionNavigation === 'function' && window.hasPendingSessionNavigation(agent),
     bumpNavigationGuard: () => window.bumpNavigationGuard(),
@@ -870,6 +884,18 @@ function createRuntimeNotFoundHost() {
     fallback: (record) => window.resolveWorkspaceFallbackAgentId(record),
     patch: (token, patch, effect) => commitSessionViewPatch(token, patch, effect),
     emptyTodo: () => getEmptyTodoPlan(),
+    detachRuntime: (id) => {
+      callActivity._agentCallActive.delete(id);
+      window.clearInterruptSuppression(id);
+      const record = window.getRuntimeRecord(id);
+      if (record) { record.callActive = false; record.connected = false; }
+      setCurrentRuntimeAgentId(null);
+      setSwitchEpoch(_switchEpoch + 1);
+      window.resetRuntimeStatusForSwitch();
+      applySessionViewPatch({ connected: false, inputRequests: [], todoPlan: getEmptyTodoPlan() });
+      window._syncPersistentActionButton();
+      window.renderCurrentMainView();
+    },
     clearView: (id, failed, fallback) => {
       callActivity._agentCallActive.delete(id);
       window.clearInterruptSuppression(id);
@@ -1063,6 +1089,8 @@ function createPollCycleHost() {
 // _getSessionInputCacheKey retained here — shared by many domains (poll, input-render, etc.)
 // Use the same immutable runtime-context identity as rendering and optimistic data.
 function _getSessionInputCacheKey() {
+  const conversation = readConversationVisit();
+  if (conversation) return conversation.key;
   // 一致性校验（getActiveThreadInputTarget）：线程键只在当前视图确属该
   // 线程时使用——残留指向不得把别的会话的草稿写进线程键（会话隔离）。
   const threadId = String(window.getActiveThreadInputTarget?.()?.threadId || '').trim();

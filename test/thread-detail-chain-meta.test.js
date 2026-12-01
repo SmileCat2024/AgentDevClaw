@@ -43,9 +43,10 @@ function makeMockApp() {
   };
 }
 
-async function callDetailRoute(app, threadId) {
-  const handlers = app.routes['GET /protoclaw/threads/:threadId'];
-  assert.ok(handlers, 'route not registered: GET /protoclaw/threads/:threadId');
+async function callDetailRoute(app, threadId, suffix = '') {
+  const route = `GET /protoclaw/threads/:threadId${suffix}`;
+  const handlers = app.routes[route];
+  assert.ok(handlers, `route not registered: ${route}`);
   const handler = handlers[handlers.length - 1];
   const res = {
     statusCode: 200,
@@ -59,6 +60,33 @@ async function callDetailRoute(app, threadId) {
 
 before(async () => { base = mkdtempSync(path.join(os.tmpdir(), 'claw-chain-meta-')); });
 after(async () => { if (base) await fs.rm(base, { recursive: true, force: true }); });
+
+it('selected thread read reports committed head and revision even without a runtime or sidebar metadata', async () => {
+  const control = makeControl();
+  const app = makeMockApp();
+  setupThreadRoutes(app, { json: () => () => {} }, {
+    control,
+    resolveSessionChainMeta: async () => assert.fail('selected chat must not hydrate history'),
+    resolveSessionTitle: async () => assert.fail('selected chat must not hydrate sidebar title'),
+  });
+  const root = await control.core.start({
+    sessionRef: { agentId: 'programming-helper', sessionId: 'root' }, identity: 'coder',
+  });
+  const read = () => callDetailRoute(app, root.threadId, '/presentation');
+  await control.core.beginSessionHandoff({ threadId: root.threadId, fromSessionId: 'root', reason: 'trim', seedContinuation: false });
+  const during = await read();
+  assert.equal(during.statusCode, 200);
+  assert.equal(during.body.thread.headSessionId, 'root');
+  assert.equal(during.body.thread.status, 'rotating');
+  assert.equal(during.body.thread.headViewerAgentId, null);
+  await control.core.advanceHead({ threadId: root.threadId, fromSessionId: 'root', toSessionId: 'next', endKind: 'trim' });
+  const after = await read();
+  assert.equal(after.statusCode, 200);
+  assert.equal(after.body.thread.headSessionId, 'next');
+  assert.equal(after.body.thread.status, 'open');
+  assert.ok(after.body.thread.revision > during.body.thread.revision);
+  assert.equal(after.body.thread.headViewerAgentId, null);
+});
 
 describe('GET /protoclaw/threads/:threadId sessionChainMeta', () => {
   it('merges chain facts with session index metadata, newest first', async () => {

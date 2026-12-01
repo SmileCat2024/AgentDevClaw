@@ -23,7 +23,7 @@ function createSwitchAgentSandbox({
     focusedAgentId,
     currentRuntimeAgentId,
     hasPendingSessionNavigation: () => false,
-    bumpNavigationGuard: () => {},
+    bumpNavigationGuard: () => ctx.run('_navigationGuardEpoch++'),
     closeAgentContextMenu: () => {},
     isWorkspaceHostUnit: (agent) => agent?.source === 'prebuilt' && agent?.id === 'coder',
     isWorkspaceSurfaceUnit: (agent) => agent?.source === 'prebuilt' && agent?.id === 'coder',
@@ -36,7 +36,7 @@ function createSwitchAgentSandbox({
     selectWorkspaceSurface: (agentId) => { calls.selectSurface.push(agentId); },
     loadAgentData: async () => { throw new Error('loadAgentData must not run for workspace-surface hosts'); },
   });
-  ctx.run('let pendingSwitchTarget = null; let _switchEpoch = 0;');
+  ctx.run('let pendingSwitchTarget = null; let _switchEpoch = 0; let _navigationGuardEpoch = 0;');
   installRuntimeSwitch(ctx);
   return { ctx, calls };
 }
@@ -88,7 +88,7 @@ test('awaitSessionId（接续等待表面）：透传给 selectWorkspaceSurface�
     focusedAgentId: 'coder',
     currentRuntimeAgentId: '',
     hasPendingSessionNavigation: () => false,
-    bumpNavigationGuard: () => {},
+    bumpNavigationGuard: () => ctx.run('_navigationGuardEpoch++'),
     closeAgentContextMenu: () => {},
     isWorkspaceHostUnit: (agent) => agent?.source === 'prebuilt' && agent?.id === 'coder',
     isWorkspaceSurfaceUnit: (agent) => agent?.source === 'prebuilt' && agent?.id === 'coder',
@@ -103,7 +103,7 @@ test('awaitSessionId（接续等待表面）：透传给 selectWorkspaceSurface�
     },
     loadAgentData: async () => { throw new Error('等待表面下 loadAgentData 不应触发'); },
   });
-  ctx.run('let pendingSwitchTarget = null; let _switchEpoch = 0;');
+  ctx.run('let pendingSwitchTarget = null; let _switchEpoch = 0; let _navigationGuardEpoch = 0;');
   installRuntimeSwitch(ctx);
 
   await ctx.run('window.switchAgent("coder", { awaitSessionId: "session-42" })');

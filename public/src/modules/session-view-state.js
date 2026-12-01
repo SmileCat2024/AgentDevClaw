@@ -219,16 +219,11 @@ export function applySessionViewPatch(patch) {
   }
   const identityBefore = getCurrentSessionViewIdentity();
   const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
-  const nextIdentity = has('identity')
-    ? normalizeSessionViewIdentity(patch.identity)
-    : null;
-  const identityChanged = has('identity') && (() => {
-    const current = getCurrentSessionViewIdentity();
-    return current?.agentId !== nextIdentity?.agentId || current?.sessionId !== nextIdentity?.sessionId;
-  })();
+  const nextIdentity = has('identity') ? normalizeSessionViewIdentity(patch.identity) : null;
+  const identityChanged = has('identity') && (identityBefore?.agentId !== nextIdentity?.agentId
+    || identityBefore?.sessionId !== nextIdentity?.sessionId);
   if (identityChanged) {
     patch = {
-      ...patch,
       messages: [],
       inputRequests: [],
       toolRenderConfigs: {},
@@ -238,10 +233,14 @@ export function applySessionViewPatch(patch) {
       todoPlan: typeof window.getEmptyTodoPlan === 'function' ? window.getEmptyTodoPlan() : {},
       sessionMeta: null,
       connected: false,
+      // An explicit snapshot belongs to the incoming session. A navigation
+      // with no snapshot clears the old fields rather than inheriting them.
+      ...(nextIdentity?.sessionId ? patch : {}),
+      identity: nextIdentity,
     };
   }
   if (has('identity')) {
-    setSessionViewIdentity(normalizeSessionViewIdentity(patch.identity));
+    setSessionViewIdentity(nextIdentity);
   }
   if (has('messages')) {
     const messages = Array.isArray(patch.messages) ? patch.messages : [];
@@ -255,12 +254,6 @@ export function applySessionViewPatch(patch) {
     const requests = Array.isArray(patch.inputRequests) ? patch.inputRequests : [];
     setCurrentInputRequests(requests);
     window.lastInputRequests = requests;
-    // 工单 037：inputRequests 的规范写入点即输入面的唯一变更声明通道——
-    // 写入本身就触发输入面渲染，调用方不再手动 reset 签名 + 调 render。
-    // 渲染器未加载时（部分测试沙箱 / 早期启动）声明为 no-op。
-    if (typeof window.notifyInputSurfaceChanged === 'function') {
-      window.notifyInputSurfaceChanged(requests);
-    }
   }
   if (has('toolRenderConfigs')) {
     setToolRenderConfigs(patch.toolRenderConfigs && typeof patch.toolRenderConfigs === 'object'
@@ -313,15 +306,17 @@ export function applySessionViewPatch(patch) {
   const identityAfter = getCurrentSessionViewIdentity();
   const identityFieldsChanged = identityBefore?.agentId !== identityAfter?.agentId
     || identityBefore?.sessionId !== identityAfter?.sessionId;
-  if (identityFieldsChanged || (!identityBefore && identityAfter)) {
-    setSessionViewGeneration(_sessionViewGeneration + 1);
-    // 会话视图变更事件：生效身份落地即同步广播，供右侧面板（文件面板等）
-    // 订阅刷新，替代各面板自建轮询（vm 沙箱无 DOM 宿主时静默跳过）。
-    if (typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
-      window.dispatchEvent(new window.CustomEvent('claw:session-view-changed', {
-        detail: { identity: identityAfter },
-      }));
-    }
+  if (identityFieldsChanged) setSessionViewGeneration(_sessionViewGeneration + 1);
+  const committedGeneration = _sessionViewGeneration;
+  // Both synchronous observers must see the committed data and token generation.
+  if (has('inputRequests') && typeof window.notifyInputSurfaceChanged === 'function') {
+    window.notifyInputSurfaceChanged(currentInputRequests);
+  }
+  if (identityFieldsChanged && _sessionViewGeneration === committedGeneration
+      && typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
+    window.dispatchEvent(new window.CustomEvent('claw:session-view-changed', {
+      detail: { identity: identityAfter },
+    }));
   }
 }
 

@@ -47,8 +47,7 @@ import {
 // chipsHtml 渲染又漂回有引用的桶（pill 残留）。
 const _sessionReferences = new Map(); // key → [{ agentId, sessionId, sessionType, title }]
 
-function _refs() {
-  const key = activeReferenceKey();
+function _refs(key = activeReferenceKey()) {
   let refs = _sessionReferences.get(key);
   if (!Array.isArray(refs)) {
     refs = [];
@@ -177,9 +176,9 @@ export function consumeSessionReferences() {
 }
 
 /** 发送失败归还（consume 取走的引用原样放回），不覆盖期间新挂的引用。 */
-export function restoreSessionReferences(refs) {
+export function restoreSessionReferences(refs, key = activeReferenceKey()) {
   if (!Array.isArray(refs) || refs.length === 0) return;
-  const current = _refs();
+  const current = _refs(key);
   for (const ref of refs) {
     if (ref && typeof ref.sessionId === 'string' && !current.some(r => _refKey(r) === _refKey(ref))) {
       current.push(ref);

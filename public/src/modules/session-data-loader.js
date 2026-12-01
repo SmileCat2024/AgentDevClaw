@@ -34,15 +34,19 @@ export function createSessionDataLoader(host) {
       };
       const fetchJson = async (endpoint) => {
         const response = await host.fetch(`/api/agents/${agentId}/${endpoint}`);
-        if (endpoint === 'todo' && !response.ok) return host.emptyTodo();
+        if (!response.ok) {
+          if (endpoint === 'todo') return host.emptyTodo();
+          throw new Error(`${endpoint} returned HTTP ${response.status}`);
+        }
         return response.json();
       };
       // Independent producers share one visit token. Body paint never waits for
       // auxiliary panels, tools or detail, and their failures cannot discard it.
       const messages = loadPart('messages', async () => {
         const data = await fetchJson('messages');
+        if (!Array.isArray(data?.messages)) throw new Error('Invalid runtime messages snapshot');
         if (!host.isCurrent(token) || !host.messagesCurrent(token)) return;
-        host.patch(token, { messages: host.attachTimestamps(data.messages || [], data.timestamps) }, ({ current }) => {
+        host.patch(token, { messages: host.attachTimestamps(data.messages, data.timestamps) }, ({ current }) => {
           host.recheckTitle();
           if (current.messages.length > 0) host.clearLoading();
           host.updateRollback();

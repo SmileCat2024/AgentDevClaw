@@ -17,7 +17,9 @@ export function checkProtocolModel(module, cases) {
     const config = path.join(output, `${item.name}.cfg`);
     const constants = Object.entries(item.constants).map(([key, value]) =>
       ` ${key} = ${typeof value === 'boolean' ? String(value).toUpperCase() : JSON.stringify(value)}`);
-    writeFileSync(config, `SPECIFICATION Spec\nCONSTANTS\n${constants.join('\n')}\nINVARIANTS ${item.checks.join(' ')}\n${item.property ? `PROPERTY ${item.property}\n` : ''}`);
+    const lines = ['SPECIFICATION Spec', 'CONSTANTS', ...constants, `INVARIANTS ${item.checks.join(' ')}`];
+    if (item.property) lines.push(`PROPERTY ${item.property}`);
+    writeFileSync(config, lines.concat('').join('\n'));
     console.log(`START ${module}:${item.name}`);
     const run = spawnSync(process.env.JAVA || 'java', ['-XX:+UseParallelGC', '-Xmx1g', '-jar', jar,
       '-workers', '1', '-seed', '1', '-fp', '0', '-metadir', path.join(output, `states-${item.name}`),
@@ -29,7 +31,7 @@ export function checkProtocolModel(module, cases) {
       ? text.includes(`Invariant ${item.violation} is violated.`) && text.includes('State 1:')
       : item.temporalFailure ? text.includes('Temporal properties were violated.')
         : text.includes('Model checking completed. No error has been found.') && text.includes('0 states left on queue.'));
-    const states = /([\d,]+) states generated, ([\d,]+) distinct states found, ([\d,]+) states left on queue/.exec(text);
+    const states = /([0-9,]+) states generated, ([0-9,]+) distinct states found, ([0-9,]+) states left on queue/.exec(text);
     const result = { name: item.name, exit: run.status, expected, matched,
       ...(states ? { generated: states[1], distinct: states[2], remaining: states[3] } : {}),
       ...(run.error ? { error: run.error.message } : {}) };

@@ -23,7 +23,7 @@ const DOMAIN = 'public/src/modules/thread-store-domain.js';
 
 const MOVED = [
   'getThreadPendingTexts',
-  'enterThreadAwaitView',
+  'openThreadDuringHandoff',
   'openConversationTarget',
   'registerSessionActivateTarget',
   'submitThreadInput',

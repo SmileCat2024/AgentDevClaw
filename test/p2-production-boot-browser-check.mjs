@@ -49,13 +49,16 @@
  * 生产实现，只把网络对端换成本地 mock。
  *
  * 用法：node test/p2-production-boot-browser-check.mjs
- * 退出码 0 = 全部通过。
+ * 可单跑 ADR-0064 的聊天连续性探针：追加 --chat-continuity（含页面刷新后恢复
+ * 对话、随后 Runtime 消失的场景）。
+ * 退出码 0 = 当前模式全部通过。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { checkChatHostContinuity, checkChatReloadContinuity, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -286,10 +289,13 @@ function resetGate(paths = ['/src/modules/kernel-entry.js', '/src/modules/boot.j
   gatedModulePaths = new Set(paths);
 }
 
-function createMockServer() {
+function createMockServer(override) {
   return http.createServer(async (req, res) => {
-    const { pathname } = new URL(req.url, 'http://127.0.0.1');
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const { pathname } = url;
     requests.push({ method: req.method, url: req.url, at: Date.now() });
+    if (override?.({ req, res, url, send: (body, status) => sendJson(res, body, status),
+      workspace: WORKSPACE, viewer: VIEWER, sendSse: () => sendSse(res) })) return;
 
     if (pathname === '/' || pathname === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
@@ -361,6 +367,13 @@ function createMockServer() {
     }
     if (pathname === '/api/feature-ui/ui-prefs') {
       sendJson(res, { ok: true, prefs: {} });
+      return;
+    }
+    if (pathname === '/api/feature-ui/layout' && req.method === 'PUT') {
+      let body = '';
+      for await (const chunk of req.setEncoding('utf8')) body += chunk;
+      const { layout } = JSON.parse(body);
+      sendJson(res, { ok: true, layout });
       return;
     }
     if (pathname === '/protoclaw/model_config') {
@@ -929,7 +942,10 @@ async function runDeferredRailClickProbe(browser, port) {
 }
 
 async function run() {
-  const server = createMockServer();
+  const chatOnly = process.argv.includes('--chat-continuity');
+  const chatResponses = chatOnly ? createChatContinuityResponses() : null;
+  if (chatOnly) resetGate([]);
+  const server = createMockServer(chatResponses?.respond);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
   // browser 在 try 内获取：launch 失败（例如缺 chromium）时 finally 仍会关掉
@@ -940,6 +956,13 @@ async function run() {
     browser = await chromium.launch({
       executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     });
+    if (chatOnly) {
+      await checkChatHostContinuity(browser, `http://127.0.0.1:${port}`, chatResponses);
+      await checkChatReloadContinuity(browser, `http://127.0.0.1:${port}`, chatResponses);
+      assert.deepEqual(unhandled, [], `Unexpected browser requests: ${unhandled.join(' | ')}`);
+      console.log('Chat host continuity browser check: PASS');
+      return;
+    }
     // 两轮跑在不同页面上、互不依赖：一轮失败不得遮住另一轮的失败证据（都会
     // 打印完整断言信息），汇总后仍以非零退出码失败——不是容错，是多点取证。
     const phaseFailures = [];
@@ -959,8 +982,8 @@ async function run() {
       const pageErrors = pageFailureSets.flatMap((set) => set.pageErrors);
       const consoleErrors = pageFailureSets.flatMap((set) => set.consoleErrors);
       assert.deepEqual(pageErrors, [], `两轮合计出现 pageerror：${pageErrors.join(' | ')}`);
-      assert.deepEqual(consoleErrors, [], `两轮合计出现 console error：${consoleErrors.join(' | ')}`);
       assert.deepEqual(unhandled, [], `两轮合计出现未 mock 的请求：${unhandled.join(' | ')}`);
+      assert.deepEqual(consoleErrors, [], `两轮合计出现 console error：${consoleErrors.join(' | ')}`);
     });
     if (phaseFailures.length > 0) {
       throw new AggregateError(

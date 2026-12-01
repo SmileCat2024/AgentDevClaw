@@ -259,6 +259,7 @@ function createWireFetch(fixture) {
     if (target.startsWith('/protoclaw/get_connected_agents')) return jsonResponse(fixture.connected);
     if (target.startsWith('/protoclaw/get_prebuilt_agents')) return jsonResponse([]);
     if (target === '/api/agents') return jsonResponse({ agents: fixture.viewerAgents });
+    if (target.split('?')[0].endsWith('/messages')) return jsonResponse({ messages: [] });
     if (target.startsWith('/protoclaw/ph_project/projects')) return jsonResponse({ projects: [] });
     if (target.startsWith('/protoclaw/session_trim_preview')) return jsonResponse({ rounds: [], messages: [] });
     if (target.startsWith('/protoclaw/threads/')) return jsonResponse({ ok: true, threadId: 'wt-1', cleanup: {} });

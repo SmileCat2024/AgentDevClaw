@@ -15,6 +15,8 @@
  */
 
 import { escapeHtml } from './markdown-utils.js';
+import { attachMessagesTimestamps } from './message-timestamps.js';
+export { attachMessagesTimestamps };
 
 // 分隔线触发阈值：与上一条用户消息的最小时间间隔
 var TIME_SEPARATOR_GAP_MS = 5 * 60 * 1000;
@@ -25,26 +27,6 @@ var TIME_SEPARATOR_GAP_MS = 5 * 60 * 1000;
 // 不一致只会退化为"分隔线随真实消息晚一点出现"（现状行为），绝不
 // 出现"预渲染后又被真实行判定撤回"的反向跳动。
 var ECHO_SEPARATOR_SLACK_MS = 30 * 1000;
-
-/**
- * 把 timestamps 平行表合并进消息对象副本（_ts 字段）。
- *
- * 表缺失 / 长度失配（旧 runtime 未推送时间数据）时原样返回消息数组，
- * 渲染层按"无时间锚"降级（不显示时间线）。已在位的相同 _ts 不重拷贝，
- * 保持消息对象引用稳定（供各处浅比较 / 缓存使用）。
- */
-export function attachMessagesTimestamps(messages, timestamps) {
-  if (!Array.isArray(messages) || !Array.isArray(timestamps)
-    || timestamps.length !== messages.length) {
-    return messages;
-  }
-  return messages.map(function (msg, i) {
-    var ts = timestamps[i];
-    if (typeof ts !== 'number' || !Number.isFinite(ts)) ts = null;
-    if (ts === null || msg && typeof msg === 'object' && msg._ts === ts) return msg;
-    return Object.assign({}, msg, { _ts: ts });
-  });
-}
 
 /**
  * 判断 index 处消息是否应渲染时间分隔线；应渲染时返回时间戳，否则 null。

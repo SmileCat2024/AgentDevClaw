@@ -16,7 +16,7 @@
  * 派生）。其他工作空间无线程数据，本模块所有入口均为 no-op / 空输出。
  *
  * ESM 拆分（P2 · thread-store 交互域批次）：交互入口与暂存文本查询已迁
- * `thread-store-domain.js`（openConversationTarget / enterThreadAwaitView /
+ * `thread-store-domain.js`（openConversationTarget / openThreadDuringHandoff /
  * registerSessionActivateTarget / submitThreadInput / getThreadPendingTexts）。
  * 拆分时随迁的 `getActiveConversationTarget` / `threadAdvanceHead` 在收尾复审中
  * 确认生产零消费，已连同实现删除（不再有 window 面，也没有私有死代码）。
@@ -74,10 +74,77 @@
  *     `currentLanguage`（i18n-environment）、`ClawFW` / `ClawToast` / `SessionReference`。
  */
 
-import { currentRuntimeAgentId, setCurrentRuntimeAgentId } from './orchestration-state.js';
+import { currentRuntimeAgentId, setCurrentRuntimeAgentId, _switchEpoch, setSwitchEpoch } from './orchestration-state.js';
 import { allAgents, setFocusedAgentId, setReadOnlyMode } from './agent-store-state.js';
 import { setLastRenderedChatSig, setLastRenderedWorkspaceHtml } from './render-entry-state.js';
 import { getRuntimeContextKey, getRuntimeWorkspaceSessionId, setViewerSessionBinding } from './identity.js';
+import { readConversationVisit } from './conversation-visit.js';
+import { createThreadHeadPresentation } from './thread-head-presentation.js';
+import { manualHandoffPresentation, readManualHandoff, restoreManualHandoff } from './manual-thread-handoff.js';
+
+const presentation = createThreadHeadPresentation({
+  visit: readConversationVisit,
+  displayed: () => window.readCurrentSessionViewState().identity,
+  fetch: (...args) => fetch(...args),
+  feedback: () => updateThreadHeaderIndicator(),
+  publish: (visit, fact, messages) => {
+    const mayAttach = fact.observedSwitchEpoch === _switchEpoch;
+    clearPresentedRuntime();
+    const epoch = _switchEpoch;
+    window.clearChatLoadingSession?.();
+    window.applySessionViewPatch({ identity: { agentId: visit.agentId, sessionId: fact.headSessionId }, messages });
+    window.renderCurrentMainView();
+    updateThreadHeaderIndicator();
+    if (mayAttach && visit === readConversationVisit() && epoch === _switchEpoch) bindPresentedRuntime(fact);
+  },
+  reconcileRuntime: (_visit, fact) => {
+    if (fact.observedSwitchEpoch === _switchEpoch) bindPresentedRuntime(fact);
+  },
+});
+
+let presentationRead = null;
+let presentationObservation = 0;
+export function refreshThreadPresentation({ force = false } = {}) {
+  const visit = readConversationVisit();
+  if (visit?.kind !== 'thread') return;
+  if (!force && presentationRead?.visit === visit) return presentationRead.done;
+  const read = { visit };
+  const observation = ++presentationObservation;
+  const observedSwitchEpoch = _switchEpoch;
+  presentationRead = read;
+  read.done = (async () => {
+    let data;
+    try {
+      const response = await fetch(`/protoclaw/threads/${encodeURIComponent(visit.threadId)}/presentation`);
+      data = response.ok ? await response.json() : null;
+    } catch {
+      return;
+    } finally {
+      if (presentationRead === read) presentationRead = null;
+    }
+    if (data?.ok !== true || visit !== readConversationVisit()) return;
+    const pending = presentation.reconcile(visit, { ...data.thread, observedSwitchEpoch }, observation);
+    updateThreadHeaderIndicator();
+    return pending;
+  })();
+  return read.done;
+}
+
+function clearPresentedRuntime() {
+  setCurrentRuntimeAgentId(null);
+  setSwitchEpoch(_switchEpoch + 1);
+  window.resetRuntimeStatusForSwitch();
+}
+
+function bindPresentedRuntime(fact) {
+  if (_handoffActive(fact)) return;
+  const runtimeId = String(fact.headViewerAgentId || '').trim();
+  if (!runtimeId || currentRuntimeAgentId === runtimeId) return;
+  setViewerSessionBinding(runtimeId, fact.headSessionId);
+  setCurrentRuntimeAgentId(runtimeId);
+  setSwitchEpoch(_switchEpoch + 1);
+  window.loadAgentData(runtimeId).catch((error) => console.warn('[threads] live view load failed:', error));
+}
 
 // 线程事实的唯一真相源（本域状态）。`let` 而非 `const`：桥键 setter 允许 classic
 // 写方整对象替换（D4 原样转发），替换后所有闭包读同一活绑定。
@@ -244,6 +311,14 @@ export function getThreadForSession(agentId, sessionId) {
  * 清空，_currentActiveSession 回退为 activeConversation 自身）天然满足。
  */
 export function getActiveThreadInputTarget() {
+  const visit = readConversationVisit();
+  if (visit) {
+    if (visit.kind !== 'thread' || window.readOnlyMode) return null;
+    const identity = window.readCurrentSessionViewState().identity;
+    if (identity?.agentId !== visit.agentId || !identity.sessionId) return null;
+    return { agentId: visit.agentId, threadId: visit.threadId, sessionId: identity.sessionId,
+      runtimeId: currentRuntimeAgentId || '' };
+  }
   const selected = ClawThreads.activeConversation;
   if (!selected?.threadId) return null;
   const hostRecord = typeof window.getCurrentHostAgentRecord === 'function'
@@ -274,6 +349,8 @@ export function getActiveThreadInputTarget() {
  * 改写，不能作为当前浏览器输入目标；共享 runtime 下尤其如此。
  */
 export function _currentActiveSession() {
+  const visit = readConversationVisit();
+  if (visit) return window.readCurrentSessionViewState().identity;
   try {
     const host = typeof window.getCurrentHostAgentRecord === 'function'
       ? window.getCurrentHostAgentRecord()
@@ -343,19 +420,24 @@ export function updateThreadHeaderIndicator() {
 
   let el = document.getElementById('thread-header-indicator');
   const active = _currentActiveSession();
-  const thread = active ? getThreadForSession(active.agentId, active.sessionId) : null;
+  const visit = readConversationVisit();
+  const selected = visit?.kind === 'thread' ? presentation.status(visit) : null;
+  const thread = visit?.kind === 'thread'
+    ? selected?.fact
+    : (active ? getThreadForSession(active.agentId, active.sessionId) : null);
+  const manual = visit ? manualHandoffPresentation(readManualHandoff(visit), thread) : null;
 
-  if (!thread) {
+  if (!thread && !manual) {
     if (el) el.remove();
     return;
   }
 
   const isZh = _isZh();
-  const isHead = active && active.sessionId === thread.headSessionId;
+  const isHead = active?.sessionId === thread?.headSessionId && selected?.awaitingBaseline !== true;
 
   // 接续对用户不可感知：正常工作态（非交接窗口）不显示任何线程指示器；
   // 顶栏只保留交接窗口内的「上下文接力中…」一个提示。
-  if (isHead && !_handoffActive(thread)) {
+  if (!manual && (isHead || thread?.archived || thread?.status === 'closed') && !_handoffActive(thread)) {
     if (el) el.remove();
     return;
   }
@@ -366,7 +448,30 @@ export function updateThreadHeaderIndicator() {
     anchor.parentElement.insertBefore(el, anchor);
   }
 
-  if (isHead) {
+  if (manual) {
+    el.className = 'thread-header-indicator relaying';
+    el.onclick = null;
+    const labels = {
+      submitting: ['正在提交接续…', 'Submitting handoff…'],
+      accepted: ['上下文接续中…', 'Relaying context…'],
+      unconfirmed: ['接续结果尚未确认', 'Handoff outcome not confirmed'],
+      paused: ['结果尚未确认 · 再次操作可查询', 'Outcome unconfirmed · try again to check'],
+      loading: ['正在加载新内容…', 'Loading new content…'],
+      failed: ['接续失败', 'Handoff failed'],
+      interrupted: ['接续因服务重启中断', 'Handoff interrupted by service restart'],
+    };
+    // A phase without a label must not break the header render.
+    const label = labels[manual] || ['接续状态有更新', 'Handoff status changed'];
+    el.textContent = label[isZh ? 0 : 1];
+    el.title = el.textContent;
+  } else if (selected && !isHead) {
+    el.className = 'thread-header-indicator relaying';
+    el.onclick = null;
+    el.textContent = selected.failed
+      ? (isZh ? '新内容读取失败 · 保留上一代' : 'Could not load new content · showing previous session')
+      : (isZh ? '正在加载新内容…' : 'Loading new content…');
+    el.title = el.textContent;
+  } else if (isHead) {
     el.className = 'thread-header-indicator relaying';
     el.onclick = null;
     el.title = `${thread.threadId} · ${isZh ? '正在交接到后续会话，期间输入将暂存到线程' : 'handing off; input will be staged in the thread'}`;
@@ -493,6 +598,10 @@ export function _syncActiveThreadSubscription() {
   if (typeof client?.subscribeThreadEvents !== 'function') return;
   const subscription = { unsubscribe: null };
   subscription.unsubscribe = client.subscribeThreadEvents('*', async (event) => {
+    const visit = readConversationVisit();
+    if (visit?.kind === 'thread' && visit.threadId === event?.threadId) {
+      void refreshThreadPresentation({ force: true });
+    }
     if (['thread.created', 'thread.handoff-started', 'thread.head-advanced', 'thread.archived', 'thread.deleted'].includes(event?.type)
       && typeof window.refreshSidebarRuntimeAfterMutation === 'function') {
       await window.refreshSidebarRuntimeAfterMutation().catch(error => console.warn('Sidebar refresh failed:', error));
@@ -554,7 +663,8 @@ function _cancelRebindRetry() {
 }
 
 export async function _rebindConversationToThreadHead(threadId, fromSessionId, toSessionId, attempt = 0) {
-  if (_rebindInFlight) return;
+  // Migrated visits publish Session baselines through the selected-thread read.
+  if (readConversationVisit() || ClawThreads.activeConversation?.agentId === 'programming-helper' || _rebindInFlight) return;
   // 只读浏览（归档对话 / 历史存档）不参与接续重绑：视图是用户显式选定的
   // 历史会话，head 推进不得把它拉走（历史事故：点开存档后被接续自动跳到
   // 最新 head）。
@@ -581,6 +691,7 @@ export async function _rebindConversationToThreadHead(threadId, fromSessionId, t
     if (typeof window.loadAgents === 'function') await window.loadAgents().catch(() => {});
     const latest = _currentActiveSession();
     const latestConversation = ClawThreads.activeConversation;
+    if (readConversationVisit()) return;
     if (latestConversation?.threadId !== threadId
       || latestConversation.agentId !== ownerAgentId
       || latest?.agentId !== ownerAgentId) return;
@@ -658,6 +769,7 @@ export async function _rebindConversationToThreadHead(threadId, fromSessionId, t
  * 作信号）；runtime 态被 404 清空的退役窗口用冻结值（此时无人改写它）。
  */
 export function _reconcileConversationWithThreadHead() {
+  if (readConversationVisit()) return;
   const selected = ClawThreads.activeConversation;
   if (!selected?.threadId || selected.wasHead !== true) return;
   const thread = getThreadById(selected.threadId);
@@ -712,14 +824,33 @@ setTimeout(() => {
 
 setInterval(() => {
   if (document.visibilityState === 'visible') {
+    void refreshThreadPresentation();
     refreshThreads();
   }
 }, THREADS_REFRESH_INTERVAL_MS);
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    void refreshThreadPresentation();
     refreshThreads();
   }
+});
+
+// Navigation and Session publication already emit this after the view commit.
+// Do not make the initial selected-thread read wait for a catalog poll.
+window.addEventListener('claw:session-view-changed', () => {
+  restoreManualHandoff(readConversationVisit(), {
+    fetch: (...args) => fetch(...args),
+    changed: () => {
+      updateThreadHeaderIndicator();
+      void refreshThreadPresentation({ force: true });
+    },
+  });
+  void refreshThreadPresentation();
+});
+window.addEventListener('claw:conversation-handoff-changed', () => {
+  updateThreadHeaderIndicator();
+  void refreshThreadPresentation({ force: true });
 });
 
 // ── 桥接期兼容面（仍 classic / 仍经 window 取用的消费方）────────────

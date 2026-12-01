@@ -20,6 +20,7 @@
 
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { getRuntimeWorkspaceSessionId } from './identity.js';
+import { readConversationVisit } from './conversation-visit.js';
 import { escapeHtml } from './markdown-utils.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 
@@ -35,6 +36,8 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 let _lastKnownRefKey = null;
 
 export function activeReferenceKey() {
+  const visit = readConversationVisit();
+  if (visit) return visit.key;
   const runtimeId = String(currentRuntimeAgentId || '').trim();
   // 会话身份来自 identity 域（P4 T1 起具名 import）。
   const sessionId = runtimeId && typeof getRuntimeWorkspaceSessionId === 'function'

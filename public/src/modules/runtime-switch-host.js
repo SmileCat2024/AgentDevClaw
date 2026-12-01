@@ -20,7 +20,9 @@ Object.defineProperties(state, {
   lastRenderedWorkspaceHtml: { get: () => view.lastRenderedWorkspaceHtml, set: view.setLastRenderedWorkspaceHtml },
   restoredScrollTop: { get: () => navigation._restoredScrollTop, set: navigation.setRestoredScrollTop },
 });
-const transaction = createRuntimeSwitch({ ...host,
+const transaction = createRuntimeSwitch({
+  ...host,
+  threadForSession: (agentId, sessionId) => window.getThreadForSession?.(agentId, sessionId),
   saveCache: saveCurrentRuntimeToCache,
   restoreCache: restoreRuntimeFromCache,
   // 静态环内惰性转调（同 session-data-loader-host）：环可能先求值本模块。

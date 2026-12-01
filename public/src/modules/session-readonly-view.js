@@ -41,6 +41,7 @@ import { commitSessionViewPatch } from './session-view-commit-host.js';
 import { saveCurrentRuntimeToCache } from './runtime-view-cache-host.js';
 import { beginChatLoadingSession, clearChatLoadingSession } from './chat-loading-host.js';
 import { getRuntimeContextKey } from './identity.js';
+import { closeConversationVisit } from './conversation-visit.js';
 
 let _state = null;
 
@@ -189,6 +190,7 @@ export async function openReadOnlySession(options) {
     : {};
   const inheritedToolNames = typeof TOOL_NAMES === 'object' && TOOL_NAMES ? { ...TOOL_NAMES } : {};
 
+  closeConversationVisit();
   _state = {
     agentId,
     sessionId,
