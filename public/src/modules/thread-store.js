@@ -80,20 +80,25 @@ import { setLastRenderedChatSig, setLastRenderedWorkspaceHtml } from './render-e
 import { getRuntimeContextKey, getRuntimeWorkspaceSessionId, setViewerSessionBinding } from './identity.js';
 import { readConversationVisit } from './conversation-visit.js';
 import { createThreadHeadPresentation } from './thread-head-presentation.js';
+import { hasRuntimeMessageBaseline } from './message-sync-host.js';
 import { manualHandoffPresentation, readManualHandoff, restoreManualHandoff } from './manual-thread-handoff.js';
 
 const presentation = createThreadHeadPresentation({
   visit: readConversationVisit,
-  displayed: () => window.readCurrentSessionViewState().identity,
+  displayed: () => {
+    const { identity, messages } = window.readCurrentSessionViewState();
+    return identity && { ...identity, hasBody: messages.length > 0 || hasRuntimeMessageBaseline(messages) };
+  },
   fetch: (...args) => fetch(...args),
   feedback: () => updateThreadHeaderIndicator(),
-  publish: (visit, fact, messages) => {
+  publish: (visit, fact, messages, replacesBaseline) => {
     const mayAttach = fact.observedSwitchEpoch === _switchEpoch;
     clearPresentedRuntime();
     const epoch = _switchEpoch;
     window.clearChatLoadingSession?.();
     window.applySessionViewPatch({ identity: { agentId: visit.agentId, sessionId: fact.headSessionId }, messages });
-    window.renderCurrentMainView();
+    if (visit !== readConversationVisit()) return;
+    window.renderCurrentMainView(undefined, replacesBaseline ? { followNewBaseline: true } : undefined);
     updateThreadHeaderIndicator();
     if (mayAttach && visit === readConversationVisit() && epoch === _switchEpoch) bindPresentedRuntime(fact);
   },

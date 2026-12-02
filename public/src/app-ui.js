@@ -73,6 +73,7 @@ import {
   resumeChatViewportObservers,
   runWithSuppressedChatViewportObservers,
   scheduleFollowLatestSettlePass,
+  prepareChatViewportForNewBaseline,
   setFollowLatest,
   setPendingChatViewportAnchor,
   getRememberedChatViewportAnchorForContext,
@@ -1492,7 +1493,7 @@ function restoreWorkspaceSurfaceAfterMount(agent, workspaceScrollKey, savedWsScr
   }
 }
 
-export function renderCurrentMainView(viewState = readCurrentSessionViewState()) {
+export function renderCurrentMainView(viewState = readCurrentSessionViewState(), { followNewBaseline = false } = {}) {
   // 只读浏览指示器与主视图同频刷新：视图切走（读档目标失效）自然消失。
   if (typeof window.updateReadOnlySessionIndicator === 'function') {
     window.updateReadOnlySessionIndicator();
@@ -1611,6 +1612,9 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
     return;
   }
 
+  // The accepted body replaces the old baseline, even if there are no rows
+  // to render. Reset the viewport before either chat branch consumes it.
+  if (followNewBaseline) prepareChatViewportForNewBaseline();
   // Keep lastRenderedWorkspaceHtml intact so returning from chat to workspace
   // can skip re-render if workspace data hasn't changed.
   if (viewState.messages.length === 0) {
@@ -1624,7 +1628,7 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState())
     return;
   }
 
-  render(viewState.messages);
+  render(viewState.messages, { followNewBaseline });
   updateChatContextBar(viewState);
   updateProjectDocsetChrome(agent);
   if (typeof updateChatProcessToggle === 'function') {

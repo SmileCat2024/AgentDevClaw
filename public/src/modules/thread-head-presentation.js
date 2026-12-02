@@ -63,9 +63,13 @@ export function createThreadHeadPresentation(host) {
         host.feedback();
         return;
       }
+      const outgoing = host.displayed();
+      const replacesBaseline = outgoing?.agentId === visit.agentId && !!outgoing.sessionId
+        && outgoing.sessionId !== sessionId
+        && (outgoing.hasBody || state.publishedSessionId === outgoing.sessionId);
       state.failed = false;
       state.publishedSessionId = sessionId;
-      host.publish(visit, state.fact, attachMessagesTimestamps(data.messages, data.timestamps));
+      host.publish(visit, state.fact, attachMessagesTimestamps(data.messages, data.timestamps), replacesBaseline);
     })();
     return request.done;
   }

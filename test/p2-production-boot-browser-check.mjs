@@ -58,7 +58,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { checkChatHostContinuity, checkChatReloadContinuity, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
+import { checkChatHostContinuity, checkChatReloadContinuity, checkThreadViewportHandoff, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -418,7 +418,8 @@ function createMockServer(override) {
         return;
       }
       if (endpoint === 'message-sync') {
-        const { messages, timestamps = messages.map(() => null) } = MESSAGES_BY_RUNTIME[runtimeId];
+        const { messages } = MESSAGES_BY_RUNTIME[runtimeId];
+        const timestamps = messages.map(() => null);
         const version = 'fixture.1';
         return sendJson(res, new URL(req.url, 'http://local').searchParams.get('from') === version
           ? { messageSync: { kind: 'unchanged', version } }
@@ -949,9 +950,9 @@ async function runDeferredRailClickProbe(browser, port) {
 
 async function run() {
   const chatOnly = process.argv.includes('--chat-continuity');
-  const chatResponses = chatOnly ? createChatContinuityResponses() : null;
+  let chatResponses = chatOnly ? createChatContinuityResponses() : null;
   if (chatOnly) resetGate([]);
-  const server = createMockServer(chatResponses?.respond);
+  const server = createMockServer(args => chatResponses?.respond(args));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
   // browser 在 try 内获取：launch 失败（例如缺 chromium）时 finally 仍会关掉
@@ -965,6 +966,10 @@ async function run() {
     if (chatOnly) {
       await checkChatHostContinuity(browser, `http://127.0.0.1:${port}`, chatResponses);
       await checkChatReloadContinuity(browser, `http://127.0.0.1:${port}`, chatResponses);
+      for (const scrollCase of ['trimmed', 'identical', 'empty']) {
+        chatResponses = createChatContinuityResponses({ scrollCase });
+        await checkThreadViewportHandoff(browser, `http://127.0.0.1:${port}`, chatResponses);
+      }
       assert.deepEqual(unhandled, [], `Unexpected browser requests: ${unhandled.join(' | ')}`);
       console.log('Chat host continuity browser check: PASS');
       return;

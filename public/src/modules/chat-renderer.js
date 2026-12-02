@@ -81,7 +81,7 @@ import {
   cancelChatScrollSettlement, updateFollowLatestButton, getToggleButtonLabel,
   consumePendingChatScrollRestore, consumePendingChatViewportAnchor,
   captureChatViewportAnchor, applyChatViewportAnchor, lockChatViewportToBottomNow,
-  getChatScrollContextKey,
+  getChatScrollContextKey, scheduleFollowLatestSettlePass,
 } from './chat-viewport.js';
 
 // 等价重建 app-core 的 DOM 引用（见头注 R3：元素从不替换）。
@@ -1152,7 +1152,7 @@ function restoreUserCollapseState(root) {
   });
 }
 
-function render(messages) {
+function render(messages, { followNewBaseline = false } = {}) {
   const contentRoot = document.getElementById('chat-container');
   if (contentRoot && contentRoot.dataset.fileLinksBound !== 'true') {
     contentRoot.dataset.fileLinksBound = 'true';
@@ -1189,6 +1189,9 @@ function render(messages) {
   // optimistic cache render → loadAgentData render with identical data.
   const _sig = buildChatRenderSignature(messages);
   if (_sig === _lastRenderedChatSig && container.querySelector('.message-row')) {
+    // Equivalent HTML can belong to a new Session. Reuse the rows, not the
+    // outgoing reading position. The standard settle path pins synchronously.
+    if (followNewBaseline) scheduleFollowLatestSettlePass();
     return;
   }
   setLastRenderedChatSig(_sig);

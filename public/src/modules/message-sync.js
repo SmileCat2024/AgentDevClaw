@@ -121,7 +121,8 @@ export function createMessageSync(host) {
     throw new Error('Message sync did not match the applied baseline');
   }
 
-  return { request };
+  // An accepted empty snapshot is a body; a navigation placeholder is not.
+  return { request, hasBaseline: messages => versions.has(messages) };
 }
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);

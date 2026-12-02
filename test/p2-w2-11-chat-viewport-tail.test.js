@@ -500,6 +500,44 @@ function installRows(fixture, heights) {
   return rows;
 }
 
+test('换代作废旧结算与布局锚点，新的主动上翻也能取消已有锚点', async () => {
+  const fixture = createFixture();
+  await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
+    const viewport = await c.load(CHAT_VIEWPORT);
+    runFirstPaintChain(c, viewport);
+    installRows(fixture, [300, 300, 300, 300]);
+    fixture.container.clientHeight = 300;
+    c.read('followLatestEnabled = false; currentRuntimeAgentId = "rt-a";');
+    fixture.container.scrollTop = 320;
+    const outgoing = viewport.captureChatViewportAnchor();
+    viewport.setPendingChatScrollRestore(320);
+    viewport.setPendingChatViewportAnchor(viewport.serializeChatViewportAnchor(outgoing));
+    viewport.notifyChatViewportMutation({ reason: 'old-layout', preserveAnchor: outgoing });
+
+    viewport.prepareChatViewportForNewBaseline();
+    assert.equal(c.read('followLatestEnabled'), true);
+    assert.equal(fixture.container.scrollTop, 320, '不得先滚旧正文');
+    assert.equal(viewport.consumePendingChatScrollRestore(), null);
+    assert.equal(viewport.consumePendingChatViewportAnchor(), null);
+    fixture.timers.flush(0);
+    assert.equal(fixture.container.scrollTop, 320, '旧结算已取消');
+
+    installRows(fixture, [260, 260, 260, 260]);
+    viewport.scheduleFollowLatestSettlePass();
+    const bottom = fixture.container.scrollTop;
+    assert.equal(bottom, 740);
+    viewport.applyChatViewportAnchor(outgoing);
+    assert.equal(fixture.container.scrollTop, bottom, '旧正文的布局回调无权恢复旧行号');
+    const beforeWheel = viewport.captureChatViewportAnchor();
+    viewport.registerManualScrollIntent({ interrupt: true });
+    fixture.container.scrollTop = 200;
+    viewport.applyChatViewportAnchor(beforeWheel);
+    fixture.timers.flush(0);
+    assert.equal(c.read('followLatestEnabled'), false);
+    assert.equal(fixture.container.scrollTop, 200, '布局回调和结算都不能覆盖换代后的上翻');
+  });
+});
+
 test('锚点捕获/应用与阅读位置恢复保持原语义', async () => {
   const fixture = createFixture();
   await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {

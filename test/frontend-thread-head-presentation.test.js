@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Marked } from 'marked';
 import { prepareThreadClassicSandbox, withThreadCaseEnv } from './p2-thread-case.js';
+import { createThreadHeadPresentation } from '../public/src/modules/thread-head-presentation.js';
 
 const agentId = 'programming-helper';
 const threadId = 'wt-a';
@@ -87,6 +88,55 @@ async function fixture(probe) {
     }
   });
 }
+
+test('only replacing a displayed generation requests a new viewport landing', async () => {
+  const opened = { kind: 'thread', agentId, threadId, loadBaseline: true };
+  let visit = opened;
+  let displayed = { agentId, sessionId: 'placeholder', hasBody: false };
+  const pending = new Map();
+  const landings = [];
+  const presentation = createThreadHeadPresentation({
+    visit: () => visit,
+    displayed: () => displayed,
+    fetch(url) {
+      const sessionId = new URL(url, 'http://local').searchParams.get('sessionId');
+      const request = Promise.withResolvers();
+      pending.set(sessionId, request);
+      return request.promise;
+    },
+    feedback() {},
+    reconcileRuntime() {},
+    publish(_visit, { headSessionId }, messages, replacesBaseline) {
+      if (replacesBaseline) landings.push(headSessionId);
+      displayed = { agentId, sessionId: headSessionId, hasBody: messages.length > 0 };
+    },
+  });
+  const observe = (sessionId, revision) => presentation.reconcile(visit,
+    { agentId, threadId, revision, headSessionId: sessionId }, revision);
+  const finish = (sessionId, messages) => pending.get(sessionId).resolve(body(sessionId, messages));
+  const first = observe('a', 1);
+  finish('a', []);
+  await first;
+  assert.deepEqual(landings, [], 'a placeholder is not the previous generation');
+
+  const b = observe('b', 2);
+  const c = observe('c', 3);
+  finish('b', [entry('superseded')]);
+  await b;
+  assert.equal(displayed.sessionId, 'a');
+  assert.deepEqual(landings, []);
+  finish('c', [entry('C')]);
+  await c;
+  await observe('c', 3);
+  assert.deepEqual(landings, ['c'], 'an accepted empty baseline counts, a duplicate head does not');
+
+  const d = observe('d', 4);
+  visit = { ...opened };
+  finish('d', [entry('abandoned')]);
+  await d;
+  assert.equal(displayed.sessionId, 'c');
+  assert.deepEqual(landings, ['c'], 'a response from a closed visit cannot request landing');
+});
 
 test('selected head paints before sidebar or runtime directory; late live binding does not navigate', () => fixture(async (x) => {
   const original = x.view.captureSessionViewToken();

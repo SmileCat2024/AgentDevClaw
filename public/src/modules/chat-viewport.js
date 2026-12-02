@@ -203,7 +203,10 @@ function ensureFollowLatestAvoidObserver() {
   _followLatestAvoidObserver.observe(inputHost);
 }
 
+let chatManualScrollRevision = 0;
+
 function markManualScrollIntent() {
+  chatManualScrollRevision += 1;
   chatSurface.lastManualScrollIntentAt = Date.now();
 }
 
@@ -268,12 +271,14 @@ function startFollowLatestAnimation() {
   }
 
   const token = ++chatSurface.chatViewportFollowToken;
+  const visit = readConversationVisit();
   const step = () => {
     if (token !== chatSurface.chatViewportFollowToken) {
       return;
     }
     chatSurface.chatViewportFollowRaf = 0;
-    if (!chatSurface.followLatestEnabled || !window.isChatSurfaceActive() || window.shouldRenderWorkspaceSurface()) {
+    if (visit !== readConversationVisit() || !chatSurface.followLatestEnabled
+      || !window.isChatSurfaceActive() || window.shouldRenderWorkspaceSurface()) {
       return;
     }
 
@@ -472,6 +477,25 @@ function consumePendingChatScrollRestore() {
 const chatViewportAnchorByContext = new Map();
 let pendingChatViewportAnchor = null;
 
+// Live layout anchors can outlive their DOM (panel resize/toggle callbacks).
+// Serialized navigation anchors have their own, explicit restore path.
+let chatBaselineRevision = 0;
+const liveAnchorOwners = new WeakMap();
+
+export function prepareChatViewportForNewBaseline() {
+  chatBaselineRevision += 1;
+  interruptFollowLatest('programmatic');
+  pendingChatScrollRestoreTop = null;
+  pendingChatViewportAnchor = null;
+  forgetChatViewportAnchorForContext(getChatViewportContextKey());
+  if (chatViewportAnchorSaveTimer !== null) {
+    clearTimeout(chatViewportAnchorSaveTimer);
+    chatViewportAnchorSaveTimer = null;
+  }
+  // Change the mode before rendering, without scrolling the outgoing DOM.
+  setFollowLatest(true, { behavior: 'auto' });
+}
+
 function serializeChatViewportAnchor(anchor) {
   if (!anchor || typeof anchor !== 'object') return null;
   if (anchor.mode === 'follow') return { mode: 'follow' };
@@ -569,7 +593,10 @@ function notifyChatViewportMutation(options = {}) {
     return;
   }
 
-  const context = chatSurface.chatViewportSettlementContext || {
+  const visit = readConversationVisit();
+  const previous = chatSurface.chatViewportSettlementContext;
+  const context = previous?.visit === visit ? previous : {
+    visit,
     reasons: new Set(),
     shouldFollow: false,
     preserveTop: null,
@@ -628,7 +655,7 @@ function notifyChatViewportMutation(options = {}) {
     chatSurface.chatViewportSettlementRaf = 0;
     const activeContext = chatSurface.chatViewportSettlementContext;
     if (!activeContext) return;
-    if (window.shouldRenderWorkspaceSurface()) {
+    if (activeContext.visit !== readConversationVisit() || window.shouldRenderWorkspaceSurface()) {
       cancelChatScrollSettlement();
       cancelFollowLatestAnimation();
       return;
@@ -821,10 +848,16 @@ function captureChatViewportAnchor() {
   }
 
   const scrollTop = container.scrollTop;
+  const own = (anchor) => {
+    liveAnchorOwners.set(anchor, {
+      visit: readConversationVisit(), baseline: chatBaselineRevision, manual: chatManualScrollRevision,
+    });
+    return anchor;
+  };
 
   if (chatSurface.followLatestEnabled) {
     _debugChatAnchor('capture follow mode, scrollTop=', scrollTop);
-    return { mode: 'follow', scrollTop };
+    return own({ mode: 'follow', scrollTop });
   }
 
   const rows = container.querySelectorAll('.message-row');
@@ -839,18 +872,21 @@ function captureChatViewportAnchor() {
       _debugChatAnchor('capture anchor: idx=', i, 'rowTop=', rowTop,
         'offset=', scrollTop - rowTop, 'scrollTop=', scrollTop,
         'totalRows=', rows.length, 'visibleSeen=', visibleSeen);
-      return { mode: 'anchor', row, offset: scrollTop - rowTop, scrollTop, rowIdx: i };
+      return own({ mode: 'anchor', row, offset: scrollTop - rowTop, scrollTop, rowIdx: i });
     }
   }
 
   // 无可见行可锚定（空容器等），退化为像素保持
   _debugChatAnchor('capture pixel fallback, scrollTop=', scrollTop, 'totalRows=', rows.length);
-  return { mode: 'pixel', scrollTop };
+  return own({ mode: 'pixel', scrollTop });
 }
 
 /** 应用锚点。必须在宽度变化已写入样式后、同一帧内调用（读 offsetTop 触发 forced layout 拿到新位置）。 */
 function applyChatViewportAnchor(anchor) {
   if (!anchor || !container) return;
+  const owner = liveAnchorOwners.get(anchor);
+  if (owner && (owner.visit !== readConversationVisit() || owner.baseline !== chatBaselineRevision
+      || owner.manual !== chatManualScrollRevision)) return;
 
   if (anchor.mode === 'follow') {
     const target = container.scrollHeight;

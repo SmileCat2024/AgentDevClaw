@@ -14,17 +14,21 @@ const homeMetadata = JSON.parse(fs.readFileSync(new URL('../prebuilt-agents/offi
 
 // Network fixture only. The browser runs the real boot graph, navigation,
 // polling, input and message rendering against these intentionally ordered reads.
-export function createChatContinuityResponses() {
+export function createChatContinuityResponses({ scrollCase } = {}) {
+  const scrollMessages = scrollCase && Array.from({ length: 42 }, (_, i) => ({
+    role: 'user', content: `Scroll probe ${i}`,
+  }));
+  const scrollSuccessor = scrollCase === 'empty' ? [] : scrollMessages?.slice(scrollCase === 'trimmed' ? 12 : 0);
   const sidebar = Promise.withResolvers();
   const missingCandidate = Promise.withResolvers();
   const candidate = Promise.withResolvers();
   const delivery = Promise.withResolvers();
   const acknowledge = Promise.withResolvers();
   const fixture = { sidebar, missingCandidate, candidate, delivery, acknowledge, retired: false, advanced: false,
-    withHome: false, reads: { sidebar: 0, candidate: 0 } };
+    withHome: false, reads: { sidebar: 0, candidate: 0 }, scrollCase, successorLive: false };
   const thread = (advanced) => ({ agentId, threadId, status: 'open', revision: advanced ? 2 : 1,
     headSessionId: advanced ? nextSession : oldSession, sessionIds: advanced ? [oldSession, nextSession] : [oldSession],
-    headViewerAgentId: advanced || fixture.retired ? null : oldRuntime });
+    headViewerAgentId: advanced ? (fixture.successorLive ? 'rt-next' : null) : fixture.retired ? null : oldRuntime });
   // The product's default landing: a UI-only workspace every real snapshot has.
   const home = { id: 'home', name: homeMetadata.name, source: 'prebuilt', kind: 'workspace', launchMode: 'ui-only',
     connected: true, status: 'running', parent_id: null, ui: homeMetadata.ui };
@@ -52,16 +56,26 @@ export function createChatContinuityResponses() {
     } else if (pathname === `/protoclaw/threads/${threadId}/presentation`) {
       send({ ok: true, thread: thread(fixture.advanced) });
     } else if (pathname.startsWith(`/api/agents/${oldRuntime}/`) && fixture.retired) {
-      send({ error: 'runtime gone' }, 404);
+      send({ error: 'runtime gone' }, 410);
+    } else if (scrollCase && pathname === `/api/agents/${oldRuntime}/message-sync`) {
+      const version = 'scroll.1';
+      send(url.searchParams.get('from') === version ? { messageSync: { kind: 'unchanged', version } }
+        : { messageSync: { kind: 'snapshot', version }, messages: scrollMessages, timestamps: scrollMessages.map(() => null) });
+    } else if (scrollCase && pathname === '/api/agents/rt-next/message-sync') {
+      const messages = [...scrollSuccessor, ...Array.from({ length: 12 }, (_, i) => ({ role: 'assistant', content: `New message ${i}` }))];
+      const version = 'successor.1';
+      send(url.searchParams.get('from') === version ? { messageSync: { kind: 'unchanged', version } }
+        : { messageSync: { kind: 'snapshot', version }, messages, timestamps: messages.map(() => null) });
+    } else if (scrollCase && pathname.startsWith('/api/agents/rt-next/')) {
+      send(pathname.endsWith('/tools') || pathname.endsWith('/input-requests') ? [] : {});
     } else if (pathname === '/protoclaw/prebuilt_sessions/session_messages' && url.searchParams.get('sessionId') === oldSession) {
-      // The on-disk baseline of the head, read whenever no Runtime is bound to it.
-      send({ agentId, sessionId: oldSession, snapshotAvailable: true,
-        messages: [{ role: 'user', content: oldText }], timestamps: {} });
+      const messages = scrollMessages ?? [{ role: 'user', content: oldText }];
+      send({ agentId, sessionId: oldSession, snapshotAvailable: true, messages, timestamps: messages.map(() => null) });
     } else if (pathname === '/protoclaw/prebuilt_sessions/session_messages' && url.searchParams.get('sessionId') === nextSession) {
       const first = ++fixture.reads.candidate === 1;
+      const messages = first ? [] : scrollSuccessor ?? [{ role: 'assistant', content: nextText }];
       void (first ? missingCandidate : candidate).promise.then(() => send({
-        agentId, sessionId: nextSession, snapshotAvailable: !first,
-        messages: first ? [] : [{ role: 'assistant', content: nextText }], timestamps: {},
+        agentId, sessionId: nextSession, snapshotAvailable: !first, messages, timestamps: messages.map(() => null),
       }));
     } else if (pathname === `/protoclaw/threads/${threadId}/input` && req.method === 'POST') {
       let body = '';
@@ -219,6 +233,98 @@ export async function checkChatHostContinuity(browser, url, fixture) {
     assert.deepEqual(await page.evaluate(() => window.__editorProbe.errors), []);
     assert.deepEqual(errors, []);
     console.log('  Enter sends to the thread without a runtime; delayed acknowledgment preserves the next draft');
+  } finally {
+    fixture.sidebar.resolve();
+    fixture.missingCandidate.resolve();
+    fixture.candidate.resolve();
+    await page.close();
+  }
+}
+
+// Exercise the production publication/render path, not a direct scroll API.
+export async function checkThreadViewportHandoff(browser, url, fixture) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  page.setDefaultTimeout(8000);
+  const chat = page.locator('#chat-container');
+  const followButton = page.locator('#follow-latest-btn');
+  const presentationRead = () => page.waitForResponse(r => r.url().endsWith(`/threads/${threadId}/presentation`));
+  const refresh = () => page.evaluate(async () => {
+    const { refreshThreadPresentation } = await import('/src/modules/thread-store.js');
+    await refreshThreadPresentation({ force: true });
+  });
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const position = () => chat.evaluate(el => ({ top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
+  async function scrollUp() {
+    await chat.hover();
+    await page.mouse.wheel(0, -500);
+    await followButton.waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const el = document.getElementById('chat-container');
+      return el.scrollHeight - el.clientHeight - el.scrollTop > 300;
+    });
+    await frames();
+  }
+  try {
+    await page.goto(`${url}/?sse=0`);
+    await page.waitForFunction(({ agentId, oldSession }) => window.getThreadForSession?.(agentId, oldSession),
+      { agentId, oldSession });
+    await page.locator(`[data-agent-id="${oldRuntime}"]`).click();
+    await chat.getByText('Scroll probe 41', { exact: true }).waitFor();
+    await scrollUp();
+    const reading = await position();
+    const blank = fixture.scrollCase === 'empty';
+    await page.evaluate((nextSession) => {
+      const el = document.getElementById('chat-container');
+      const originalRow = el.querySelector('.message-row');
+      window.__handoffViewport = new Promise(resolve => {
+        const frame = () => {
+          if (window.readCurrentSessionViewState().identity?.sessionId !== nextSession) {
+            requestAnimationFrame(frame);
+            return;
+          }
+          resolve({ gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+            firstRow: el.querySelector('.message-row')?.textContent ?? '',
+            hasRows: Boolean(el.querySelector('.message-row')),
+            reused: originalRow === el.querySelector('.message-row') });
+        };
+        requestAnimationFrame(frame);
+      });
+    }, nextSession);
+    fixture.advanced = true;
+    const firstRead = page.waitForRequest(r => new URL(r.url()).searchParams.get('sessionId') === nextSession);
+    const missing = refresh();
+    await firstRead;
+    assert.deepEqual(await position(), reading, 'observing a head must not scroll the outgoing body');
+    fixture.missingCandidate.resolve();
+    await missing;
+    assert.deepEqual(await position(), reading, 'an unavailable body must not scroll');
+
+    const commit = refresh();
+    fixture.candidate.resolve();
+    await commit;
+    const firstFrame = await page.evaluate(() => window.__handoffViewport);
+    assert.ok(firstFrame.gap <= 1, `successor ${fixture.scrollCase} must start at the bottom: ${firstFrame.gap}px away`);
+    assert.equal(firstFrame.hasRows, !blank);
+    if (fixture.scrollCase === 'identical') assert.equal(firstFrame.reused, true, 'HTML dedup must not swallow landing');
+    if (fixture.scrollCase === 'trimmed') assert.match(firstFrame.firstRow, /Scroll probe 12/);
+
+    if (!blank) {
+      await scrollUp();
+      const successorReading = await position();
+      await refresh();
+      await frames();
+      assert.deepEqual(await position(), successorReading, 'duplicate head and old settle must not pull the reader down');
+    }
+    fixture.successorLive = true;
+    const bound = presentationRead();
+    await refresh();
+    await bound;
+    await chat.getByText('New message 11', { exact: true }).waitFor();
+    await frames();
+    const gap = (await position()).gap;
+    assert.ok(blank ? gap <= 1 : gap > 300,
+      `live attachment must respect the active follow mode after ${fixture.scrollCase}: ${gap}px away`);
+    console.log(`  ${fixture.scrollCase} successor: first frame follows; a same-head live attachment respects the current mode`);
   } finally {
     fixture.sidebar.resolve();
     fixture.missingCandidate.resolve();

@@ -15,3 +15,4 @@ const sync = createMessageSync({
   warn: (error) => console.warn('[messages] Sync interrupted:', error),
 });
 export const synchronizeRuntimeMessages = sync.request;
+export const hasRuntimeMessageBaseline = sync.hasBaseline;
