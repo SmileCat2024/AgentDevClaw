@@ -36,6 +36,7 @@
 - [0025 coder 升格独立工作空间](0025-coder-workspace-promotion.md) — 无人值守编码 APP 独立化，会话身份投影机制退役
 - [0029 模型调用超时治理](0029-model-call-timeout-governance.md) — 首段 / chunk idle / transform 预算三段治理与逃生门
 - [0037 Runtime 执行环境统一](0037-runtime-execution-environment-unification.md) — 平台-runtime 分离，本地/容器/远程同一架构，执行后端 seam（Proposed，主体已实施、收口中）
+- [0065 对话运行状态与停止语义](0065-runtime-status-and-interrupt-semantics.md) — 执行端持有状态、版本化同步（Proposed）；停止协议待确认
 
 ## Feature 体系与装配
 
