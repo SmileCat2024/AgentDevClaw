@@ -1,0 +1,334 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS stop_domains (
+    scope TEXT PRIMARY KEY, seq INTEGER NOT NULL DEFAULT 0,
+    epoch INTEGER NOT NULL DEFAULT 0, active_turn TEXT
+  );
+  CREATE TABLE IF NOT EXISTS stop_bindings (
+    scope TEXT NOT NULL, epoch INTEGER NOT NULL, binding TEXT NOT NULL,
+    PRIMARY KEY (scope, epoch)
+  );
+  CREATE TABLE IF NOT EXISTS stop_turns (
+    scope TEXT NOT NULL, id TEXT NOT NULL, epoch INTEGER NOT NULL,
+    segment INTEGER NOT NULL DEFAULT 1, outcome TEXT, first_stop TEXT,
+    PRIMARY KEY (scope, id)
+  );
+  CREATE TABLE IF NOT EXISTS stop_inputs (
+    scope TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('cancel', 'retain')),
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'consumed', 'cancelled')),
+    lease TEXT, lease_turn TEXT, lease_until INTEGER, cancelled_by TEXT,
+    PRIMARY KEY (scope, id), UNIQUE (scope, seq)
+  );
+  CREATE INDEX IF NOT EXISTS stop_input_pending ON stop_inputs(scope, seq) WHERE state = 'pending';
+  CREATE INDEX IF NOT EXISTS stop_input_cancelled ON stop_inputs(scope, cancelled_by, seq) WHERE cancelled_by IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS stop_operations (
+    scope TEXT NOT NULL, id TEXT NOT NULL, turn TEXT NOT NULL, epoch INTEGER NOT NULL,
+    admission TEXT NOT NULL CHECK (admission IN ('unconfirmed', 'retired', 'ended', 'accepted')),
+    cutoff INTEGER, handoff TEXT CHECK (handoff IN ('accepted', 'joined')),
+    PRIMARY KEY (scope, id)
+  );
+  CREATE INDEX IF NOT EXISTS stop_operations_pending ON stop_operations(scope, epoch, turn)
+    WHERE admission = 'accepted' AND handoff IS NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS stop_operations_receiver_owner ON stop_operations(scope, turn)
+    WHERE handoff = 'accepted';
+`;
+
+function fail(code) {
+  throw Object.assign(new Error(code), { code });
+}
+
+function requireId(id) {
+  if (typeof id !== 'string' || !id.trim() || id.length > 512) fail('invalid_identity');
+  return id;
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+  }
+  return value;
+}
+
+function encodePayload(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail('invalid_payload');
+  return JSON.stringify(canonical(value));
+}
+
+/**
+ * Host-owned write authority for a conversation. Queue placement is not a fact
+ * in this ledger. Adapters must use the same scope and input ID for all copies.
+ * Only the host may bind/retire an instance; reconnect does not change binding.
+ * A successful retried write returns its existing decision, not a new permit.
+ * This module neither dispatches work nor reports an execution outcome itself.
+ */
+export function openManualStopLedger(filename, { now = Date.now } = {}) {
+  const db = new DatabaseSync(filename, { timeout: 1000 });
+  try {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+    db.exec(schema);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const get = (sql, ...params) => db.prepare(sql).get(...params);
+  const all = (sql, ...params) => db.prepare(sql).all(...params);
+  const run = (sql, ...params) => db.prepare(sql).run(...params);
+  function tx(action, write = true) {
+    db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN');
+    try {
+      const result = action();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  const domain = scope => get(`SELECT d.*, b.binding FROM stop_domains d
+    LEFT JOIN stop_bindings b ON b.scope = d.scope AND b.epoch = d.epoch
+    WHERE d.scope = ?`, requireId(scope));
+  const turn = (scope, turnId) => get('SELECT * FROM stop_turns WHERE scope = ? AND id = ?', scope, requireId(turnId));
+  const input = (scope, inputId) => get('SELECT * FROM stop_inputs WHERE scope = ? AND id = ?', scope, requireId(inputId));
+  const operation = (scope, operationId) => get('SELECT * FROM stop_operations WHERE scope = ? AND id = ?', scope, requireId(operationId));
+  const publicInput = row => ({ inputId: row.id, seq: row.seq, state: row.state, policy: row.policy,
+    cancelledBy: row.cancelled_by, ...(row.state === 'consumed' ? { consumedBy: row.lease_turn } : {}) });
+  function createDomain(scope) {
+    run('INSERT OR IGNORE INTO stop_domains(scope) VALUES (?)', requireId(scope));
+    return domain(scope);
+  }
+  function currentTurn(scope, { epoch, turnId }) {
+    const owner = domain(scope);
+    if (!owner || !owner.binding || owner.epoch !== epoch || owner.active_turn !== turnId) return null;
+    return turn(scope, turnId);
+  }
+  function readInput(scope, inputId) {
+    const row = input(requireId(scope), inputId);
+    return row ? publicInput(row) : null;
+  }
+  function stopReceipt(scope, row) {
+    if (!row) return null;
+    const candidate = turn(scope, row.turn);
+    const target = candidate?.epoch === row.epoch ? candidate : null;
+    const owner = domain(scope);
+    const targetRetired = Boolean(owner && owner.epoch > row.epoch);
+    const outcome = target?.outcome ? JSON.parse(target.outcome) : null;
+    const delivery = row.admission !== 'accepted' || row.handoff !== null ? null
+      : outcome !== null ? 'ended' : targetRetired ? 'retired' : 'pending';
+    return { operationId: row.id, target: { epoch: row.epoch, turnId: row.turn }, admission: row.admission,
+      cutoff: row.cutoff,
+      cancelledInputIds: row.cutoff === null ? [] : all(
+        'SELECT id FROM stop_inputs WHERE scope = ? AND cancelled_by = ? ORDER BY seq', scope, row.id,
+      ).map(entry => entry.id),
+      handoff: row.handoff, delivery, outcome, targetRetired };
+  }
+
+  return {
+    close: () => db.close(),
+
+    // Binding is a compare-and-set. The host must pass positive local binding
+    // evidence, not Viewer connectivity. Retirement/replacement fences even a
+    // lease whose original runtime has not received its disconnect yet.
+    bind(scope, expectedEpoch, binding) {
+      if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0) fail('invalid_binding');
+      return tx(() => {
+        const row = createDomain(scope);
+        if (row.epoch !== expectedEpoch) return { result: 'stale-binding', epoch: row.epoch };
+        let encoded = null;
+        if (binding !== null) {
+          const { runtimeInstanceId, sessionId, headGeneration = null } = binding;
+          if (headGeneration !== null && (!Number.isSafeInteger(headGeneration) || headGeneration < 1)) fail('invalid_binding');
+          encoded = JSON.stringify({ runtimeInstanceId: requireId(runtimeInstanceId), sessionId: requireId(sessionId), headGeneration });
+        }
+        if (encoded === row.binding) return { result: 'unchanged', epoch: row.epoch };
+        const epoch = row.epoch + 1;
+        if (encoded !== null) run('INSERT INTO stop_bindings(scope, epoch, binding) VALUES (?, ?, ?)', scope, epoch, encoded);
+        run('UPDATE stop_domains SET epoch = ?, active_turn = NULL WHERE scope = ?', epoch, scope);
+        // Do not manufacture a receiver decision or outcome for the retired turn.
+        return { result: 'bound', epoch };
+      });
+    },
+    readBinding(scope, epoch) {
+      if (epoch === undefined) {
+        const row = domain(scope);
+        return row ? { epoch: row.epoch, binding: JSON.parse(row.binding), turnId: row.active_turn } : null;
+      }
+      const row = get('SELECT binding FROM stop_bindings WHERE scope = ? AND epoch = ?', requireId(scope), epoch);
+      return row ? { epoch, binding: JSON.parse(row.binding) } : null;
+    },
+
+    admitInput(scope, { inputId, payload, policy = 'cancel' }) {
+      requireId(inputId);
+      if (policy !== 'cancel' && policy !== 'retain') fail('invalid_input_policy');
+      const encoded = encodePayload(payload);
+      return tx(() => {
+        const row = createDomain(scope);
+        const existing = input(scope, inputId);
+        if (existing) {
+          if (existing.payload !== encoded || existing.policy !== policy) fail('input_conflict');
+          return readInput(scope, inputId);
+        }
+        const seq = row.seq + 1;
+        run('UPDATE stop_domains SET seq = ? WHERE scope = ?', seq, scope);
+        run('INSERT INTO stop_inputs(scope, id, seq, payload, policy) VALUES (?, ?, ?, ?, ?)', scope, inputId, seq, encoded, policy);
+        return readInput(scope, inputId);
+      });
+    },
+    readInput,
+    // Recover a lost delivery offer from the durable payload, not from a
+    // surviving Viewer copy. This list never grants execution.
+    pendingInputs(scope, limit = 100) {
+      if (!Number.isSafeInteger(limit) || limit < 1) fail('invalid_limit');
+      return all("SELECT * FROM stop_inputs WHERE scope = ? AND state = 'pending' ORDER BY seq LIMIT ?",
+        requireId(scope), limit).map(row => ({ ...publicInput(row), payload: JSON.parse(row.payload) }));
+    },
+
+    permitSegment(scope, target, segment) {
+      if (!Number.isSafeInteger(segment) || segment < 1) fail('invalid_segment');
+      requireId(target.turnId);
+      return tx(() => {
+        const row = domain(scope);
+        if (!row?.binding || row.epoch !== target.epoch) return 'stale-binding';
+        const previous = turn(scope, target.turnId);
+        if (previous) {
+          if (previous.epoch !== target.epoch || row.active_turn !== target.turnId) return 'inactive-turn';
+          if (previous.first_stop !== null) return 'stopping';
+          if (segment <= previous.segment) return 'already-permitted';
+          if (segment !== previous.segment + 1) return 'out-of-order';
+          run('UPDATE stop_turns SET segment = ? WHERE scope = ? AND id = ?', segment, scope, target.turnId);
+        } else {
+          if (segment !== 1 || row.active_turn !== null) return 'out-of-order';
+          run('INSERT INTO stop_turns(scope, id, epoch) VALUES (?, ?, ?)', scope, target.turnId, target.epoch);
+          run('UPDATE stop_domains SET active_turn = ? WHERE scope = ?', target.turnId, scope);
+        }
+        return 'permitted';
+      });
+    },
+
+    finishTurn(scope, target, outcome) {
+      const encoded = encodePayload(outcome);
+      return tx(() => {
+        const previous = turn(scope, target.turnId);
+        if (!previous || previous.epoch !== target.epoch) return 'unknown-turn';
+        if (previous.outcome !== null) {
+          if (previous.outcome !== encoded) fail('outcome_conflict');
+          return 'already-finished';
+        }
+        // Authenticated late evidence may settle the historical row but must
+        // never clear the successor's active turn.
+        run('UPDATE stop_turns SET outcome = ? WHERE scope = ? AND id = ?', encoded, scope, target.turnId);
+        run('UPDATE stop_domains SET active_turn = NULL WHERE scope = ? AND epoch = ? AND active_turn = ?',
+          scope, target.epoch, target.turnId);
+        return 'finished';
+      });
+    },
+
+    // Claiming reserves FIFO delivery, not authority to publish input. The
+    // same runtime can retry its live claim; an expired/replaced lease cannot
+    // commit consumption. A retain-policy input is still subject to FIFO.
+    claimInput(scope, target, inputId, { leaseMs = 30_000 } = {}) {
+      if (!Number.isSafeInteger(leaseMs) || leaseMs < 1) fail('invalid_lease_duration');
+      return tx(() => {
+        const active = currentTurn(scope, target);
+        if (!active) return { result: 'inactive-turn' };
+        if (active.first_stop !== null) return { result: 'stopping' };
+        const row = input(scope, inputId);
+        if (!row || row.state !== 'pending') return { result: row?.state ?? 'unknown-input' };
+        const first = get("SELECT id FROM stop_inputs WHERE scope = ? AND state = 'pending' ORDER BY seq LIMIT 1", scope);
+        if (first.id !== inputId) return { result: 'not-queue-head' };
+        let leaseId = row.lease;
+        const time = now();
+        if (row.lease_turn !== target.turnId || !(row.lease_until > time)) {
+          leaseId = randomUUID();
+          run('UPDATE stop_inputs SET lease = ?, lease_turn = ?, lease_until = ? WHERE scope = ? AND id = ?',
+            leaseId, target.turnId, time + leaseMs, scope, inputId);
+        }
+        return { result: 'claimed', leaseId, payload: JSON.parse(row.payload) };
+      });
+    },
+
+    confirmInput(scope, target, inputId, leaseId) {
+      requireId(leaseId);
+      return tx(() => {
+        const row = input(scope, inputId);
+        if (!row || row.state === 'cancelled') return row?.state ?? 'unknown-input';
+        if (row.state === 'consumed') {
+          // This is historical evidence for the original receipt, never a
+          // fresh grant (including after replacement or a missing response).
+          const recordedTurn = turn(scope, target.turnId);
+          return row.lease === leaseId && row.lease_turn === target.turnId && recordedTurn?.epoch === target.epoch
+            ? 'already-consumed' : 'stale-lease';
+        }
+        const active = currentTurn(scope, target);
+        if (!active) return 'inactive-turn';
+        if (active.first_stop !== null) return 'stopping';
+        if (row.lease !== leaseId || row.lease_turn !== target.turnId || !(row.lease_until > now())) return 'stale-lease';
+        run("UPDATE stop_inputs SET state = 'consumed' WHERE scope = ? AND id = ?", scope, inputId);
+        return 'consumed';
+      });
+    },
+
+    submitStop(scope, operationId, target) {
+      requireId(operationId);
+      requireId(target.turnId);
+      if (!Number.isSafeInteger(target.epoch) || target.epoch < 1) fail('invalid_target');
+      return tx(() => {
+        const prior = operation(requireId(scope), operationId);
+        if (prior && (prior.turn !== target.turnId || prior.epoch !== target.epoch)) fail('stop_operation_conflict');
+        if (prior && prior.admission !== 'unconfirmed') return stopReceipt(scope, prior);
+        const owner = domain(scope);
+        const observed = turn(scope, target.turnId);
+        let admission = 'unconfirmed';
+        if (observed?.epoch === target.epoch && observed.outcome !== null) admission = 'ended';
+        else if (owner && owner.epoch > target.epoch) admission = 'retired';
+        else if (currentTurn(scope, target)) admission = 'accepted';
+        const cutoff = admission === 'accepted' ? owner.seq : null;
+        if (!prior) {
+          run('INSERT INTO stop_operations(scope, id, turn, epoch, admission, cutoff) VALUES (?, ?, ?, ?, ?, ?)',
+            scope, operationId, target.turnId, target.epoch, admission, cutoff);
+        } else {
+          run('UPDATE stop_operations SET admission = ?, cutoff = ? WHERE scope = ? AND id = ?',
+            admission, cutoff, scope, operationId);
+        }
+        if (admission === 'accepted') {
+          run("UPDATE stop_inputs SET state = 'cancelled', cancelled_by = ? WHERE scope = ? AND seq <= ? AND state = 'pending' AND policy = 'cancel'",
+            operationId, scope, cutoff);
+          run('UPDATE stop_turns SET first_stop = COALESCE(first_stop, ?) WHERE scope = ? AND id = ?', operationId, scope, target.turnId);
+        }
+        return stopReceipt(scope, operation(scope, operationId));
+      });
+    },
+    readStop(scope, operationId) {
+      // Read both the operation and its attached outcome/cancellation facts in one snapshot.
+      return tx(() => stopReceipt(requireId(scope), operation(scope, operationId)), false);
+    },
+    pendingStops(scope) {
+      return all(`SELECT op.id, op.epoch, op.turn FROM stop_operations op
+        JOIN stop_domains d ON d.scope = op.scope AND d.epoch = op.epoch AND d.active_turn = op.turn
+        WHERE op.scope = ? AND op.admission = 'accepted' AND op.handoff IS NULL ORDER BY op.rowid`, requireId(scope))
+        .map(row => ({ operationId: row.id, target: { epoch: row.epoch, turnId: row.turn } }));
+    },
+
+    // Only the original receiver can attest what it did. Its report may
+    // arrive after a terminal report, a joined report, or a rebind; none of
+    // those may cause the host to infer or reorder the receiver's decision.
+    recordStopHandoff(scope, operationId, target, decision) {
+      if (decision !== 'accepted' && decision !== 'joined') fail('invalid_handoff');
+      return tx(() => {
+        const row = operation(requireId(scope), operationId);
+        if (row?.admission !== 'accepted' || row.epoch !== target.epoch || row.turn !== target.turnId) return null;
+        if (row.handoff !== null && row.handoff !== decision) fail('handoff_conflict');
+        if (row.handoff === null) {
+          if (decision === 'accepted' && get("SELECT 1 FROM stop_operations WHERE scope = ? AND turn = ? AND handoff = 'accepted'", scope, row.turn)) {
+            fail('handoff_conflict');
+          }
+          run('UPDATE stop_operations SET handoff = ? WHERE scope = ? AND id = ?', decision, scope, operationId);
+        }
+        return stopReceipt(scope, operation(scope, operationId));
+      });
+    },
+  };
+}
