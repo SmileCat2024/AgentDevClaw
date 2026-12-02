@@ -217,8 +217,8 @@ test('local review requires a stop attestation and publishes a single audited re
   const resolution = run('resolve', jobId, reviewPath);
   assert.equal(resolution.status, 0, resolution.stderr);
   assert.equal(run('resolve', jobId, reviewPath).status, 0);
-  assert.equal(ledger.get(jobId).result.review.originalReason, 'runtime_lost');
-  assert.equal(ledger.get(jobId).result.review.evidence, review.evidence);
+  assert.equal(ledger.get(jobId).executionReview.review.originalReason, 'runtime_lost');
+  assert.equal(ledger.get(jobId).executionReview.review.evidence, review.evidence);
   assert.deepEqual(ledger.pendingAcceptance(env.source.threadId).map(item => item.jobId), [jobId]);
 }));
 

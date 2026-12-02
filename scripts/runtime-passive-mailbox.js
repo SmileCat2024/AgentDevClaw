@@ -205,7 +205,8 @@ export function createPassiveMailboxLoop(ctx) {
         ...(typeof input.sourceRef === 'string' && input.sourceRef ? { sourceRef: input.sourceRef } : {}),
         ...(receipt ? { inputReceipt: receipt, acknowledgeInputReceipt: (identity) => acknowledgeInput(agentId, identity) } : {}),
         text: input.text,
-        ...(input.kind === 'reminder' ? { kind: 'reminder' } : {}),
+        ...(input.kind === 'reminder' ? { kind: 'reminder',
+          ...(input.retainOnInterrupt === true ? { retainOnInterrupt: true } : {}) } : {}),
         ...(Array.isArray(input.images) && input.images.length > 0 ? { images: input.images } : {}),
         ...(Array.isArray(input.capabilityActivations) && input.capabilityActivations.length > 0
           ? { capabilityActivations: input.capabilityActivations.filter((a) => typeof a === 'string') }

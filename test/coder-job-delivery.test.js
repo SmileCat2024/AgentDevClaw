@@ -31,10 +31,8 @@ async function fixture(run) {
     onRetry: (threadId, jobId) => retries.push([threadId, jobId]),
     request: async (child, msg) => {
       if (msg.operation === 'start') {
-        if (msg.stopNotice) {
-          assert.equal(reader.get(msg.jobId).state, 'uncertain');
-          assert.equal(reader.get(msg.jobId).result, null);
-        } else assert.equal(reader.get(msg.jobId).delivery, 'followup_running', 'runtime sees a durable authorization');
+        assert.equal(reader.get(msg.jobId).delivery, 'followup_running', 'runtime sees a durable authorization');
+        assert.deepEqual(msg.result, reader.get(msg.jobId).result);
         if (startHook) await startHook(child, msg);
         // Lost in transit: the runtime never saw the start.
         if (dropStart) { dropStart = false; return { ok: false, error: 'start transport lost' }; }
@@ -85,7 +83,7 @@ function receiverFor(child, origin, deliver) {
   return child.receiver;
 }
 
-test('execution review is discovered without a terminal result and notified once to the original thread', () => fixture(async env => {
+test('interruption is discovered as a result and notified once to the original thread', () => fixture(async env => {
   const origin = await env.startThread('origin');
   env.attach(await env.startThread('branch'));
   const child = env.attach(origin);
@@ -101,7 +99,8 @@ test('execution review is discovered without a terminal result and notified once
   await restarted.scan();
   assert.equal(env.starts.length, 1);
   assert.equal(env.reader.get(jobId).state, 'uncertain');
-  assert.equal(env.reader.get(jobId).delivery, null);
+  assert.equal(env.reader.get(jobId).delivery, 'followup_processed');
+  assert.equal(env.reader.get(jobId).result.outcome, 'interrupted');
   assert.deepEqual(env.errors, []);
 }));
 
@@ -142,7 +141,7 @@ test('a notice channel outage returns the grant instead of reviewing the result,
   let attempts = 0;
   receiverFor(child, origin, async () => {
     attempts++;
-    if (attempts <= 2) throw new Error('viewer unreachable');
+    if (attempts <= 2) throw Object.assign(new Error('viewer rejected before enqueue'), { notDelivered: true });
   });
   const host = env.makeHost();
   await host.scan();
@@ -157,6 +156,25 @@ test('a notice channel outage returns the grant instead of reviewing the result,
   assert.deepEqual(env.retries, [[origin.threadId, jobId]]);
   assert.equal(env.reader.get(jobId).result.report, 'report-1');
   assert.deepEqual(env.errors, []);
+}));
+
+test('an ambiguous Viewer reply is not proof of non-delivery and does not replay or block later results', () => fixture(async env => {
+  const origin = await env.startThread('origin');
+  const first = env.publish(origin.threadId, 1);
+  const second = env.publish(origin.threadId, 2);
+  const child = env.attach(origin);
+  const accepted = [];
+  receiverFor(child, origin, async event => {
+    accepted.push(event.workIds[0]);
+    if (accepted.length === 1) throw new Error('Viewer enqueued the notice but the reply was lost');
+  });
+  const host = env.makeHost();
+  await host.scan();
+  await host.scan();
+  await host.scan();
+  assert.equal(env.reader.get(first).delivery, 'followup_uncertain');
+  assert.equal(env.reader.get(second).delivery, 'followup_processed');
+  assert.deepEqual(accepted, [`coder-job:${first}`, `coder-job:${second}`]);
 }));
 
 test('a lost start reply is resolved from the runtime record: a delivered fact settles, an unknown grant is retried', () => fixture(async env => {

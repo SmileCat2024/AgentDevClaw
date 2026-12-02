@@ -32,8 +32,9 @@ const containerProbe = process.env.CODER_JOB_PROBE_DISPATCH === 'container';
 const unfinishedReplyProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === '1';
 const backgroundRotation = process.env.CODER_JOB_PROBE_ROTATION === 'background';
 const rotationProbe = backgroundRotation || process.env.CODER_JOB_PROBE_ROTATION === '1';
-const durable = dispatchProbe || unfinishedReplyProbe || rotationProbe || process.env.CODER_JOB_PROBE_DURABLE === '1';
-test(containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an interrupted Coder reply is not published as a result' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
+const suspendedInterruptProbe = process.env.CODER_JOB_PROBE_DURABLE === 'interrupt-suspended';
+const durable = dispatchProbe || unfinishedReplyProbe || rotationProbe || suspendedInterruptProbe || process.env.CODER_JOB_PROBE_DURABLE === '1';
+test(containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'the normal interrupt endpoint publishes the result of a suspended Coder job' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
   : 'retiring one real Coder session does not stop its Bash work in a shared runtime', { timeout: 45_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'claw-coder-stop-'));
   const data = join(root, 'claw');
@@ -220,8 +221,8 @@ test(containerProbe ? 'public coder_shell still dispatches and delivers replies 
       ledger = openCoderJobLedger(workspace, { migrate: false });
       const after = ledger.get(jobId);
       assert.equal(after.state, 'uncertain');
-      assert.equal(after.result, null);
-      assert.equal(after.delivery, null);
+      assert.equal(after.result.outcome, 'interrupted');
+      assert.notEqual(after.delivery, null);
       assert.equal(after.registeredReport, undefined, 'an unfinished reply was never published or registered');
       assert.deepEqual(observedDeliveries, []);
       return;
@@ -417,6 +418,19 @@ test(containerProbe ? 'public coder_shell still dispatches and delivers replies 
     } else {
       await until(() => (stdout.match(/status=completed, segments=/g) ?? []).length > 0, 'background tool turn completed');
     }
+    if (suspendedInterruptProbe) {
+      const running = await request(`/protoclaw/runtime_status?agentId=coder&sessionId=${executingSession}`);
+      const viewerId = running.agent.runtime_session_id;
+      assert.ok(viewerId);
+      assert.equal(ledger.get(jobId).state, 'running');
+      assert.equal((await request(`/api/agents/${encodeURIComponent(viewerId)}/interrupt`, {})).success, true);
+      await until(() => ledger.get(jobId).result?.outcome === 'interrupted', 'suspended job publishes an interruption');
+      assert.equal(ledger.get(jobId).uncertainty, 'job_stopped_while_suspended');
+      await until(() => observedDeliveries.includes(jobId), 'original recipient receives the interruption');
+      assert.equal(ledger.activeExecution(worker.threadId).jobId, jobId);
+      await writeFile(join(cwd, 'probe-release'), 'release');
+      return;
+    }
     const snapshot = join(data, 'workspaces', 'coder', 'sessions', `${executingSession}.json`);
     const stamp = new Date(0);
     await utimes(snapshot, stamp, stamp);
@@ -436,7 +450,7 @@ test(containerProbe ? 'public coder_shell still dispatches and delivers replies 
     t.diagnostic(`snapshot confirmed, sibling still ready, ${effects} new writes after stop`);
     if (ledger) {
       await until(() => ledger.get(jobId).state === 'uncertain', 'stopped job marked for review');
-      assert.equal(ledger.get(jobId).result, null);
+      assert.equal(ledger.get(jobId).result.outcome, 'interrupted');
       assert.equal(ledger.activeExecution(worker.threadId).jobId, jobId);
 
       const probePid = Number(await readFile(join(cwd, 'probe-started'), 'utf8'));
@@ -459,7 +473,7 @@ test(containerProbe ? 'public coder_shell still dispatches and delivers replies 
         catch (error) { if (error.code === 'ESRCH') return true; throw error; }
       }, 'fixture child has exited', 3000);
       await until(() => observedDeliveries.includes(jobId), 'interruption notification reaches the original recipient');
-      assert.equal(ledger.get(jobId).result, null, 'the interruption notice is not a completed result');
+      assert.equal(ledger.get(jobId).result.outcome, 'interrupted', 'the delivered result remains an interruption');
       assert.equal(ledger.activeExecution(worker.threadId).jobId, jobId, 'the host never retries this execution');
     }
   } catch (error) {

@@ -109,23 +109,29 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
     async onCallFinished(envelope) {
       const grant = active;
       if (!grant || closed) return;
-      const owned = envelope.id === grant.executionId;
+      if (grant.finishing) return;
+      const taskIds = envelope.metadata?.shell?.taskIds;
+      const waking = envelope.source === 'shell' && envelope.kind === 'reminder' && Array.isArray(taskIds)
+        && taskIds.some(id => grant.shellWakeups?.has(id));
+      const owned = envelope.id === grant.executionId || waking;
+      if (!owned) return;
       if (grant.canceling) {
-        if (owned && !hasLiveBackground()) conclude(grant, 'canceled');
+        if (!hasLiveBackground()) conclude(grant, 'canceled');
         return;
       }
-      if (!owned && !(grant.waitingForWakeup && envelope.source === 'shell' && envelope.kind === 'reminder')) return;
       if ((envelope.interruptedBy ?? envelope.outcome?.interruptedBy) === 'context_rotation') {
         grant.pausedForRotation = true;
         return;
       }
       if (grant.pausedForRotation) return;
       if (envelope.status !== 'completed') {
-        if (owned) conclude(grant, 'uncertain', { reason: 'job_turn_did_not_complete' });
+        conclude(grant, 'uncertain', { reason: 'job_turn_did_not_complete' });
         return;
       }
-      if (envelope.outcome?.pendingWakeups?.length || hasLiveBackground()) {
+      const pending = envelope.outcome?.pendingWakeups ?? [];
+      if (pending.length || hasLiveBackground()) {
         grant.waitingForWakeup = true;
+        grant.shellWakeups = new Set(pending.filter(work => work.source === 'shell').map(work => work.id));
         return;
       }
       // Capture the final response from the authorized execution, not from
@@ -136,6 +142,16 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       try { await registerReport({ runtimeIdentity, jobId: grant.jobId, executionId: grant.executionId, outcome: 'completed', report }); }
       catch { return conclude(grant, 'uncertain', { reason: 'job_report_not_persisted' }); }
       return conclude(grant, 'result');
+    },
+
+    onUserInterrupt({ active: hasActiveTurn }) {
+      const grant = active;
+      // A suspended grant has no current envelope to emit callFinished. The
+      // stop ends the grant, not the Shell work. An unrelated active turn
+      // must still be interrupted independently of the grant.
+      if (!hasActiveTurn && grant?.waitingForWakeup && !grant.pausedForRotation && !grant.finishing) {
+        conclude(grant, 'uncertain', { reason: 'job_stopped_while_suspended' });
+      }
     },
 
     // A closed session is not a stopped OS job. Revoke local admission before

@@ -1272,10 +1272,11 @@ SessionLifecycle.prototype.start = async function () {
         fetchImpl: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5_000) }),
         turn: {
           text: event.text, source: 'claw-coder-dispatch', sourceRef: event.eventId, kind: 'reminder',
-          sessionId: event.sessionId, metadata: { 'claw-coder-dispatch': { workIds: event.workIds } },
+          sessionId: event.sessionId, retainOnInterrupt: true,
+          metadata: { 'claw-coder-dispatch': { workIds: event.workIds } },
         },
       });
-      if (!posted.ok) throw Object.assign(new Error(`Coder 通知未进入会话输入队列（${posted.status}）`), { status: posted.status });
+      if (!posted.ok) throw Object.assign(new Error(`Coder 通知未进入会话输入队列（${posted.status}）`), { status: posted.status, notDelivered: posted.notDelivered });
     } });
   }
   // 上下文过界的两个策略壳都需要仲裁器执行「打断当前轮 + 退回排队消息」。
@@ -1310,7 +1311,8 @@ SessionLifecycle.prototype.start = async function () {
   const self = this;
   DebugHub.getInstance().setInterruptHandler(this.agent?.agentId, async (_targetAgentId, clearQueue, cancelledCommands) => {
     if (!self.callArbiter) return;
-    const result = self.callArbiter.interruptActive('cancelled by interrupt', { clearQueue });
+    const result = self.callArbiter.interruptActive('cancelled by interrupt', { clearQueue, retainReminders: true });
+    self.coderJobExecution?.onUserInterrupt(result);
     if (Array.isArray(cancelledCommands) && cancelledCommands.length > 0) {
       await self.cancelThreadCommands(cancelledCommands);
     }

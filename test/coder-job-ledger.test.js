@@ -108,7 +108,7 @@ const scenarios = {
       const successorTarget = { ...predecessor, runtimeIdentity: successor };
       assert.equal(ledger.claimNext(successorTarget), null);
       assert.equal(ledger.get(payload.jobId).uncertainty, 'handoff_without_verified_checkpoint');
-      assert.deepEqual(ledger.pendingAcceptance('origin'), []);
+      assert.deepEqual(ledger.pendingAcceptance('origin').map(job => job.result.outcome), ['interrupted']);
     },
   },
   activateExecutionHandoff: {
@@ -305,7 +305,7 @@ test('review and handoff settle independently; a reviewed job is never granted a
     const review = { jobId: result.jobId, operatorId: 'maintainer', outcome: 'failed',
       report: 'checked the working tree', evidence: 'no verified deliverable' };
     const receipt = reopened.resolveExecution(review);
-    assert.equal(receipt.result.review.originalReason, 'checkpoint not verifiable');
+    assert.equal(receipt.executionReview.review.originalReason, 'checkpoint not verifiable');
     assert.deepEqual(reopened.resolveExecution(review), receipt);
     assert.throws(() => reopened.resolveExecution({ ...review, evidence: 'changed' }), { code: 'result_conflict' });
     assert.equal(reopened.activeExecution('coder'), null);
@@ -464,7 +464,7 @@ test('undelivered counts only jobs the sender waits for: dispatch-only is exclud
 // An interrupted dispatch-only job owes its recipient a stop notice like any
 // other: the sender did not wait for the result, but it must still learn that
 // the work stopped without one.
-test('an interrupted dispatch-only job is owed a stop notice', ({ signal }) =>
+test('a dispatch-only interruption has the same delivery debt as a completed job', ({ signal }) =>
   withLedger(signal, async ({ open, close }) => {
     const ledger = open();
     const silent = ledger.submit({ ...request, dispatchOnly: true });
@@ -472,15 +472,16 @@ test('an interrupted dispatch-only job is owed a stop notice', ({ signal }) =>
     const { executionId } = ledger.claimNext(predecessor);
     ledger.markExecutionUncertain({ jobId: silent.jobId, executionId, reason: 'worker gone' });
     assert.deepEqual(ledger.deliveryWorkRecipients(), ['origin'],
-      'the recipient is owed a stop notice without having watched the job');
+      'the recipient is owed a result without having watched the job');
     ledger.bindRecipient(recipient);
+    assert.equal(ledger.acceptPendingResults(recipient), 1);
     const grant = ledger.claimFollowup(recipient);
-    assert.equal(grant.stopNotice, true, 'what is granted is the stop notice, not a result');
+    assert.equal(grant.job.result.outcome, 'interrupted');
     assert.equal(grant.job.jobId, silent.jobId);
     ledger.settleFollowup(recipient, { jobId: silent.jobId, grantId: grant.grantId });
     assert.deepEqual(ledger.deliveryWorkRecipients(), [], 'the processed notice is no longer owed');
-    assert.equal(ledger.hasUnsettledThreadJobs('origin'), true,
-      'the interrupted job itself keeps the thread until it is reviewed');
+    assert.equal(ledger.hasUnsettledThreadJobs('origin'), false, 'delivery settled the recipient debt');
+    assert.equal(ledger.hasUnsettledThreadJobs('coder'), true, 'execution review still blocks the target');
     close(ledger);
   }));
 

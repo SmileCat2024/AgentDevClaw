@@ -111,10 +111,17 @@ export async function postUserTurnToViewerMailbox({
         body: JSON.stringify(turn),
       },
     );
-    if (!res.ok) {
-      return { ok: false, status: res.status };
-    }
     const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      // Only a Viewer rejection known to happen before enqueue is safe to
+      // retry. An unexpected response (including the handler's 400 fallback)
+      // cannot prove the input was never accepted.
+      const notDelivered = data?.success === false && (
+        (res.status === 404 && data.code === 'agent_not_found')
+        || (res.status === 409 && ['input_mode_conflict', 'runtime_not_accepting_input', 'command_cancelled'].includes(data.code))
+        || (res.status === 503 && data.code === 'persistent_store_unavailable'));
+      return { ok: false, status: res.status, notDelivered };
+    }
     if (data && data.success === true) {
       // 本循环在自身 lease 刚被消费、下一 lease 尚未武装的窗口内投递，
       // 期望 delivery='queued'。'input' 意味着有其他 lease 并发武装（防御

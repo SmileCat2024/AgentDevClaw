@@ -121,7 +121,8 @@ export class CallArbiter {
         : {}),
       sourceRef: envelope.sourceRef || '',
       text: envelope.text,
-      ...(envelope.kind === 'reminder' ? { kind: 'reminder' } : {}),
+      ...(envelope.kind === 'reminder' ? { kind: 'reminder',
+        ...(envelope.retainOnInterrupt === true ? { retainOnInterrupt: true } : {}) } : {}),
       ...(envelope.deferOnDenied === false ? { deferOnDenied: false } : {}),
       status: 'queued',
       createdAt: Date.now(),
@@ -209,8 +210,15 @@ export class CallArbiter {
     this._queue.unshift(...resumed);
   }
 
-  clearQueued(reason = 'cancelled by interrupt') {
-    const removed = [...this._queue.splice(0, this._queue.length), ...this._deferred.splice(0, this._deferred.length)];
+  clearQueued(reason = 'cancelled by interrupt', { retainReminders = false } = {}) {
+    const removed = [];
+    const retain = queue => queue.filter(envelope => {
+      if (retainReminders && envelope.retainOnInterrupt) return true;
+      removed.push(envelope);
+      return false;
+    });
+    this._queue = retain(this._queue);
+    this._deferred = retain(this._deferred);
     for (const envelope of removed) {
       applyEnvelopeEvent(envelope, 'cancelled');
       envelope.error = reason;
@@ -220,7 +228,7 @@ export class CallArbiter {
         cb(envelope);
       }
     }
-    this._status = this._active ? 'running' : 'idle';
+    this._status = this._active ? 'running' : this._queue.length ? 'queued' : 'idle';
     return removed.length;
   }
 
@@ -235,12 +243,12 @@ export class CallArbiter {
    * its checkpoint positions). clearQueued() keeps its synchronous sweep
    * semantics. Returns { active, cleared } synchronously as before.
    */
-  interruptActive(reason = 'cancelled by interrupt', { clearQueue = true, cause } = {}) {
+  interruptActive(reason = 'cancelled by interrupt', { clearQueue = true, retainReminders = false, cause } = {}) {
     const envelope = this._activeEnvelope;
     if (envelope) {
       this._interruptEvents.push({ target: envelope, reason, cause });
     }
-    const cleared = clearQueue ? this.clearQueued(reason) : 0;
+    const cleared = clearQueue ? this.clearQueued(reason, { retainReminders }) : 0;
     return { active: Boolean(envelope), cleared };
   }
 
@@ -296,7 +304,8 @@ export class CallArbiter {
             ? { sourceRef: data.input.sourceRef }
             : {}),
           text: data.input.text,
-          ...(data.input.kind === 'reminder' ? { kind: 'reminder' } : {}),
+          ...(data.input.kind === 'reminder' ? { kind: 'reminder',
+            ...(data.input.retainOnInterrupt ? { retainOnInterrupt: true } : {}) } : {}),
           ...(Array.isArray(data.input.images) && data.input.images.length > 0
             ? { images: data.input.images }
             : {}),

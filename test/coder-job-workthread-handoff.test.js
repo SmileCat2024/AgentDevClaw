@@ -150,12 +150,13 @@ test('restarting after an abandoned head change keeps the first job under review
     assert.equal((await env.core.getThread(threadId)).headSessionId, 'first');
     assert.equal(ledger.inspectExecution(threadId).handoff, null);
     assert.equal(ledger.get(jobId).state, 'uncertain');
-    assert.equal(ledger.get(nextId).state, 'queued');
+    assert.equal(ledger.get(nextId).result.outcome, 'canceled', 'archive reconciles jobs that were never claimed');
+    assert.equal(ledger.get(jobId).result.outcome, 'interrupted');
     assert.deepEqual(starts, []);
     assert.throws(() => ledger.finish({ jobId, executionId, outcome: 'completed', report: 'late' }), { code: 'execution_not_running' });
     ledger.resolveExecution({ jobId, operatorId: 'operator', outcome: 'failed', report: 'abandoned', evidence: 'confirmed' });
     await host.scan();
-    assert.deepEqual(starts, [nextId]);
+    assert.deepEqual(starts, [], 'unarchive and review do not revive canceled work');
   } finally {
     ledger?.close();
     rmSync(baseDir, { recursive: true, force: true });
@@ -245,7 +246,7 @@ for (const [cut, proof] of [
         assert.equal(ledger.get(jobId).state, 'uncertain');
         assert.equal(ledger.claimNext(successor), null);
         assert.equal(ledger.get(next.jobId).state, 'queued');
-        assert.deepEqual(ledger.pendingAcceptance('origin'), []);
+        assert.deepEqual(ledger.pendingAcceptance('origin').map(job => [job.jobId, job.result.outcome]), [[jobId, 'interrupted']]);
         return;
       }
       assert.equal(grant.job.jobId, jobId);

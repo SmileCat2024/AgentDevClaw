@@ -95,7 +95,7 @@ class CapabilityShellFeatureInner implements AgentFeature {
     for (const task of this.monitor?.list() || []) tasks.set(task.id, task);
     if (this.config.jobs) {
       const statuses = { queued: 'submitted', running: 'executing', uncertain: 'cancelled',
-        completed: 'completed', failed: 'failed', canceled: 'cancelled' } as const;
+        interrupted: 'cancelled', completed: 'completed', failed: 'failed', canceled: 'cancelled' } as const;
       try {
         for (const job of await this.config.jobs('list')) {
           const threadId = job.targetThreadId;
@@ -103,7 +103,7 @@ class CapabilityShellFeatureInner implements AgentFeature {
           const taskId = `${threadId}/${commandId}`;
           tasks.set(taskId, { id: taskId, revision: 0, title: `Coder ${threadId}`, agentId: 'coder',
             threadId, commandId, status: statuses[job.state], startedAt: 0, updatedAt: 0,
-            summary: job.state === 'uncertain' ? '执行中断，无法确认完成' : '' });
+            summary: job.state === 'uncertain' ? '执行中断，待核对' : job.state === 'interrupted' ? '执行中断，已核对' : '' });
         }
       } catch (error) {
         return { ok: false, code: (error as { code?: string })?.code ?? 'coder_status_unavailable' };

@@ -140,12 +140,60 @@ const OBSERVATION_SCHEMA = `
   PRAGMA user_version = 7;
 `;
 
+const UNIFIED_OUTCOME_SCHEMA = `
+  CREATE TABLE jobs_v8 (
+    seq INTEGER PRIMARY KEY,
+    job_id TEXT NOT NULL UNIQUE,
+    recipient_thread_id TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    target_thread_id TEXT NOT NULL,
+    request TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    execution_id TEXT UNIQUE,
+    uncertainty TEXT,
+    result TEXT,
+    prior_job_id TEXT REFERENCES jobs(job_id),
+    cancellation_reason TEXT,
+    observed INTEGER NOT NULL DEFAULT 1 CHECK (observed IN (0, 1)),
+    execution_review TEXT,
+    UNIQUE (recipient_thread_id, request_key),
+    CHECK (state IN ('queued', 'running', 'uncertain', 'interrupted', 'completed', 'failed', 'canceled')),
+    CHECK ((result IS NOT NULL) = (state NOT IN ('queued', 'running'))),
+    CHECK ((uncertainty IS NOT NULL) = (state IN ('uncertain', 'interrupted'))),
+    CHECK ((execution_review IS NOT NULL) = (state = 'interrupted')),
+    CHECK (state NOT IN ('running', 'uncertain', 'interrupted') OR execution_id IS NOT NULL),
+    CHECK (state <> 'queued' OR execution_id IS NULL)
+  ) STRICT;
+  INSERT INTO jobs_v8 (seq, job_id, recipient_thread_id, request_key, target_thread_id, request,
+    state, execution_id, uncertainty, result, prior_job_id, cancellation_reason, observed)
+    SELECT seq, job_id, recipient_thread_id, request_key, target_thread_id, request,
+      state, execution_id, uncertainty,
+      CASE WHEN state = 'uncertain' THEN json_object('outcome', 'interrupted',
+        'report', '执行已中断，无法确认完成。请核对工作现场，不要直接重发。', 'reason', json_extract(uncertainty, '$'))
+        ELSE result END, prior_job_id, cancellation_reason, observed FROM jobs;
+  INSERT INTO job_followups (job_id, recipient_thread_id, state, grant_id, owner, reason)
+    SELECT j.job_id, j.recipient_thread_id, CASE WHEN n.state = 'processed' THEN 'processed' ELSE 'uncertain' END,
+      n.grant_id, n.owner, CASE WHEN n.state <> 'processed' THEN 'legacy_stop_delivery_unconfirmed' END
+    FROM execution_stop_notices n JOIN jobs j USING (job_id)
+    WHERE j.state = 'uncertain' AND n.state <> 'pending';
+  DROP TRIGGER record_execution_review_notice;
+  DROP TABLE execution_stop_notices;
+  DROP TABLE jobs;
+  ALTER TABLE jobs_v8 RENAME TO jobs;
+  CREATE UNIQUE INDEX jobs_execution_slot ON jobs(target_thread_id) WHERE state IN ('running', 'uncertain');
+  CREATE INDEX jobs_queue ON jobs(target_thread_id, seq) WHERE state = 'queued';
+  CREATE INDEX jobs_recipient ON jobs(recipient_thread_id, seq) WHERE result IS NOT NULL;
+  CREATE UNIQUE INDEX jobs_recipient_identity ON jobs(job_id, recipient_thread_id);
+  CREATE INDEX jobs_dispatch_lookup ON jobs(recipient_thread_id, target_thread_id, seq);
+  PRAGMA user_version = 8;
+`;
 const viewSql = `SELECT j.*, f.state AS followup_state, f.reason AS followup_reason, f.review AS followup_review,
     f.grant_id AS followup_grant_id, f.owner AS followup_owner, f.job_id IS NOT NULL AS accepted,
     r.payload AS registered_report
   FROM jobs j LEFT JOIN job_followups f ON f.job_id = j.job_id
     LEFT JOIN execution_reports r ON r.execution_id = j.execution_id AND r.job_id = j.job_id`;
 const terminalStates = new Set(['completed', 'failed', 'canceled']);
+const archiveCancellationResult = JSON.stringify({ outcome: 'canceled', report: '目标线程已归档，尚未开始的指令已取消。' });
 
 export class CoderJobLedgerError extends Error {
   constructor(code) {
@@ -199,7 +247,8 @@ function view(row) {
     ...(row.prior_job_id ? { priorJobId: row.prior_job_id } : {}),
     ...(row.cancellation_reason ? { cancellationReason: row.cancellation_reason } : {}),
     uncertainty: row.uncertainty === null ? null : JSON.parse(row.uncertainty),
-    result: row.result === null ? null : JSON.parse(row.result),
+    result: JSON.parse(row.result ?? 'null'),
+    ...(row.execution_review ? { executionReview: JSON.parse(row.execution_review) } : {}),
     ...(row.registered_report && row.state === 'uncertain' ? { registeredReport: JSON.parse(row.registered_report) } : {}),
     delivery: deliveryState(row.result !== null, row.followup_state, row.followup_review),
     ...(originalReason ? { followupReason: originalReason } : {}),
@@ -236,8 +285,19 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       if (version() === 4) transaction(() => { if (version() === 4) db.exec(EXECUTION_REPORT_SCHEMA); });
       if (version() === 5) transaction(() => { if (version() === 5) db.exec(JOB_CONTROL_SCHEMA); });
       if (version() === 6) transaction(() => { if (version() === 6) db.exec(OBSERVATION_SCHEMA); });
+      if (version() === 7) {
+        // Rebuild the parent table without cascading into its dependent tables.
+        db.exec('PRAGMA foreign_keys = OFF');
+        try {
+          transaction(() => {
+            if (version() !== 7) return;
+            db.exec(UNIFIED_OUTCOME_SCHEMA);
+            if (db.prepare('PRAGMA foreign_key_check').get()) refuse('migration_foreign_key_violation');
+          });
+        } finally { db.exec('PRAGMA foreign_keys = ON'); }
+      }
     }
-    if (version() !== 7) refuse('unsupported_schema');
+    if (version() !== 8) refuse('unsupported_schema');
 
     const byId = db.prepare(`${viewSql} WHERE j.job_id = ?`);
     const required = (jobId) => byId.get(jobId) ?? refuse('unknown_job');
@@ -267,7 +327,12 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
     const next = db.prepare(`SELECT job_id FROM jobs WHERE target_thread_id = ? AND state = 'queued' ORDER BY seq LIMIT 1`);
     const cancelTargetQueue = db.prepare(`UPDATE jobs SET state = 'canceled', result = ? WHERE target_thread_id = ? AND state = 'queued'`);
     const grant = db.prepare(`UPDATE jobs SET state = 'running', execution_id = ? WHERE job_id = ?`);
-    const setUncertain = db.prepare(`UPDATE jobs SET state = 'uncertain', uncertainty = ? WHERE job_id = ?`);
+    const interrupt = db.prepare(`UPDATE jobs SET state = 'uncertain', uncertainty = ?, result = ? WHERE job_id = ? AND state = 'running'`);
+    const recordExecutionReview = db.prepare(`UPDATE jobs SET state = 'interrupted', execution_review = ? WHERE job_id = ?`);
+    function setUncertain(reason, jobId) {
+      const payload = { outcome: 'interrupted', report: '执行已中断，无法确认完成。请核对工作现场，不要直接重发。', reason };
+      interrupt.run(JSON.stringify(reason), JSON.stringify(payload), jobId);
+    }
     const byHandoffId = db.prepare('SELECT * FROM execution_handoffs WHERE handoff_id = ?');
     const byRetiredExecution = db.prepare('SELECT * FROM execution_handoffs WHERE retired_execution_id = ?');
     const target = db.prepare('SELECT runtime_identity FROM execution_targets WHERE target_thread_id = ?');
@@ -333,17 +398,6 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
     const startFollowup = db.prepare("UPDATE job_followups SET state = 'running', grant_id = ?, owner = ? WHERE job_id = ?");
     const settleFollowup = db.prepare('UPDATE job_followups SET state = ?, reason = ? WHERE job_id = ?');
     const requeueFollowupRow = db.prepare("UPDATE job_followups SET state = 'pending', grant_id = NULL, owner = NULL WHERE job_id = ?");
-    const runningNotice = db.prepare(`SELECT n.* FROM execution_stop_notices n JOIN jobs j USING (job_id)
-      WHERE j.recipient_thread_id = ? AND n.state = 'running'`);
-    const nextNotice = db.prepare(`SELECT n.job_id FROM execution_stop_notices n JOIN jobs j USING (job_id)
-      WHERE j.recipient_thread_id = ? AND j.state = 'uncertain' AND n.state = 'pending' ORDER BY j.seq LIMIT 1`);
-    const startNotice = db.prepare("UPDATE execution_stop_notices SET state = 'running', grant_id = ?, owner = ? WHERE job_id = ?");
-    const settleNotice = db.prepare('UPDATE execution_stop_notices SET state = ? WHERE job_id = ?');
-    const requeueNoticeRow = db.prepare("UPDATE execution_stop_notices SET state = 'pending', grant_id = NULL, owner = NULL WHERE job_id = ?");
-    function retireNotice(threadId) {
-      const row = runningNotice.get(threadId);
-      if (row) settleNotice.run('uncertain', row.job_id);
-    }
     const reviewFollowup = db.prepare("UPDATE job_followups SET state = 'processed', reason = NULL, review = ? WHERE job_id = ?");
     const reviewRows = db.prepare(`SELECT j.job_id, j.target_thread_id, j.recipient_thread_id, j.state,
       f.state AS followup_state, f.reason AS followup_reason, j.result IS NOT NULL AS has_result, j.uncertainty
@@ -351,8 +405,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       WHERE j.state = 'uncertain' OR f.state = 'uncertain' ORDER BY j.seq`);
     const recipientWork = db.prepare(`SELECT DISTINCT j.recipient_thread_id FROM jobs j LEFT JOIN job_followups f USING(job_id)
       WHERE j.result IS NOT NULL AND (f.job_id IS NULL OR f.state IN ('pending', 'running'))
-      UNION SELECT j.recipient_thread_id FROM jobs j JOIN execution_stop_notices n USING(job_id)
-      WHERE n.state = 'running' OR (n.state = 'pending' AND j.state = 'uncertain') ORDER BY recipient_thread_id`);
+      ORDER BY j.recipient_thread_id`);
     // A thread cannot be deleted while a job still owes it a notification, or
     // will owe one when it completes: the delivery loop would otherwise keep
     // a recipient that no longer exists. This is the same criterion
@@ -361,7 +414,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
     const blocksDeletion = db.prepare(`SELECT 1 FROM jobs j LEFT JOIN job_followups f USING(job_id)
       WHERE (j.recipient_thread_id = ?
           AND (j.result IS NULL OR f.job_id IS NULL OR f.state <> 'processed'))
-        OR (j.target_thread_id = ? AND j.result IS NULL) LIMIT 1`);
+         OR (j.target_thread_id = ? AND j.state IN ('queued', 'running', 'uncertain')) LIMIT 1`);
     function checkRecipient({ recipientThreadId, sessionId, generation }, runtimeIdentity) {
       id(recipientThreadId, 'recipient_thread_id');
       const head = recipientHead.get(recipientThreadId);
@@ -391,11 +444,8 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
     //   唤醒，把它算进来会让会话永久停在等待态。
     const undelivered = db.prepare(`SELECT j.job_id, j.state FROM jobs j
       WHERE j.recipient_thread_id = ? AND j.observed = 1
-        AND (j.state IN ('queued', 'running')
-          OR (j.state = 'uncertain' AND EXISTS (
-            SELECT 1 FROM execution_stop_notices n
-            WHERE n.job_id = j.job_id AND n.state = 'pending'))
-          OR (j.result IS NOT NULL AND NOT EXISTS (
+         AND (j.state IN ('queued', 'running')
+           OR (j.result IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM job_followups f
             WHERE f.job_id = j.job_id AND f.state IN ('running', 'processed', 'uncertain'))))
       ORDER BY j.seq`);
@@ -431,8 +481,18 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       pendingAcceptance: (recipientThreadId) => pending.all(id(recipientThreadId, 'recipient_thread_id')).map(view),
       pendingFollowups: (recipientThreadId) => followups.all(id(recipientThreadId, 'recipient_thread_id')).map(view),
       deliveryWorkRecipients: () => recipientWork.all().map(row => row.recipient_thread_id),
+      reconcileArchivedTarget(threadId) {
+        id(threadId, 'thread_id');
+        return transaction(() => {
+          cancelTargetQueue.run(archiveCancellationResult, threadId);
+          const fence = targetFence.get(threadId);
+          const row = active.get(threadId);
+          if (row?.state === 'running') setUncertain('execution_target_archived', row.job_id);
+          if (fence) settleHandoff.run('activated', fence.handoff_id);
+        });
+      },
       cancelQueuedForTarget(threadId) {
-        return transaction(() => Number(cancelTargetQueue.run(JSON.stringify({ outcome: 'canceled', report: '目标线程已归档，尚未开始的指令已取消。' }), id(threadId, 'thread_id')).changes));
+        return transaction(() => Number(cancelTargetQueue.run(archiveCancellationResult, id(threadId, 'thread_id')).changes));
       },
       hasUnsettledThreadJobs(threadId) {
         id(threadId, 'thread_id');
@@ -440,9 +500,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       },
       inspectFollowup(recipientThreadId) {
         const row = runningFollowup.get(id(recipientThreadId, 'recipient_thread_id'));
-        if (row) return { jobId: row.job_id, grantId: row.followup_grant_id, runtimeIdentity: row.followup_owner };
-        const notice = runningNotice.get(recipientThreadId);
-        return notice ? { jobId: notice.job_id, grantId: notice.grant_id, runtimeIdentity: notice.owner, stopNotice: true } : null;
+        return row ? { jobId: row.job_id, grantId: row.followup_grant_id, runtimeIdentity: row.followup_owner } : null;
       },
 
       // Host holds the WorkThread write lock while binding an observed head.
@@ -464,7 +522,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           if (sameHead && !previous.sealed && previous.runtime_identity === owner) return;
           const running = previous && runningFollowup.get(recipientThreadId);
           if (running) settleFollowup.run('uncertain', 'recipient_changed', running.job_id);
-          if (previous) retireNotice(recipientThreadId);
+
           setRecipientHead.run(recipientThreadId, sessionId, generation, owner, 0);
         });
       },
@@ -477,7 +535,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
               || head.runtime_identity !== recipient.runtimeIdentity || head.sealed) return;
           const running = runningFollowup.get(recipient.recipientThreadId);
           if (running) settleFollowup.run('uncertain', 'recipient_runtime_retired', running.job_id);
-          retireNotice(recipient.recipientThreadId);
+
           setRecipientHead.run(recipient.recipientThreadId, head.session_id, head.generation, null, 0);
         });
       },
@@ -492,7 +550,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
               || (head.generation === generation && head.session_id !== sessionId))) refuse('stale_recipient');
           const running = runningFollowup.get(recipientThreadId);
           if (running) settleFollowup.run('uncertain', 'recipient_head_sealed', running.job_id);
-          retireNotice(recipientThreadId);
+
           setRecipientHead.run(recipientThreadId, sessionId, generation, null, 1);
         });
       },
@@ -508,17 +566,12 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
         id(recipient.runtimeIdentity, 'runtime_identity');
         return transaction(() => {
           checkRecipient(recipient, recipient.runtimeIdentity);
-          if (runningFollowup.get(recipient.recipientThreadId) || runningNotice.get(recipient.recipientThreadId)) return null;
+          if (runningFollowup.get(recipient.recipientThreadId)) return null;
           const row = nextFollowup.get(recipient.recipientThreadId);
+          if (!row) return null;
           const grantId = randomUUID();
-          if (row) {
-            startFollowup.run(grantId, recipient.runtimeIdentity, row.job_id);
-            return { grantId, job: view(required(row.job_id)) };
-          }
-          const notice = nextNotice.get(recipient.recipientThreadId);
-          if (!notice) return null;
-          startNotice.run(grantId, recipient.runtimeIdentity, notice.job_id);
-          return { grantId, job: view(required(notice.job_id)), stopNotice: true };
+          startFollowup.run(grantId, recipient.runtimeIdentity, row.job_id);
+          return { grantId, job: view(required(row.job_id)) };
         });
       },
 
@@ -533,12 +586,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           if (row.recipient_thread_id !== recipient.recipientThreadId) refuse('wrong_recipient');
           const state = reason === null ? 'processed' : 'uncertain';
           if (row.followup_grant_id !== grantId || row.followup_owner !== recipient.runtimeIdentity) {
-            const notice = runningNotice.get(recipient.recipientThreadId);
-            if (notice?.grant_id !== grantId || notice.owner !== recipient.runtimeIdentity || notice.job_id !== jobId) {
-              refuse('stale_followup');
-            }
-            settleNotice.run(state, jobId);
-            return view(row);
+            refuse('stale_followup');
           }
           if (row.followup_review) refuse('followup_not_running');
           if (row.followup_state === state && row.followup_reason === reason) return view(row);
@@ -559,17 +607,10 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           checkRecipient(recipient, recipient.runtimeIdentity);
           const row = required(jobId);
           if (row.recipient_thread_id !== recipient.recipientThreadId) refuse('wrong_recipient');
-          if (row.followup_grant_id === grantId && row.followup_owner === recipient.runtimeIdentity) {
-            if (row.followup_state !== 'running') refuse('followup_not_running');
-            requeueFollowupRow.run(jobId);
-            return view(required(jobId));
-          }
-          const notice = runningNotice.get(recipient.recipientThreadId);
-          if (notice?.grant_id !== grantId || notice.owner !== recipient.runtimeIdentity || notice.job_id !== jobId) {
-            refuse('stale_followup');
-          }
-          requeueNoticeRow.run(jobId);
-          return view(row);
+          if (row.followup_grant_id !== grantId || row.followup_owner !== recipient.runtimeIdentity) refuse('stale_followup');
+          if (row.followup_state !== 'running') refuse('followup_not_running');
+          requeueFollowupRow.run(jobId);
+          return view(required(jobId));
         });
       },
       // Manual settlement does not assert that a model turn completed and
@@ -636,7 +677,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           if (priorJobId !== null) {
             const prior = byId.get(priorJobId);
             if (prior?.recipient_thread_id !== recipientThreadId) refuse('coder_job_not_found');
-            if (prior.result === null) refuse('coder_prior_job_unsettled');
+            if (prior.result === null || prior.state === 'uncertain') refuse('coder_prior_job_unsettled');
           }
           if (active.get(targetThreadId)?.state === 'uncertain') refuse('coder_target_needs_review');
           const jobId = randomUUID();
@@ -660,7 +701,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       retireExecutionRuntime({ targetThreadId, runtimeIdentity, reason }) {
         id(targetThreadId, 'target_thread_id');
         id(runtimeIdentity, 'runtime_identity');
-        const uncertainty = JSON.stringify(text(reason, 'reason'));
+          const uncertainty = text(reason, 'reason');
         return transaction(() => {
           if (target.get(targetThreadId)?.runtime_identity !== runtimeIdentity || targetFence.get(targetThreadId)) return;
           const row = active.get(targetThreadId);
@@ -668,7 +709,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           const fenceId = randomUUID();
           insertHandoff.run(fenceId, targetThreadId, running ? row.job_id : null,
             running ? row.execution_id : null, null, null, runtimeIdentity, `retired:${fenceId}`);
-          if (running) setUncertain.run(uncertainty, row.job_id);
+          if (running) setUncertain(uncertainty, row.job_id);
           advanceTarget.run(`retired:${fenceId}`, targetThreadId);
           settleHandoff.run('activated', fenceId);
         });
@@ -695,7 +736,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           const running = row?.state === 'running';
           insertHandoff.run(handoffId, targetThreadId, running ? row.job_id : null,
             running ? row.execution_id : null, null, null, predecessorIdentity, successorIdentity);
-          if (running) setUncertain.run(JSON.stringify('execution_runtime_replaced'), row.job_id);
+          if (running) setUncertain('execution_runtime_replaced', row.job_id);
           advanceTarget.run(successorIdentity, targetThreadId);
           settleHandoff.run('activated', handoffId);
         });
@@ -771,7 +812,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           } else if (active.get(targetThreadId)?.state === 'running') refuse('execution_slot_busy');
           insertHandoff.run(handoffId, targetThreadId, jobId, executionId, checkpoint, transition, predecessorIdentity, successorIdentity);
           if (jobId !== null && checkpoint === null) {
-            setUncertain.run(JSON.stringify('handoff_without_verified_checkpoint'), jobId);
+            setUncertain('handoff_without_verified_checkpoint', jobId);
           }
           return handoffView(byHandoffId.get(handoffId));
         });
@@ -790,7 +831,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           if (handoff.checkpoint !== null) {
             const row = required(handoff.job_id);
             if (row.state === 'running' && row.execution_id === handoff.retired_execution_id) {
-              setUncertain.run(JSON.stringify('checkpoint_handoff_aborted'), row.job_id);
+              setUncertain('checkpoint_handoff_aborted', row.job_id);
             }
           }
           // An uncommitted head never grants an execution. The predecessor's
@@ -842,13 +883,13 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       markExecutionUncertain({ jobId, executionId, reason }) {
         id(jobId, 'job_id');
         id(executionId, 'execution_id');
-        const uncertainty = JSON.stringify(text(reason, 'reason'));
+          const uncertainty = text(reason, 'reason');
         return transaction(() => {
           const row = required(jobId);
           if (row.execution_id !== executionId) refuse('stale_execution');
-          if (row.state === 'uncertain' && row.uncertainty === uncertainty) return view(row);
+          if (row.state === 'uncertain' && row.uncertainty === JSON.stringify(uncertainty)) return view(row);
           if (row.state !== 'running') refuse('execution_not_running');
-          setUncertain.run(uncertainty, jobId);
+          setUncertain(uncertainty, jobId);
           // A job becoming uncertain does not release the thread fence.
           return view(required(jobId));
         });
@@ -886,7 +927,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       finish({ jobId, executionId, outcome, report }) {
         return transaction(() => {
           const row = validateExecution(jobId, executionId);
-          if (row.result === null) assertPublishable(row);
+          if (row.result === null || row.uncertainty !== null) assertPublishable(row);
           if (row.registered_report === null) refuse('report_not_registered');
           if (outcome !== undefined || report !== undefined) {
             if (row.registered_report !== JSON.stringify({ outcome, report })) refuse('result_conflict');
@@ -907,20 +948,24 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
         };
         return transaction(() => {
           const row = required(jobId);
-          if (row.result !== null) {
-            const existing = JSON.parse(row.result);
-            if (!existing.review || existing.outcome !== payload.outcome || existing.report !== payload.report
-                || existing.review.operatorId !== operatorId || existing.review.evidence !== payload.review.evidence) {
-              refuse('result_conflict');
+          const result = JSON.parse(row.result ?? 'null');
+          if (row.uncertainty === null) {
+            // Preserve idempotent replay of reviews closed before schema 8.
+            if (result?.review && result.outcome === outcome && result.report === payload.report
+                && result.review.operatorId === operatorId && result.review.evidence === payload.review.evidence) {
+              return { jobId, result };
             }
-            return { jobId, result: existing };
+            refuse(result ? 'result_conflict' : 'execution_not_uncertain');
           }
-          if (row.state !== 'uncertain') refuse('execution_not_uncertain');
-          // Preserve the original uncertainty in the audit, clear the live
-          // uncertainty only in the same transaction as the terminal result.
           payload.review.originalReason = JSON.parse(row.uncertainty);
-          publish.run(outcome, JSON.stringify(payload), jobId);
-          return { jobId, result: payload };
+          const encoded = JSON.stringify(payload);
+          if (row.execution_review !== null) {
+            if (row.execution_review !== encoded) refuse('result_conflict');
+          } else {
+            if (row.state !== 'uncertain') refuse('execution_not_uncertain');
+            recordExecutionReview.run(encoded, jobId);
+          }
+          return { jobId, result, executionReview: payload };
         });
       },
 

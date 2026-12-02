@@ -95,8 +95,7 @@ export function createCoderJobDelivery({ ledger, core, archive, getRuntime, requ
           // Initiated under the lock, awaited outside it: the child may emit
           // thread events that the host processes under this same lock.
           startReply = control(runtime, 'start', { ...binding, threadId, grantId: grant.grantId,
-            jobId: grant.jobId, targetThreadId: claimed.job.targetThreadId, result: claimed.job.result,
-            ...(claimed.stopNotice ? { stopNotice: true } : {}) }, { timeoutMs: 10_000 });
+            jobId: grant.jobId, targetThreadId: claimed.job.targetThreadId, result: claimed.job.result }, { timeoutMs: 10_000 });
         }
       }
       return thread;

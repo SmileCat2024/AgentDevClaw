@@ -687,6 +687,31 @@ describe('CallArbiter', () => {
     await arbiter.waitForCompletion(e1.id);
   });
 
+  it('stopping a turn clears ordinary queued work but still delivers retained reminders', async () => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const calls = [];
+    const arbiter = new CallArbiter({ onCall: async text => {
+      calls.push(text);
+      if (text === 'main') { entered.resolve(); await release.promise; }
+      return 'done';
+    } });
+    const active = arbiter.enqueue({ text: 'main' });
+    await entered.promise;
+    const ordinary = arbiter.enqueue({ text: 'ordinary' });
+    const reminder = arbiter.enqueue({ text: 'result', kind: 'reminder', retainOnInterrupt: true });
+    const ordinaryDone = arbiter.waitForCompletion(ordinary.id);
+    const reminderDone = arbiter.waitForCompletion(reminder.id);
+    const activeDone = arbiter.waitForCompletion(active.id);
+    const stopped = arbiter.interruptActive('user stopped', { retainReminders: true });
+    release.resolve();
+    assert.deepEqual(stopped, { active: true, cleared: 1 });
+    assert.equal((await activeDone).status, 'cancelled');
+    assert.equal((await ordinaryDone).status, 'cancelled');
+    assert.equal((await reminderDone).status, 'completed');
+    assert.deepEqual(calls, ['main', 'result']);
+  });
+
   it('does not launch a continuation after the active envelope is interrupted', async () => {
     let releaseFirstCall;
     let continuation = null;

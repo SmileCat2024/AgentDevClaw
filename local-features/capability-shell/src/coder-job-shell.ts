@@ -1,4 +1,4 @@
-type ExecutionState = 'queued' | 'running' | 'uncertain' | 'completed' | 'failed' | 'canceled';
+type ExecutionState = 'queued' | 'running' | 'uncertain' | 'interrupted' | 'completed' | 'failed' | 'canceled';
 
 export interface CoderJobClient {
   (operation: 'submit', input: { targetThreadId: string; requestKey: string; instruction: string; dispatchOnly: boolean }): Promise<{ jobId: string; duplicate: boolean } | { legacy: true }>;
@@ -19,6 +19,6 @@ export interface CoderJobClient {
 export function describeDispatch(threadId: string, command: { commandId: string; state: ExecutionState; report?: string }): string {
   const identity = `threadId=${threadId} commandId=${command.commandId}`;
   if (command.state === 'queued' || command.state === 'running') return `monitoring ${identity}；重要事件将自动通知，可继续工作。`;
-  const reason = { completed: 'completed', failed: 'execution_failed', canceled: 'execution_cancelled', uncertain: 'execution_interrupted' }[command.state];
+  const reason = { completed: 'completed', failed: 'execution_failed', canceled: 'execution_cancelled', uncertain: 'execution_interrupted', interrupted: 'execution_interrupted' }[command.state];
   return `observed ${identity} reason=${reason}\n${command.report || '执行已中断，无法确认完成。请查看线程和已留下的结果，不要直接重发。'}`;
 }

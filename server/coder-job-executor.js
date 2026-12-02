@@ -9,6 +9,7 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
   const inflight = new Map();
   const admitted = new WeakMap();
   const retiring = new WeakSet();
+  const unresponsive = new WeakMap();
   const handoff = createCoderJobThreadHandoff({ core, ledger });
 
   async function authorizeHeadCommit(commit) {
@@ -154,10 +155,22 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
   }
 
   async function reconcile(threadId) {
-    await convergeSealedHandoff(threadId);
+    if (!await archive.isArchived(threadId)) await convergeSealedHandoff(threadId);
     const thread = await eligible(threadId);
     let slot = ledger.inspectExecution(threadId);
-    if (!thread) return;
+    if (!thread) {
+      // The archive marker can survive a crash before the stop hook runs.
+      // It prevents new grants, not reconciliation of the old one.
+      await core.store.update(threadId, async current => {
+        if (await archive.isArchived(threadId)) {
+          ledger.reconcileArchivedTarget(threadId);
+        } else if (!current.pendingSuccession && !getRuntime(current.headSessionId)) {
+          unknown(ledger.inspectExecution(threadId), 'execution_runtime_lost');
+        }
+        return current;
+      });
+      return;
+    }
     if (slot?.handoff) {
       const transition = slot.handoff.headTransition;
       if (!slot.handoff.checkpoint || thread.headSessionId !== transition?.toSessionId
@@ -176,10 +189,30 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
       if (!runtime) return;
     }
     const observation = await control(runtime, 'inspect');
-    if (!observation.ok || !observation.meta?.runtimeIdentity) return;
+    if (!observation?.ok || !observation.meta?.runtimeIdentity
+        || observation.meta.sessionId !== sessionId || observation.meta.threadId !== threadId
+        || observation.meta.headGeneration !== core.headGeneration(thread)) {
+      const executionId = slot?.job?.state === 'running' && !slot.handoff ? slot.executionId : null;
+      if (!executionId) return;
+      // A transient missed reply is not enough. Two consecutive bounded
+      // inspections for this exact grant revoke it, without asserting stop.
+      const previous = unresponsive.get(runtime);
+      if (previous !== executionId) {
+        unresponsive.set(runtime, executionId);
+        return;
+      }
+      await core.store.update(threadId, current => {
+        const active = ledger.inspectExecution(threadId);
+        if (current.headSessionId === sessionId && core.headGeneration(current) === core.headGeneration(thread)
+            && !current.pendingSuccession && getRuntime(sessionId) === runtime && active?.executionId === executionId) {
+          unknown(active, 'execution_runtime_unresponsive');
+        }
+        return current;
+      });
+      return;
+    }
+    unresponsive.delete(runtime);
     const { runtimeIdentity, activeExecutionId, fact } = observation.meta;
-    if (observation.meta.sessionId !== sessionId || observation.meta.threadId !== threadId
-        || observation.meta.headGeneration !== core.headGeneration(thread)) return;
     let acknowledgedExecutionId;
     let startReply;
     let startingJob = false;

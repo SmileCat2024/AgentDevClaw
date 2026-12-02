@@ -7,6 +7,45 @@ import fc from 'fast-check';
 import { openCoderJobLedger } from '../server/coder-job-ledger.js';
 import { createCoderJobExecutor } from '../server/coder-job-executor.js';
 
+test('one missed inspection can recover; repeated misses publish an interruption without replay', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'claw-job-unresponsive-'));
+  const ledger = openCoderJobLedger(root);
+  try {
+    const thread = { threadId: 'coder', workspaceId: 'coder', status: 'open', headSessionId: 'session' };
+    const runtime = {};
+    let unavailable = false;
+    let activeExecutionId;
+    let starts = 0;
+    const submit = requestKey => ledger.submit({ targetThreadId: 'coder', recipientThreadId: 'origin', requestKey, instruction: requestKey });
+    const { jobId } = submit('first');
+    const next = submit('second');
+    const host = createCoderJobExecutor({ ledger, core: { getThread: async () => thread, headGeneration: () => 1,
+      store: { update: async (_id, mutate) => mutate(thread) } }, archive: { isArchived: async () => false },
+      getRuntime: () => runtime, request: async (_child, msg) => {
+        if (msg.operation === 'start') { starts++; activeExecutionId = msg.executionId; return { ok: true }; }
+        if (unavailable) return { ok: false, error: 'IPC timeout' };
+        return { ok: true, meta: { runtimeIdentity: 'worker', threadId: 'coder', sessionId: 'session', headGeneration: 1,
+          idle: !activeExecutionId, activeExecutionId } };
+      } });
+    await host.scan();
+    unavailable = true;
+    await host.scan();
+    assert.equal(ledger.get(jobId).state, 'running');
+    unavailable = false;
+    await host.scan();
+    unavailable = true;
+    await host.scan();
+    assert.equal(ledger.get(jobId).state, 'running', 'a successful inspection cleared prior misses');
+    await host.scan();
+    assert.equal(ledger.get(jobId).result?.outcome, 'interrupted');
+    assert.equal(ledger.get(jobId).uncertainty, 'execution_runtime_unresponsive');
+    unavailable = false;
+    await host.scan();
+    assert.equal(ledger.get(next.jobId).state, 'queued');
+    assert.equal(starts, 1);
+  } finally { ledger.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 // Model only the transport at the child-process seam. The host logic and both
 // SQLite connections are real. The oracle is the count of observed starts,
 // independent of either the host's receipt or the ledger's execution state.

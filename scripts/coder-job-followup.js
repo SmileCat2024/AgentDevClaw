@@ -17,12 +17,13 @@ export function createCoderJobFollowup({ agent, deliver }) {
   return Object.freeze({
     inspect({ runtimeIdentity: expectedIdentity, acknowledgedGrantId, probeGrantId } = {}) {
       if (expectedIdentity === runtimeIdentity) grants.delete(acknowledgedGrantId);
-      const facts = [...grants].filter(([, grant]) => grant.state === 'delivered')
-        .map(([grantId, grant]) => ({ jobId: grant.jobId, grantId, reason: null }));
+      const facts = [...grants].filter(([, grant]) => grant.state !== 'delivering')
+        .map(([grantId, grant]) => ({ jobId: grant.jobId, grantId,
+          reason: grant.state === 'delivered' ? null : 'session_input_unconfirmed' }));
       return { ok: true, meta: { ...agent.getRuntimeInputIdentity(), runtimeIdentity, facts,
         grant: probeGrantId ? grants.get(probeGrantId)?.state ?? 'unknown' : null } };
     },
-    start({ runtimeIdentity: expectedIdentity, threadId, sessionId, generation, jobId, grantId, result, stopNotice, targetThreadId }) {
+    start({ runtimeIdentity: expectedIdentity, threadId, sessionId, generation, jobId, grantId, result, targetThreadId }) {
       const current = agent.getRuntimeInputIdentity();
       if (expectedIdentity !== runtimeIdentity || current.threadId !== threadId || current.sessionId !== sessionId
           || current.headGeneration !== generation) return { ok: false, error: 'wrong_followup_head' };
@@ -34,21 +35,26 @@ export function createCoderJobFollowup({ agent, deliver }) {
       // A duplicate start shares the first attempt instead of delivering twice.
       const existing = grants.get(grantId);
       if (existing) return existing.promise;
-      const reason = stopNotice ? 'execution_interrupted' : { completed: 'completed', failed: 'execution_failed', canceled: 'execution_cancelled' }[result.outcome];
-      const summary = stopNotice ? '本次执行已中断，无法确认完成。请查看线程和已留下的结果，不要直接重发。' : result.report.slice(0, 4000);
+      const reason = { completed: 'completed', failed: 'execution_failed', canceled: 'execution_cancelled',
+        interrupted: 'execution_interrupted' }[result.outcome];
+      const summary = result.report.slice(0, 4000);
       const grant = { jobId, state: 'delivering', promise: null };
       grants.set(grantId, grant);
       grant.promise = (async () => {
         await deliver({
-          eventId: `coder-job-result-evt-${grantId}`, workIds: [`coder-job:${jobId}`], sessionId,
+          eventId: `coder-job-result-evt-${jobId}`, workIds: [`coder-job:${jobId}`], sessionId,
           text: `[Coder 监视 ${reason}] threadId=${targetThreadId} commandId=${jobId}\n${summary}\n完整回复：result ${targetThreadId}`,
         });
         grant.state = 'delivered';
         return { ok: true };
-      })().catch(() => {
-        // Nothing reached the session input: the host may grant this job again.
-        grants.delete(grantId);
-        return { ok: false, error: 'followup_notice_not_delivered' };
+      })().catch(error => {
+        if (error?.notDelivered === true) {
+          grants.delete(grantId);
+          return { ok: false, error: 'followup_notice_not_delivered' };
+        }
+        // An unreadable or lost reply cannot say whether Viewer committed.
+        grant.state = 'unconfirmed';
+        return { ok: false, error: 'followup_notice_unconfirmed' };
       });
       return grant.promise;
     },
