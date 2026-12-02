@@ -69,6 +69,20 @@ function normalizeToolProgressEntry(data) {
 /** 由 notification 快照推进进度状态：tool.progress 入表；终态信号清除。 */
 export function applyToolProgressNotification(payload) {
   ensureToolProgressOwner();
+  if (payload?.executionBinding !== undefined) {
+    const entries = payload.executionAvailable ? payload.runtime?.toolProgress : [];
+    const next = new Map();
+    for (const event of entries ?? []) {
+      const entry = normalizeToolProgressEntry(event.data);
+      if (entry) next.set(entry.callId, entry);
+    }
+    if (_toolProgressByCallId.size || next.size) {
+      _toolProgressByCallId.clear();
+      for (const [id, entry] of next) _toolProgressByCallId.set(id, entry);
+      syncToolProgressDom();
+    }
+    return;
+  }
   const state = payload && typeof payload === 'object' ? payload.state : null;
   const landed = new Set(
     (currentMessages || [])

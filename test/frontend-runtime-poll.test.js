@@ -20,11 +20,24 @@ function fixture(overrides = {}) {
   return { ...createRuntimePoll(host), host, events, requested };
 }
 
-test('healthy SSE cycle does not request full metadata and schedules the slow reconciliation cadence', async () => {
-  const f = fixture();
+test('healthy SSE independently reconciles a missed status without requesting full metadata', async () => {
+  let now = 0;
+  const f = fixture({ now: () => now });
+  await f.runRuntimePoll();
+  assert.ok(f.events.includes('status'));
+  f.events.length = 0;
+  now = 3000;
+  await f.runRuntimePoll();
+  assert.ok(!f.events.includes('status'));
+  f.events.length = 0;
+  now = 30_000;
   await f.runRuntimePoll();
   assert.deepEqual(f.requested, []);
-  assert.deepEqual(f.events, ['guard', ['calls', { reuseNotification: null }], 'input', 'title', ['schedule', 3000]]);
+  assert.ok(f.events.includes('status'));
+  assert.deepEqual(f.events.find(event => event[0] === 'calls'), ['calls', {
+    includeSseLocals: true, reuseNotification: { runtimeId: 'rt', payload: { calling: true } },
+  }]);
+  assert.deepEqual(f.events.at(-1), ['schedule', 3000]);
 });
 
 test('forced reconciliation covers local call state and reuses its focused notification', async () => {

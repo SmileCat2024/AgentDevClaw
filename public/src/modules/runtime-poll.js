@@ -1,6 +1,8 @@
 // Focused-runtime transaction shared by normal fallback and SSE reconciliation.
 // The caller retains the global/no-focus work and the failure scheduling boundary.
 export function createRuntimePoll(host) {
+  const now = host.now ?? Date.now;
+  let lastReconciledAt = -Infinity;
   async function runRuntimePoll() {
     const token = host.capture();
     const runtimeId = token.runtimeId;
@@ -11,10 +13,15 @@ export function createRuntimePoll(host) {
     const bodyReconcile = host.syncMessages(token, {
       wake: forceFull, minInterval: sse ? 30_000 : 0, onNotFound: host.notFound,
     }).catch(error => { host.warn?.(error); return 'unavailable'; });
-    const statusTask = sse ? host.guard(runtimeId, token) : host.status(runtimeId, token);
+    const reconcile = sse && now() - lastReconciledAt >= 30_000;
+    const statusTask = sse && !reconcile ? host.guard(runtimeId, token) : host.status(runtimeId, token);
     if (sse) {
-      await statusTask;
-      await host.refreshCalls(host.agents(), { reuseNotification: null });
+      if (reconcile) lastReconciledAt = now();
+      const focused = await statusTask;
+      await host.refreshCalls(host.agents(), {
+        includeSseLocals: reconcile,
+        reuseNotification: focused?.notifData ? { runtimeId, payload: focused.notifData } : null,
+      });
       if (!host.commit(token, () => host.syncInput(runtimeId))) {
         host.schedule(host.fastInterval());
         return;

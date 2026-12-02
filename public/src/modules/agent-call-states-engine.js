@@ -20,6 +20,7 @@
  */
 
 import { createAgentCallStatesHost } from './sidebar-render.js';
+import { acceptExecutionObservation, latestExecutionObservation } from './runtime-status.js';
 
 // Sidebar call-state reconciliation. SSE-owned locals are not absent/idle;
 // online remote runtimes still require polling. Maps are shared with classic UI.
@@ -36,8 +37,16 @@ function createAgentCallStates(host) {
     return Array.from(new Set(ids));
   }
 
-  function applyAgentCallStateFromNotification(runtimeId, data) {
+  function applyAgentCallStateFromNotification(runtimeId, data, viewToken) {
     const payload = data && typeof data === 'object' ? data : null;
+    const focused = host.normalize(runtimeId) === host.normalize(host.currentRuntimeId());
+    if (payload?.executionBinding !== undefined || latestExecutionObservation(runtimeId)) {
+      if (focused && typeof window.updateNotificationStatus === 'function') {
+        if (payload) window.updateNotificationStatus(payload, runtimeId, viewToken);
+        return false;
+      }
+      if (!acceptExecutionObservation(payload, runtimeId)) return false;
+    }
     const backendCalling = host.resolveCalling(payload) === true;
     const prevCalling = calling.get(runtimeId) === true;
     const prevSuspended = suspended.get(runtimeId) === true;
@@ -55,7 +64,9 @@ function createAgentCallStates(host) {
       else suspended.delete(runtimeId);
     }
     if (!backendCalling) host.clearInterrupt(runtimeId);
-    if (prevCalling && !effectiveCalling && host.normalize(runtimeId) !== host.normalize(host.currentRuntimeId())) {
+    if (prevCalling && !effectiveCalling && !focused
+      && (payload?.executionBinding === undefined
+        || (payload.executionAvailable && ['completed', 'failed', 'cancelled'].includes(payload.runtime.stage) && !nextSuspended))) {
       finished.add(runtimeId);
     }
     if (prevCalling !== effectiveCalling && host.normalize(runtimeId) === host.normalize(host.currentRuntimeId())) {
@@ -122,6 +133,7 @@ function createAgentCallStates(host) {
         if (changed) host.render();
         return;
       }
+      const viewToken = window.captureSessionViewToken?.();
       const payloads = new Map();
       await Promise.all(polled.map(async (id) => {
         try {
@@ -136,13 +148,11 @@ function createAgentCallStates(host) {
         }
       }));
       let changed = false;
-      for (const id of polled) changed = applyAgentCallStateFromNotification(id, payloads.get(id) || null) || changed;
+      for (const id of polled) changed = applyAgentCallStateFromNotification(id, payloads.get(id) || null, viewToken) || changed;
       changed = cleanupOrphanCallStates(new Set(ids)) || changed;
       const byPolled = new Map();
       for (const id of polled) {
-        const payload = payloads.get(id) || null;
-        byPolled.set(id, host.resolveCalling(payload) === true
-          && !host.isInterruptSuppressed(id, host.callStartedAt(payload)));
+        byPolled.set(id, calling.get(id) === true);
       }
       const activeIds = new Set(ids);
       for (const agent of Array.isArray(agents) ? agents : []) {

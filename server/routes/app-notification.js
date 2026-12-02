@@ -331,7 +331,7 @@ export async function observeCallStatusSnapshot(kind, agentId, snapshot, opts = 
         type: 'finish',
         finishTs,
         ...(outcome || {}),
-        dedupeKey: `${targetAgentId}:${finishTs}`,
+        dedupeKey: `${targetAgentId}:${snapshot.executionTurnKey ?? finishTs}`,
         ...opts,
       });
       return;

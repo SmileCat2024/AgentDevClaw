@@ -87,12 +87,14 @@ export function createPollMaintenance(host) {
       host.apply({ connected: true });
       host.notify(null);
     }
-    const interval = host.sseActive() ? 30000 : 3000;
-    if (host.now() - host.lastAgentRefresh() > interval) {
+    const sse = host.sseActive();
+    const interval = sse ? 30_000 : 3000;
+    const reconcile = host.now() - host.lastAgentRefresh() > interval;
+    if (reconcile) {
       host.setAgentRefresh(host.now());
       await host.loadAgents();
     }
-    await host.refreshCalls(host.agents());
+    await host.refreshCalls(host.agents(), { includeSseLocals: sse && reconcile });
     const openRecord = (Array.isArray(host.agents()) ? host.agents() : []).find((agent) => agent?.id === host.focused());
     const openSig = openRecord && host.isWorkspace(openRecord)
       ? Array.from(collectOpenSessionIds(host.agents(), openRecord.id)).sort().join(',')

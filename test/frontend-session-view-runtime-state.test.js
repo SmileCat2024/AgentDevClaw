@@ -216,6 +216,27 @@ describe('SessionView runtime status ownership', () => {
     });
   });
 
+  it('does not revive a settled tool or replace a new execution instance with a late observation', async () => {
+    await withRuntimeState(async ({ c, toolProgress }) => {
+      const { applyAgentCallStateFromNotification } = await c.load('public/src/modules/agent-call-states-engine.js');
+      const update = c.window.updateNotificationStatus;
+      const working = { executionBinding: 10, executionAvailable: true, callActive: true, runtime: {
+        stateRevision: 8, stage: 'tool_executing', callActive: true, activeToolCount: 1, activeToolCallIds: ['call-a'],
+        toolProgress: [{ data: { callId: 'call-a', toolName: 'bash', outputTail: 'partial' } }],
+      } };
+      update(working);
+      assert.equal(toolProgress.resolveToolProgressForCall({ id: 'call-a' })?.outputTail, 'partial');
+      const replaced = { executionBinding: 11, executionAvailable: true, callActive: false, runtime: {
+        stateRevision: 1, stage: 'idle', callActive: false, toolProgress: [],
+      } };
+      update(replaced);
+      applyAgentCallStateFromNotification('runtime-1', working);
+      assert.equal(toolProgress.resolveToolProgressForCall({ id: 'call-a' }), null);
+      assert.equal(c.read('_agentCallActive.has("runtime-1")'), false);
+      assert.equal(c.read('lastNotificationStatusPayload.runtime.stage'), 'idle');
+    });
+  });
+
   it('clears elapsed state at the switch boundary, before a new snapshot or timer tick', async () => {
     await withRuntimeState(({ c, persistentInput }) => {
       // 胶囊起始时间两键是 persistent-input 的模块私有状态（零跨文件生产消费方，

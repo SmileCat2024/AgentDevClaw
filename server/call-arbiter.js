@@ -351,9 +351,12 @@ export class CallArbiter {
 
     console.log(`[CallArbiter] preparing ${envelope.id} (source=${envelope.source})`);
     let started = Promise.resolve();
+    let executionStartedAt;
     const onAdmitted = async () => {
       if (envelope.status === 'running') return;
       applyEnvelopeEvent(envelope, 'started');
+      executionStartedAt = Date.now();
+      this._agent.beginExecutionTurn?.(envelope.id);
       if (envelope.kind !== 'reminder') this._resumeDeferred();
       started = this._emit('callStarted', envelope);
       await started;
@@ -390,6 +393,24 @@ export class CallArbiter {
         }
         console.log(`[CallArbiter] finished ${envelope.id} (status=${envelope.status}, segments=${envelope._segmentCount || 0}, remaining=${this._queue.length})`);
         await started;
+        // The enclosing turn settles here, not when an individual framework segment returns.
+        if (executionStartedAt !== undefined) {
+          const prior = envelope.outcome;
+          const status = envelope.status === 'cancelled' || envelope.status === 'failed'
+            ? envelope.status
+            : prior?.status === 'continued' && prior.reason === 'suspended' ? 'continued' : 'completed';
+          this._agent.finishExecutionTurn?.(envelope.id, {
+            ...prior,
+            status,
+            reason: status === prior?.status ? prior.reason
+              : status === 'cancelled' ? 'interrupted' : status === 'failed' ? 'error' : 'completed',
+            steps: prior?.steps ?? 0,
+            startedAt: executionStartedAt,
+            finishedAt: Date.now(),
+            response: envelope.result ?? '',
+            ...(envelope.interruptedBy ? { interruptedBy: envelope.interruptedBy } : {}),
+          });
+        }
         // Completion listeners perform persistence and projection side effects.
         // Their promises must not hold the execution gate: a slow external
         // effect must not keep the runtime non-idle and block mailbox wakeups.

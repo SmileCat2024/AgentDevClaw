@@ -197,7 +197,7 @@ export function createSseEventsModule(deps = {}) {
       publish(entry.kind, { kind: entry.kind, agentId: entry.agentId, data: snapshot });
       // 通知出口的 runtime 状态感知（ADR-0030）：异步判定权限并发布
       // app-notification 帧；不 await、自捕获错误，绝不阻断 SSE 管线。
-      if ((entry.kind === 'notification' || entry.kind === 'input-requests')
+      if ((entry.kind === 'input-requests' || (entry.kind === 'notification' && snapshot.executionBinding === undefined))
         && typeof onCallStatusSnapshot === 'function') {
         Promise.resolve(onCallStatusSnapshot(entry.kind, entry.agentId, snapshot))
           .catch((err) => console.warn(`[sse-events] onCallStatusSnapshot ${entry.kind}:${entry.agentId} failed:`, err?.message || err));
@@ -210,6 +210,14 @@ export function createSseEventsModule(deps = {}) {
 
   function onWorkerEvent(event) {
     if (!event || typeof event.kind !== 'string') return;
+    if (event.kind === 'execution-finished') {
+      const { turnId, runtimeInstanceId, outcome } = event.notification.data;
+      Promise.resolve(onCallStatusSnapshot?.('notification', event.agentId, {
+        executionTurnKey: `${runtimeInstanceId}:${turnId}`,
+        state: { type: 'call.finish', timestamp: event.notification.timestamp, data: outcome },
+      })).catch(err => console.warn('[sse-events] execution finish notification failed:', err));
+      return;
+    }
     const key = `${event.kind}:${event.agentId}`;
     const existing = pendingByAgent.get(key);
     if (existing) {

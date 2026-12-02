@@ -65,6 +65,32 @@ import { recapPendingTrigger, setRecapPendingTrigger } from './p2-w2-3a-recap-st
 window.KernelState.defineKey('runtime-status', 'currentRuntimeConnected', true);
 window.KernelState.defineKey('runtime-status', 'lastNotificationStatusPayload', null);
 const _runtimeStatusMemory = new Map();
+/**
+ * 已接纳的执行状态版本：`runtimeStatusKey` → 最近一次提交的 stateRevision。
+ *
+ * 推送与查询读同一份副本、可能乱序到达。页面用版本而不是到达顺序决定是否
+ * 提交（ADR-0065）：版本不高于已接纳值的帧不写入，重复与迟到都不回退。
+ * 键与 _runtimeStatusMemory 同构（运行时 + 会话视图身份），切换即失效。
+ */
+const _acceptedStateRevisions = new Map();
+// Binding belongs to a runtime address, not to the currently selected view.
+const acceptedExecution = new Map();
+
+export function latestExecutionObservation(runtimeId) {
+  return acceptedExecution.get(window.normalizeAgentIdentity(runtimeId)) ?? null;
+}
+
+export function acceptExecutionObservation(payload, runtimeId) {
+  const key = window.normalizeAgentIdentity(runtimeId);
+  const current = latestExecutionObservation(key);
+  if (!Number.isSafeInteger(payload?.executionBinding)) return !current;
+  const revision = payload.runtime?.stateRevision;
+  if (!key || !Number.isSafeInteger(revision)) return false;
+  if (current && (payload.executionBinding < current.executionBinding
+    || (payload.executionBinding === current.executionBinding && revision <= current.runtime.stateRevision))) return false;
+  acceptedExecution.set(key, payload);
+  return true;
+}
 // 线程条目的页面内形状缓存（createdAt / 项目归属锚）。仅测试消费其重置语义，
 // 故作命名导出、不上桥（生产读写全部在本文件内）。
 export const _threadSidebarEntries = new Map();
@@ -603,6 +629,10 @@ export const _agentSuspended = new Map();
 
 export function isSuspendedNotificationPayload(payload) {
   if (!payload || typeof payload !== 'object') return false;
+  if (payload.executionBinding !== undefined) {
+    return payload.executionAvailable === true && payload.runtime?.callActive === false
+      && isSuspendedCallOutcome(payload.runtime.lastOutcome);
+  }
   const stateType = String(payload.state?.type || '').trim();
   if (stateType === 'call.finish' && isSuspendedCallOutcome(payload.state?.data)) return true;
   if (stateType === 'call.start') return false;
@@ -621,6 +651,7 @@ export function isSidebarRuntimeDisconnected(entry) {
 }
 
 export function resolveNotificationCallingState(notifData) {
+  if (notifData?.executionAvailable === false) return false;
   if (notifData?.runtime && notifData.runtime.callActive !== undefined) {
     return notifData.runtime.callActive === true;
   }
@@ -650,6 +681,10 @@ export function normalizeNotificationRuntimeSnapshot(runtime) {
     toolCallCount: typeof runtime?.toolCallCount === 'number' ? runtime.toolCallCount : 0,
     activeToolNames: Array.isArray(runtime?.activeToolNames) ? runtime.activeToolNames.map((item) => String(item || '')).filter(Boolean) : [],
     activeToolCount: typeof runtime?.activeToolCount === 'number' ? runtime.activeToolCount : 0,
+    // 调用实例 id：同名并发的计数单位（ADR-0065）。投影丢掉它，下游就只能
+    // 退回按名字判断；版本号同理，丢了会让迟到副本重新获得提交资格。
+    activeToolCallIds: Array.isArray(runtime?.activeToolCallIds) ? runtime.activeToolCallIds.map((item) => String(item || '')).filter(Boolean) : [],
+    stateRevision: typeof runtime?.stateRevision === 'number' ? runtime.stateRevision : 0,
     streamToolNames: Array.isArray(runtime?.streamToolNames) ? runtime.streamToolNames.map((item) => String(item || '')).filter(Boolean) : [],
     callStartedAt: typeof runtime?.callStartedAt === 'number' ? runtime.callStartedAt : 0,
     stageStartedAt: typeof runtime?.stageStartedAt === 'number' ? runtime.stageStartedAt : 0,
@@ -698,6 +733,9 @@ export function getCompactRuntimeLabel(runtime, isConnected = true) {
   if (!isConnected) {
     return t('runtime_status_disconnected');
   }
+  if (runtime.stage === 'unknown') return t('runtime_status_unknown');
+  if (runtime.stage === 'processing') return t('phase_processing');
+  if (runtime.stage === 'model_waiting') return t('runtime_status_waiting_model');
   if (runtime.stage === 'llm_thinking') {
     return runtime.thinkingChars > 0
       ? `${getCurrentLanguage() === 'zh' ? '思考' : 'Thinking'} ${formatRuntimeCompactNumber(runtime.thinkingChars)} ${t('runtime_unit_chars')}`
@@ -741,18 +779,14 @@ export function getCompactRuntimeLabel(runtime, isConnected = true) {
     return getCurrentLanguage() === 'zh' ? '已完成' : 'Done';
   }
   if (runtime.callActive) {
-    // 判定与对话区指示器（buildRuntimeIndicatorContent）保持同一数据源：
-    // 只有消息视角确有未完成的 tool call 才显示"等待工具结果"。
-    // toolCallCount 是整个 call 期间的累计值（工具全部完成后也不清零），
-    // 用它判定会把"等下一轮模型响应"误显示为"等待工具结果"。
+    // 与对话区指示器（buildRuntimeIndicatorContent）同一数据源：执行端报告的
+    // 活跃实例数。toolCallCount 是整轮的累计值（工具全部完成后也不清零），
+    // 用它判定会把"等下一轮模型响应"误显示为"执行工具"。
     if (runtime.activeToolCount > 0) {
       const toolSummary = summarizeRuntimeToolNames(runtime.activeToolNames);
       return toolSummary
         ? `${getCurrentLanguage() === 'zh' ? '执行工具' : 'Running Tools'} · ${toolSummary}`
         : (getCurrentLanguage() === 'zh' ? '执行工具' : 'Running Tools');
-    }
-    if (getPendingToolCallsFromMessages().length > 0) {
-      return getCurrentLanguage() === 'zh' ? '等待工具结果' : 'Waiting for Tools';
     }
     return t('runtime_status_waiting_model');
   }
@@ -900,6 +934,15 @@ export function getNotificationActionSource(notifData) {
 function getEffectiveRuntimeSnapshot(notifData, options = {}) {
   const suppressCalling = options?.suppressCalling === true;
   const runtime = normalizeNotificationRuntimeSnapshot(notifData?.runtime);
+  if (notifData?.executionBinding !== undefined) {
+    if (!notifData.executionAvailable) return { ...runtime, stage: 'unknown', callActive: false };
+    runtime.suspended = !runtime.callActive && isSuspendedCallOutcome(runtime.lastOutcome);
+    if (runtime.suspended) {
+      runtime.stage = 'completed';
+      runtime.pendingWakeups = runtime.lastOutcome.pendingWakeups ?? [];
+    }
+    return runtime;
+  }
   const nextCalling = suppressCalling ? false : resolveNotificationCallingState(notifData);
   const runtimeId = window.normalizeAgentIdentity(currentRuntimeAgentId) || 'none';
   const identity = typeof window.getCurrentSessionViewIdentity === 'function' ? window.getCurrentSessionViewIdentity() : null;
@@ -964,37 +1007,17 @@ function getEffectiveRuntimeSnapshot(notifData, options = {}) {
     runtime.stage = 'awaiting_runtime';
   }
 
-  const pendingToolCalls = getPendingToolCallsFromMessages();
-  if (runtime.callActive && pendingToolCalls.length > 0) {
-    runtime.toolCallCount = Math.max(runtime.toolCallCount || 0, pendingToolCalls.length);
-    if (!Array.isArray(runtime.activeToolNames) || runtime.activeToolNames.length === 0) {
-      runtime.activeToolNames = pendingToolCalls
-        .map((call) => String(call?.name || '').trim())
-        .filter(Boolean);
-      runtime.activeToolCount = runtime.activeToolNames.length;
-    }
-    if (runtime.stage === 'awaiting_runtime' || runtime.stage === 'idle') {
-      runtime.stage = runtime.activeToolCount > 0 ? 'tool_executing' : 'awaiting_runtime';
-    }
-  }
-
-  // llm.complete 且无 pending tool calls：call 即将结束，不要显示 awaiting_runtime
-  if (stateType === 'llm.complete' && pendingToolCalls.length === 0 && runtime.callActive) {
+  // 工具是否还在执行，只由执行端报告的活跃集合回答（ADR-0065）。
+  //
+  // 这里曾用聊天记录里「有 toolCall 但没有配对结果消息」补一个判断，把阶段
+  // 改回 tool_executing。结果是最后一个工具已结算、结果消息尚未上屏时，
+  // 状态条又跳回「正在执行工具」并停在那个阶段：消息到达是渲染节奏，不是
+  // 执行事实，二者错序时只能以执行端为准。
+  //
+  // 段收尾仍然要认：模型这一请求已结束、执行端也没有活跃工具，就进入收尾
+  // 窗口，不靠消息里有没有配对的工具结果来判断。
+  if (stateType === 'llm.complete' && runtime.activeToolCount === 0 && runtime.callActive) {
     runtime.stage = 'completed';
-  }
-
-  const rememberedHadToolPhase = remembered
-    && (remembered.stage === 'tool_executing'
-      || remembered.stage === 'llm_tool_call_building'
-      || remembered.toolCallCount > 0);
-  const currentHasToolSignals = runtime.toolCallCount > 0
-    || runtime.activeToolCount > 0
-    || runtime.stage === 'tool_executing'
-    || runtime.stage === 'llm_tool_call_building';
-  if (runtime.callActive
-    && runtime.stage === 'awaiting_runtime'
-    && (currentHasToolSignals || rememberedHadToolPhase)) {
-    runtime.stage = runtime.activeToolCount > 0 ? 'tool_executing' : 'awaiting_runtime';
   }
 
   if (remembered && runtime.callStartedAt <= 0 && remembered.callStartedAt > 0) {
@@ -1046,6 +1069,9 @@ export function getRuntimeSummary(runtime, isConnected = true) {
   if (!isConnected) {
     return t('runtime_status_disconnected');
   }
+  if (runtime.stage === 'unknown') return t('runtime_status_unknown');
+  if (runtime.stage === 'processing') return t('phase_processing');
+  if (runtime.stage === 'model_waiting') return t('runtime_status_waiting_model');
   if (runtime.stage === 'llm_thinking') {
     return t('runtime_status_thinking_active');
   }
@@ -1084,10 +1110,7 @@ export function getRuntimeSummary(runtime, isConnected = true) {
   }
   if (runtime.callActive) {
     // 与 getCompactRuntimeLabel / buildRuntimeIndicatorContent 相同的判定源：
-    // 消息视角确有未完成的 tool call 才算"等待工具结果"。
-    if (runtime.activeToolCount === 0 && getPendingToolCallsFromMessages().length > 0) {
-      return t('runtime_status_waiting_tool_results');
-    }
+    // 执行端报告的活跃实例数（此处工具已全部结算，只剩模型请求未返回）。
     if (runtime.charCount === 0 && runtime.contentChars === 0 && runtime.thinkingChars === 0) {
       return t('runtime_status_waiting_model');
     }
@@ -1138,7 +1161,7 @@ export function getRuntimeStageClass(runtime) {
 }
 
 export function shouldShowRuntimeStatus(runtime, stateType = '') {
-  if (runtime.suspended) return true;
+  if (runtime.suspended || runtime.stage === 'unknown') return true;
   if (runtime.callActive && runtime.stage !== 'idle' && runtime.stage !== 'completed' && runtime.stage !== 'failed' && runtime.stage !== 'cancelled') {
     return true;
   }
@@ -1173,6 +1196,7 @@ export function shouldStatusUseQueueSync(runtime) {
  * 在同一 window 上提供，`typeof` 守卫语义不变。
  */
 function resetRuntimeStatusForSwitch() {
+  resetAcceptedRuntimeStateRevision();
   if (typeof window.resetCallElapsedForSwitch === 'function') window.resetCallElapsedForSwitch();
   setLastRenderedNotificationRuntime(null);
   setLastNotificationStatusPayload(null);
@@ -1213,9 +1237,51 @@ function updateNotificationStatus(notifData, runtimeId = currentRuntimeAgentId, 
   return window.commitSessionViewState(token, () => applyNotificationStatus(notifData, runtimeId));
 }
 
+/**
+ * 该帧是否可以写入当前视图。
+ *
+ * 推送与查询读同一份副本，可能重复、乱序到达（ADR-0065）。判定只看副本
+ * 自带的单调版本，不看到达顺序或时间戳：版本不高于已接纳值就不写入。
+ * 没有版本的副本（旧版执行端）不设限，行为退回改动前。
+ */
+export function acceptRuntimeStateRevision(payload, runtimeId) {
+  const revision = Number(payload?.runtime?.stateRevision);
+  if (!Number.isFinite(revision) || revision <= 0) return true;
+  const identity = typeof window.getCurrentSessionViewIdentity === 'function'
+    ? window.getCurrentSessionViewIdentity()
+    : null;
+  const key = JSON.stringify([
+    window.normalizeAgentIdentity(runtimeId) || 'none',
+    identity?.agentId || '',
+    identity?.sessionId || '',
+  ]);
+  const accepted = _acceptedStateRevisions.get(key) || 0;
+  if (revision <= accepted) return false;
+  _acceptedStateRevisions.set(key, revision);
+  return true;
+}
+
+/** 视图切换的全部入口都要连带清掉已接纳版本，否则新访问会被旧版本挡住。 */
+export function resetAcceptedRuntimeStateRevision() {
+  _acceptedStateRevisions.clear();
+}
+
 export function applyNotificationStatus(notifData, runtimeId) {
   if (window.normalizeAgentIdentity(runtimeId) !== window.normalizeAgentIdentity(currentRuntimeAgentId)) return;
   const payload = (notifData && typeof notifData === 'object') ? notifData : {};
+  const latest = latestExecutionObservation(runtimeId);
+  if (Number.isSafeInteger(payload.executionBinding) || latest) {
+    if (!acceptExecutionObservation(payload, runtimeId)) {
+      // A visit or language change may re-render the most recently admitted copy;
+      // a delayed response must never use its own state to do so.
+      if (!latest || latest === lastNotificationStatusPayload && payload !== latest) return;
+      return renderNotificationStatus(latest);
+    }
+  } else if (!acceptRuntimeStateRevision(payload, runtimeId)) return;
+  return renderNotificationStatus(payload, notifData);
+}
+
+function renderNotificationStatus(payload, notifData = payload) {
   if (!notifData && typeof window.resetCallElapsedForSwitch === 'function') window.resetCallElapsedForSwitch();
   // 工具执行中进度（ticket 025）：tool.progress 入表 / 终态信号清除
   if (typeof window.applyToolProgressNotification === 'function') {
@@ -1227,7 +1293,12 @@ export function applyNotificationStatus(notifData, runtimeId) {
   const metricsEl = document.getElementById('notification-metrics');
   setLastNotificationStatusPayload(payload);
   const runtimeIdForSuppression = window.normalizeAgentIdentity(currentRuntimeAgentId);
-  const actionSource = getNotificationActionSource(payload);
+  const authoritative = payload.executionBinding !== undefined;
+  const execution = authoritative && payload.executionAvailable ? payload.runtime : null;
+  const finish = execution?.lastOutcome;
+  const actionSource = authoritative
+    ? (finish ? { type: 'call.finish', timestamp: finish.finishedAt, data: finish } : null)
+    : getNotificationActionSource(payload);
   // call.finish is authoritative even if a coalesced runtime snapshot still
   // carries the previous callActive:true value.
   if (runtimeIdForSuppression && String(actionSource?.type || '').trim() === 'call.finish') {
@@ -1277,9 +1348,10 @@ export function applyNotificationStatus(notifData, runtimeId) {
   }
 
   // Capture last call finish time for elapsed display
-  if (payload.state && typeof payload.state === 'object' && payload.state.type === 'call.finish') {
-    setLastCallFinishTime(typeof payload.state.timestamp === 'number'
-      ? payload.state.timestamp
+  const finishSource = authoritative ? actionSource : payload.state;
+  if (finishSource?.type === 'call.finish') {
+    setLastCallFinishTime(typeof finishSource.timestamp === 'number'
+      ? finishSource.timestamp
       : (runtime.updatedAt || Date.now()));
     window._renderLastCallElapsed();
     // Trigger deferred recap if user was away while AI was generating
@@ -1333,6 +1405,17 @@ export function applyNotificationStatus(notifData, runtimeId) {
     }
   }
 
+  if (authoritative && !shouldShowStatus) {
+    statusEl.style.display = 'none';
+    statusEl.className = 'notification-status';
+    phaseEl.textContent = '';
+    summaryEl.textContent = '';
+    metricsEl.innerHTML = '';
+    setLastRenderedNotificationRuntime(null);
+    window._syncPersistentActionButton();
+    ensureChatRuntimeIndicator();
+    return;
+  }
   if (shouldShowStatus) {
     statusEl.style.display = 'flex';
     statusEl.className = `notification-status active ${getRuntimeStageClass(runtime)}${currentRuntimeConnected ? '' : ' is-disconnected'}`;
@@ -1550,26 +1633,46 @@ export function buildRuntimeIndicatorContent(runtime) {
       mainText = isZh ? '正在准备工具调用…' : 'Preparing tools…';
     }
   } else if (stage === 'tool_executing') {
-    const pending = getPendingToolCallsFromMessages();
-    if (pending.length > 0) {
-      mainText = isZh ? `正在执行 ${pending.length} 个工具` : `Running ${pending.length} tool${pending.length > 1 ? 's' : ''}`;
-      pending.forEach(function(call) {
-        const summary = summarizeToolCall(call);
-        const display = window.getToolDisplayName(call.name) || call.name;
-        details.push(summary ? `${display}: ${summary}` : display);
-      });
-    } else {
-      const toolNames = runtime.activeToolNames || [];
-      if (toolNames.length > 0) {
-        mainText = isZh ? `正在执行工具 · ${toolNames.join(', ')}` : `Running tools · ${toolNames.join(', ')}`;
+    // 数量与名字都取执行端报告的活跃实例集合：同名并发是两个实例，
+    // 结果消息是否上屏不参与判定（ADR-0065）。
+    const activeCount = runtime.activeToolCount || 0;
+    const toolNames = runtime.activeToolNames || [];
+    if (activeCount > 0) {
+      mainText = isZh ? `正在执行 ${activeCount} 个工具` : `Running ${activeCount} tool${activeCount > 1 ? 's' : ''}`;
+      // 详情要参数摘要，仍按当前对话里的调用记录取；只作展示补充，
+      // 取不到就只显示工具名，不反过来影响「是否在执行」。
+      const activeIds = new Set(runtime.activeToolCallIds ?? []);
+      const calls = activeIds.size > 0
+        ? (currentMessages ?? []).flatMap(message => message.toolCalls ?? []).filter(call => activeIds.has(call.id))
+        : [];
+      if (calls.length === activeCount) {
+        calls.forEach(function(call) {
+          const summary = summarizeToolCall(call);
+          const display = window.getToolDisplayName(call.name) || call.name;
+          details.push(summary ? `${display}: ${summary}` : display);
+        });
       } else {
-        mainText = isZh ? '正在执行工具…' : 'Running tools…';
+        toolNames.forEach(function(name) {
+          details.push(window.getToolDisplayName(name) || name);
+        });
       }
+    } else if (toolNames.length > 0) {
+      mainText = isZh ? `正在执行工具 · ${toolNames.join(', ')}` : `Running tools · ${toolNames.join(', ')}`;
+    } else {
+      mainText = isZh ? '正在执行工具…' : 'Running tools…';
     }
+  } else if (stage === 'unknown') {
+    mainText = t('runtime_status_unknown');
+  } else if (stage === 'processing') {
+    mainText = t('phase_processing');
+  } else if (stage === 'model_waiting') {
+    mainText = isZh ? '等待响应…' : 'Waiting for response…';
   } else if (stage === 'awaiting_runtime') {
-    const pending = getPendingToolCallsFromMessages();
-    if (pending.length > 0) {
-      mainText = isZh ? `等待 ${pending.length} 个工具返回` : `Waiting for ${pending.length} tool${pending.length > 1 ? 's' : ''}`;
+    // 「等待工具返回」只在执行端仍报有活跃工具时成立；结算完最后一个是
+    // 「等待响应」，不因结果消息没到而继续显示在等工具。
+    const activeCount = runtime.activeToolCount || 0;
+    if (activeCount > 0) {
+      mainText = isZh ? `等待 ${activeCount} 个工具返回` : `Waiting for ${activeCount} tool${activeCount > 1 ? 's' : ''}`;
     } else {
       mainText = isZh ? '等待响应…' : 'Waiting…';
     }
@@ -1581,14 +1684,21 @@ export function buildRuntimeIndicatorContent(runtime) {
     // ADR-0019 挂起等待：call 以 continue 结束、工具 step 等待后台任务唤醒，
     // 持续显示等待态与已等待时长（stageStartedAt ≈ 挂起时刻），唤醒轮开始
     // 后由 calling 阶段分支接管。
-    const pending = getPendingToolCallsFromMessages();
+    // 挂起意味着这一 call 已结束，执行端的活跃工具表已清空；仍在等待的是
+    // 消息里记录的、尚未回来的后台工具 step。这里的数量取自消息，因为它
+    // 回答的是「在等什么」，不是「正在执行什么」。
+    const pending = runtime.pendingWakeups ?? getPendingToolCallsFromMessages();
     if (pending.length > 0) {
       mainText = isZh ? `等待 ${pending.length} 个后台任务` : `Waiting for ${pending.length} background task${pending.length > 1 ? 's' : ''}`;
-      pending.forEach(function(call) {
-        const summary = summarizeToolCall(call);
-        const display = window.getToolDisplayName(call.name) || call.name;
-        details.push(summary ? `${display}: ${summary}` : display);
-      });
+      if (runtime.pendingWakeups) {
+        pending.forEach(work => details.push(work.summary || work.source));
+      } else {
+        pending.forEach(function(call) {
+          const summary = summarizeToolCall(call);
+          const display = window.getToolDisplayName(call.name) || call.name;
+          details.push(summary ? `${display}: ${summary}` : display);
+        });
+      }
     } else {
       mainText = isZh ? '等待后台任务…' : 'Waiting for background tasks…';
     }

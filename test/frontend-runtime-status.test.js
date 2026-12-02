@@ -900,6 +900,8 @@ describe('runtime-status: normalizeNotificationRuntimeSnapshot', () => {
       toolCallCount: 0,
       activeToolNames: [],
       activeToolCount: 0,
+      activeToolCallIds: [],
+      stateRevision: 0,
       streamToolNames: [],
       callStartedAt: 0,
       stageStartedAt: 0,
@@ -927,6 +929,20 @@ describe('runtime-status: normalizeNotificationRuntimeSnapshot', () => {
     assert.equal(result.updatedAt, 12345);
     assert.equal(result.lastErrorType, 'rate_limit');
     assert.equal(result.lastErrorMessage, 'Too many requests');
+  });
+
+  it('keeps the call-instance ids and the state revision', () => {
+    const ctx = loadRuntimeStatus();
+    // Dropping these two in the projection is silent: the page would fall back
+    // to name-based counting and every late copy would look acceptable again.
+    const result = ctx.run(`normalizeNotificationRuntimeSnapshot({
+      activeToolNames: ['read', 'read'], activeToolCount: 2,
+      activeToolCallIds: ['call-a', 'call-b'], stateRevision: 7,
+    })`);
+    assert.deepEqual([...result.activeToolCallIds], ['call-a', 'call-b']);
+    assert.equal(result.stateRevision, 7);
+    assert.equal(result.activeToolCount, 2);
+    assert.equal(ctx.run(`normalizeNotificationRuntimeSnapshot({ activeToolCallIds: ['call-a', null, ''] }).activeToolCallIds.length`), 1);
   });
 
   it('filters falsy tool names', () => {
@@ -1383,10 +1399,24 @@ describe('runtime-status: getCompactRuntimeLabel', () => {
     assert.equal(ctx.run('getCompactRuntimeLabel({ stage: "completed" }, true)'), '已完成');
   });
 
-  it('callActive + pending tool calls in messages → 等待工具结果', () => {
+  it('callActive, no active tool instances → 等待响应, even when an unpaired call sits in the transcript', () => {
     const ctx = loadRuntimeStatus();
+    // The transcript has a toolCall with no result row yet. That is a rendering
+    // gap, not an execution fact: the execution side reports zero live calls,
+    // so the label falls through to the plain waiting text (ADR-0065), the same
+    // as when the transcript is empty.
     ctx.run(`currentMessages = [{ role: "assistant", toolCalls: [{ id: "t1", name: "read" }] }]`);
-    assert.equal(ctx.run('getCompactRuntimeLabel({ stage: "awaiting_runtime", callActive: true, toolCallCount: 1, activeToolCount: 0 }, true)'), '等待工具结果');
+    const withStaleRow = ctx.run('getCompactRuntimeLabel({ stage: "awaiting_runtime", callActive: true, toolCallCount: 1, activeToolCount: 0 }, true)');
+    ctx.run(`currentMessages = []`);
+    const withEmptyTranscript = ctx.run('getCompactRuntimeLabel({ stage: "awaiting_runtime", callActive: true, toolCallCount: 1, activeToolCount: 0 }, true)');
+    assert.equal(withStaleRow, ctx.run('t("runtime_status_waiting_model")'));
+    assert.equal(withStaleRow, withEmptyTranscript);
+  });
+
+  it('callActive with a live tool instance → 执行工具, regardless of the transcript', () => {
+    const ctx = loadRuntimeStatus();
+    ctx.run(`currentMessages = []`);
+    assert.equal(ctx.run('getCompactRuntimeLabel({ stage: "tool_executing", callActive: true, activeToolNames: ["read"], activeToolCount: 1 }, true)'), '执行工具 · read');
   });
 
   it('callActive, toolCallCount>0 but all tool calls completed → runtime_status_waiting_model', () => {
@@ -1449,10 +1479,12 @@ describe('runtime-status: getRuntimeSummary', () => {
     assert.equal(ctx.run('getRuntimeSummary({ stage: "idle", callActive: true, charCount: 0, contentChars: 0, thinkingChars: 0 }, true)'), ctx.run('t("runtime_status_waiting_model")'));
   });
 
-  it('callActive + pending tool calls in messages → runtime_status_waiting_tool_results', () => {
+  it('callActive with no live tool instances → runtime_status_processing, whatever the transcript shows', () => {
     const ctx = loadRuntimeStatus();
     ctx.run(`currentMessages = [{ role: "assistant", toolCalls: [{ id: "t1", name: "read" }] }]`);
-    assert.equal(ctx.run('getRuntimeSummary({ stage: "awaiting_runtime", callActive: true, toolCallCount: 1, activeToolCount: 0 }, true)'), ctx.run('t("runtime_status_waiting_tool_results")'));
+    // Same contract as the compact label: only the execution side decides
+    // whether tools are running; an unpaired call row does not.
+    assert.equal(ctx.run('getRuntimeSummary({ stage: "awaiting_runtime", callActive: true, toolCallCount: 1, activeToolCount: 0, charCount: 10, updatedAt: Date.now() }, true)'), ctx.run('t("runtime_status_processing")'));
   });
 
   it('callActive, stale data → runtime_status_stale', () => {
@@ -1477,6 +1509,50 @@ describe('runtime-status: getRuntimeSummary', () => {
 });
 
 // ── getPendingToolCallsFromMessages ─────────────────────────
+
+describe('runtime-status: accepted state revision', () => {
+  // 推送与查询读同一份副本，可能重复或乱序到达。页面按副本自带的单调版本
+  // 接纳（ADR-0065）：不高于已接纳值的帧不写入，重复与迟到都不回退。
+  function accept(ctx, revision, extra = '') {
+    ctx.run(`currentRuntimeAgentId = 'rt-rev'; window.getCurrentSessionViewIdentity = () => ({ agentId: 'visitor', sessionId: 'visit-1' });`);
+    return ctx.run(`acceptRuntimeStateRevision({ runtime: { stateRevision: ${revision} }${extra} }, 'rt-rev')`);
+  }
+
+  it('accepts a newer revision and refuses repeats, older frames and a stale query result', () => {
+    const ctx = loadRuntimeStatus();
+    accept(ctx, 1);
+    assert.equal(accept(ctx, 3), true, 'a newer copy is accepted');
+    assert.equal(accept(ctx, 3), false, 'a duplicate does not re-commit');
+    assert.equal(accept(ctx, 2), false, 'an older copy cannot roll the view back');
+
+    // This is the baseline defect: a query that read "running" before the
+    // terminal push resolved afterwards; its older revision must be dropped.
+    assert.equal(accept(ctx, 4), true);
+    assert.equal(accept(ctx, 3, ', state: { type: "llm.char_count" }'), false);
+  });
+
+  it('leaves copies without a revision unrestricted so an older execution side still works', () => {
+    const ctx = loadRuntimeStatus();
+    ctx.run(`currentRuntimeAgentId = 'rt-rev'; window.getCurrentSessionViewIdentity = () => ({ agentId: 'visitor', sessionId: 'visit-1' });`);
+    assert.equal(ctx.run(`acceptRuntimeStateRevision({ runtime: { stage: 'idle' } }, 'rt-rev')`), true);
+    assert.equal(ctx.run(`acceptRuntimeStateRevision({}, 'rt-rev')`), true);
+  });
+
+  it('separates visits: a new session view is not blocked by the previous visit’s revision', () => {
+    const ctx = loadRuntimeStatus();
+    accept(ctx, 9);
+    ctx.run(`window.getCurrentSessionViewIdentity = () => ({ agentId: 'visitor', sessionId: 'visit-2' })`);
+    assert.equal(ctx.run(`acceptRuntimeStateRevision({ runtime: { stateRevision: 1 } }, 'rt-rev')`), true);
+  });
+
+  it('drops the accepted revision on a reset, so the same visit can start over', () => {
+    const ctx = loadRuntimeStatus();
+    accept(ctx, 5);
+    assert.equal(accept(ctx, 2), false);
+    ctx.run('resetAcceptedRuntimeStateRevision()');
+    assert.equal(accept(ctx, 1), true);
+  });
+});
 
 describe('runtime-status: getPendingToolCallsFromMessages', () => {
   it('empty array → []', () => {

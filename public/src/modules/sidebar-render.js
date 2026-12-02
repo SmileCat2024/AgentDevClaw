@@ -58,6 +58,7 @@ import {
   _agentSuspended,
   collectRuntimeEntriesForPrebuilt,
   isRuntimeCalling,
+  latestExecutionObservation,
   isRuntimeSuspended,
   isSidebarRuntimeDisconnected,
   isSuspendedNotificationPayload,
@@ -388,7 +389,7 @@ export function renderAgentItems(agents, { prebuilt = false } = {}) {
       && connected
       && !pending
       && !idle
-      && (isRuntimeCalling(runtimeId) || agent.callActive === true);
+      && (isRuntimeCalling(runtimeId) || (!latestExecutionObservation(runtimeId) && agent.callActive === true));
     const justFinished = !prebuilt && !calling && connected && !idle && callActivity._recentlyFinishedRuntimes.has(runtimeId);
     const itemClass = [
       'agent-item',
