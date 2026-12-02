@@ -89,6 +89,7 @@ export function bridgeParamsToSubmitTurnArgs(params) {
 export function createThreadControl({
   rootDir = THREADS_ROOT,
   bridge,
+  commandJournal,
 } = {}) {
   const store = new ThreadStore({ rootDir });
   const archive = new ThreadArchiveIndex({ rootDir });
@@ -105,6 +106,7 @@ export function createThreadControl({
   };
   const core = new WorkThread({
     store,
+    commandJournal,
     // 会话身份归属不再需要真相源（ADR-0025）：归属即身份（coder APP 会话
     // → workspaceId=coder），框架成员不变量由 sessionChain 链记录保证。
       bridge: bridge

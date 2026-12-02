@@ -19,7 +19,8 @@ const schema = `
     scope TEXT NOT NULL, id TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
     policy TEXT NOT NULL CHECK (policy IN ('cancel', 'retain')),
     state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'consumed', 'cancelled')),
-    lease TEXT, lease_turn TEXT, lease_until INTEGER, cancelled_by TEXT,
+    lease TEXT, lease_turn TEXT, lease_epoch INTEGER, lease_until INTEGER, cancelled_by TEXT,
+    admitted_at INTEGER NOT NULL, requires_offer INTEGER NOT NULL DEFAULT 0, offered_epoch INTEGER,
     PRIMARY KEY (scope, id), UNIQUE (scope, seq)
   );
   CREATE INDEX IF NOT EXISTS stop_input_pending ON stop_inputs(scope, seq) WHERE state = 'pending';
@@ -70,6 +71,20 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
   try {
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
     db.exec(schema);
+    // The initial ledger shipped before mailbox offers were represented. Do not
+    // discard existing stop receipts when opening one of those databases.
+    db.exec('BEGIN IMMEDIATE');
+    const columns = new Set(db.prepare('PRAGMA table_info(stop_inputs)').all().map(row => row.name));
+    for (const [name, type] of Object.entries({
+      lease_epoch: 'INTEGER', admitted_at: 'INTEGER NOT NULL DEFAULT 0',
+      requires_offer: 'INTEGER NOT NULL DEFAULT 0', offered_epoch: 'INTEGER',
+    })) {
+      if (!columns.has(name)) db.exec(`ALTER TABLE stop_inputs ADD COLUMN ${name} ${type}`);
+    }
+    if (!columns.has('lease_epoch')) db.exec(`UPDATE stop_inputs SET lease_epoch = (
+      SELECT epoch FROM stop_turns WHERE stop_turns.scope = stop_inputs.scope AND stop_turns.id = stop_inputs.lease_turn
+    ) WHERE lease_turn IS NOT NULL`);
+    db.exec('COMMIT');
   } catch (error) {
     db.close();
     throw error;
@@ -160,7 +175,7 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
       return row ? { epoch, binding: JSON.parse(row.binding) } : null;
     },
 
-    admitInput(scope, { inputId, payload, policy = 'cancel' }) {
+    admitInput(scope, { inputId, payload, policy = 'cancel', requiresOffer = false }) {
       requireId(inputId);
       if (policy !== 'cancel' && policy !== 'retain') fail('invalid_input_policy');
       const encoded = encodePayload(payload);
@@ -168,22 +183,48 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
         const row = createDomain(scope);
         const existing = input(scope, inputId);
         if (existing) {
-          if (existing.payload !== encoded || existing.policy !== policy) fail('input_conflict');
-          return readInput(scope, inputId);
+          if (existing.payload !== encoded || existing.policy !== policy || Boolean(existing.requires_offer) !== requiresOffer) fail('input_conflict');
+          return { ...publicInput(existing), duplicate: true, timestamp: existing.admitted_at };
         }
         const seq = row.seq + 1;
+        const timestamp = now();
         run('UPDATE stop_domains SET seq = ? WHERE scope = ?', seq, scope);
-        run('INSERT INTO stop_inputs(scope, id, seq, payload, policy) VALUES (?, ?, ?, ?, ?)', scope, inputId, seq, encoded, policy);
-        return readInput(scope, inputId);
+        run(`INSERT INTO stop_inputs(scope, id, seq, payload, policy, admitted_at, requires_offer)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`, scope, inputId, seq, encoded, policy, timestamp, Number(requiresOffer));
+        return { ...readInput(scope, inputId), duplicate: false, timestamp };
+      });
+    },
+    readInputPayload(scope, inputId) {
+      const row = input(requireId(scope), inputId);
+      return row ? { ...publicInput(row), timestamp: row.admitted_at, payload: JSON.parse(row.payload) } : null;
+    },
+    // A Thread Inbox offer can only make an already-admitted input visible to
+    // the current binding. It cannot revive a cancelled or consumed input.
+    offerInput(scope, epoch, inputId) {
+      return tx(() => {
+        const owner = domain(scope);
+        if (!owner?.binding || owner.epoch !== epoch) return 'stale-binding';
+        const row = input(scope, inputId);
+        if (!row || !row.requires_offer) return 'unknown-input';
+        if (row.state !== 'pending') return row.state;
+        run('UPDATE stop_inputs SET offered_epoch = ? WHERE scope = ? AND id = ?', epoch, scope, inputId);
+        return 'offered';
       });
     },
     readInput,
+    listOfferedInputs(scope, epoch) {
+      const owner = domain(scope);
+      if (!owner?.binding || owner.epoch !== epoch) return [];
+      return all(`SELECT * FROM stop_inputs WHERE scope = ? AND state = 'pending'
+        AND (requires_offer = 0 OR offered_epoch = ?) ORDER BY seq`, scope, epoch)
+        .map(row => ({ ...publicInput(row), timestamp: row.admitted_at, payload: JSON.parse(row.payload) }));
+    },
     // Recover a lost delivery offer from the durable payload, not from a
     // surviving Viewer copy. This list never grants execution.
-    pendingInputs(scope, limit = 100) {
-      if (!Number.isSafeInteger(limit) || limit < 1) fail('invalid_limit');
+    pendingInputs(scope, limit = -1) {
+      if (!Number.isSafeInteger(limit) || (limit !== -1 && limit < 1)) fail('invalid_limit');
       return all("SELECT * FROM stop_inputs WHERE scope = ? AND state = 'pending' ORDER BY seq LIMIT ?",
-        requireId(scope), limit).map(row => ({ ...publicInput(row), payload: JSON.parse(row.payload) }));
+        requireId(scope), limit).map(row => ({ ...publicInput(row), timestamp: row.admitted_at, offeredEpoch: row.offered_epoch, payload: JSON.parse(row.payload) }));
     },
 
     permitSegment(scope, target, segment) {
@@ -229,24 +270,32 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
     // Claiming reserves FIFO delivery, not authority to publish input. The
     // same runtime can retry its live claim; an expired/replaced lease cannot
     // commit consumption. A retain-policy input is still subject to FIFO.
-    claimInput(scope, target, inputId, { leaseMs = 30_000 } = {}) {
+    claimInput(scope, target, inputId, { leaseMs = 30_000, idle = false } = {}) {
       if (!Number.isSafeInteger(leaseMs) || leaseMs < 1) fail('invalid_lease_duration');
+      requireId(target.turnId);
       return tx(() => {
+        const owner = domain(scope);
         const active = currentTurn(scope, target);
-        if (!active) return { result: 'inactive-turn' };
-        if (active.first_stop !== null) return { result: 'stopping' };
-        const row = input(scope, inputId);
+        if (!active && !(idle && owner?.binding && owner.epoch === target.epoch
+          && owner.active_turn === null && !turn(scope, target.turnId))) return { result: 'inactive-turn' };
+        if (active?.first_stop != null) return { result: 'stopping' };
+        const first = get("SELECT * FROM stop_inputs WHERE scope = ? AND state = 'pending' ORDER BY seq LIMIT 1", scope);
+        const row = inputId === undefined ? first : input(scope, inputId);
         if (!row || row.state !== 'pending') return { result: row?.state ?? 'unknown-input' };
-        const first = get("SELECT id FROM stop_inputs WHERE scope = ? AND state = 'pending' ORDER BY seq LIMIT 1", scope);
-        if (first.id !== inputId) return { result: 'not-queue-head' };
+        if (first.id !== row.id) return { result: 'not-queue-head' };
+        if (row.requires_offer && row.offered_epoch !== target.epoch) return { result: 'not-offered' };
         let leaseId = row.lease;
         const time = now();
-        if (row.lease_turn !== target.turnId || !(row.lease_until > time)) {
-          leaseId = randomUUID();
-          run('UPDATE stop_inputs SET lease = ?, lease_turn = ?, lease_until = ? WHERE scope = ? AND id = ?',
-            leaseId, target.turnId, time + leaseMs, scope, inputId);
+        const sameLease = row.lease_epoch === target.epoch && row.lease_turn === target.turnId && row.lease_until > time;
+        if (idle && !sameLease && row.lease_epoch === target.epoch && row.lease_until > time && !turn(scope, row.lease_turn)) {
+          return { result: 'leased' };
         }
-        return { result: 'claimed', leaseId, payload: JSON.parse(row.payload) };
+        if (!sameLease) {
+          leaseId = randomUUID();
+          run('UPDATE stop_inputs SET lease = ?, lease_turn = ?, lease_epoch = ?, lease_until = ? WHERE scope = ? AND id = ?',
+            leaseId, target.turnId, target.epoch, time + leaseMs, scope, row.id);
+        }
+        return { result: 'claimed', leaseId, inputId: row.id, timestamp: row.admitted_at, payload: JSON.parse(row.payload) };
       });
     },
 
@@ -258,14 +307,14 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
         if (row.state === 'consumed') {
           // This is historical evidence for the original receipt, never a
           // fresh grant (including after replacement or a missing response).
-          const recordedTurn = turn(scope, target.turnId);
-          return row.lease === leaseId && row.lease_turn === target.turnId && recordedTurn?.epoch === target.epoch
+          return row.lease === leaseId && row.lease_turn === target.turnId && row.lease_epoch === target.epoch
             ? 'already-consumed' : 'stale-lease';
         }
         const active = currentTurn(scope, target);
         if (!active) return 'inactive-turn';
         if (active.first_stop !== null) return 'stopping';
-        if (row.lease !== leaseId || row.lease_turn !== target.turnId || !(row.lease_until > now())) return 'stale-lease';
+        if (row.lease !== leaseId || row.lease_turn !== target.turnId || row.lease_epoch !== target.epoch
+          || !(row.lease_until > now())) return 'stale-lease';
         run("UPDATE stop_inputs SET state = 'consumed' WHERE scope = ? AND id = ?", scope, inputId);
         return 'consumed';
       });

@@ -175,7 +175,7 @@ export async function submitUserTurn({
     throw new UserTurnDeliveryError(result?.error || `User turn delivery failed: HTTP ${response.status}`, {
       code,
       status: response.status || 502,
-      retryable: code !== 'invalid_input' && code !== 'input_mode_conflict',
+      retryable: result?.retryable ?? (code !== 'invalid_input' && code !== 'input_mode_conflict' && code !== 'command_cancelled'),
       ...metadata,
     });
   }

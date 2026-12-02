@@ -4,7 +4,7 @@ import { isFetchAllowedPort } from '../../local-features/http-test-listener.mjs'
 import { buildIsolatedEnv, deriveUdsAddress } from '../../scripts/isolated-claw-core.mjs';
 
 /** Real Viewer, bound before an isolated runtime child starts. */
-export async function startRuntimeViewer(dataDir, extraEnv = {}) {
+export async function startRuntimeViewer(dataDir, extraEnv = {}, viewerOptions = {}) {
   const uds = deriveUdsAddress({ suffix: basename(dataDir) }).value;
   for (let attempt = 0; attempt < 16; attempt++) {
     let viewer;
@@ -13,7 +13,7 @@ export async function startRuntimeViewer(dataDir, extraEnv = {}) {
     // Viewer reads its bind configuration synchronously in the constructor.
     for (const key of keys) delete process.env[key];
     try {
-      viewer = new ViewerWorker(0, false, uds, { queuedInputStoreDir: join(dataDir, 'queue') });
+      viewer = new ViewerWorker(0, false, uds, { queuedInputStoreDir: join(dataDir, 'queue'), ...viewerOptions });
     } finally {
       for (const [i, key] of keys.entries()) {
         if (previous[i] !== undefined) process.env[key] = previous[i];

@@ -67,9 +67,12 @@ function applyEnvelopeEvent(envelope, event) {
 export class CallArbiter {
   /**
    * @param {object} agentInstance — must have async onCall(text)
+   * @param {object} [options.turnControl] — bound host permitSegment(turnId, segment)
+   * and finishTurn(turnId, outcome). Transport failures must reject, not grant.
    */
-  constructor(agentInstance) {
+  constructor(agentInstance, { turnControl } = {}) {
     this._agent = agentInstance;
+    this._turnControl = turnControl;
     this._queue = [];
     this._deferred = [];
     this._active = false;
@@ -81,6 +84,11 @@ export class CallArbiter {
     // queue — interruptActive() never mutates the envelope; _runEnvelope
     // closes it via _drainInterrupts() at the checkpoint positions.
     this._interruptEvents = [];
+    // Receiver decisions survive reconnect to this arbiter; the host persists
+    // the reports it receives and fences the entire receiver on retirement.
+    this._stopDecisions = new Map();
+    this._stopSignal = null;
+    this._unreportedTurn = null;
     this._status = 'idle'; // idle | queued | running
     this._listeners = { callStarted: [], callFinished: [] };
     // callFinished effects are detached from queue admission, but close() still
@@ -124,6 +132,7 @@ export class CallArbiter {
       text: envelope.text,
       ...(envelope.kind === 'reminder' ? { kind: 'reminder',
         ...(envelope.retainOnInterrupt === true ? { retainOnInterrupt: true } : {}) } : {}),
+      ...(envelope.kind === 'resume' ? { kind: 'resume' } : {}),
       ...(envelope.deferOnDenied === false ? { deferOnDenied: false } : {}),
       status: 'queued',
       createdAt: Date.now(),
@@ -178,9 +187,18 @@ export class CallArbiter {
       this._terminalEnvelopes.delete(envelopeId);
       return Promise.resolve(terminal);
     }
-    return new Promise((resolve) => {
-      this._completionCallbacks.set(envelopeId, resolve);
-    });
+    let completion = this._completionCallbacks.get(envelopeId);
+    if (!completion) {
+      completion = Promise.withResolvers();
+      this._completionCallbacks.set(envelopeId, completion);
+    }
+    return completion.promise;
+  }
+
+  _resolveCompletion(envelope) {
+    const completion = this._completionCallbacks.get(envelope.id);
+    this._completionCallbacks.delete(envelope.id);
+    completion?.resolve(envelope);
   }
 
   /** Get current arbiter status */
@@ -223,11 +241,7 @@ export class CallArbiter {
     for (const envelope of removed) {
       applyEnvelopeEvent(envelope, 'cancelled');
       envelope.error = reason;
-      const cb = this._completionCallbacks.get(envelope.id);
-      if (cb) {
-        this._completionCallbacks.delete(envelope.id);
-        cb(envelope);
-      }
+      this._resolveCompletion(envelope);
     }
     this._status = this._active ? 'running' : this._queue.length ? 'queued' : 'idle';
     return removed.length;
@@ -251,6 +265,38 @@ export class CallArbiter {
     }
     const cleared = clearQueue ? this.clearQueued(reason, { retainReminders }) : 0;
     return { active: Boolean(envelope), cleared };
+  }
+
+  /** Handle a committed manual stop for this bound runtime, never a queue sweep. */
+  stopTurn({ operationId, turnId }) {
+    if (!this._turnControl || typeof operationId !== 'string' || !operationId || typeof turnId !== 'string' || !turnId) {
+      throw new Error('A targeted stop requires a bound arbiter, operation ID, and turn ID');
+    }
+    const previous = this._stopDecisions.get(operationId);
+    if (previous) return previous.turnId === turnId ? previous.decision : 'conflict';
+    const target = this._activeEnvelope;
+    if (target?.id !== turnId || (target.status !== 'queued' && target.status !== 'running')) return 'not-active';
+    const signal = this._stopSignal;
+    if (!signal) return 'not-active';
+    const decision = signal.signal.aborted ? 'joined' : 'accepted';
+    this._stopDecisions.set(operationId, { turnId, decision });
+    if (decision === 'accepted') {
+      this.interruptActive('cancelled by interrupt', { clearQueue: false, cause: 'user' });
+      signal.abort(new Error('cancelled by interrupt'));
+      this._agent.interrupt?.('user');
+    }
+    return decision;
+  }
+
+  /** Reconcile a lost terminal write before granting another segment. */
+  async flushTurnOutcome() {
+    const pending = this._unreportedTurn;
+    if (!pending) return;
+    const result = await this._turnControl.finishTurn(pending.turnId, pending.outcome);
+    if (!['finished', 'already-finished', 'unknown-turn'].includes(result)) {
+      throw new Error(`Host refused turn outcome: ${result}`);
+    }
+    if (this._unreportedTurn === pending) this._unreportedTurn = null;
   }
 
   /** Close admission synchronously; settle the logical turn and its listeners. */
@@ -353,7 +399,24 @@ export class CallArbiter {
     console.log(`[CallArbiter] preparing ${envelope.id} (source=${envelope.source})`);
     let started = Promise.resolve();
     let executionStartedAt;
+    let permitRequested = false;
+    const stopSignal = this._turnControl ? new AbortController() : null;
+    this._stopSignal = stopSignal;
+    const beforeInputConfirmation = this._turnControl ? async () => {
+      await this.flushTurnOutcome();
+      stopSignal.signal.throwIfAborted();
+      permitRequested = true;
+      const decision = await this._turnControl.permitSegment(envelope.id, envelope._segmentCount);
+      if (decision === 'stopping') {
+        this.interruptActive('cancelled by interrupt', { clearQueue: false, cause: 'user' });
+        throw new Error('Turn no longer permits continuation');
+      }
+      if (decision !== 'permitted' && decision !== 'already-permitted') {
+        throw new Error(`Host denied turn segment: ${decision}`);
+      }
+    } : undefined;
     const onAdmitted = async () => {
+      stopSignal?.signal.throwIfAborted();
       if (envelope.status === 'running') return;
       applyEnvelopeEvent(envelope, 'started');
       executionStartedAt = Date.now();
@@ -364,9 +427,14 @@ export class CallArbiter {
     };
 
     // Run asynchronously so enqueue() returns immediately
-    this._execution = this._runEnvelope(envelope, onAdmitted)
+    const admission = { onAdmitted, beforeInputConfirmation, startSignal: stopSignal?.signal };
+    this._execution = this._runEnvelope(envelope, admission)
       .catch((err) => {
-        if (err?.code === 'call_admission_denied' && envelope.deferOnDenied !== false) {
+        if (this._turnControl && this._drainInterrupts(envelope)) {
+          if (executionStartedAt === undefined) envelope.sourceRef = '';
+          return;
+        }
+        if (err?.code === 'call_admission_denied' && envelope.status === 'queued' && envelope.deferOnDenied !== false) {
           envelope._segmentCount = Math.max(0, envelope._segmentCount - 1);
           applyEnvelopeEvent(envelope, 'deferred');
           envelope.error = err.reason || err.message;
@@ -382,6 +450,7 @@ export class CallArbiter {
         console.error(`[CallArbiter] envelope ${envelope.id} failed:`, err);
       })
       .finally(async () => {
+        this._stopSignal = null;
         if (envelope.status === 'deferred') {
           // 被拒 reminder 继续留在 deferred；若人工输入已经排队，
           // 让它先走。人工输入获准时 onAdmitted 才恢复 deferred。
@@ -398,22 +467,30 @@ export class CallArbiter {
         console.log(`[CallArbiter] finished ${envelope.id} (status=${envelope.status}, segments=${envelope._segmentCount || 0}, remaining=${this._queue.length})`);
         await started;
         // The enclosing turn settles here, not when an individual framework segment returns.
-        if (executionStartedAt !== undefined) {
+        if (executionStartedAt !== undefined || permitRequested) {
           const prior = envelope.outcome;
           const status = envelope.status === 'cancelled' || envelope.status === 'failed'
             ? envelope.status
             : prior?.status === 'continued' && prior.reason === 'suspended' ? 'continued' : 'completed';
-          this._agent.finishExecutionTurn?.(envelope.id, {
+          const outcome = {
             ...prior,
             status,
             reason: status === prior?.status ? prior.reason
               : status === 'cancelled' ? 'interrupted' : status === 'failed' ? 'error' : 'completed',
             steps: prior?.steps ?? 0,
-            startedAt: executionStartedAt,
+            startedAt: executionStartedAt ?? envelope.createdAt,
             finishedAt: Date.now(),
             response: envelope.result ?? '',
             ...(envelope.interruptedBy ? { interruptedBy: envelope.interruptedBy } : {}),
-          });
+          };
+          if (permitRequested) {
+            this._unreportedTurn = { turnId: envelope.id, outcome };
+            try { await this.flushTurnOutcome(); } catch (error) {
+              // Keep the exact same evidence for reconnect or the next admission.
+              console.warn(`[CallArbiter] turn outcome awaiting host confirmation (${envelope.id}):`, error);
+            }
+          }
+          if (executionStartedAt !== undefined) this._agent.finishExecutionTurn?.(envelope.id, outcome);
         }
         // Completion listeners perform persistence and projection side effects.
         // Their promises must not hold the execution gate: a slow external
@@ -426,11 +503,7 @@ export class CallArbiter {
         this._active = false;
         this._status = this._queue.length > 0 ? 'queued' : 'idle';
         // Resolve any waitForCompletion() promises for this envelope
-        const cb = this._completionCallbacks.get(envelope.id);
-        if (cb) {
-          this._completionCallbacks.delete(envelope.id);
-          cb(envelope);
-        }
+        this._resolveCompletion(envelope);
         this._activeEnvelope = null;
         // Drain any queued inputs that weren't consumed during the call
         // (e.g., a call errored before the step-boundary queue check could run).
@@ -453,7 +526,8 @@ export class CallArbiter {
    * The envelope is only "done" when a segment completes without registering
    * a continuation request, or when the continuation budget is exhausted.
    */
-  async _runEnvelope(envelope, onAdmitted = async () => {}) {
+  async _runEnvelope(envelope, admission) {
+    const { onAdmitted, beforeInputConfirmation, startSignal } = admission;
     let input = envelope.text;
 
     while (true) {
@@ -472,7 +546,7 @@ export class CallArbiter {
       // sourceRef 随 CallTurnOptions 进框架，供 turn 事件关联原始提交。
       const activations = envelope._segmentCount === 1 ? envelope.capabilityActivations : undefined;
       const turnMetadata = envelope._segmentCount === 1 ? envelope.metadata : undefined;
-      const isResume = envelope._resume === true;
+      const isResume = envelope._resume === true || (envelope._segmentCount === 1 && envelope.kind === 'resume');
       const turnOptions = {
         ...(envelope._segmentCount === 1 && envelope.kind === 'reminder' ? { kind: 'reminder' } : {}),
         ...(envelope._segmentCount === 1 && envelope.source ? { source: envelope.source } : {}),
@@ -484,12 +558,17 @@ export class CallArbiter {
         ...(isResume ? { kind: 'resume' } : {}),
       };
       envelope._resume = false;
-      const result = typeof this._agent.onCallDetailed === 'function'
-        ? await this._agent.onCallDetailed(input, envelope.images, activations, turnMetadata,
-          Object.keys(turnOptions).length > 0 ? turnOptions : undefined, { onAdmitted })
-        : (await onAdmitted(), await this._agent.onCall(input, envelope.images, activations, turnMetadata,
-          Object.keys(turnOptions).length > 0 ? turnOptions : undefined));
-      await onAdmitted();
+      const options = Object.keys(turnOptions).length > 0 ? turnOptions : undefined;
+      let result;
+      if (typeof this._agent.onCallDetailed === 'function') {
+        result = await this._agent.onCallDetailed(input, envelope.images, activations, turnMetadata, options, admission);
+      } else {
+        if (beforeInputConfirmation) await beforeInputConfirmation();
+        await onAdmitted();
+        startSignal?.throwIfAborted();
+        result = await this._agent.onCall(input, envelope.images, activations, turnMetadata, options);
+      }
+      if (envelope.status === 'queued') await onAdmitted();
       // 交付文本：onCallDetailed 返回的是 CallOutcome 对象，最终文本在
       // outcome.response；只有旧 onCall 路径直接返回字符串。两条路径统一
       // 落到 envelope.result，供 IM 网关 / 结果镜像 / 线程轮次事件消费。

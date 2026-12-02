@@ -28,6 +28,8 @@
  * createIMBridge); all hooks are injectable for unit testing.
  */
 
+import { randomUUID } from 'node:crypto';
+
 export const PASSIVE_MAILBOX_POLL_INTERVAL_MS = 1000;
 
 /**
@@ -104,7 +106,7 @@ export function createPassiveMailboxLoop(ctx) {
     _signalDeadline = 0;
   }
 
-  async function dequeueInput(agentId) {
+  async function dequeueInput(agentId, turnId) {
     // Thread commands use a durable claim that remains in Viewer until the
     // Agent snapshot is saved and CallArbiter acknowledges the exact lease.
     const identity = ctx.agent?.getRuntimeInputIdentity?.();
@@ -117,6 +119,7 @@ export function createPassiveMailboxLoop(ctx) {
             'Content-Type': 'application/json',
             ...(internalToken ? { Authorization: `Bearer ${internalToken}` } : {}),
           },
+          ...(identity.runtimeInstanceId ? { body: JSON.stringify({ runtimeInstanceId: identity.runtimeInstanceId, turnId, idle: true }) } : {}),
         },
       );
       if (claim.status === 200 && claim.ok) {
@@ -174,14 +177,16 @@ export function createPassiveMailboxLoop(ctx) {
       // 信号保持有效：本轮领不到不代表队列里没有，等它空闲后重试。
       if (ctx.callArbiter.getStatus().status !== 'idle') continue;
 
+      const turnId = randomUUID();
       let input = null;
       try {
-        input = await dequeueInput(agentId);
+        await ctx.callArbiter.flushTurnOutcome?.();
+        input = await dequeueInput(agentId, turnId);
       } catch {
         continue;
       }
       // 队列已空（领取无果）：信号目的已达成，不再加速轮询。
-      if (!input || typeof input.text !== 'string' || input.text.length === 0) {
+      if (!input || typeof input.text !== 'string' || (input.text.length === 0 && input.kind !== 'resume')) {
         _clearSignal();
         continue;
       }
@@ -189,6 +194,8 @@ export function createPassiveMailboxLoop(ctx) {
       const receipt = input.inputLease;
 
       const entry = ctx.callArbiter.enqueue({
+        ...(receipt?.hostTurn ? { id: receipt.hostTurn.turnId } : {}),
+        ...(input.kind === 'resume' ? { kind: 'resume' } : {}),
         source: typeof input.source === 'string' && input.source ? input.source : 'queued-input',
         ...(typeof input.sourceRef === 'string' && input.sourceRef ? { sourceRef: input.sourceRef } : {}),
         ...(receipt ? { inputReceipt: receipt, acknowledgeInputReceipt: (identity) => acknowledgeInput(agentId, identity) } : {}),
