@@ -26,8 +26,8 @@ claw-desktop.exe（Tauri 主进程）
        └─ node server.js（服务）
 ```
 
-- **启动**：Tauri 主进程先请求 `GET /protoclaw/health`。本机已有 ready Claw 服务时只打开前台并连接该服务，不再启动第二个服务实例；否则 spawn supervisor（`CREATE_NO_WINDOW`、stdout/stderr 持续排空防管道写满），等待 Claw health ready 后创建窗口。若启动的 supervisor 退出但端口上已有 ready Claw 服务，桌面壳保留并连接该服务，避免前台随启动冲突闪退。
-- **单实例**：重复运行桌面 exe 不产生第二实例。新进程不进入启动流程（不探测服务、不 spawn supervisor），把激活转交给已运行实例后退出；已运行实例将主窗口带回前台（托盘隐藏状态同样恢复）。首实例窗口尚未创建（仍在等待服务就绪）时忽略激活，窗口随后续就绪流程创建。第二实例携带右键菜单唤起参数（`--claw-open=<dir>` / `--claw-new-chat=<dir>`，[desktop-installer/src/integrate.rs](../../desktop-installer/src/integrate.rs) 在安装时写入注册表的资源管理器菜单）时，激活同时把请求经 webview eval 转发给前端的统一消费入口（`public/src/modules/desktop-open.js`）；冷启动路径则由首实例把参数拼进窗口 URL query，两条路径在前端汇合。
+- **启动**：主窗口先加载壳内嵌的启动页（startup custom protocol，零外部资源），不等待健康探测或进程创建。后台请求 `GET /protoclaw/health`；本机已有 ready Claw 服务时连接该服务，否则 spawn supervisor（`CREATE_NO_WINDOW`、stdout/stderr 持续排空防管道写满）。服务就绪后，主窗口导航到工作台。15 秒内仍未就绪也照常导航，让连接失败直接留在窗口里可见，而不是启动页一直等待。若启动的 supervisor 退出但端口上已有 ready Claw 服务，桌面壳保留并连接该服务，避免前台随启动冲突闪退。访问保护开启时 health 要求认证，桌面壳的无凭证探测会被拒（401），此时带数据根 `auth.json` 中的 `serviceToken`（内部 bearer token）重试；该令牌只用于只读探测，退出请求不带它（shutdown 端点拒绝 internal bearer）。
+- **单实例**：重复运行桌面 exe 不产生第二实例。新进程不进入启动流程（不探测服务、不 spawn supervisor），把激活转交给已运行实例后退出；已运行实例将主窗口带回前台（托盘隐藏状态同样恢复）。首实例主窗口随启动流程立即创建，不等待服务就绪；仅建窗请求尚未被事件循环处理的极短间隙内激活被忽略。第二实例携带右键菜单唤起参数（`--claw-open=<dir>` / `--claw-new-chat=<dir>`，[desktop-installer/src/integrate.rs](../../desktop-installer/src/integrate.rs) 在安装时写入注册表的资源管理器菜单）时，激活同时把请求经 webview eval 转发给前端的统一消费入口（`public/src/modules/desktop-open.js`；主窗口仍在启动页或工作台页面尚未加载出该入口时，该次请求被忽略）；冷启动路径则由首实例把参数拼进窗口 URL query，两条路径在前端汇合。
 - **WebView 权限**：桌面壳对本壳托管的 Claw 服务源（`127.0.0.1:PORT`）自动授予全部 WebView 权限（通知、麦克风、剪贴板等），不弹权限询问——前端 `Notification.requestPermission()`（首次发送时请求）直接得到 granted，会话完成通知在桌面端与浏览器端行为一致。窗口内导航到其他来源时回落 WebView2 默认行为；已保存的授权/拒绝偏好（WebView2 profile 内）优先于该处理器。
 - **关窗与恢复**：主窗口关闭请求先弹确认弹窗（壳内嵌 close-dialog 页面承载，不依赖服务就绪）：“最小化到系统托盘”隐藏窗口，supervisor 和服务继续运行；“退出程序”走下述退出路径；Esc / Alt+F4 取消。弹窗已开时重复关闭请求复用置前，创建失败回退为直接隐藏窗口。托盘左键或“打开工作台”恢复原窗口与会话。
 - **退出**：设置里的“退出程序”请求 server 自主有序关闭；托盘“退出程序”由宿主发同样请求。即使当前桌面壳没有自己启动的 supervisor，用户明确选择退出时也可向已确认 ready 的本机 Claw 服务发送该请求。server 退出后桌面壳随之退出。等待超时后只对自己创建的 supervisor 子树执行最终清理；连接到已有服务时不会按 PID 或进程树强杀它。健康探测、端口冲突和父进程状态不会触发关停。
@@ -48,7 +48,7 @@ claw-desktop.exe（Tauri 主进程）
 | `stopped` | 关闭清理已结束 |
 | `failed` | 启动流程失败，尚未进入有序关闭 |
 
-`GET /protoclaw/health` 是只读服务级探测：`ready` 时返回 HTTP 200 与 `{ ok: true, state: "ready", pid, appPort, viewerPort }`；其他状态返回 HTTP 503 与 `{ ok: false, state, pid, appPort, viewerPort }`。`pid` 仅用于诊断，不授予调用方关停或终止该进程的能力。该端点只表示 Claw 服务和 ViewerWorker 的启动屏障已越过，不表示任何特定 Agent 或模型提供方已就绪。
+`GET /protoclaw/health` 是只读服务级探测：`ready` 时返回 HTTP 200 与 `{ ok: true, state: "ready", pid, appPort, viewerPort }`；其他状态返回 HTTP 503 与 `{ ok: false, state, pid, appPort, viewerPort }`。`pid` 仅用于诊断，不授予调用方关停或终止该进程的能力。访问保护开启时，该端点与其他 `/protoclaw/*` 路径一样要求认证（内部 bearer token 或登录会话），无凭证请求得到 HTTP 401。该端点只表示 Claw 服务和 ViewerWorker 的启动屏障已越过，不表示任何特定 Agent 或模型提供方已就绪。
 
 ## 启动顺序
 

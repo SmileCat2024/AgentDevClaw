@@ -1,16 +1,19 @@
 // Claw 桌面壳（Tauri）。
 //
 // 桌面进程启动并观察服务（见 docs/protocols/service-lifecycle.md）：
-//   启动：先检查本机是否已有 ready 服务；有则只恢复前台，无则 spawn supervisor
+//   启动：主窗口直接加载壳内嵌的启动页，不依赖服务探测或进程创建。
+//         后台连接已有 ready 服务，或启动 supervisor；服务就绪后导航到工作台。
 //   单实例：重复运行 exe 只激活已有实例（聚焦主窗口），第二实例随即退出；
 //           第二实例携带右键唤起参数（--claw-open/--claw-new-chat）时同时
 //           把请求转发给已运行实例的 webview（见 deliver_open_request）
-//   右键唤起：installer-hooks.nsh 注册 HKCU Directory\Background 菜单
-//           「在编程小助手中打开 / 创建会话」。冷启动把参数拼进窗口 URL
-//           query，已运行则经 single-instance argv 转发；前端统一在
-//           public/src/modules/desktop-open.js 消费
+//   右键唤起：desktop-installer/src/integrate.rs 安装时写入 HKCU
+//           Directory\Background 菜单「在编程小助手中打开 / 创建会话」。
+//           冷启动把参数拼进窗口 URL query，已运行则经 single-instance argv
+//           转发；前端统一在 public/src/modules/desktop-open.js 消费
 //   权限：WebView 权限对 Claw 服务源自动放行（通知等），不弹用户询问
-//   就绪：等 Claw health 确认 ready 后建窗口，避免误连任意端口占用者
+//   就绪探测：只有 Claw health 返回 ready 的端口占用者才视为可连接目标；
+//           访问保护开启时 health 也要认证，探测在无凭证被拒后带内部令牌
+//           重试（见 service_ready_pid）
 //   关窗：弹确认弹窗（壳内嵌 close-dialog 页面承载，不依赖服务就绪）：
 //         「最小化到系统托盘」隐藏界面，服务和宿主继续运行，可从托盘恢复；
 //         「退出程序」走退出路径；Esc / Alt+F4 取消
@@ -198,9 +201,41 @@ fn json_u32_field(body: &str, key: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// 只把返回 Claw ready 健康响应的本地服务视为可连接目标，并记住 PID，
-/// 避免后续退出请求误发给已经接管该端口的其他进程。
-fn service_ready_pid(port: u16) -> Option<u32> {
+/// 内部服务令牌：Claw 数据根 auth.json 的 serviceToken（server/auth.js 无条件
+/// 落盘，是外部进程接入平台的既定凭证）。文件缺失或读取失败视为无令牌。
+fn service_token() -> Option<String> {
+    let root = claw_data_root()?;
+    let text = std::fs::read_to_string(root.join("auth.json")).ok()?;
+    json_string_field(&text, "serviceToken")
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+}
+
+/// `/protoclaw/health` 请求报文；带 token 时以 Bearer 形式携带内部令牌。
+fn health_request(port: u16, token: Option<&str>) -> Vec<u8> {
+    let mut request = format!(
+        "GET /protoclaw/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
+    );
+    if let Some(token) = token {
+        request.push_str("Authorization: Bearer ");
+        request.push_str(token);
+        request.push_str("\r\n");
+    }
+    request.push_str("\r\n");
+    request.into_bytes()
+}
+
+/// 响应首行的状态码（`HTTP/1.1 200 OK` → 200），首行不是 HTTP/1.x 时为 None。
+fn http_status(line: &str) -> Option<u16> {
+    let mut parts = line.split_whitespace();
+    if !parts.next()?.starts_with("HTTP/1.") {
+        return None;
+    }
+    parts.next()?.parse().ok()
+}
+
+/// 发一次健康探测，返回 (状态码, 响应体)。连不上或应答不是 HTTP 时为 None。
+fn health_get(port: u16, token: Option<&str>) -> Option<(u16, String)> {
     let address = format!("127.0.0.1:{port}");
     let Ok(mut stream) = TcpStream::connect_timeout(
         &address.parse().expect("loopback addr"),
@@ -209,23 +244,21 @@ fn service_ready_pid(port: u16) -> Option<u32> {
         return None;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
-    let request = format!(
-        "GET /protoclaw/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
-    if stream.write_all(request.as_bytes()).is_err() {
+    if stream.write_all(&health_request(port, token)).is_err() {
         return None;
     }
 
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
-    let Some((headers, body)) = response.split_once("\r\n\r\n") else {
-        return None;
-    };
-    let status_ok = headers
-        .lines()
-        .next()
-        .is_some_and(|line| line.starts_with("HTTP/1.") && line.contains(" 200 "));
-    if !status_ok
+    let (headers, body) = response.split_once("\r\n\r\n")?;
+    let status = http_status(headers.lines().next()?)?;
+    Some((status, body.to_string()))
+}
+
+/// 就绪服务的 PID：只认 Claw ready 健康响应——200 + ok:true + state:"ready"，
+/// 且自报 appPort 等于所探测端口（防被转发到别的实例）。
+fn ready_pid(port: u16, status: u16, body: &str) -> Option<u32> {
+    if status != 200
         || !json_field(body, "ok").is_some_and(|value| value.starts_with("true"))
         || json_string_field(body, "state") != Some("ready")
         || json_u32_field(body, "appPort") != Some(u32::from(port))
@@ -233,6 +266,25 @@ fn service_ready_pid(port: u16) -> Option<u32> {
         return None;
     }
     json_u32_field(body, "pid").filter(|pid| *pid > 0)
+}
+
+/// 只把返回 Claw ready 健康响应的本地服务视为可连接目标，并记住 PID，
+/// 避免后续退出请求误发给已经接管该端口的其他进程。
+///
+/// 访问保护开启时 health 与其他 `/protoclaw/*` 一样要求认证（server/auth.js
+/// 只放行 auth/status、auth/login 与 shutdown），无凭证探测恒为 401——壳若
+/// 只发无凭证请求就永远认不出就绪的服务，表现为每次启动干等满就绪超时、
+/// 服务已在运行时又多起一个 supervisor。所以先无凭证探测，被拒（401）才带
+/// 内部令牌重试：访问保护关闭时令牌不出网，也不会一上来就把令牌交给任意
+/// 端口占用者。
+fn service_ready_pid(port: u16) -> Option<u32> {
+    let (status, body) = health_get(port, None)?;
+    if status != 401 {
+        return ready_pid(port, status, &body);
+    }
+    let token = service_token()?;
+    let (status, body) = health_get(port, Some(&token))?;
+    ready_pid(port, status, &body)
 }
 
 fn service_is_ready(port: u16) -> bool {
@@ -302,6 +354,7 @@ fn service_listener_is_open(port: u16) -> bool {
 struct DesktopService {
     supervisor: Option<Child>,
     supervisor_exited: bool,
+    exiting: bool,
     attached_to_running_service: bool,
     service_ready_seen: bool,
     service_pid: Option<u32>,
@@ -436,8 +489,9 @@ fn js_string_literal(input: &str) -> String {
 }
 
 /// 已运行实例收到第二实例的右键唤起参数：经 webview eval 交给前端
-/// modules/desktop-open.js 的统一消费入口。窗口尚未创建（服务启动中）时
-/// 忽略本次请求——与既有激活语义一致；冷启动场景本就不依赖该转发
+/// modules/desktop-open.js 的统一消费入口。窗口尚未创建、或主窗口仍在
+/// 启动页 / 工作台页面尚未加载出该入口时忽略本次请求（eval 里的存在性
+/// 判断兜底）——与既有激活语义一致；冷启动场景本就不依赖该转发
 /// （参数由首实例自己的 argv 走窗口 URL query）。
 fn deliver_open_request(handle: &tauri::AppHandle, request: &OpenRequest) {
     let Some(window) = handle.get_webview_window("main") else {
@@ -522,6 +576,53 @@ fn persistent_notification(
     }
     result.map_err(|e| e.to_string())
 }
+
+/// 启动页：Claw 服务尚未就绪时主窗口的首屏。壳内嵌（startup custom
+/// protocol），零外部依赖，页面加载完成即显示窗口——用户双击图标后立刻
+/// 有界面，而不是等服务启动；服务 ready 后窗口导航到工作台。
+///
+/// 底色固定为暗色，与主窗口预填底色 MAIN_WINDOW_BG 相同：窗口显示、启动页
+/// 加载、跳转工作台三步之间不出现色跳（主题偏好存于 WebView 的
+/// localStorage，启动页读不到，只能对齐默认暗色）。
+const STARTUP_HTML: &str = r##"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AgentDevClaw</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    background: #050505; color: #e9e9ec;
+    font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    user-select: none; cursor: default;
+  }
+  .splash { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+  .splash img { width: 80px; height: 80px; }
+  .name { font-size: 22px; font-weight: 600; letter-spacing: .02em; }
+  .status { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #a6a6ad; }
+  .spinner {
+    width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, .14); border-top-color: #6391ff;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+</style>
+</head>
+<body>
+<main class="splash">
+  <img src="logo.png" alt="">
+  <div class="name">AgentDevClaw</div>
+  <div class="status"><span class="spinner" aria-hidden="true"></span><span>正在启动…</span></div>
+</main>
+</body>
+</html>
+"##;
+
+/// 启动页 logo（与安装器界面 desktop-installer/ui/logo.png 同一图案）。
+const STARTUP_LOGO: &[u8] = include_bytes!("../icons/logo.png");
 
 /// 关窗确认弹窗页面（仿 QQ / Telegram / Discord 的关窗确认交互）。
 /// 经 close-dialog custom protocol 由壳内嵌提供：零外部资源、不依赖 Claw
@@ -611,17 +712,25 @@ const CLOSE_DIALOG_HTML: &str = r##"<!doctype html>
 </html>
 "##;
 
-/// close-dialog custom protocol 的访问 URL：Windows/Android 平台是
-/// http://<scheme>.localhost，其余平台是 <scheme>://localhost。桌面壳
-/// 当前只发布 Windows（bundle targets 仅 nsis），两形态都给出以防本地
+/// 壳内嵌页面的访问 URL（close-dialog / startup 两个 custom protocol）：
+/// Windows/Android 平台是 http://<scheme>.localhost，其余平台是
+/// <scheme>://localhost。桌面壳当前只发布 Windows，两形态都给出以防本地
 /// 跨平台调试。
-fn close_dialog_url() -> tauri::Url {
+fn shell_page_url(scheme: &str, file: &str) -> tauri::Url {
     let url = if cfg!(windows) {
-        "http://close-dialog.localhost/index.html"
+        format!("http://{scheme}.localhost/{file}")
     } else {
-        "close-dialog://localhost/index.html"
+        format!("{scheme}://localhost/{file}")
     };
-    url.parse().expect("valid close-dialog url")
+    url.parse().expect("valid shell page url")
+}
+
+fn close_dialog_url() -> tauri::Url {
+    shell_page_url("close-dialog", "index.html")
+}
+
+fn startup_page_url() -> tauri::Url {
+    shell_page_url("startup", "index.html")
 }
 
 /// 把 inner 尺寸的矩形居中到（origin, outer）外矩形内；外矩形放不下时
@@ -792,6 +901,18 @@ fn main() {
                 .body(CLOSE_DIALOG_HTML.as_bytes().to_vec())
                 .expect("static close-dialog page")
         })
+        // 启动页：同为壳内嵌页面，服务未就绪时作主窗口首屏。
+        .register_uri_scheme_protocol("startup", |_ctx, request| {
+            let (content_type, body): (&str, &[u8]) = if request.uri().path() == "/logo.png" {
+                ("image/png", STARTUP_LOGO)
+            } else {
+                ("text/html; charset=utf-8", STARTUP_HTML.as_bytes())
+            };
+            tauri::http::Response::builder()
+                .header("Content-Type", content_type)
+                .body(body.to_vec())
+                .expect("static startup page")
+        })
         .invoke_handler(tauri::generate_handler![
             persistent_notification,
             resolve_close_choice
@@ -840,79 +961,92 @@ fn main() {
                 })
                 .build(app)?;
             let port = service_port();
-            let existing_service_pid = service_ready_pid(port);
-            let already_running = existing_service_pid.is_some();
-            let supervisor = if already_running {
-                eprintln!("[claw-desktop] attaching to ready service on port {port}");
-                None
-            } else {
-                match spawn_supervisor() {
-                    Ok(child) => Some(child),
-                    Err(err) => {
-                        eprintln!("[claw-desktop] spawn supervisor failed: {err}");
-                        None
-                    }
-                }
-            };
-            let service_state = Mutex::new(DesktopService {
-                supervisor_exited: already_running || supervisor.is_none(),
-                attached_to_running_service: already_running,
-                service_ready_seen: already_running,
-                service_pid: existing_service_pid,
-                supervisor,
+            app.manage(Mutex::new(DesktopService {
+                supervisor_exited: false,
+                exiting: false,
+                attached_to_running_service: false,
+                service_ready_seen: false,
+                service_pid: None,
+                supervisor: None,
                 window_created: false,
                 unavailable_since: None,
-            });
-            app.manage(service_state);
+            }));
             let watcher = app.handle().clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(500));
-                let ready_pid = service_ready_pid(port);
-                let ready = ready_pid.is_some();
-                let listener_open = service_listener_is_open(port);
-                let state = watcher.state::<Mutex<DesktopService>>();
-                let should_exit = {
+            std::thread::spawn(move || {
+                // 服务探测和子进程创建不占用 Tauri 事件循环，也不阻塞建窗。
+                let existing_pid = service_ready_pid(port);
+                {
+                    let state = watcher.state::<Mutex<DesktopService>>();
                     let mut guard = state.lock().unwrap();
-                    if ready || listener_open {
-                        guard.unavailable_since = None;
+                    // 与 Exit 共享这把锁，免得退出期间再创建一个无人管理的服务。
+                    if guard.exiting {
+                        return;
                     }
-                    if ready {
+                    if let Some(pid) = existing_pid {
+                        eprintln!("[claw-desktop] attaching to ready service on port {port}");
+                        guard.attached_to_running_service = true;
                         guard.service_ready_seen = true;
-                        if guard.service_pid.is_none() {
-                            guard.service_pid = ready_pid;
-                        }
-                        if guard.supervisor_exited {
-                            guard.attached_to_running_service = true;
-                        }
-                    }
-
-                    let supervisor_finished = match guard.supervisor.as_mut() {
-                        Some(child) => matches!(child.try_wait(), Ok(Some(_))),
-                        None => false,
-                    };
-                    if supervisor_finished {
-                        guard.supervisor = None;
-                        guard.supervisor_exited = true;
-                        if ready {
-                            guard.attached_to_running_service = true;
-                        }
-                    }
-
-                    if !ready && supervisor_finished && guard.service_ready_seen {
-                        true // 服务曾就绪后退出，桌面宿主跟随退出
-                    } else if guard.attached_to_running_service
-                        && guard.window_created
-                        && !listener_open
-                    {
-                        let since = guard.unavailable_since.get_or_insert_with(Instant::now);
-                        since.elapsed() >= Duration::from_secs(3)
+                        guard.service_pid = Some(pid);
                     } else {
-                        false
+                        match spawn_supervisor() {
+                            Ok(child) => guard.supervisor = Some(child),
+                            Err(err) => eprintln!("[claw-desktop] spawn supervisor failed: {err}"),
+                        }
                     }
-                };
-                if should_exit {
-                    watcher.exit(0);
-                    break;
+                    guard.supervisor_exited = guard.supervisor.is_none();
+                }
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let ready_pid = service_ready_pid(port);
+                    let ready = ready_pid.is_some();
+                    let listener_open = service_listener_is_open(port);
+                    let state = watcher.state::<Mutex<DesktopService>>();
+                    let should_exit = {
+                        let mut guard = state.lock().unwrap();
+                        if guard.exiting {
+                            break;
+                        }
+                        if ready || listener_open {
+                            guard.unavailable_since = None;
+                        }
+                        if ready {
+                            guard.service_ready_seen = true;
+                            if guard.service_pid.is_none() {
+                                guard.service_pid = ready_pid;
+                            }
+                            if guard.supervisor_exited {
+                                guard.attached_to_running_service = true;
+                            }
+                        }
+
+                        let supervisor_finished = match guard.supervisor.as_mut() {
+                            Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                            None => false,
+                        };
+                        if supervisor_finished {
+                            guard.supervisor = None;
+                            guard.supervisor_exited = true;
+                            if ready {
+                                guard.attached_to_running_service = true;
+                            }
+                        }
+
+                        if !ready && supervisor_finished && guard.service_ready_seen {
+                            true // 服务曾就绪后退出，桌面宿主跟随退出
+                        } else if guard.attached_to_running_service
+                            && guard.window_created
+                            && !listener_open
+                        {
+                            let since = guard.unavailable_since.get_or_insert_with(Instant::now);
+                            since.elapsed() >= Duration::from_secs(3)
+                        } else {
+                            false
+                        }
+                    };
+                    if should_exit {
+                        watcher.exit(0);
+                        break;
+                    }
                 }
             });
 
@@ -920,11 +1054,7 @@ fn main() {
             // 主线程上直接 build 会因 WebView2 初始化等不到循环分发而挂死（实测）。
             let open_request = open_request.clone();
             std::thread::spawn(move || {
-                let service_ready = wait_service_ready(port, Duration::from_secs(15));
-                if !service_ready {
-                    eprintln!("[claw-desktop] Claw service not ready on port {port} after 15s; opening the window so the startup problem remains visible");
-                }
-                // 冷启动右键唤起：参数拼进首屏 URL query，前端 boot 序列消费。
+                // 工作台地址。冷启动右键唤起：参数拼进 URL query，前端 boot 序列消费。
                 let mut url_string = format!("http://127.0.0.1:{port}/");
                 if let Some(request) = &open_request {
                     url_string.push('?');
@@ -932,7 +1062,8 @@ fn main() {
                     url_string.push('=');
                     url_string.push_str(&percent_encode(&request.dir));
                 }
-                let url: tauri::Url = url_string.parse().expect("service url");
+                let service_url: tauri::Url = url_string.parse().expect("service url");
+                // 首屏始终用本地资源；端口未响应也不耽误用户看到窗口。
                 // 默认普通态尺寸按主显示器工作区钳制（见 default_inner_size），
                 // 并直接定位在工作区居中——这个位置与尺寸就是「向下还原」的
                 // 目标状态。位置用逻辑坐标传入（builder 语义），与 work_area
@@ -962,7 +1093,7 @@ fn main() {
                 //   ShowWindow 的防闪烁守卫，见 window_state.rs apply_diff）。
                 let shown = Arc::new(AtomicBool::new(false));
                 let shown_on_load = Arc::clone(&shown);
-                let mut builder = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
+                let mut builder = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(startup_page_url()))
                     .title("Agent 工作台")
                     .inner_size(width, height)
                     .min_inner_size(MAIN_MIN_INNER.0, MAIN_MIN_INNER.1)
@@ -1005,15 +1136,17 @@ fn main() {
                             }
                         });
                         let state = handle.state::<Mutex<DesktopService>>();
-                        let mut guard = state.lock().unwrap();
-                        guard.window_created = true;
-                        if service_ready {
-                            guard.service_ready_seen = true;
-                            if guard.service_pid.is_none() {
-                                guard.service_pid = service_ready_pid(port);
-                            }
-                            if guard.supervisor_exited {
-                                guard.attached_to_running_service = true;
+                        state.lock().unwrap().window_created = true;
+                        // 此处已在建窗线程中，等待不会占用 Tauri 事件循环。
+                        // 超时仍导航，让启动故障留在窗口里可见。
+                        if !wait_service_ready(port, Duration::from_secs(15)) {
+                            eprintln!(
+                                "[claw-desktop] Claw service not ready on port {port} after 15s; opening the workbench so the startup problem remains visible"
+                            );
+                        }
+                        if let Some(window) = handle.get_webview_window("main") {
+                            if let Err(err) = window.navigate(service_url) {
+                                eprintln!("[claw-desktop] failed to open the workbench: {err}");
                             }
                         }
                     }
@@ -1031,6 +1164,7 @@ fn main() {
             let (supervisor, expected_pid) = {
                 let state = app_handle.state::<Mutex<DesktopService>>();
                 let mut guard = state.lock().unwrap();
+                guard.exiting = true;
                 (
                     guard.supervisor.take(),
                     guard.service_pid,
@@ -1200,14 +1334,65 @@ SINGLE='keep  spaces'
     }
 
     #[test]
-    fn close_dialog_url_matches_platform_scheme_form() {
-        let url = close_dialog_url();
-        if cfg!(windows) {
-            assert_eq!(url.scheme(), "http");
-            assert_eq!(url.host_str(), Some("close-dialog.localhost"));
-        } else {
-            assert_eq!(url.scheme(), "close-dialog");
+    fn shell_page_urls_match_platform_scheme_form() {
+        for (url, scheme) in [(close_dialog_url(), "close-dialog"), (startup_page_url(), "startup")] {
+            if cfg!(windows) {
+                let expected_host = format!("{scheme}.localhost");
+                assert_eq!(url.scheme(), "http");
+                assert_eq!(url.host_str(), Some(expected_host.as_str()));
+            } else {
+                assert_eq!(url.scheme(), scheme);
+            }
+            assert_eq!(url.path(), "/index.html");
         }
+    }
+
+    #[test]
+    fn health_request_carries_token_only_when_given() {
+        let anonymous = String::from_utf8(health_request(24200, None)).unwrap();
+        assert!(anonymous.starts_with("GET /protoclaw/health HTTP/1.1\r\n"));
+        assert!(anonymous.contains("Host: 127.0.0.1:24200\r\n"));
+        assert!(!anonymous.contains("Authorization"));
+        assert!(anonymous.ends_with("\r\n\r\n"));
+
+        let authorized = String::from_utf8(health_request(24200, Some("abc123"))).unwrap();
+        assert!(authorized.contains("Authorization: Bearer abc123\r\n"));
+        assert!(authorized.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    fn http_status_parses_status_line() {
+        assert_eq!(http_status("HTTP/1.1 200 OK"), Some(200));
+        assert_eq!(http_status("HTTP/1.0 401 Unauthorized"), Some(401));
+        assert_eq!(http_status("garbage"), None);
+    }
+
+    #[test]
+    fn ready_pid_requires_ready_response_on_probed_port() {
+        let ready = r#"{"ok":true,"state":"ready","pid":1234,"appPort":24200,"viewerPort":25260}"#;
+        assert_eq!(ready_pid(24200, 200, ready), Some(1234));
+        // 访问保护开启时的无凭证应答（401）不算就绪
+        assert_eq!(ready_pid(24200, 401, r#"{"ok":false,"error":"Authentication required"}"#), None);
+        // 状态非 ready / 自报端口不符 / 缺 pid 都不算就绪
+        assert_eq!(ready_pid(24200, 503, r#"{"ok":false,"state":"starting","pid":1234,"appPort":24200}"#), None);
+        assert_eq!(ready_pid(24200, 200, r#"{"ok":true,"state":"ready","pid":1234,"appPort":14200}"#), None);
+        assert_eq!(ready_pid(24200, 200, r#"{"ok":true,"state":"ready","appPort":24200}"#), None);
+    }
+
+    #[test]
+    fn service_token_is_read_from_persisted_auth_config() {
+        // server/auth.js 落盘的 auth.json 形态
+        let auth = "{\n  \"enabled\": true,\n  \"passwordSalt\": \"ab\",\n  \"serviceToken\": \"0123abcdef\"\n}\n";
+        assert_eq!(json_string_field(auth, "serviceToken"), Some("0123abcdef"));
+        // 缺字段 / 损坏文件不 panic
+        assert_eq!(json_string_field("{ not json", "serviceToken"), None);
+    }
+
+    #[test]
+    fn startup_page_shares_window_prefill_color() {
+        // 启动页底色与主窗口预填底色（MAIN_WINDOW_BG → #050505）一致：
+        // 窗口显示、启动页加载、跳转工作台之间不出现色跳。
+        assert!(STARTUP_HTML.contains("background: #050505;"));
     }
 
     #[test]
