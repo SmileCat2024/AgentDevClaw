@@ -5,8 +5,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Agent, FileSessionStore } from '@agentdevjs/core';
 import { ViewerWorker } from '@agentdevjs/viewer';
+import { CallArbiter } from '../../server/call-arbiter.js';
+import { mapEnvelopeToTurnEvent } from '../../scripts/turn-event-mapping.js';
 
-for (const order of ['ack-first', 'cancel-first']) {
+for (const order of ['ack-first', 'cancel-first', 'ack-response-lost', 'cancel-before-arbiter-admission']) {
   test(`snapshot and Viewer cancellation: ${order}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'stop-consumption-'));
     let agent;
@@ -55,15 +57,39 @@ for (const order of ['ack-first', 'cancel-first']) {
         end: raw => { cancellation = JSON.parse(raw); } }, identity.agentId);
       assert.equal(status, 200);
     }
+    if (order === 'cancel-before-arbiter-admission') {
+      const arbiter = new CallArbiter(agent);
+      const started = [];
+      arbiter.on('callStarted', envelope => started.push(envelope.id));
+      try {
+        const entry = arbiter.enqueue({ text, source: 'thread', sourceRef: commandIdentity.commandId,
+          inputReceipt: claim, async acknowledgeInputReceipt(receipt) {
+            stop();
+            if (!viewer.acknowledgeCommandInput(identity.agentId, receipt)) throw new Error('Viewer rejected the consumption acknowledgement');
+          },
+        });
+        const settled = await arbiter.waitForCompletion(entry.id);
+        assert.equal(settled.status, 'failed');
+        assert.match(settled.error, /Viewer rejected the consumption acknowledgement/);
+        assert.deepEqual(cancellation.cancelledCommandIds, [commandIdentity.commandId]);
+        assert.deepEqual(started, []);
+        assert.equal(mapEnvelopeToTurnEvent(settled).sourceRef, undefined, 'never report a cancelled receipt as a consumption reference');
+        assert.deepEqual(requests, []);
+      } finally {
+        await arbiter.close();
+      }
+      return;
+    }
     const attempted = agent.onCallDetailed(text, undefined, undefined, undefined, { inputReceipt: claim, async acknowledgeInputReceipt(receipt) {
-      // executeCall has already written the real snapshot; the model must not have run yet.
       const snapshot = await store.load(identity.workSessionId);
-      assert.ok(snapshot);
+      assert.ok(snapshot.stagedInputReceipts?.some(entry => entry.receipt.commandId === commandIdentity.commandId && entry.text === text));
+      assert.ok(!snapshot.runtime.context?.messages.some(message => message.content === text));
       assert.equal(requests.length, 0);
       if (order === 'cancel-first') stop();
       ack = viewer.acknowledgeCommandInput(identity.agentId, receipt);
-      if (order === 'ack-first') stop();
+      if (order !== 'cancel-first') stop();
       if (!ack) throw new Error('Viewer rejected the consumption acknowledgement');
+      if (order === 'ack-response-lost') throw new Error('Lost consumption acknowledgement response');
     } });
     if (order === 'ack-first') {
       const outcome = await attempted;
@@ -73,9 +99,16 @@ for (const order of ['ack-first', 'cancel-first']) {
       assert.equal(requests.length, 1);
       return;
     }
-    await assert.rejects(attempted, /Viewer rejected the consumption acknowledgement/);
-    assert.equal(ack, false);
-    assert.deepEqual(cancellation.cancelledCommandIds, [commandIdentity.commandId]);
+    if (order === 'cancel-first') {
+      await assert.rejects(attempted, /Viewer rejected the consumption acknowledgement/);
+      assert.equal(ack, false);
+      assert.deepEqual(cancellation.cancelledCommandIds, [commandIdentity.commandId]);
+    } else {
+      await assert.rejects(attempted, /Lost consumption acknowledgement response/);
+      assert.equal(ack, true);
+      assert.deepEqual(cancellation.cancelledCommandIds, []);
+      assert.equal(viewer.acknowledgeCommandInput(identity.agentId, claim), true, 'the original decision remains queryable by retry');
+    }
     assert.equal(requests.length, 0, 'same-call execution is fenced');
     // Reopen the persisted context and send a different user input. The model
     // must not see the cancelled command as executable history.
@@ -83,10 +116,9 @@ for (const order of ['ack-first', 'cancel-first']) {
     const next = await restored.onCallDetailed('fresh input');
     assert.equal(next.status, 'completed');
     assert.equal(requests.length, 1);
-    const leaked = JSON.stringify(requests[0]).includes(text);
-    t.diagnostic(`cancel-wins: immediateRequests=0, cancelledInputInLaterModelRequest=${leaked}`);
-    if (process.env.REQUIRE_STOP_CONSUMPTION_FENCE === '1') {
-      assert.equal(leaked, false, 'ADR-0047 §6.3: cancelled staged input must not enter any later model context');
-    }
+    assert.equal(JSON.stringify(requests[0]).includes(text), false,
+      'an input without an observed confirmation must not enter a later model context');
+    const evidence = await restored.createSessionSnapshot(identity.workSessionId);
+    assert.ok(evidence.stagedInputReceipts?.some(entry => entry.receipt.commandId === commandIdentity.commandId));
   });
 }

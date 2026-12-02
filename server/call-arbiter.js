@@ -42,8 +42,9 @@ const envelopeMachine = defineStateMachine({
     { event: 'deferred', from: ['queued'], to: 'deferred' },
     { event: 'resumed', from: ['deferred'], to: 'queued' },
     { event: 'completed', from: ['running'], to: 'completed' },
-    { event: 'failed', from: ['running'], to: 'failed' },
-    // from '*' = 全部非终态（queued | running）；终态由内核先行拦截
+    // Admission itself can fail (for example, a leased input loses to cancellation).
+    { event: 'failed', from: ['queued', 'running'], to: 'failed' },
+    // from '*' = 全部非终态；终态由内核先行拦截
     { event: 'cancelled', from: '*', to: 'cancelled' },
   ],
 });
@@ -373,6 +374,9 @@ export class CallArbiter {
           console.log(`[CallArbiter] deferred ${envelope.id} by PreCallStart admission`);
           return;
         }
+        // A leased input rejected before admission has no execution evidence.
+        // The thread's terminal event also treats sourceRef as a consumption reference.
+        if (envelope.inputReceipt && executionStartedAt === undefined) envelope.sourceRef = '';
         applyEnvelopeEvent(envelope, 'failed');
         envelope.error = err instanceof Error ? err.message : String(err);
         console.error(`[CallArbiter] envelope ${envelope.id} failed:`, err);

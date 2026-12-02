@@ -187,18 +187,6 @@ export function createPassiveMailboxLoop(ctx) {
       }
 
       const receipt = input.inputLease;
-      if (receipt && typeof ctx.agent?.getContext === 'function') {
-        const existing = ctx.agent.getContext()?.getAll?.() || [];
-        if (existing.some((message) => message.inputReceipt?.commandId === receipt.commandId
-          && message.inputReceipt?.threadId === receipt.threadId
-          && message.inputReceipt?.headGeneration === receipt.headGeneration)) {
-          // Snapshot persisted the command but the prior ack was lost: acknowledge
-          // the same durable fact without adding or executing the user message again.
-          await acknowledgeInput(agentId, receipt);
-          ctx.callArbiter.enqueue({ source: 'thread-receipt-resume', text: '', kind: 'resume' });
-          continue;
-        }
-      }
 
       const entry = ctx.callArbiter.enqueue({
         source: typeof input.source === 'string' && input.source ? input.source : 'queued-input',
