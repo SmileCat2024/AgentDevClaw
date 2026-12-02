@@ -14,6 +14,8 @@
 
 Coder 工单协议的实验见 [CoderJobDelivery.tla](CoderJobDelivery.tla) 与[性质和反例](../../docs/investigations/2026-11-30-coder-job-delivery-model.md)。运行 `node specs/tla/check-coder-job-delivery.mjs`：验证权威工单、两端换代、结果接管与通知交接，不依赖旧监视器或实时通知。运行 `node specs/tla/check-coder-job-ledger-txn.mjs`：验证 [J1 事务模型](CoderJobLedgerTxn.tla) 在提交前后中断、回执丢失及旧读竞争下的提交规则，含续办的授予、归还与结算。J2 运行 `node specs/tla/check-coder-job-execution-handoff.mjs`（[执行授权](CoderJobExecutionHandoff.tla)，含换头失败后放弃封存）及 `node specs/tla/check-coder-job-thread-fence.mjs`（[空槽封存](CoderJobThreadFence.tla)）。J3 运行 `node specs/tla/check-coder-job-followup.mjs`（[续办授权与交接](CoderJobFollowup.tla)）：账本记为处理完成的前提是通知到达过会话输入。删除守卫运行 `node specs/tla/check-coder-job-thread-deletion.mjs`（[线程删除](CoderJobThreadDeletion.tla)）：欠通知的线程不能删除，删除之后不能再打开通知通道。
 
+工单中断结果见 [CoderJobOutcome.tla](CoderJobOutcome.tla)：运行 `node specs/tla/check-coder-job-outcome.mjs`，检查结果不可覆盖、人工核对不触发二次通知、接续不提前结账，以及归档后旧执行可收敛。[CoderJobOutcomeDelivery.tla](CoderJobOutcomeDelivery.tla) 检查通知入队后普通停止不丢弃、回执不明不自动重投；运行 `node specs/tla/check-coder-job-outcome-delivery.mjs`。末跳模型检验有限重试域的安全性，不承诺模型必定读到通知。
+
 消息同步见 [MessageSync.tla](MessageSync.tla) 与[版本正确性与断线恢复实验](../../docs/investigations/2026-12-02-message-sync-contract.md)。运行 `node specs/tla/check-message-sync.mjs` 检查读写交错、漏通知与视图归属；配套性质实验验证跨版本增量，真实代码回放核对 Runtime 发布、Viewer 与浏览器的具体缺口。
 
 本试验检查“领取命令 → 写入内存 Context → 保存 Session 快照 → ack”与保存失败、取消、runtime 重启的交错。它是诊断工具，不是新的产品契约，也不代表整个命令系统已获证明。生产实现未因本试验改变。

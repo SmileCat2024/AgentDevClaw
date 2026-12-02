@@ -26,10 +26,11 @@ export function checkProtocolModel(module, cases) {
       '-config', config, model], { encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
     const text = `${run.stdout || ''}${run.stderr || ''}`;
     writeFileSync(path.join(output, `${item.name}.log`), text);
-    const expected = item.violation ? 12 : item.temporalFailure ? 13 : 0;
+    const expected = item.violation ? 12 : item.temporalFailure || item.actionViolation ? 13 : 0;
     const matched = !run.error && run.status === expected && (item.violation
       ? text.includes(`Invariant ${item.violation} is violated.`) && text.includes('State 1:')
-      : item.temporalFailure ? text.includes('Temporal properties were violated.')
+      : item.actionViolation ? text.includes(`Action property ${item.actionViolation} is violated.`) && text.includes('State 1:')
+        : item.temporalFailure ? text.includes('Temporal properties were violated.')
         : text.includes('Model checking completed. No error has been found.') && text.includes('0 states left on queue.'));
     const states = /([0-9,]+) states generated, ([0-9,]+) distinct states found, ([0-9,]+) states left on queue/.exec(text);
     const result = { name: item.name, exit: run.status, expected, matched,
