@@ -1,0 +1,167 @@
+// Runs the production HTML, Markdown click handler, panel host and built React panel.
+// All IO is intercepted in Chromium; no running Claw service or user data is used.
+// Run after npm run build:react-panels: node test/workspace-files-browser-check.mjs
+/* global requestAnimationFrame, getComputedStyle */
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { chromium } from 'playwright';
+
+const root = path.resolve(import.meta.dirname, '..');
+const origin = 'http://claw-fixture.localhost';
+const panelModule = '/src/react-panels-dist/workspace-files/index.js';
+const vendor = {
+  '/vendor/marked/lib/': 'marked/lib',
+  '/vendor/hljs/': '@highlightjs/cdn-assets',
+  '/vendor/github-markdown-css/': 'github-markdown-css',
+  '/vendor/katex/dist/': 'katex/dist',
+  '/vendor/diff2html/bundles/': 'diff2html/bundles',
+};
+const workspace = {
+  id: 'programming-helper', name: 'Programming Helper', source: 'prebuilt', status: 'running',
+  connected: true, runtime_session_id: 'rt-a', defaultAgentId: 'main',
+  agents: [{ id: 'main', displayName: 'Programming Helper' }],
+  workspace_sessions: { activeSessionId: 's1', sessions: [{ id: 's1', workspaceAgentId: 'main', title: 'Fixture' }] },
+  workspace_state: { forms: {}, openDirectory: '', updatedAt: null }, workspace_data: {},
+  active_workspace_session_id: 's1', active_workspace_agent_name: 'Programming Helper',
+  sidebarSessionsPolicy: 'visible', sessionOps: true, message_count: 2,
+};
+const messages = [
+  { role: 'user', content: 'Show a file' },
+  { role: 'assistant', content: '[Preview example](./example.js) · [Go to line 80](./example.js#L80)' },
+];
+const entry = { path: 'example.js', name: 'example.js', kind: 'file', supported: true };
+
+const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+const loadGate = Promise.withResolvers();
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  const reads = [];
+  let content = 'const previewVersion = 1;';
+  let heldRead = null;
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const { pathname } = url;
+    const json = data => route.fulfill({ json: data });
+    if (pathname === '/protoclaw/auth/status') return json({ enabled: false, authenticated: true });
+    if (pathname === '/protoclaw/get_connected_agents') return json([workspace, {
+      id: 'rt-a', source: 'child', parent_id: 'programming-helper', name: 'Fixture',
+      status: 'running', connected: true, sessionId: 's1', message_count: 2,
+    }]);
+    if (pathname === '/api/agents') return json({ agents: [{ id: 'rt-a', name: 'Fixture', connected: true, messageCount: 2, sessionId: 's1' }] });
+    if (pathname === '/protoclaw/agent_detail') return json({ ok: true, agent: workspace });
+    if (pathname === '/api/agents/rt-a/message-sync') {
+      return json(url.searchParams.get('from') === 'fixture.1'
+        ? { messageSync: { kind: 'unchanged', version: 'fixture.1' } }
+        : { messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages, timestamps: [null, null] });
+    }
+    if (pathname === '/protoclaw/workspace-files/list') return json({ ok: true, entries: [entry] });
+    if (pathname === '/protoclaw/workspace-files/read') {
+      reads.push(route.request().postDataJSON());
+      const response = { ok: true, kind: 'text', content };
+      if (heldRead) {
+        const gate = heldRead;
+        heldRead = null;
+        gate.arrived.resolve();
+        await gate.release.promise;
+      }
+      return json(response);
+    }
+    if (pathname === '/protoclaw/events') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
+    if (pathname.startsWith('/api/') || pathname.startsWith('/protoclaw/')) return json({ ok: true });
+    if (pathname === panelModule) await loadGate.promise;
+    const prefix = Object.keys(vendor).find(key => pathname.startsWith(key));
+    const file = prefix
+      ? path.join(root, 'node_modules', vendor[prefix], pathname.slice(prefix.length))
+      : path.join(root, 'public', pathname === '/' ? 'index.html' : pathname);
+    try {
+      if (path.extname(file) === '.js') {
+        return route.fulfill({ contentType: 'text/javascript', body: await fs.readFile(file) });
+      }
+      return await route.fulfill({ path: file });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return route.fulfill({ status: 404 });
+    }
+  });
+
+  await page.goto(origin, { waitUntil: 'commit' });
+  const chat = page.locator('#chat-container');
+  const link = chat.getByRole('link', { name: 'Preview example' }).first();
+  const lineLink = chat.getByRole('link', { name: 'Go to line 80' }).first();
+  const panel = page.locator('#feature-panel');
+  const preview = panel.locator('.wf-code');
+  const waitForContent = expected => preview.filter({ hasText: expected }).waitFor({ state: 'visible' });
+  await link.waitFor();
+  // Supply the selected session through the same view-state boundary as runtime selection.
+  await page.evaluate(async () => {
+    const { applySessionViewPatch } = await import('/src/modules/session-view-state.js');
+    applySessionViewPatch({ identity: { agentId: 'programming-helper', sessionId: 's1' } });
+  });
+  assert.equal(await panel.evaluate(el => el.classList.contains('open')), false, 'files panel starts closed');
+  await link.click();
+  await panel.locator('[aria-label="正在加载文件面板"]').waitFor({ state: 'attached' }).catch(async error => {
+    throw new Error(JSON.stringify({ link: await link.getAttribute('data-file-path'), errors, body: await panel.innerText(), identity: await page.evaluate(() => globalThis.getCurrentSessionViewIdentity?.()) }), { cause: error });
+  });
+  // The host has committed its container and processed the open request before import resolves.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(reads, []);
+  loadGate.resolve();
+  await panel.locator('.wf-tree').waitFor({ state: 'attached' });
+  assert.equal(await panel.evaluate(el => el.classList.contains('open')), true, 'the single click opened the panel');
+  await waitForContent(content).catch(error => {
+    throw new Error(`Opening the panel once must also display the requested file (reads: ${JSON.stringify(reads)})`, { cause: error });
+  });
+  assert.deepEqual(reads, [{ agentId: 'programming-helper', sessionId: 's1', path: 'example.js' }]);
+  console.log('Cold open: one Markdown click opens the panel and reads the requested file once');
+
+  content = 'const previewVersion = 2;';
+  await panel.getByRole('tab', { name: '文件树' }).click();
+  await panel.getByRole('button', { name: 'example.js', exact: true }).click();
+  await waitForContent(content);
+  assert.equal(reads.length, 2, 'opening the existing file from the tree reads it again');
+  assert.equal(await panel.getByRole('tab', { name: 'example.js', exact: true }).count(), 1);
+  console.log('Tree reopen: refreshed contents in the same tab');
+
+  content = ['const previewVersion = 3;', ...Array.from({ length: 140 }, (_, i) => `// fixture ${i + 2}`)].join('\n');
+  await lineLink.click();
+  await waitForContent('const previewVersion = 3;');
+  assert.equal(reads.length, 3, 'opening the existing file from the chat link reads it again');
+  assert.equal(await panel.getByRole('tab', { name: 'example.js', exact: true }).count(), 1);
+  const scrolledLine = await panel.locator('.wf-code-wrap').evaluate(el => {
+    const lineHeight = parseFloat(getComputedStyle(el.querySelector('.wf-gutter')).lineHeight);
+    return Math.round(el.scrollTop / lineHeight) + 1;
+  });
+  assert.equal(scrolledLine, 80, 'the link lands on the requested line in the refreshed preview');
+  console.log('Link reopen: refreshed contents and line navigation in the same tab');
+
+  const firstRefresh = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+  heldRead = firstRefresh;
+  try {
+    content = 'const previewVersion = 4;';
+    const olderRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/protoclaw/workspace-files/read');
+    await link.click();
+    const older = await olderRequest;
+    await firstRefresh.arrived.promise;
+    content = 'const previewVersion = 5;';
+    await link.click();
+    await waitForContent(content);
+    const olderFinished = page.waitForEvent('requestfinished', { predicate: request => request === older });
+    firstRefresh.release.resolve();
+    await olderFinished;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.match(await preview.innerText(), /previewVersion = 5;/, 'a late older response must not overwrite the latest refresh');
+    assert.equal(reads.length, 5);
+  } finally {
+    firstRefresh.release.resolve();
+  }
+  console.log('Overlapping opens: a late response does not replace the newest preview');
+  assert.deepEqual(errors, []);
+} finally {
+  loadGate.resolve();
+  await browser.close();
+}

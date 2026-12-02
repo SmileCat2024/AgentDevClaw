@@ -38839,53 +38839,6 @@ function FolderCloseIcon({ size = 16, className }) {
   ] });
 }
 
-// public/src/react-panels/workspace-files/scene-context.ts
-function createSceneContextSource(host) {
-  let latest = null;
-  let listener = null;
-  const pendingNavigations = [];
-  let navigationListener = null;
-  const onNavigate = (event) => {
-    const request = event.detail;
-    if (!request) return;
-    if (navigationListener) navigationListener(request);
-    else {
-      pendingNavigations.push(request);
-      if (pendingNavigations.length > 32) pendingNavigations.shift();
-    }
-  };
-  const onSceneContext = (event) => {
-    const next = event.detail;
-    if (!next) return;
-    latest = next;
-    listener?.(next);
-  };
-  host.addEventListener("claw:files-scene-context", onSceneContext);
-  host.addEventListener("claw:files-navigate", onNavigate);
-  return {
-    subscribe(nextListener) {
-      listener = nextListener;
-      if (latest) nextListener(latest);
-      return () => {
-        listener = null;
-      };
-    },
-    subscribeNavigation(nextListener) {
-      navigationListener = nextListener;
-      for (const pending of pendingNavigations.splice(0)) nextListener(pending);
-      return () => {
-        navigationListener = null;
-      };
-    },
-    dispose() {
-      listener = null;
-      navigationListener = null;
-      host.removeEventListener("claw:files-scene-context", onSceneContext);
-      host.removeEventListener("claw:files-navigate", onNavigate);
-    }
-  };
-}
-
 // public/src/react-panels/workspace-files/scene-address.ts
 var TREE_TAB = "tree";
 var clampRatio = (value) => Math.min(0.8, Math.max(0.2, value));
@@ -39006,21 +38959,15 @@ function identityEquals(a, b) {
 function clampRatio2(value) {
   return Math.min(0.8, Math.max(0.2, value));
 }
-function rawFileUrl(identity, filePath) {
+function streamedPreviewUrl(endpoint, identity, filePath, modifiedAt, size) {
   const params = new URLSearchParams({
     agentId: identity.agentId,
     sessionId: identity.sessionId,
-    path: filePath
+    path: filePath,
+    // 第二段经 URL 读取字节；文件变化时让浏览器和预览组件都看到新资源。
+    version: `${modifiedAt}:${size}`
   });
-  return `/protoclaw/workspace-files/raw?${params.toString()}`;
-}
-function officePdfUrl(identity, filePath) {
-  const params = new URLSearchParams({
-    agentId: identity.agentId,
-    sessionId: identity.sessionId,
-    path: filePath
-  });
-  return `/protoclaw/workspace-files/office-pdf?${params.toString()}`;
+  return `/protoclaw/workspace-files/${endpoint}?${params.toString()}`;
 }
 function previewErrorMessage(code) {
   switch (code) {
@@ -39452,7 +39399,18 @@ function CsvView({ content, delimiter }) {
     ] })
   ] });
 }
-function CodeView({ path, content }) {
+function CodeView({ path, content, navigation, active }) {
+  const scrollRef = useRef(null);
+  const lastNavigation = useRef(void 0);
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    if (!node || !active || !navigation || lastNavigation.current === navigation) return;
+    const gutter = node.querySelector(".wf-gutter");
+    const lineHeight = gutter ? Number.parseFloat(getComputedStyle(gutter).lineHeight) : NaN;
+    if (!Number.isFinite(lineHeight)) return;
+    node.scrollTop = (navigation.line - 1) * lineHeight;
+    lastNavigation.current = navigation;
+  }, [active, navigation]);
   const lineNumbers = useMemo(() => content.split("\n").map((_, index) => index + 1).join("\n"), [content]);
   const language = HLJS_LANGUAGE_BY_EXTENSION[extensionOf(path)];
   const highlighted = useMemo(() => {
@@ -39463,12 +39421,12 @@ function CodeView({ path, content }) {
       return null;
     }
   }, [content, language]);
-  return /* @__PURE__ */ jsxs2("div", { className: "wf-code-wrap", children: [
+  return /* @__PURE__ */ jsxs2("div", { className: "wf-code-wrap", ref: scrollRef, children: [
     /* @__PURE__ */ jsx2("div", { className: "wf-gutter", "aria-hidden": "true", children: lineNumbers }),
     highlighted !== null ? /* @__PURE__ */ jsx2("pre", { className: "wf-code", children: /* @__PURE__ */ jsx2("code", { className: "hljs", dangerouslySetInnerHTML: { __html: highlighted } }) }) : /* @__PURE__ */ jsx2("pre", { className: "wf-code", children: /* @__PURE__ */ jsx2("code", { children: content }) })
   ] });
 }
-function FileView({ file, tabId, view, onScaleChange }) {
+function FileView({ file, tabId, active, view, onScaleChange }) {
   const preview = file.preview;
   if (preview.state === "loading") return /* @__PURE__ */ jsx2("div", { className: "wf-empty", children: "\u6B63\u5728\u8BFB\u53D6\u6587\u4EF6\u2026" });
   if (preview.state === "error") return /* @__PURE__ */ jsxs2("div", { className: "wf-empty wf-error", children: [
@@ -39502,7 +39460,7 @@ function FileView({ file, tabId, view, onScaleChange }) {
   if (HTML_EXTENSIONS.has(extension)) {
     return /* @__PURE__ */ jsx2("iframe", { className: "wf-binary-frame", srcDoc: preview.content, sandbox: "", title: file.name });
   }
-  return /* @__PURE__ */ jsx2(CodeView, { path: file.path, content: preview.content });
+  return /* @__PURE__ */ jsx2(CodeView, { path: file.path, content: preview.content, navigation: file.navigation, active });
 }
 var TAB_MIN_WIDTH = 88;
 function computeTabRows(tabIds, available) {
@@ -39531,10 +39489,6 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   const contextRef = useRef(panelContext);
   const activeIdentityRef = useRef(readIdentity(panelContext.identity));
   contextRef.current = panelContext;
-  useEffect(() => {
-    const unsubscribe = sceneContextSource.subscribeNavigation((request) => navigateRef.current(request));
-    return unsubscribe;
-  }, [sceneContextSource]);
   useEffect(() => {
     const applySceneContext = (next) => {
       const previous = contextRef.current;
@@ -39706,6 +39660,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   const nextPaneId = useRef(2);
   const identityKey = panelContext.instanceKey || `${identity.agentId}:${identity.sessionId}`;
   const stateKeyRef = useRef(null);
+  const [sceneReady, setSceneReady] = useState(false);
   useEffect(() => {
     if (stateKeyRef.current === null) return;
     sessionStateCache.set(stateKeyRef.current, {
@@ -39746,25 +39701,26 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     if (body.kind === "image") {
       return { state: "image", dataUrl: String(body.dataUrl || ""), mimeType: String(body.mimeType || "") };
     }
-    if (body.kind === "office-pdf") {
-      return { state: "office-pdf", url: officePdfUrl(identity, normalizedPath), mimeType: "application/pdf" };
-    }
-    if (body.kind === "pdf" || body.kind === "video" || body.kind === "audio" || body.kind === "docx" || body.kind === "xlsx") {
-      return { state: body.kind, url: rawFileUrl(identity, normalizedPath), mimeType: String(body.mimeType || "") };
+    if (body.kind === "office-pdf" || body.kind === "pdf" || body.kind === "video" || body.kind === "audio" || body.kind === "docx" || body.kind === "xlsx") {
+      const endpoint = body.kind === "office-pdf" ? "office-pdf" : "raw";
+      return { state: body.kind, url: streamedPreviewUrl(endpoint, identity, normalizedPath, body.modifiedAt, body.size), mimeType: String(body.mimeType || "") };
     }
     return { state: "text", content: String(body.content ?? "") };
   };
-  const loadRestoredFiles = async (paths) => {
-    await Promise.all(paths.map(async (normalizedPath) => {
-      try {
-        const preview = await fetchPreviewFor(normalizedPath);
-        if (!identityGuarded()) return;
-        setFiles((current) => current[normalizedPath] ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview } } : current);
-      } catch (error) {
-        if (!identityGuarded()) return;
-        setFiles((current) => current[normalizedPath] ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview: { state: "error", message: error instanceof Error ? error.message : String(error) } } } : current);
-      }
-    }));
+  const readFileTab = async (path, readToken, line) => {
+    let preview;
+    try {
+      preview = await fetchPreviewFor(path);
+    } catch (error) {
+      preview = { state: "error", message: error instanceof Error ? error.message : String(error) };
+    }
+    if (!identityGuarded()) return;
+    const navigation = line && preview.state === "text" ? { line } : void 0;
+    setFiles((current) => {
+      const tab = current[path];
+      if (tab?.readToken !== readToken) return current;
+      return { ...current, [path]: { ...tab, preview, readToken: void 0, navigation } };
+    });
   };
   useEffect(() => {
     if (stateKeyRef.current === identityKey) return;
@@ -39789,14 +39745,20 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       if (restored) {
         setTree(identity.agentId && identity.sessionId ? { "": { loading: true } } : {});
         setExpanded(/* @__PURE__ */ new Set([""]));
-        setFiles(Object.fromEntries(restored.filePaths.map((path) => [path, { path, name: path.split("/").pop() || path, preview: { state: "loading" } }])));
+        const restoredFiles = Object.fromEntries(restored.filePaths.map((path) => [path, {
+          path,
+          name: path.split("/").pop() || path,
+          preview: { state: "loading" },
+          readToken: /* @__PURE__ */ Symbol()
+        }]));
+        setFiles(restoredFiles);
         setPanes(restored.panes);
         setActivePaneId(restored.activePaneId);
         setSplitRatio(restored.splitRatio);
         setSplitDirection(restored.splitDirection);
         setViewScales({});
         nextPaneId.current = restored.panes.length + 1;
-        void loadRestoredFiles(restored.filePaths);
+        for (const [path, tab] of Object.entries(restoredFiles)) void readFileTab(path, tab.readToken);
       } else {
         setTree(identity.agentId && identity.sessionId ? { "": { loading: true } } : {});
         setExpanded(/* @__PURE__ */ new Set([""]));
@@ -39810,6 +39772,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       }
     }
     stateKeyRef.current = identityKey;
+    setSceneReady(true);
   }, [identityKey]);
   const addressReportTimer = useRef(null);
   useEffect(() => {
@@ -39849,32 +39812,18 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     if (!identity.agentId || !identity.sessionId) return;
     void loadDirectory("");
   }, [identityKey, identity.agentId, identity.sessionId, loadDirectory]);
-  const openFile = async (entry, line) => {
+  const openFile = (entry, line) => {
     if (!entry.supported || !identity.agentId || !identity.sessionId) return;
-    const normalizedPath = entry.path.replace(/\\/g, "/");
-    const existing = panes.find((pane) => pane.tabs.includes(normalizedPath));
-    if (existing) {
-      setPanes((current) => current.map((pane) => pane.id === existing.id ? { ...pane, active: normalizedPath } : pane));
-      setActivePaneId(existing.id);
-      if (line) requestAnimationFrame(() => document.querySelector(".wf-code")?.scrollTo({ top: Math.max(0, (line - 1) * 20) }));
-      return;
-    }
-    const target = panes.find((pane) => pane.id === activePaneId) || panes[0];
-    setPanes((current) => current.map((pane) => pane.id === target.id ? { ...pane, tabs: [...pane.tabs, normalizedPath], active: normalizedPath } : pane));
+    const path = entry.path.replace(/\\/g, "/");
+    const target = panes.find((pane) => pane.tabs.includes(path)) ?? panes.find((pane) => pane.id === activePaneId) ?? panes[0];
+    setPanes((current) => current.map((pane) => pane.id === target.id ? { ...pane, tabs: pane.tabs.includes(path) ? pane.tabs : [...pane.tabs, path], active: path } : pane));
     setActivePaneId(target.id);
-    setFiles((current) => ({ ...current, [normalizedPath]: { path: normalizedPath, name: entry.name, preview: { state: "loading" } } }));
-    try {
-      const preview = await fetchPreviewFor(normalizedPath);
-      if (!identityGuarded()) return;
-      setFiles((current) => {
-        const tab = current[normalizedPath];
-        if (!tab) return current;
-        return { ...current, [normalizedPath]: { ...tab, preview } };
-      });
-    } catch (error) {
-      if (!identityGuarded()) return;
-      setFiles((current) => current[normalizedPath] ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview: { state: "error", message: error instanceof Error ? error.message : String(error) } } } : current);
-    }
+    const readToken = /* @__PURE__ */ Symbol();
+    setFiles((current) => ({
+      ...current,
+      [path]: { path, name: entry.name, preview: current[path]?.preview ?? { state: "loading" }, readToken }
+    }));
+    void readFileTab(path, readToken, line);
   };
   navigateRef.current = (request) => {
     const path = request.target.path.replace(/\\/g, "/");
@@ -39882,6 +39831,10 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     const treeEntry = { name: path.split("/").pop() || path, path, kind: "file", supported: true };
     void openFile(treeEntry, line);
   };
+  useEffect(() => {
+    if (!sceneReady) return;
+    return sceneContextSource.subscribeNavigation((request) => navigateRef.current(request));
+  }, [sceneContextSource, sceneReady]);
   const activateTab = (paneId, tabId) => {
     setPanes((current) => current.map((pane) => pane.id === paneId && pane.active !== tabId ? { ...pane, active: tabId } : pane));
     setActivePaneId(paneId);
@@ -40199,13 +40152,13 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     if (node?.error) return /* @__PURE__ */ jsx2("button", { className: "wf-tree-state wf-retry", style: { paddingLeft: depthPadding }, onClick: () => void loadDirectory(directory), children: "\u8BFB\u53D6\u5931\u8D25\uFF0C\u70B9\u51FB\u91CD\u8BD5" });
     return /* @__PURE__ */ jsx2("div", { className: "wf-tree-state", style: { paddingLeft: depthPadding }, children: directory ? "\u7A7A\u76EE\u5F55" : "\u6682\u65E0\u5185\u5BB9" });
   };
-  const renderTabContent = (tabId) => {
+  const renderTabContent = (tabId, active) => {
     if (tabId === TREE_TAB2) {
       return /* @__PURE__ */ jsx2("div", { className: "wf-tree", children: identity.agentId && identity.sessionId ? renderTreeEntries("") : /* @__PURE__ */ jsx2("div", { className: "wf-tree-state", children: "\u672A\u9009\u62E9\u4F1A\u8BDD" }) });
     }
     const file = files[tabId];
     if (!file) return /* @__PURE__ */ jsx2("div", { className: "wf-empty", children: "\u9875\u7B7E\u5DF2\u5931\u6548" });
-    return /* @__PURE__ */ jsx2(FileView, { file, tabId, view: viewScales[tabId] ?? FIT_VIEW, onScaleChange: setViewScale });
+    return /* @__PURE__ */ jsx2(FileView, { file, tabId, active, view: viewScales[tabId] ?? FIT_VIEW, onScaleChange: setViewScale });
   };
   return /* @__PURE__ */ jsx2("div", { className: `wf-panel${dragTab ? " is-dragging" : ""}`, children: /* @__PURE__ */ jsx2("div", { className: `wf-pane-row${splitDirection === "vertical" ? " is-vertical" : ""}`, ref: paneRowRef, children: panes.map((pane, index) => /* @__PURE__ */ jsxs2(Fragment, { children: [
     index > 0 && /* @__PURE__ */ jsx2(
@@ -40282,7 +40235,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
                     role: "tabpanel",
                     className: "wf-tab-page",
                     style: pane.active === tabId ? void 0 : { display: "none" },
-                    children: renderTabContent(tabId)
+                    children: renderTabContent(tabId, pane.active === tabId)
                   },
                   tabId
                 )),
@@ -40313,7 +40266,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     )
   ] }, pane.id)) }) });
 }
-function mount(host, panelContext = {}) {
+function mount(host, panelContext, sceneContextSource) {
   if (!document.getElementById("workspace-files-style")) {
     const style = document.createElement("style");
     style.id = "workspace-files-style";
@@ -40321,12 +40274,8 @@ function mount(host, panelContext = {}) {
     document.head.append(style);
   }
   const root = createRoot(host);
-  const sceneContextSource = createSceneContextSource(host);
   root.render(/* @__PURE__ */ jsx2(WorkspaceFiles, { panelContext, sceneContextSource }));
-  return () => {
-    sceneContextSource.dispose();
-    root.unmount();
-  };
+  return () => root.unmount();
 }
 export {
   mount

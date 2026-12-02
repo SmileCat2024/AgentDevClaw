@@ -1,18 +1,17 @@
 /**
- * 文件面板现场上下文事件源（public/src/react-panels/workspace-files/scene-context.ts）行为钉子。
+ * 文件面板现场上下文事件源（public/src/react-panels/workspace-files/scene-context.js）行为钉子。
  *
  * 钉什么：现场上下文的监听必须绑在宿主交给面板的容器上。宿主（app-ui.js 的 files
  * 面板）在 mountBody 的容器上分发 claw:files-scene-context 且不开冒泡；历史缺陷是
  * React 面板把监听挂在 window 上，固定对话后 pinned 与身份更新到不了面板内部。
  * 同时钉住补投语义：监听先于 React 订阅注册，订阅前到达的上下文要在订阅时补投。
  *
- * 装载路线：纯 TypeScript 模块（仅可擦除语法），经 Node 内建类型擦除直接 import；
- * 容器与 window 替身都用 Node 自带的 EventTarget，不需要 DOM 实现。
+ * 装载路线：直接引入面板装配层使用的轻量事件源；容器替身使用 Node EventTarget。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
-import { createSceneContextSource } from '../public/src/react-panels/workspace-files/scene-context.ts';
+import { createSceneContextSource } from '../public/src/react-panels/workspace-files/scene-context.js';
 
 const EVENT = 'claw:files-scene-context';
 

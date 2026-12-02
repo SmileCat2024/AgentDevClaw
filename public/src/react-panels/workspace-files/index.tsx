@@ -13,8 +13,7 @@
 //   切回原会话即恢复（面板关闭重开也恢复，上限 8 个会话，LRU 淘汰）。
 // - 无任何轮询：会话身份经 claw:session-view-changed 事件感知；目录在
 //   面板打开与每次展开目录时读取（展开即取最新，无需手动刷新按钮）。
-// - 现场上下文（固定状态、现场键、身份）由宿主在挂载容器上分发 claw:files-scene-context，
-//   监听绑在同一个容器上（scene-context.ts），不挂 window。
+// - 现场上下文与文件导航经本实例的 scene-context.js 交接；在 React 懒加载前开始接收。
 // - 文件按类型渲染（对齐 DSH DocumentPreview 支持矩阵）：markdown 走全局
 //   renderMarkdown 管线；代码用全局 hljs 高亮 + 行号槽；图片走服务端 base64
 //   dataUrl；csv/tsv 表格化；html/htm 以沙箱 iframe（禁脚本）渲染源码；
@@ -35,21 +34,22 @@ import type {
 import { createRoot } from 'react-dom/client';
 import cssText from './style.css';
 import { FileTypeIcon, FolderCloseIcon, FolderOpenIcon, ZoomInIcon, ZoomOutIcon } from './icons.tsx';
-import { createSceneContextSource } from './scene-context.ts';
-import type { Identity, PanelContext, SceneContextSource } from './scene-context.ts';
+import type { Identity, PanelContext, SceneContextSource } from './scene-context.js';
 import { buildSceneAddress, parseSceneAddress } from './scene-address.ts';
 import type { ReactNode } from 'react';
 
 type Entry = { name: string; path: string; kind: 'directory' | 'file'; supported?: boolean; size?: number };
 type TreeNode = { entries?: Entry[]; loading?: boolean; error?: string };
+type StreamedKind = 'pdf' | 'video' | 'audio' | 'office-pdf' | 'docx' | 'xlsx';
+type StreamedPreview = { [Kind in StreamedKind]: { state: Kind; url: string; mimeType: string } }[StreamedKind];
 type Preview =
   | { state: 'loading' }
   | { state: 'error'; message: string }
   | { state: 'text'; content: string }
   | { state: 'image'; dataUrl: string; mimeType: string }
-  | { state: 'pdf' | 'video' | 'audio'; url: string; mimeType: string }
-  | { state: 'office-pdf'; url: string; mimeType: string };
-type FileTab = { path: string; name: string; preview: Preview };
+  | StreamedPreview;
+type LineNavigation = { line: number };
+type FileTab = { path: string; name: string; preview: Preview; readToken?: symbol; navigation?: LineNavigation };
 type Pane = { id: number; tabs: string[]; active: string }; // 页签 id：'tree' 或文件路径
 // center = 双 pane 时的落区形态：整个对方 pane 高亮，语义是移动页签而非再拆分。
 type SplitDirection = 'horizontal' | 'vertical'; // horizontal = 左右分栏，vertical = 上下分栏
@@ -115,23 +115,15 @@ function clampRatio(value: number) {
 
 // pdf / video / audio 的预览地址：同源 raw 端点直连（页面 CSP default-src 'self'
 // 允许同源 iframe/media；data: 与 blob: 均会被 CSP 拦截，不可用）。
-function rawFileUrl(identity: Identity, filePath: string) {
+function streamedPreviewUrl(endpoint: 'raw' | 'office-pdf', identity: Identity, filePath: string, modifiedAt: number, size: number) {
   const params = new URLSearchParams({
     agentId: identity.agentId,
     sessionId: identity.sessionId,
     path: filePath,
+    // 第二段经 URL 读取字节；文件变化时让浏览器和预览组件都看到新资源。
+    version: `${modifiedAt}:${size}`,
   });
-  return `/protoclaw/workspace-files/raw?${params.toString()}`;
-}
-
-/** doc / ppt / pptx 的转换结果：服务端按需转 PDF，iframe 直连该端点。 */
-function officePdfUrl(identity: Identity, filePath: string) {
-  const params = new URLSearchParams({
-    agentId: identity.agentId,
-    sessionId: identity.sessionId,
-    path: filePath,
-  });
-  return `/protoclaw/workspace-files/office-pdf?${params.toString()}`;
+  return `/protoclaw/workspace-files/${endpoint}?${params.toString()}`;
 }
 
 /** 服务端错误码 → 面板里的可读原因（能力缺失与格式问题要区分开）。 */
@@ -614,7 +606,20 @@ function CsvView({ content, delimiter }: { content: string; delimiter?: string }
   );
 }
 
-function CodeView({ path, content }: { path: string; content: string }) {
+function CodeView({ path, content, navigation, active }: {
+  path: string; content: string; navigation?: LineNavigation; active: boolean;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const lastNavigation = useRef<LineNavigation | undefined>(undefined);
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    if (!node || !active || !navigation || lastNavigation.current === navigation) return;
+    const gutter = node.querySelector('.wf-gutter');
+    const lineHeight = gutter ? Number.parseFloat(getComputedStyle(gutter).lineHeight) : NaN;
+    if (!Number.isFinite(lineHeight)) return;
+    node.scrollTop = (navigation.line - 1) * lineHeight;
+    lastNavigation.current = navigation;
+  }, [active, navigation]);
   const lineNumbers = useMemo(() => content.split('\n').map((_, index) => index + 1).join('\n'), [content]);
   const language = HLJS_LANGUAGE_BY_EXTENSION[extensionOf(path)];
   const highlighted = useMemo(() => {
@@ -623,7 +628,7 @@ function CodeView({ path, content }: { path: string; content: string }) {
     try { return String(window.hljs.highlight(content, { language }).value ?? ''); } catch { return null; }
   }, [content, language]);
   return (
-    <div className="wf-code-wrap">
+    <div className="wf-code-wrap" ref={scrollRef}>
       <div className="wf-gutter" aria-hidden="true">{lineNumbers}</div>
       {highlighted !== null
         ? <pre className="wf-code"><code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} /></pre>
@@ -632,9 +637,10 @@ function CodeView({ path, content }: { path: string; content: string }) {
   );
 }
 
-function FileView({ file, tabId, view, onScaleChange }: {
+function FileView({ file, tabId, active, view, onScaleChange }: {
   file: FileTab;
   tabId: string;
+  active: boolean;
   view: ViewScale;
   onScaleChange: (tabId: string, next: ViewScale) => void;
 }) {
@@ -668,7 +674,7 @@ function FileView({ file, tabId, view, onScaleChange }: {
   if (HTML_EXTENSIONS.has(extension)) {
     return <iframe className="wf-binary-frame" srcDoc={preview.content} sandbox="" title={file.name} />;
   }
-  return <CodeView path={file.path} content={preview.content} />;
+  return <CodeView path={file.path} content={preview.content} navigation={file.navigation} active={active} />;
 }
 
 /* ── 页签分行：确定性算法（用户澄清的规则）─────────────────
@@ -718,12 +724,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   const contextRef = useRef(panelContext);
   const activeIdentityRef = useRef<Identity>(readIdentity(panelContext.identity));
   contextRef.current = panelContext;
-  // 只用到状态 setter 与 ref，订阅一次即可；订阅前已到达的上下文由事件源补投。
-  useEffect(() => {
-    const unsubscribe = sceneContextSource.subscribeNavigation((request) => navigateRef.current(request));
-    return unsubscribe;
-  }, [sceneContextSource]);
-
+  // 现场上下文在订阅前到达时，由事件源补投最新一份。
   useEffect(() => {
     const applySceneContext = (next: PanelContext) => {
       const previous = contextRef.current;
@@ -893,6 +894,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   const identityKey = panelContext.instanceKey || `${identity.agentId}:${identity.sessionId}`;
   // null = 组件刚挂载、尚未恢复过状态：保证 remount（面板折叠再展开）也走缓存恢复分支。
   const stateKeyRef = useRef<string | null>(null);
+  const [sceneReady, setSceneReady] = useState(false);
 
   // 每次提交后把状态快照进会话缓存（值为不可变快照，存引用即可）。
   // 先于身份切换 effect 定义：切换渲染发生时，本 effect 仍以旧 key 保存旧状态。
@@ -935,31 +937,29 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     if (body.kind === 'image') {
       return { state: 'image', dataUrl: String(body.dataUrl || ''), mimeType: String(body.mimeType || '') };
     }
-    if (body.kind === 'office-pdf') {
-      return { state: 'office-pdf', url: officePdfUrl(identity, normalizedPath), mimeType: 'application/pdf' };
-    }
-    if (body.kind === 'pdf' || body.kind === 'video' || body.kind === 'audio'
+    if (body.kind === 'office-pdf' || body.kind === 'pdf' || body.kind === 'video' || body.kind === 'audio'
       || body.kind === 'docx' || body.kind === 'xlsx') {
-      return { state: body.kind, url: rawFileUrl(identity, normalizedPath), mimeType: String(body.mimeType || '') };
+      const endpoint = body.kind === 'office-pdf' ? 'office-pdf' : 'raw';
+      return { state: body.kind, url: streamedPreviewUrl(endpoint, identity, normalizedPath, body.modifiedAt, body.size), mimeType: String(body.mimeType || '') };
     }
     return { state: 'text', content: String(body.content ?? '') };
   };
 
-  // 按地址恢复的页签内容加载（ADR-0060 决策 5）：文件内容不进地址，按路径重读；
-  // 页签已被用户关掉的不再写回。
-  const loadRestoredFiles = async (paths: string[]) => {
-    await Promise.all(paths.map(async (normalizedPath) => {
-      try {
-        const preview = await fetchPreviewFor(normalizedPath);
-        if (!identityGuarded()) return;
-        setFiles(current => current[normalizedPath] ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview } } : current);
-      } catch (error) {
-        if (!identityGuarded()) return;
-        setFiles(current => current[normalizedPath]
-          ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview: { state: 'error', message: error instanceof Error ? error.message : String(error) } } }
-          : current);
-      }
-    }));
+  // 恢复与显式打开共用读回边界。页签被关闭、重开或再次刷新后，旧读取不得写回。
+  const readFileTab = async (path: string, readToken: symbol, line?: number) => {
+    let preview: Preview;
+    try {
+      preview = await fetchPreviewFor(path);
+    } catch (error) {
+      preview = { state: 'error', message: error instanceof Error ? error.message : String(error) };
+    }
+    if (!identityGuarded()) return;
+    const navigation = line && preview.state === 'text' ? { line } : undefined;
+    setFiles(current => {
+      const tab = current[path];
+      if (tab?.readToken !== readToken) return current;
+      return { ...current, [path]: { ...tab, preview, readToken: undefined, navigation } };
+    });
   };
 
   // 身份切换：当前状态已由上面的快照 effect 存进旧 key；此处从缓存恢复
@@ -990,14 +990,17 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       if (restored) {
         setTree(identity.agentId && identity.sessionId ? { '': { loading: true } } : {});
         setExpanded(new Set(['']));
-        setFiles(Object.fromEntries(restored.filePaths.map(path => [path, { path, name: path.split('/').pop() || path, preview: { state: 'loading' } as Preview }])));
+        const restoredFiles: Record<string, FileTab> = Object.fromEntries(restored.filePaths.map(path => [path, {
+          path, name: path.split('/').pop() || path, preview: { state: 'loading' }, readToken: Symbol(),
+        }]));
+        setFiles(restoredFiles);
         setPanes(restored.panes);
         setActivePaneId(restored.activePaneId);
         setSplitRatio(restored.splitRatio);
         setSplitDirection(restored.splitDirection);
         setViewScales({});
         nextPaneId.current = restored.panes.length + 1;
-        void loadRestoredFiles(restored.filePaths);
+        for (const [path, tab] of Object.entries(restoredFiles)) void readFileTab(path, tab.readToken!);
       } else {
         setTree(identity.agentId && identity.sessionId ? { '': { loading: true } } : {});
         setExpanded(new Set(['']));
@@ -1011,6 +1014,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       }
     }
     stateKeyRef.current = identityKey;
+    setSceneReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identityKey]);
 
@@ -1057,35 +1061,21 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     void loadDirectory('');
   }, [identityKey, identity.agentId, identity.sessionId, loadDirectory]);
 
-  const openFile = async (entry: Entry, line?: number) => {
+  const openFile = (entry: Entry, line?: number) => {
     if (!entry.supported || !identity.agentId || !identity.sessionId) return;
-    const normalizedPath = entry.path.replace(/\\/g, '/');
-    const existing = panes.find(pane => pane.tabs.includes(normalizedPath));
-    if (existing) {
-      setPanes(current => current.map(pane => pane.id === existing.id ? { ...pane, active: normalizedPath } : pane));
-      setActivePaneId(existing.id);
-      if (line) requestAnimationFrame(() => document.querySelector('.wf-code')?.scrollTo({ top: Math.max(0, (line - 1) * 20) }));
-      return;
-    }
-    const target = panes.find(pane => pane.id === activePaneId) || panes[0];
+    const path = entry.path.replace(/\\/g, '/');
+    const target = panes.find(pane => pane.tabs.includes(path))
+      ?? panes.find(pane => pane.id === activePaneId) ?? panes[0];
     setPanes(current => current.map(pane => pane.id === target.id
-      ? { ...pane, tabs: [...pane.tabs, normalizedPath], active: normalizedPath } : pane));
+      ? { ...pane, tabs: pane.tabs.includes(path) ? pane.tabs : [...pane.tabs, path], active: path } : pane));
     setActivePaneId(target.id);
-    setFiles(current => ({ ...current, [normalizedPath]: { path: normalizedPath, name: entry.name, preview: { state: 'loading' } } }));
-    try {
-      const preview = await fetchPreviewFor(normalizedPath);
-      if (!identityGuarded()) return;
-      setFiles(current => {
-        const tab = current[normalizedPath];
-        if (!tab) return current;
-        return { ...current, [normalizedPath]: { ...tab, preview } };
-      });
-    } catch (error) {
-      if (!identityGuarded()) return;
-      setFiles(current => current[normalizedPath]
-        ? { ...current, [normalizedPath]: { ...current[normalizedPath], preview: { state: 'error', message: error instanceof Error ? error.message : String(error) } } }
-        : current);
-    }
+    // 复用的是页签身份，不是文件内容。保留当前预览，直到本次读取完成。
+    const readToken = Symbol();
+    setFiles(current => ({
+      ...current,
+      [path]: { path, name: entry.name, preview: current[path]?.preview ?? { state: 'loading' }, readToken },
+    }));
+    void readFileTab(path, readToken, line);
   };
 
   navigateRef.current = (request) => {
@@ -1094,6 +1084,12 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     const treeEntry: Entry = { name: path.split('/').pop() || path, path, kind: 'file', supported: true };
     void openFile(treeEntry, line);
   };
+
+  // 补投可能同步打开文件；等初始页签状态提交后再订阅，避免打开结果被初始化覆盖。
+  useEffect(() => {
+    if (!sceneReady) return;
+    return sceneContextSource.subscribeNavigation(request => navigateRef.current(request));
+  }, [sceneContextSource, sceneReady]);
 
   const activateTab = (paneId: number, tabId: string) => {
     setPanes(current => current.map(pane => pane.id === paneId && pane.active !== tabId ? { ...pane, active: tabId } : pane));
@@ -1463,7 +1459,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     return <div className="wf-tree-state" style={{ paddingLeft: depthPadding }}>{directory ? '空目录' : '暂无内容'}</div>;
   };
 
-  const renderTabContent = (tabId: string) => {
+  const renderTabContent = (tabId: string, active: boolean) => {
     if (tabId === TREE_TAB) {
       return <div className="wf-tree">
         {identity.agentId && identity.sessionId ? renderTreeEntries('') : <div className="wf-tree-state">未选择会话</div>}
@@ -1471,7 +1467,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     }
     const file = files[tabId];
     if (!file) return <div className="wf-empty">页签已失效</div>;
-    return <FileView file={file} tabId={tabId} view={viewScales[tabId] ?? FIT_VIEW} onScaleChange={setViewScale} />;
+    return <FileView file={file} tabId={tabId} active={active} view={viewScales[tabId] ?? FIT_VIEW} onScaleChange={setViewScale} />;
   };
 
   return (
@@ -1544,7 +1540,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
                     className="wf-tab-page"
                     style={pane.active === tabId ? undefined : { display: 'none' }}
                   >
-                    {renderTabContent(tabId)}
+                    {renderTabContent(tabId, pane.active === tabId)}
                   </div>
                 ))}
                 {dockHint?.paneId === pane.id && <div className="wf-dock-scrim" aria-hidden="true" />}
@@ -1592,7 +1588,7 @@ declare global {
   }
 }
 
-export function mount(host: HTMLElement, panelContext: PanelContext = {}) {
+export function mount(host: HTMLElement, panelContext: PanelContext, sceneContextSource: SceneContextSource) {
   if (!document.getElementById('workspace-files-style')) {
     const style = document.createElement('style');
     style.id = 'workspace-files-style';
@@ -1600,10 +1596,6 @@ export function mount(host: HTMLElement, panelContext: PanelContext = {}) {
     document.head.append(style);
   }
   const root = createRoot(host);
-  const sceneContextSource = createSceneContextSource(host);
   root.render(<WorkspaceFiles panelContext={panelContext} sceneContextSource={sceneContextSource} />);
-  return () => {
-    sceneContextSource.dispose();
-    root.unmount();
-  };
+  return () => root.unmount();
 }

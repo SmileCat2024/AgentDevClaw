@@ -163,6 +163,7 @@ import { loadMcpInfo, renderMcpPanel } from './modules/debug-mcp.js';
 import { renderPreflightPanel } from './modules/debug-preflight.js';
 import { renderFeaturePanel, syncRailButtons } from './modules/debug-panel-host.js';
 import { filesSceneCapability } from './modules/files-scenes.js';
+import { createSceneContextSource } from './react-panels/workspace-files/scene-context.js';
 import { openSettings, renderSettingsOverlay } from './modules/model-settings.js';
 import { openProxySettings } from './modules/proxy-overlay.js';
 import { openRemoteClawSettings } from './modules/remote-claw-settings.js';
@@ -1754,10 +1755,12 @@ registerFeaturePanel('files', {
     host.dataset.filesMountToken = String(token);
     host.classList.add('wf-full-bleed');
     host.innerHTML = '<div style="display:flex;width:100%;height:100%;align-items:center;justify-content:center"><span class="chat-loading-spinner" role="status" aria-label="正在加载文件面板"></span></div>';
+    // mountBody 就是导航接收边界：先给本实例装好事件源，再懒加载 React 内容。
+    const sceneSource = createSceneContextSource(host);
     const panelUrl = window.__PROTOCLAW_APP_URL__?.('/src/react-panels-dist/workspace-files/index.js') || '/src/react-panels-dist/workspace-files/index.js';
     import(panelUrl).then(module => {
       if (!active || host.dataset.filesMountToken !== String(token)) return;
-      unmountReact = module.mount(host, sceneContext);
+      unmountReact = module.mount(host, sceneContext, sceneSource);
     }).catch(error => {
       if (!active || host.dataset.filesMountToken !== String(token)) return;
       console.error('[panel:files] load failed', error);
@@ -1772,6 +1775,7 @@ registerFeaturePanel('files', {
       navigate: (request) => { if (active) host.dispatchEvent(new CustomEvent('claw:files-navigate', { detail: request })); },
       unmount: () => {
         active = false;
+        sceneSource.dispose();
         unmountReact?.();
         unmountReact = null;
         delete host.dataset.filesMountToken;
