@@ -17,13 +17,13 @@ export function checkProtocolModel(module, cases) {
     const config = path.join(output, `${item.name}.cfg`);
     const constants = Object.entries(item.constants).map(([key, value]) =>
       ` ${key} = ${typeof value === 'boolean' ? String(value).toUpperCase() : JSON.stringify(value)}`);
-    const lines = ['SPECIFICATION Spec', 'CONSTANTS', ...constants, `INVARIANTS ${item.checks.join(' ')}`];
+    const lines = [`SPECIFICATION ${item.spec || 'Spec'}`, 'CONSTANTS', ...constants, `INVARIANTS ${item.checks.join(' ')}`];
     if (item.property) lines.push(`PROPERTY ${item.property}`);
     writeFileSync(config, lines.concat('').join('\n'));
     console.log(`START ${module}:${item.name}`);
-    const run = spawnSync(process.env.JAVA || 'java', ['-XX:+UseParallelGC', '-Xmx1g', '-jar', jar,
+    const run = spawnSync(process.env.JAVA || 'java', ['-XX:+UseParallelGC', '-Xmx1g', ...(item.javaOptions || []), '-jar', jar,
       '-workers', '1', '-seed', '1', '-fp', '0', '-metadir', path.join(output, `states-${item.name}`),
-      '-config', config, model], { encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
+      '-config', config, model], { encoding: 'utf8', timeout: item.timeoutMs ?? 60_000, maxBuffer: 8 * 1024 * 1024 });
     const text = `${run.stdout || ''}${run.stderr || ''}`;
     writeFileSync(path.join(output, `${item.name}.log`), text);
     const expected = item.violation ? 12 : item.temporalFailure || item.actionViolation ? 13 : 0;

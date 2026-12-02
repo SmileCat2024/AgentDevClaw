@@ -18,7 +18,7 @@ Coder 工单协议的实验见 [CoderJobDelivery.tla](CoderJobDelivery.tla) 与[
 
 消息同步见 [MessageSync.tla](MessageSync.tla) 与[版本正确性与断线恢复实验](../../docs/investigations/2026-12-02-message-sync-contract.md)。运行 `node specs/tla/check-message-sync.mjs` 检查读写交错、漏通知与视图归属；配套性质实验验证跨版本增量，真实代码回放核对 Runtime 发布、Viewer 与浏览器的具体缺口。
 
-对话运行状态的[契约、落地边界和基线反例](../../docs/investigations/2026-12-02-runtime-status-contract.md)：运行 `node specs/tla/check-runtime-status.mjs <execution|sync|binding|stop>`，分别检查[执行事实](RuntimeExecution.tla)、[两段同步](RuntimeStatusSync.tla)、[执行者及连接归属](RuntimeBinding.tla)和[定向停止与回执](RuntimeStop.tla)。停止模型的取消截点只覆盖单个有序队列；跨层取消的反例见[取消截点实验](PROTOCOL-GAPS.md#二取消截点与跨层取消)。基线严格回放预期因契约断言失败，不能作为生产正确性的证明。
+对话运行状态的[契约、落地边界和基线反例](../../docs/investigations/2026-12-02-runtime-status-contract.md)：运行 `node specs/tla/check-runtime-status.mjs <execution|sync|binding|stop>`，分别检查[执行事实](RuntimeExecution.tla)、[两段同步](RuntimeStatusSync.tla)、[执行者及连接归属](RuntimeBinding.tla)和[定向停止与回执](RuntimeStop.tla)。停止模型的取消截点只覆盖单个有序队列；跨层取消的反例见[取消截点实验](PROTOCOL-GAPS.md#二取消截点与跨层取消)。[手动停止候选协议](../../docs/investigations/2026-12-02-stop-admission-contract.md)区分两类证据：`node specs/tla/check-runtime-status.mjs stop-admission` 检查[单次停止](StopAdmission.tla)；`node specs/tla/check-runtime-status.mjs stop-protocol` 运行[组合参考模型](StopProtocol.tla)，完整探索尚未验完。基线严格回放预期因契约断言失败，不能作为生产正确性的证明。
 
 本试验检查“领取命令 → 写入内存 Context → 保存 Session 快照 → ack”与保存失败、取消、runtime 重启的交错。它是诊断工具，不是新的产品契约，也不代表整个命令系统已获证明。生产实现未因本试验改变。
 

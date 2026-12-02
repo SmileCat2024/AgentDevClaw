@@ -28,7 +28,7 @@
 ## 查设计决策
 
 - [ADR 索引](adr/README.md) — 架构决策记录：分组索引、领域定位与状态（编号递增；改动相关领域前先读对应篇，各篇正文为唯一权威）
-- [对话运行状态与停止语义](adr/0065-runtime-status-and-interrupt-semantics.md)（Accepted）— 状态条以执行端快照为准；停止回执与跨队列取消待确认
+- [对话运行状态与停止语义](adr/0065-runtime-status-and-interrupt-semantics.md)（Accepted）— 状态条以执行端快照为准（已实施）；手动停止绑定整轮、统一裁决取消（未实施）
 - [模型选择 Feature 化](adr/0034-feature-owned-model-selection.md)（Accepted，已实施）— 选择意图与运行模型分层；选择为链级当前状态（接续/分支继承源当前值、回滚不撤销）、恢复失败回退全局默认、远程降级不可操作、凭证刷新经 feature-comms 请求面收编（决策 6a），以及框架生命周期改造约束；[文件级实施方案](plans/2026-10-28-model-selection-feature-implementation.md)
 - [后台接入与领域 Shell 分层](adr/0031-background-work-and-domain-shell.md) — 通用后台接入、Bash 与领域命令解释器；Coder 工单派发和交付已改用 [ADR-0063](adr/0063-coder-durable-job-delivery.md)
 - [外部插件包与工作空间装配模型](adr/0045-external-plugin-package-and-workspace-assembly.md)（Accepted，P1–P3 已实施）— Plugin/feature 两层、单 tgz 三面（工具/UI/数据）、仓库导入与工作空间装配分离、呈现配置权威、三态处置（装配/禁用/卸载）；agentero 已出仓至 `D:\code\adv-plugin`；[实施计划 P1–P4](plans/2026-11-08-external-plugin-package-ui-binding.md)
@@ -44,6 +44,7 @@
 - [Coder 工单交付的性质与 TLA+ 实验](investigations/2026-11-30-coder-job-delivery-model.md) — 工单身份、两端换代、持久接管与忙轮活性反例
 - [消息同步的版本正确性与断线恢复实验](investigations/2026-12-02-message-sync-contract.md) — 跨版本增量、并发交错、漏通知与上游发布恢复
 - [对话运行状态：性质、TLA+ 模型与代码反例](investigations/2026-12-02-runtime-status-contract.md) — 执行事实、停止归属、旧状态隔离与两段链路恢复
+- [手动停止：统一取消截点、消费确认与恢复](investigations/2026-12-02-stop-admission-contract.md) — 跨队列取消与快照恢复反例、TLA+ 模型及实施验收
 - [Coder ACP 排障](reference/coder-acp-troubleshooting.md)
 
 ## 工单与发布历史
