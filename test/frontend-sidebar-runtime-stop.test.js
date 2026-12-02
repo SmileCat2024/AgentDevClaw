@@ -306,7 +306,7 @@ describe('sidebar: archived source runtime optimistic retirement', () => {
         sandbox.fetch = async (url) => {
           requests.fetches.push(String(url));
           if (String(url).startsWith('/protoclaw/ph_project/projects')) return { ok: true, json: async () => ({ projects: [] }) };
-          if (String(url).split('?')[0].endsWith('/messages')) return { ok: true, json: async () => ({ messages: [] }) };
+          if (String(url).split('?')[0].endsWith('/message-sync')) return { ok: true, json: async () => ({ messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [], timestamps: [] }) };
           return { ok: true, json: async () => ({ agents: [] }) };
         };
       },

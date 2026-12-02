@@ -93,7 +93,7 @@ test('T018-D1: 接力挡板中点击线程条目——本地挂线程等待视�
     },
     fetch: async (url) => {
       requests.push(String(url));
-      return { ok: true, json: async () => ({ ok: true, messages: [] }) };
+      return { ok: true, json: async () => ({ ok: true, messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [], timestamps: [] }) };
     },
   }, async ({ c, domain }) => {
     const result = await domain.openConversationTarget({ threadId: 'wt-relay' });
@@ -135,7 +135,7 @@ test('T018-D2（守卫）: 无挡板照常走 runtime 激活路径', async () =>
       updateQueueIndicator: () => {},
       updateThreadHeaderIndicator: () => {},
     },
-    fetch: async () => ({ ok: true, json: async () => ({ ok: true, messages: [] }) }),
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true, messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [], timestamps: [] }) }),
   }, async ({ c, domain }) => {
     const result = await domain.openConversationTarget({ threadId: 'wt-open' });
     assert.equal(result?.ok, true, '无挡板时导航成功');

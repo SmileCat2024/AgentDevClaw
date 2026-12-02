@@ -215,24 +215,8 @@ async function _presentAgentFinishedNotification(payload) {
     continued: isZh ? '已移交' : 'handed off',
   }[outcomeStatus] || (isZh ? '运行已结束' : 'run ended');
 
-  // 尝试获取最后一条 assistant 回复。预览初值取帧携带的交付文本（轮次
-  // 事实帧的 body，server 截 200 字）：messages 取回成功则覆盖为完整回复，
-  // 取回失败 / 无 assistant 消息 / 工作空间粒度帧（runtime 已停止等降级，
-  // normId 不是 viewer runtime id）时保留帧内文本——不再退到空预览。
-  let replyPreview = _truncateForNotification(String(payload?.body || ''));
-  try {
-    const res = await fetch(`/api/agents/${encodeURIComponent(normId)}/messages`);
-    if (res.ok) {
-      const data = await res.json();
-      const messages = data.messages || [];
-      for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === 'assistant' && messages[i].content) {
-          replyPreview = _truncateForNotification(messages[i].content);
-          break;
-        }
-      }
-    }
-  } catch (e) { /* ignore — 通知照常发出，用帧内交付文本兜底 */ }
+  // Use the completed turn's own preview; no transcript read is needed.
+  const replyPreview = _truncateForNotification(String(payload?.body || ''));
 
   // 构建通知正文
   const bodyParts = [];

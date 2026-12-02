@@ -3,7 +3,7 @@ import { allAgents } from './agent-store-state.js';
 import { commitSessionViewState, isSessionViewTokenCurrent } from './session-view-commit-host.js';
 import { refreshContextGuardStatus, refreshCurrentRuntimeStatus } from './runtime-status-loader-host.js';
 import { refreshAgentCallStates } from './agent-call-states-host.js';
-import { runMessagesProbeCycle } from './message-probe-host.js';
+import { synchronizeRuntimeMessages } from './message-sync-host.js';
 import { commitMetadataUpdate } from './metadata-commit-host.js';
 import { schedulePoll } from './poll-coordinator-host.js';
 import { _runPollTailLowFrequency } from './poll-maintenance-host.js';
@@ -17,7 +17,7 @@ const runtime = createRuntimePoll({
   guard: refreshContextGuardStatus,
   status: refreshCurrentRuntimeStatus,
   refreshCalls: refreshAgentCallStates,
-  messages: runMessagesProbeCycle,
+  syncMessages: synchronizeRuntimeMessages,
   metadata: commitMetadataUpdate,
   schedule: schedulePoll,
   tail: _runPollTailLowFrequency,

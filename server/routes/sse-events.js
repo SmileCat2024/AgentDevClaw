@@ -181,7 +181,7 @@ export function createSseEventsModule(deps = {}) {
         return;
       }
       if (entry.kind === 'messages') {
-        publish('messages', { kind: 'messages', agentId: entry.agentId, probe: entry.probe });
+        publish('messages', { kind: 'messages', agentId: entry.agentId });
         return;
       }
       const snapshot = snapshotPayload(entry.kind, entry.agentId);
@@ -214,7 +214,6 @@ export function createSseEventsModule(deps = {}) {
     const existing = pendingByAgent.get(key);
     if (existing) {
       // 窗口内后到事件覆盖先到：中间态不值得逐帧送达
-      if (event.kind === 'messages') existing.probe = event.probe;
       if (event.kind === 'connection') {
         existing.connected = event.connected;
         existing.reconnected = existing.reconnected || !!event.reconnected;
@@ -223,7 +222,7 @@ export function createSseEventsModule(deps = {}) {
     }
     const entry = {
       key, kind: event.kind, agentId: event.agentId,
-      probe: event.probe, connected: event.connected,
+      connected: event.connected,
       reconnected: !!event.reconnected,
     };
     entry.timer = setTimeout(() => flushPending(entry), coalesceMs);

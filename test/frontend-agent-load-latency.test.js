@@ -63,7 +63,7 @@ async function withLoadHarness(fn) {
   let sb = null;
 
   const fetchStub = async (url) => {
-    const endpoint = String(url).includes('/agent_detail?') ? 'detail' : String(url).split('/').at(-1);
+    const endpoint = String(url).includes('/agent_detail?') ? 'detail' : String(url).split('?')[0].split('/').at(-1);
     requests.push(endpoint);
     const gate = gates.get(endpoint);
     if (gate?.phase === 'headers') await gate.promise;
@@ -72,7 +72,7 @@ async function withLoadHarness(fn) {
       ok: true,
       json: async () => {
         if (gate?.phase === 'body') await gate.promise;
-        if (endpoint === 'messages') return { messages: structuredClone(FRESH) };
+        if (endpoint === 'message-sync') return { messageSync: { kind: 'snapshot', version: 'fixture.1' }, timestamps: [null, null], messages: structuredClone(FRESH) };
         if (endpoint === 'detail') return structuredClone(DETAIL);
         if (endpoint === 'overview') return { modelName: 'loaded-model', thinkingEffort: 'high' };
         if (endpoint === 'hooks') return { features: [{ name: 'loaded-feature' }] };
@@ -183,7 +183,7 @@ for (const endpoint of ['detail', 'hooks', 'overview', 'todo', 'input-requests',
 
 test('cold host detail enriches the selected session without invalidating its message load', async () => {
   await withLoadHarness(async (h) => {
-    const gate = h.block('messages', 'body');
+    const gate = h.block('message-sync', 'body');
     const token = h.ctx.run('captureSessionViewToken()');
     const loading = h.load();
     try {
@@ -200,16 +200,16 @@ test('cold host detail enriches the selected session without invalidating its me
   });
 });
 
-test('live messages 404 cannot replace an already published baseline with an empty body', async () => {
+test('missing live runtime cannot replace an already published baseline with an empty body', async () => {
   await withLoadHarness(async (h) => {
     h.ctx.run("applySessionViewPatch({ messages: [{ role: 'assistant', content: 'persisted baseline' }] })");
     const fetch = h.ctx.fetch;
-    h.ctx.fetch = async (url) => String(url).endsWith('/messages')
-      ? { ok: false, status: 404, json: async () => ({ error: 'agent not found' }) }
+    h.ctx.fetch = async (url) => String(url).split('?')[0].endsWith('/message-sync')
+      ? { ok: false, status: 410, json: async () => ({ error: 'agent not found' }) }
       : fetch(url);
     await h.load();
     assert.equal(h.view().messages.at(-1)?.content, 'persisted baseline');
-    assert.ok(h.errors.some(([, error]) => error?.message?.includes('404')));
+    assert.ok(h.errors.some(([, error]) => error?.message?.includes('410')));
   });
 });
 
@@ -251,7 +251,7 @@ test('late auxiliary responses cannot repaint or write into another visit', asyn
 
 test('a live message update wins over an older initial full response', async () => {
   await withLoadHarness(async (h) => {
-    const gate = h.block('messages', 'body');
+    const gate = h.block('message-sync', 'body');
     const loading = h.load();
     await flush();
     h.ctx.run(`commitSessionViewPatch(captureSessionViewToken(), {
@@ -268,7 +268,7 @@ test('a live message update wins over an older initial full response', async () 
 
 test('an unchanged probe reusing the cached array does not invalidate initial message loading', async () => {
   await withLoadHarness(async (h) => {
-    const gate = h.block('messages', 'body');
+    const gate = h.block('message-sync', 'body');
     const loading = h.load();
     await flush();
     h.ctx.run('commitSessionViewPatch(captureSessionViewToken(), { messages: currentMessages })');

@@ -27,7 +27,7 @@ function response(body, { ok = true, status = 200 } = {}) {
   };
 }
 
-function proxyRequest(runtimeId, sessionId, resource = 'messages') {
+function proxyRequest(runtimeId, sessionId, resource = 'message-sync') {
   return {
     originalUrl: `/api/agents/${encodeURIComponent(runtimeId)}/${resource}?sessionId=${encodeURIComponent(sessionId)}`,
     method: 'GET',
@@ -57,8 +57,8 @@ test('runtime request matrix keeps two explicit runtime/session targets isolated
     results.push(await proxyToViewer(proxyRequest('runtime-b', 'session-b'), makeRes()));
 
     assert.equal(calls.length, 2);
-    assert.equal(calls[0].url, 'http://127.0.0.1:2026/api/agents/runtime-a/messages?sessionId=session-a');
-    assert.equal(calls[1].url, 'http://127.0.0.1:2026/api/agents/runtime-b/messages?sessionId=session-b');
+    assert.equal(calls[0].url, 'http://127.0.0.1:2026/api/agents/runtime-a/message-sync?sessionId=session-a');
+    assert.equal(calls[1].url, 'http://127.0.0.1:2026/api/agents/runtime-b/message-sync?sessionId=session-b');
     assert.notEqual(calls[0].url, calls[1].url);
 
     const runtimeResources = ['tools', 'hooks', 'overview', 'todo', 'input-requests', 'notification', 'running', 'connection', 'queued-inputs'];

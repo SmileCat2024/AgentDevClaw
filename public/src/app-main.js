@@ -10,7 +10,7 @@
  * ## 装载相位（本文件最关键的一条约束）
  *
  * 本文件是「宿主工厂提供方」：`createRuntimeSwitchHost` / `createCompactResumeHost`
- * / `createPollCoordinatorHost` / `createMessageProbeHost` / `createMetadataCommitHost`
+ * / `createPollCoordinatorHost` / `createMetadataCommitHost`
  * / `createPollMaintenanceHost` / `createRuntimePollHost` / `createPollCycleHost` /
  * `createRuntimeNotFoundHost` / `createWorkspaceEntryHost` /
  * `createWorkspaceSessionNavigationHost` / `createApplicationStartupHost` 这 12 个
@@ -172,14 +172,12 @@ import {
   getOverviewSignature,
   normalizeHookInspector,
   getHookInspectorSignature,
-  extractMessagesProbe,
 } from './modules/overview-data.js';
 import {
   getEmptyTodoPlan,
   normalizeTodoPlan,
   getTodoPlanSignature,
 } from './modules/todo-plan.js';
-import { attachMessagesTimestamps } from './modules/message-timeline.js';
 import { closeAgentContextMenu, openCompactMenu } from './modules/context-menu.js';
 
 /**
@@ -824,7 +822,6 @@ function createPollCoordinatorHost() {
     clearTimeout: (id) => clearTimeout(id),
   };
 }
-// Message sequence baselines now belong to message-probe.js (poll/SSE shared).
 
 // Workspace revision baselines and refresh logic live in poll-maintenance.js.
 
@@ -847,10 +844,6 @@ window.ClawFW.forceFullPollOnce = function () {
   window.poll();
 };
 
-// ── dev 计量（ADR-0012，默认关闭）──────────────────────────────────────────
-// URL 带 ?msg_metrics=1 时，每次消息刷新输出 actualBytes（本周期 /messages
-// 数据序列化字节，未发请求为 0）/ fakeFullBytes（假想全量字节，随 probe 下发）/
-// savedRatio / changeKind / downgraded。这份数据是将来评估 SSE 的依据。
 
 
 
@@ -908,30 +901,13 @@ function createRuntimeNotFoundHost() {
   };
 }
 
-// Classic rendering dependencies for the shared ESM poll/SSE message probe.
-function createMessageProbeHost(createRenderer, createMetrics, bytes) {
-  return {
-    messages: () => currentMessages,
-    isCurrent: (token) => isSessionViewTokenCurrent(token),
-    commit: (token, patch, effect) => commitSessionViewPatch(token, patch, effect),
-    fetch: (url) => window.fetch(url),
-    attachTimestamps: (messages, timestamps) => attachMessagesTimestamps(messages, timestamps),
-    bytes,
-    metrics: createMetrics({
-      search: () => String((window.location && window.location.search) || ''),
-      debug: (...args) => console.debug(...args),
-    }),
-    render: createRenderer(createCommittedViewRendererHost()).renderMessages,
-  };
-}
-
 // Narrow UI adapter; selection and update policy live in the ESM renderer.
 function createCommittedViewRendererHost() {
   return {
     clearLoading: () => window.clearChatLoadingSession(),
     // ADR-0041: this legacy title trigger is intentionally a no-op.
     markTitle: (previous, next) => window.markAutoTitleCandidate(previous, next),
-    firstChanged: (next, previous) => window.findFirstChangedMessageIndex(next, previous),
+    firstChanged: (next, previous, from) => window.findFirstChangedMessageIndex(next, previous, from),
     workspaceSurface: () => window.shouldRenderWorkspaceSurface(),
     render: (current) => window.renderCurrentMainView(current),
     append: (messages, offset) => window.appendNewMessages(messages, offset),
@@ -1040,8 +1016,6 @@ function createRuntimePollHost() {
     interval: () => pollHost.POLL_INTERVAL_MS,
     fetch: (url) => window.fetch(url),
     notFound: (token) => window.handleCoreResponsesNotFound(token),
-    messages: (token, probe) => window.runMessagesProbeCycle(token, probe),
-    probe: (overview) => extractMessagesProbe(overview),
     metadata: (token, parts) => window.commitMetadataUpdate(token, parts),
   };
 }
@@ -1192,7 +1166,7 @@ export const bridgeApi = {
   createRuntimeSwitchHost,
   createPollCoordinatorHost,
   createRuntimeNotFoundHost,
-  createMessageProbeHost,
+  createCommittedViewRendererHost,
   createMetadataCommitHost,
   createPollMaintenanceHost,
   createRuntimePollHost,

@@ -360,7 +360,7 @@ function buildInputGlobals(doc, state, getRuntimeAgentId) {
     // 用例覆盖）。本用例只要求这些 seam 在装载期可解析；能力不被触达。
     ...Object.fromEntries([
       'createAgentCallStatesHost', 'createAgentSnapshotLoaderHost', 'createCallInterruptHost',
-      'createMessageProbeHost', 'createMetadataCommitHost', 'createP2BootstrapCallActivityHost',
+      'createCommittedViewRendererHost', 'createMetadataCommitHost', 'createP2BootstrapCallActivityHost',
       'createP2BootstrapSessionSwitchHost',
       'createP2BootstrapSidebarHost', 'createP2BootstrapSidebarRenderHost',
       'createPollCoordinatorHost', 'createRuntimeNotFoundHost',

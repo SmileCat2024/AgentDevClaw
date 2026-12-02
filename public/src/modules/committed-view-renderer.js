@@ -1,18 +1,19 @@
 // UI effects run only after the session transaction has accepted its data.
 export function createCommittedViewRenderer(host) {
-  function renderMessages({ previous, current }) {
+  function renderMessages({ previous, current }, provenPrefix) {
     const previousMessages = previous.messages;
     const nextMessages = current.messages;
     if (nextMessages.length > 0) host.clearLoading();
     host.markTitle(previousMessages, nextMessages);
-    const firstChangedIndex = host.firstChanged(nextMessages, previousMessages);
+    const firstChangedIndex = host.firstChanged(nextMessages, previousMessages, provenPrefix);
     if (nextMessages.length !== previousMessages.length) {
       if (nextMessages.length > previousMessages.length && firstChangedIndex === previousMessages.length) {
         if (host.workspaceSurface()) host.render(current);
         else host.append(nextMessages.slice(previousMessages.length), previousMessages.length);
       } else host.render(current);
     } else if (firstChangedIndex >= 0) {
-      if (host.workspaceSurface() || firstChangedIndex < nextMessages.length - 1) host.render(current);
+      if (host.workspaceSurface() || firstChangedIndex < nextMessages.length - 1
+        || (previousMessages[firstChangedIndex]?._ts ?? null) !== (nextMessages[firstChangedIndex]?._ts ?? null)) host.render(current);
       else host.updateLast(nextMessages[nextMessages.length - 1]);
     }
     // Reconcile optimistic echoes only after the accepted transcript is visible.

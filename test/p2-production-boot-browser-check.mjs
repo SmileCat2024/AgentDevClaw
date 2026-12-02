@@ -417,7 +417,13 @@ function createMockServer(override) {
         sendJson(res, { error: 'unknown runtime' }, 404);
         return;
       }
-      if (endpoint === 'messages') return sendJson(res, MESSAGES_BY_RUNTIME[runtimeId]);
+      if (endpoint === 'message-sync') {
+        const { messages, timestamps = messages.map(() => null) } = MESSAGES_BY_RUNTIME[runtimeId];
+        const version = 'fixture.1';
+        return sendJson(res, new URL(req.url, 'http://local').searchParams.get('from') === version
+          ? { messageSync: { kind: 'unchanged', version } }
+          : { messageSync: { kind: 'snapshot', version }, messages, timestamps });
+      }
       if (endpoint === 'tools') return sendJson(res, []);
       if (endpoint === 'hooks' || endpoint === 'overview') return sendJson(res, {});
       if (endpoint === 'todo') return sendJson(res, {});
@@ -651,7 +657,7 @@ async function runMainChain(browser, port) {
     const authAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/auth/status'));
     const connectedAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/get_connected_agents'));
     const viewerAt = requestIndex((entry) => entry.url === '/api/agents');
-    const messagesAt = requestIndex((entry) => entry.url === '/api/agents/rt-a/messages');
+    const messagesAt = requestIndex((entry) => entry.url === '/api/agents/rt-a/message-sync');
     const sseAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/events'));
     assert.ok(authAt >= 0, '认证状态必须被读取（auth-client initialize）');
     assert.ok(connectedAt > authAt, '连接快照必须在认证放行之后（真实 boot 顺序）');
@@ -659,7 +665,7 @@ async function runMainChain(browser, port) {
     assert.ok(messagesAt > authAt, '正文加载必须在认证放行之后');
     assert.ok(sseAt > authAt, 'SSE 连接必须在认证放行之后（不在登录前建流）');
     assert.ok(
-      indexes((entry) => entry.url.startsWith('/api/agents/rt-a/messages')).length >= 1,
+      indexes((entry) => entry.url.startsWith('/api/agents/rt-a/message-sync')).length >= 1,
       '工作区聚焦会话应加载正文',
     );
 
@@ -679,7 +685,7 @@ async function runMainChain(browser, port) {
     // 兜时序。计数比较保证"本次点击"确实触发了新的加载，而不是复用在先前的请求。
 
     // D1 会话切换：点同一 APP 下的另一个会话叶子 → 真实 switchAgent，正文换成该会话
-    const messagesBeforeSwitch = indexes((entry) => entry.url === '/api/agents/rt-b/messages').length;
+    const messagesBeforeSwitch = indexes((entry) => entry.url === '/api/agents/rt-b/message-sync').length;
     const switchedToSecondSession = page.waitForFunction(
       () => (document.getElementById('chat-container')?.innerText || '').includes('second session message'),
       null,
@@ -688,14 +694,14 @@ async function runMainChain(browser, port) {
     await page.click('[data-agent-id="rt-b"]');
     await switchedToSecondSession;
     assert.ok(
-      indexes((entry) => entry.url === '/api/agents/rt-b/messages').length > messagesBeforeSwitch,
+      indexes((entry) => entry.url === '/api/agents/rt-b/message-sync').length > messagesBeforeSwitch,
       '会话切换必须新增一次目标会话正文加载',
     );
 
     // D2 工作区条目点击：真实 handlePrebuiltAgentClick → switchAgent(active runtime)，
     // 回到该 APP 的 active 会话。等"选中态 + 正文"同时到位（选中态是切换的直接
     // 副作用，轮询不会改它），点击无效会超时而非静默通过。
-    const messagesBeforeWorkspaceClick = indexes((entry) => entry.url === '/api/agents/rt-a/messages').length;
+    const messagesBeforeWorkspaceClick = indexes((entry) => entry.url === '/api/agents/rt-a/message-sync').length;
     const returnedToWorkspaceSession = page.waitForFunction(
       () => document.querySelector('[data-agent-id="rt-a"]')?.classList.contains('active') === true
         && (document.getElementById('chat-container')?.innerText || '').includes('hello from mock'),
@@ -705,7 +711,7 @@ async function runMainChain(browser, port) {
     await page.click('[data-agent-id="programming-helper"]');
     await returnedToWorkspaceSession;
     assert.ok(
-      indexes((entry) => entry.url === '/api/agents/rt-a/messages').length > messagesBeforeWorkspaceClick,
+      indexes((entry) => entry.url === '/api/agents/rt-a/message-sync').length > messagesBeforeWorkspaceClick,
       '点击工作区条目必须触发新的会话正文加载',
     );
 

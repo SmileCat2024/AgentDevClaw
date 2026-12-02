@@ -332,7 +332,7 @@ describe('T014b thread-store: wasHead 冻结事实写入', () => {
         updateQueueIndicator: () => {},
         updateThreadHeaderIndicator: () => {},
       },
-      fetch: async () => ({ ok: true, json: async () => ({ ok: true, messages: [] }) }),
+      fetch: async () => ({ ok: true, json: async () => ({ ok: true, messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [], timestamps: [] }) }),
     }, async ({ c, domain }) => {
       const result = await domain.openConversationTarget({ agentId: 'coder', threadId: 'wt-was' });
       assert.equal(result.ok, true);

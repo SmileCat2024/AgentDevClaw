@@ -200,7 +200,6 @@ before(async () => {
       }),
       // 本文件不驱动 messages / connection 帧；工厂只需可构造（形状同
       // test/p2-w1-3-batch3-esm-compat.test.js 的生产形态最小桩）
-      createMessageProbeHost: () => ({}),
       createAgentSnapshotLoaderHost: () => ({ state: { suppressRender: true } }),
       createAgentLoaderHost: () => ({ state: {}, detail: {}, render: () => {} }),
       AgentLoaderHost: { loadedAgentDetailIds: new Set() },
@@ -584,6 +583,7 @@ test('sse-client：看门狗判定矩阵与真实回调触发全量对账', () =
   window.ClawFW.forceFullPollOnce = () => { calls.forceFullPoll += 1; };
   // 看门狗只在连接已激活时工作：先放行 hello（同时刷新 lastFrameAt）
   latestSource().emit('hello', { ok: true });
+  const beforeWatchdog = calls.forceFullPoll;
   const watchdog = calls.timers.find((timer) => timer.kind === 'interval' && timer.ms === 5000);
   assert.ok(watchdog, '启动时装上 5s 粒度的看门狗');
   const realNow = Date.now;
@@ -593,7 +593,7 @@ test('sse-client：看门狗判定矩阵与真实回调触发全量对账', () =
   } finally {
     Date.now = realNow;
   }
-  assert.equal(calls.forceFullPoll, 1, '静默超阈值触发一次全量对账');
+  assert.equal(calls.forceFullPoll - beforeWatchdog, 1, '静默超阈值触发一次全量对账');
 });
 
 // ── 事件分发 ─────────────────────────────────────────────────────────
@@ -607,7 +607,7 @@ test('sse-client：焦点会话的 notification 帧带视图 token 走 updateNot
   assert.equal(calls.updateNotificationStatus[0].payload.state.type, 'call.start');
   assert.deepEqual({ ...calls.updateNotificationStatus[0].token }, {
     runtimeId: 'rt-focus', identity: null, switchEpoch: 0, generation: 0,
-    inputRequestsRevision: 0, messagesRevision: 0,
+    inputRequestsRevision: 0,
   }, 'token 在事件抵达时捕获（真实冻结快照），用于提交期 stale 判定');
 });
 

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createViewerReadiness } from '../public/src/modules/startup-readiness.js';
-import { computeSerializedBytes, createMessageMetrics } from '../public/src/modules/message-metrics.js';
 
 test('Viewer readiness retries unavailable transport with no-store and stops on success', async () => {
   let now = 0;
@@ -30,22 +29,4 @@ test('Viewer readiness returns false at deadline without a lingering timer or an
   assert.equal(requests, 2);
   assert.equal(await wait(0), false);
   assert.equal(requests, 2);
-});
-
-test('message metrics use UTF-8 bytes and remain opt-in with live query lookup', () => {
-  assert.equal(computeSerializedBytes({ text: '中' }), Buffer.byteLength('{"text":"中"}'));
-  const circular = {}; circular.self = circular;
-  assert.equal(computeSerializedBytes(circular), 0);
-  const events = [];
-  let search = '';
-  const emit = createMessageMetrics({ search: () => search, debug: (...args) => events.push(args) });
-  const metrics = { actualBytes: 25, fakeFullBytes: 100, changeKind: 'tail', downgraded: false };
-  emit(metrics);
-  assert.deepEqual(events, []);
-  search = '?msg_metrics=1'; emit(metrics);
-  assert.deepEqual(events, [['[msg-metrics]', { ...metrics, savedRatio: 0.75 }]]);
-  emit({ ...metrics, actualBytes: 200 });
-  assert.equal(events[1][1].savedRatio, 0);
-  emit({ ...metrics, fakeFullBytes: 0 });
-  assert.equal(events[2][1].savedRatio, null);
 });

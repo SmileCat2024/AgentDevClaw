@@ -6,7 +6,7 @@
  *   - hello 激活与 resynced → forceFullPollOnce
  *   - choiceAlerts toast 双入口与 _seenChoiceAlertIds 共享去重
  *   - 事件分发焦点/非焦点路由（notification/todo/overview/input-requests/
- *     queued-inputs/messages/connection）
+ *     queued-inputs/message-sync/connection）
  *   - 熔断（连续 3 次 CLOSED → 冷却不重连）与 401 探测停止
  *   - 30s 静默看门狗（forceFullPollOnce + 连接死降级）
  *   - 排队气泡乐观对账 reconcileQueuedTexts（确认 / TTL 过期 / 保留）
@@ -20,7 +20,7 @@
  *   - ESM 相（`c.load`）：agent-data-loader（两个 host 工厂 seam）与 sse-client
  *     真实 import；其静态依赖
  *     （orchestration-state / agent-store-state / i18n-environment-state /
- *     agent-call-states-host / metadata-commit-host / message-probe-host /
+ *     agent-call-states-host / metadata-commit-host / message-sync-host /
  *     agent-snapshot-loader-host / runtime-not-found-host / session-view-commit-host /
  *     toast-notify）在图内真实执行并各自 claim 桥域。
  *   - 断言走公开面：命名导出、真实桥键状态（_agentCallActive /
@@ -661,7 +661,7 @@ describe('sse-client: 事件分发焦点路由', () => {
   it('messages probe 返回 handled404 → 触发 runtime 消失处理（F3）', async () => {
     await withSseCase({
       fetch: async (target) => {
-        if (target.includes('/messages')) return { ok: false, status: 404, json: async () => ({}) };
+        if (target.includes('/message-sync')) return { ok: false, status: 410, json: async () => ({}) };
         if (target === '/api/agents') return { ok: true, status: 200, json: async () => ({ agents: [] }) };
         if (target.includes('/protoclaw/get_connected_agents')) return { ok: true, status: 200, json: async () => [] };
         return { ok: true, status: 200, json: async () => ({}) };
@@ -671,10 +671,10 @@ describe('sse-client: 事件分发焦点路由', () => {
       latestSource().emit('hello', { hello: true });
       c.read(`applySessionViewPatch({ identity: { agentId: 'agent-1', sessionId: 'session-a' } })`);
       c.read('currentMessages = [{ role: "user", content: "old" }]');
-      latestSource().emit('messages', { kind: 'messages', agentId: 'rt-focus', probe: { seq: 1 } });
+      latestSource().emit('messages', { kind: 'messages', agentId: 'rt-focus' });
       await new Promise((resolve) => setTimeout(resolve, 10));
       // token.runtimeId 是 rt-focus：消息探针只打该 runtime 的端点
-      assert.ok(calls.fetches.some((u) => u === '/api/agents/rt-focus/messages'),
+      assert.ok(calls.fetches.some((u) => u === '/api/agents/rt-focus/message-sync'),
         `实际请求: ${calls.fetches.join(', ')}`);
       // runtime 消失处理：视图被清空 + 触发一次侧栏全量刷新
       assert.deepEqual(JSON.parse(c.read('JSON.stringify(currentMessages)')), []);
@@ -749,8 +749,8 @@ describe('sse-client: 事件分发焦点路由', () => {
     const probe = { seq: 7, count: 3, changeKind: 'append', sinceIndex: 0, fakeFullBytes: 128 };
     await withSseCase({
       fetch: async (target) => {
-        if (target.includes('/messages')) {
-          return { ok: true, status: 200, json: async () => ({ messages: [{ role: 'user' }, { role: 'assistant' }, { role: 'user' }], timestamps: [] }) };
+        if (target.includes('/message-sync')) {
+          return { ok: true, status: 200, json: async () => ({ messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'reply' }, { role: 'user', content: 'last' }], timestamps: [null, null, null] }) };
         }
         return { ok: true, status: 200, json: async () => ({ agents: [] }) };
       },
@@ -758,15 +758,15 @@ describe('sse-client: 事件分发焦点路由', () => {
       sse.bootSseClient();
       latestSource().emit('hello', { hello: true });
       c.read(`applySessionViewPatch({ identity: { agentId: 'agent-1', sessionId: 'session-a' } })`);
-      const messageCalls = () => calls.fetches.filter((u) => u.includes('/messages'));
+      const messageCalls = () => calls.fetches.filter((u) => u.includes('/message-sync'));
 
-      latestSource().emit('messages', { kind: 'messages', agentId: 'rt-other', probe });
+      latestSource().emit('messages', { kind: 'messages', agentId: 'rt-other' });
       assert.equal(messageCalls().length, 0, '非焦点 runtime 的 probe 不取数');
 
-      latestSource().emit('messages', { kind: 'messages', agentId: 'rt-focus', probe });
+      latestSource().emit('messages', { kind: 'messages', agentId: 'rt-focus' });
       await new Promise((resolve) => setTimeout(resolve, 10));
       assert.equal(messageCalls().length, 1);
-      assert.ok(messageCalls()[0].startsWith('/api/agents/rt-focus/messages'),
+      assert.ok(messageCalls()[0].startsWith('/api/agents/rt-focus/message-sync'),
         `token.runtimeId 必须是焦点 runtime：${messageCalls()[0]}`);
       assert.equal(JSON.parse(c.read('JSON.stringify(currentMessages)')).length, 3,
         'probe 周期的取数结果经真实 commit 落地');

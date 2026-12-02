@@ -1,10 +1,6 @@
 // Eligibility is evaluated at commit time, not when a request starts. The host
 // reads live identity/revisions; no copied view or second store is retained here.
 export function createSessionViewCommit(host) {
-  function isSessionViewMessagesCurrent(token) {
-    return token?.messagesRevision === host.messagesRevision();
-  }
-
   function isSessionViewInputRequestsCurrent(token) {
     return token?.inputRequestsRevision === host.inputRequestsRevision();
   }
@@ -59,6 +55,6 @@ export function createSessionViewCommit(host) {
     });
   }
 
-  return { isSessionViewMessagesCurrent, isSessionViewInputRequestsCurrent,
+  return { isSessionViewInputRequestsCurrent,
     isSessionViewTokenCurrent, commitSessionViewState, commitSessionViewPatch };
 }

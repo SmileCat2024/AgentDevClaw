@@ -6,7 +6,7 @@
  *    服务端索引按消息边界记录 raw index（session-search-index.js
  *    extractSessionSearchMessages 的 `i`），与 chat-renderer 的 `msg-<index>`
  *    DOM id 同源——前端 currentMessages 始终是全量数组（/messages 的
- *    ?since / ?tail 增量在 app-main.js runMessagesProbeCycle 拼回全量），
+ *    版本增量由 message-sync.js 拼回当前完整窗口），
  *    渲染下标不因分页偏移。
  *  - 错误组折叠不是回扫猜测：用 chat-renderer 的
  *    window.computeAssistantErrorGroups(messages).plan 做精确数据映射——组内

@@ -2,10 +2,11 @@ import { createSessionDataLoader } from './session-data-loader.js';
 import { setCurrentRuntimeAgentId } from './orchestration-state.js';
 import { focusedAgentId } from './agent-store-state.js';
 import { activeFeaturePanel } from './render-entry-state.js';
-import { isSessionViewTokenCurrent, isSessionViewMessagesCurrent, commitSessionViewPatch } from './session-view-commit-host.js';
+import { isSessionViewTokenCurrent, commitSessionViewPatch } from './session-view-commit-host.js';
 import { loadFeatureTemplateMap, loadAgentDetail } from './agent-loader-host.js';
 import { createSessionDataLoaderHost } from './agent-data-loader.js';
 import { refreshCurrentRuntimeStatus } from './runtime-status-loader-host.js';
+import { synchronizeRuntimeMessages } from './message-sync-host.js';
 
 // 静态环内的顶层读取惰性转调（与 agent-snapshot-loader-host 同模式）：
 // agent-loader-host → project-data → session-ui → agent-snapshot-loader-host →
@@ -19,7 +20,7 @@ const loader = createSessionDataLoader({
   focused: () => focusedAgentId,
   activePanel: () => activeFeaturePanel,
   isCurrent: isSessionViewTokenCurrent,
-  messagesCurrent: isSessionViewMessagesCurrent,
+  syncMessages: (...args) => synchronizeRuntimeMessages(...args),
   patch: commitSessionViewPatch,
   loadTemplates: (...args) => loadFeatureTemplateMap(...args),
   loadDetail: (...args) => loadAgentDetail(...args),

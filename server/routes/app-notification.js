@@ -279,6 +279,7 @@ export function extractCallOutcome(notifData) {
   return {
     outcomeStatus: status,
     ...(outcome.reason ? { outcomeReason: String(outcome.reason) } : {}),
+    ...(status === 'completed' && typeof outcome.response === 'string' ? { body: outcome.response.slice(0, 200) } : {}),
     ...(outcome.error?.message ? { errorMessage: String(outcome.error.message) } : {}),
   };
 }

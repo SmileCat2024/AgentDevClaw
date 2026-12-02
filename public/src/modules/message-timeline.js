@@ -118,7 +118,7 @@ export function prependTimeSeparatorHtml(messages, index, rowHtml) {
 
 // ── 兼容桥（KernelState，message-timeline 域）─────────────────────────────────
 // 仍有 classic 消费方的入口：渲染方 chat-renderer（消息行与乐观回显）与会话装载侧。
-//   attachMessagesTimestamps  ← app-main.js（消息 probe host.attachTimestamps）
+//   attachMessagesTimestamps  ← app-main.js（消息同步 host.attachTimestamps）
 //                               / session-readonly-view.js（window.attachMessagesTimestamps）
 //                               / agent-data-loader.js（host.attachTimestamps）
 //   resolveEchoTimeSeparator  ← chat-renderer.js（乐观回显分隔线预判）

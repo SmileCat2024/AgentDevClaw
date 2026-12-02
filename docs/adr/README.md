@@ -9,7 +9,7 @@
 ## 会话与连续性
 
 - [0002 Session Continuity as Transformation](0002-session-continuity-as-transformation.md) — 会话接续 = 快照变换的框架化原则（Session / Transformation / WorkThread 三层）
-- [0013 消息轮询的增量探测](0013-message-poll-probe-tail.md) — probe + tail
+- [0013 实时消息视图按版本同步](0013-message-poll-probe-tail.md) — 版本化读取、增量合并与恢复
 - [0014 会话导航事务](0014-session-navigation-transaction.md) — 导航生命周期的统一封装（Proposed）
 - [0019 轮次挂起语义](0019-turn-suspension-semantics.md) — suspended 与 pending-work 事实层
 - [0021 状态机统一内核 state-kernel](0021-state-machine-unified-kernel.md) — 框架 core 纯函数转换求值器（Proposed）

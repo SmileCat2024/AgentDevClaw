@@ -323,7 +323,7 @@ describe('remote session history merge (R2-01)', () => {
       fetchStub: async (url, init) => {
         const pathname = String(url).split('?')[0];
         requests.push({ url: pathname, init });
-        return { ok: true, status: 200, json: async () => pathname.endsWith('/messages') ? { messages: [] } : { ok: true }, text: async () => '' };
+        return { ok: true, status: 200, json: async () => pathname.endsWith('/message-sync') ? { messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [], timestamps: [] } : { ok: true }, text: async () => '' };
       },
     }, async (c, { consoleLines }) => {
       c.window.RemoteConnections.getEntryHostNamespaceId = (id) => (

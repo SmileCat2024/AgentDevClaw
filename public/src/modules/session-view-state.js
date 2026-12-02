@@ -22,7 +22,7 @@
  *
  * 状态归属（迁移前是 classic 顶层 `let` / `window` 访问器双读）：
  *   - `_sessionMeta` / `_sessionViewIdentity` / `_sessionViewGeneration` /
- *     `_sessionViewInputRequestsRevision` / `_sessionViewMessagesRevision` /
+ *     `_sessionViewInputRequestsRevision` /
  *     `_sessionViewModelRuntimeId` → owner 是 session-view-identity-state（P2），
  *     本文件 import 活绑定 + setter 读写；
  *   - `currentMessages` / `currentInputRequests` / `toolRenderConfigs` /
@@ -78,13 +78,11 @@ import {
   _sessionViewIdentity,
   _sessionViewGeneration,
   _sessionViewInputRequestsRevision,
-  _sessionViewMessagesRevision,
   _sessionViewModelRuntimeId,
   setSessionMeta,
   setSessionViewIdentity,
   setSessionViewGeneration,
   setSessionViewInputRequestsRevision,
-  setSessionViewMessagesRevision,
   setSessionViewModelRuntimeId,
 } from './session-view-identity-state.js';
 
@@ -111,7 +109,6 @@ setSessionMeta(EMPTY_SESSION_META);
 setSessionViewIdentity(null);
 setSessionViewGeneration(0);
 setSessionViewInputRequestsRevision(0);
-setSessionViewMessagesRevision(0);
 setSessionViewModelRuntimeId('');
 
 function normalizeSessionMetaField(value) {
@@ -183,7 +180,6 @@ export function captureSessionViewToken(runtimeId = window.currentRuntimeAgentId
     switchEpoch: window._switchEpoch,
     generation: _sessionViewGeneration,
     inputRequestsRevision: _sessionViewInputRequestsRevision,
-    messagesRevision: _sessionViewMessagesRevision,
   });
 }
 
@@ -245,7 +241,6 @@ export function applySessionViewPatch(patch) {
   if (has('messages')) {
     const messages = Array.isArray(patch.messages) ? patch.messages : [];
     // 未变化的 probe 会复用原数组，不是一次新的消息观察。
-    if (messages !== currentMessages) setSessionViewMessagesRevision(_sessionViewMessagesRevision + 1);
     setCurrentMessages(messages);
   }
   if (has('inputRequests')) {

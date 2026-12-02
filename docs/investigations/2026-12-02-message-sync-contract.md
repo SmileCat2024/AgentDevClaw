@@ -30,8 +30,9 @@ Viewer → 浏览器用版本化取数就能满足第一条。第二条还要求
 ## 实验结果与证据边界
 
 - **TLA+ 适合检查事件顺序。** [模型](../../specs/tla/MessageSync.tla) 把通知、发送、服务端读、响应到达、切走再回来、断线和超时分开。候选在 107,164 个不同状态内检查了正文一致、归属正确与有条件收敛。四个破坏场景各有反例：重启后只比序号会误报相同；只比 Runtime 会接受上次访问的响应；最后一条通知丢失且无独立对账时会永远落后；旧请求结束时抹掉新的待处理信号，通知都送达也会卡住。最后一项开启独立对账后可恢复，说明对账可能掩盖实时路径已退化，所以对照保留。模型使用两行正文、最多两次发布、一次离开再进入和一个超时迟到槽，依赖后续读取与交付有进展；不穷举真实代理、SSE 重放缓冲协议、浏览器计时和 Runtime 发布通道。
-- **fast-check 适合检查差异计算。** [性质实验](../../specs/tla/message-sync-properties.test.mjs) 对 3,000 组生成的编辑历史，从每个历史版本尝试追新，与完整重放的正文和时间戳比较；同时约束日志保留期内返回差异而非一律发快照。仅保留最后一次变更位置、仅比较序号两个破坏对照均能缩出反例。测试跑的是候选规则；正式实现接上以后，应把同一性质移到实际差异计算接口，而不是把候选程序变成第二份生产算法。
-- **真实代码回放找到了上游和下游的缺口。** [回放](../../specs/tla/message-sync-replay.test.mjs) 在不监听端口的 Viewer 上驱动真实发布分类、消息 HTTP handler 和前端消息提交。第一条追加触发 10,000 条上限后，第二条带着 Runtime 的完整条数，被 Viewer 拒绝；消息停在上一条，补一次全量后才更新。正文不变的全量推送也没有更新时间戳。另验到旧通知触发的读取可把新末条拼到旧首条；远端回放验证本地 SSE 健康时，远端轮询不会提交新正文（模拟远端传输，不是远端联机测试）。这些回放表明当前实现违反相应候选契约，不表示生产中每次都会触发，也不等于已修改生产代码。
+- **fast-check 适合检查差异计算。** [性质实验](../../specs/tla/message-sync-properties.test.mjs) 对 3,000 组生成的编辑历史，从每个历史版本尝试追新，与完整重放的正文和时间戳比较；同时约束日志保留期内返回差异而非一律发快照。仅保留最后一次变更位置、仅比较序号两个破坏对照均能缩出反例。候选模型保留破坏对照；[真实回放](../../specs/tla/message-sync-replay.test.mjs) 另生成 600 组编辑，向实际 Viewer 读取跨版本响应，逐版与独立计算的窗口正文及时间戳比较。
+- **真实代码回放定位并验证了缺陷。** 修复前，Viewer 裁剪后拒收下一次追加，正文不变时忽略时间戳，旧通知可触发混合版本提交，且本地 SSE 活跃时远端正文轮询被跳过。修复后的[严格回放](../../specs/tla/message-sync-replay.test.mjs)调用实际发布分类、Viewer 消息处理和网页消息提交，验证这些场景。远端轮询使用模拟传输。
+- **隔离浏览器联测覆盖真实传输和上屏。** [浏览器检查](../../test/message-sync-browser-check.mjs)经独立 Viewer socket 注入合成消息，走真实 SSE、Claw 代理与 Chromium。两次末条更新合帧后，网页只接收并显示最终一条，响应正文 225 B；同一窗口通过新版接口读取完整快照为 18,340 B。浏览器还验证了仅修正时间戳时界面同步更新，以及旧接口返回 404。此数字是合成场景的正文体积对照，不是生产延迟统计。
 
 ## 重跑
 
@@ -43,4 +44,6 @@ node --test specs/tla/message-sync-properties.test.mjs specs/tla/message-sync-re
 REQUIRE_MESSAGE_SYNC_CONTRACT=1 node --test specs/tla/message-sync-replay.test.mjs
 ```
 
-模型入口使用现有 TLC runner，详细日志留在忽略目录 `specs/tla/artifacts/`。性质实验复用已安装的 fast-check。真实回放需要相邻 AgentDev 源码和与源码同版本的 `@agentdevjs/viewer` 构建产物，见 [TLA+ 运行前置条件](../../specs/tla/README.md)；不启动 Claw、不调用模型、不读取真实会话。普通回放记录与预期的差异；严格模式会以差异为失败。首次回放基线：Claw `2356812f`、AgentDev `da17006`。本轮交付模型、性质实验和回放；发布协议及生产修复待实施。
+模型入口使用现有 TLC runner，详细日志留在忽略目录 `specs/tla/artifacts/`。性质实验复用已安装的 fast-check。真实回放需要相邻 AgentDev 源码和与源码同版本的 `@agentdevjs/viewer` 构建产物，见 [TLA+ 运行前置条件](../../specs/tla/README.md)；不启动 Claw、不调用模型、不读取真实会话。`REQUIRE_MESSAGE_SYNC_CONTRACT=1` 将早期用于观测差异的检查也设为断言。修复前回放基线：Claw `2356812f`、AgentDev `da17006`。
+
+真实浏览器检查需要先用隔离启动器启动不含凭证和真实会话的实例，再从另一终端运行 `node test/message-sync-browser-check.mjs <隔离数据目录>`，结束后执行启动器输出的停止命令。脚本使用 Playwright；默认浏览器为 Edge，可用 `PLAYWRIGHT_CHANNEL` 或 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定本机可用的 Chromium。

@@ -2,7 +2,7 @@
 
 > 依赖：Ticket 07 + 08（全部合入后执行）。
 > 仓库：两者（脚本落 AgentDevClaw `scripts/experiments/`，报告落本票附录）。
-> 这是 ADR-0013 验收清单的确定性部分。
+> 历史工单：以下指标和脚本针对已退役的消息探测协议，不能在当前工作树执行。新版验收见[消息同步实验](../investigations/2026-12-02-message-sync-contract.md)。
 
 ## 任务
 

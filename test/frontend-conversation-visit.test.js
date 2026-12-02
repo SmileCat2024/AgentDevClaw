@@ -14,9 +14,12 @@ for (const isThread of [false, true]) {
     await withThreadCaseEnv({
       label: 'conversation-visit',
       globals: { marked: new Marked(), Element: class Element {} },
-      fetch: async (url) => ({ ok: true, json: async () => String(url).startsWith('/protoclaw/threads')
+      fetch: async (url) => {
+        if (String(url).split('?')[0].endsWith('/message-sync')) return { ok: false, status: 503 };
+        return { ok: true, json: async () => String(url).startsWith('/protoclaw/threads')
         ? { threads: isThread ? [thread] : [] }
-        : { agents: [], messages: [], sessions: [], logs: [] } }),
+        : { agents: [], messages: [], sessions: [], logs: [] } };
+      },
       classic(sandbox) {
         prepareThreadClassicSandbox(sandbox, {
           allAgents: [host, child], focusedAgentId: host.id, currentRuntimeAgentId: '',

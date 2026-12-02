@@ -502,7 +502,7 @@ for (const producer of ['poll', 'load']) {
           inputRequested.resolve();
           return { ok: true, status: 200, json: async () => inputBody.promise };
         }
-        if (target.endsWith('/messages')) {
+        if (target.split('?')[0].endsWith('/message-sync')) {
           return { ok: true, status: 200, json: async () => oldMessages.promise };
         }
         if (target.endsWith('/overview')) return { ok: true, status: 200, json: async () => ({ modelName: 'loaded-model' }) };
@@ -517,7 +517,7 @@ for (const producer of ['poll', 'load']) {
         ? pollCycle.runPollCycle()
         : dataLoader.loadAgentData('rt-1');
       // poll 先等消息；load 并行读 body。两者都将 input 响应挂起至 SSE 之后。
-      oldMessages.resolve({ messages: MSGS });
+      oldMessages.resolve({ messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: MSGS, timestamps: MSGS.map(() => null) });
       await inputRequested.promise;
       emitInput([LEASE]);
       assert.equal(rowHasEditButton(container._rows[0]), true);

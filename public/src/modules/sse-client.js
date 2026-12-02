@@ -4,7 +4,7 @@
  * 设计依据 docs/sse-migration-bcd-preparation.md §5.1/§5.5/§5.6：
  * - 单条聚合流（每 tab 1 连接），事件按 kind+agentId 分发；焦点判定后走与
  *   fetch 响应完全相同的消费链（captureSessionViewToken + commitSessionViewPatch）
- * - messages 事件只携带 probe，取数复用 runMessagesProbeCycle（ADR-0013 契约不动）
+ * - messages 事件只唤醒同步；正文和版本统一由 /messages 响应提供（ADR-0013）
  * - 熔断（连续 3 次致命失败冷却 60s）+ 401 探测闭环（停止重连，交登录流程）
  * - 30s 静默看门狗：事件帧静默超阈值 → forceFullPollOnce 一次全量对账
  *   （§6.5 第 c 层兜底；poll 的 SSE 分支不拉 notification，全量形态才有对账能力）
@@ -22,7 +22,7 @@
  * - 已迁 ESM 依赖走 import：currentRuntimeAgentId（orchestration-state）、
  *   allAgents（agent-store-state）、currentLanguage（i18n-environment-state）、
  *   调用状态应用（agent-call-states-host）、元数据提交（metadata-commit-host）、
- *   消息 probe（message-probe-host）、列表加载（agent-snapshot-loader-host）、
+ *   消息同步（message-sync-host）、列表加载（agent-snapshot-loader-host）、
  *   404 恢复（runtime-not-found-host）、toast（toast-notify）、排队气泡投影
  *   （p2-w2-3a-queue-projection 的 applyQueuedInputsTexts）。
  *   与 queue-projection 的双向静态环：两侧对端绑定都只在函数体内调用，
@@ -48,7 +48,7 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 import { callActivity } from './p2-bootstrap-call-activity.js';
 import { applyAgentCallStateFromNotification } from './agent-call-states-host.js';
 import { commitMetadataUpdate } from './metadata-commit-host.js';
-import { runMessagesProbeCycle } from './message-probe-host.js';
+import { synchronizeRuntimeMessages } from './message-sync-host.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { handleCoreResponsesNotFound } from './runtime-not-found-host.js';
 import { commitSessionViewPatch } from './session-view-commit-host.js';
@@ -59,6 +59,7 @@ import { applyQueuedInputsTexts } from './p2-w2-3a-queue-projection.js';
 let _mode = 'auto';            // 'off' | 'on' | 'auto'（boot 时从 URL 解析）
 let _source = null;            // EventSource 实例
 let _active = false;           // 已收到 hello 且连接健康
+let _hasReceivedHello = false;
 let _fatalFailures = 0;        // 连续致命失败（CLOSED）计数，hello 清零
 let _cooldownUntil = 0;        // 熔断冷却截止时间戳
 let _unauthorized = false;     // 401：停止重连，等待登录流程 / 页面重载
@@ -262,22 +263,10 @@ function handleQueuedInputsEvent(frame) {
 
 function handleMessagesEvent(frame) {
   if (!isSameRuntime(frame.agentId, currentRuntimeAgentId)) return;
-  const probe = frame?.probe;
-  if (!probe) return;
-  // probe 到达路径从 overview 响应换成事件帧；seq 对账矩阵与取数逻辑
-  // 原样复用（ADR-0013 契约不动）。token 捕获后取数是异步的，stale 由
-  // 周期内既有的 isSessionViewTokenCurrent 检查兜底。
-  // 桥接期：captureSessionViewToken 定义于 session-view-state（classic）
+  // The stream only tells us when to ask; the HTTP reply owns the version.
   const token = window.captureSessionViewToken(frame.agentId);
-  runMessagesProbeCycle(token, probe)
-    .then((outcome) => {
-      // /messages 404：runtime 已消失，与轮询路径共用 runtime 消失处理（F3）
-      if (outcome === 'handled404') {
-        return handleCoreResponsesNotFound(token);
-      }
-      return undefined;
-    })
-    .catch((e) => console.warn('[sse] messages probe cycle failed:', e));
+  synchronizeRuntimeMessages(token, { onNotFound: handleCoreResponsesNotFound })
+    .catch((error) => console.warn('[sse] Message reconciliation failed:', error));
 }
 
 // ── app-notification 帧（ADR-0030：统一通知出口的 SSE 载体）──────────
@@ -406,6 +395,8 @@ export function getLastQueuedSnapshot(runtimeId) {
 // ── 连接生命周期 ───────────────────────────────────────────────────
 
 function onHello(event) {
+  const reconnected = _hasReceivedHello;
+  _hasReceivedHello = true;
   _fatalFailures = 0;
   _active = true;
   _lastFrameAt = Date.now();
@@ -416,7 +407,7 @@ function onHello(event) {
     notifyChoiceAlerts(payload.choiceAlerts);
   }
   // 服务端重启（eid 归零）或缓冲超界：一次全量对账
-  if (payload?.resynced && window.ClawFW?.forceFullPollOnce) {
+  if ((reconnected || payload?.resynced) && window.ClawFW?.forceFullPollOnce) {
     window.ClawFW.forceFullPollOnce();
   }
 }

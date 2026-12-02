@@ -79,7 +79,7 @@ function mockFetch(handler) {
 test('forwards whitelisted runtime reads to the remote origin with restored ids', async () => {
   const fetchMock = mockFetch();
   try {
-    const resources = ['messages', 'tools', 'hooks', 'overview', 'todo', 'notification', 'input-requests', 'running', 'connection'];
+    const resources = ['message-sync', 'tools', 'hooks', 'overview', 'todo', 'notification', 'input-requests', 'running', 'connection'];
     for (const resource of resources) {
       const res = makeRes();
       await proxyToViewer(
@@ -166,7 +166,7 @@ test('passes operation metadata headers through on remote forwards', async () =>
   const fetchMock = mockFetch();
   try {
     await proxyToViewer(
-      makeReq(`/api/agents/${ENCODED_NAMESPACE}/messages`, {
+      makeReq(`/api/agents/${ENCODED_NAMESPACE}/message-sync`, {
         headers: { 'x-operation-id': 'op-9', 'x-trace-id': 'trace-9' },
       }),
       makeRes(),
@@ -309,7 +309,7 @@ test('asset route rejects non-asset paths and non-GET methods locally', async ()
     // API paths never ride the asset route.
     const apiRes = makeRes();
     await proxyToViewer(
-      makeReq('/r/server-a/api/agents/agent-3-22040/messages'),
+      makeReq('/r/server-a/api/agents/agent-3-22040/message-sync'),
       apiRes,
       { findConnection: FIND_CONNECTION },
     );
@@ -368,7 +368,7 @@ test('leaves remote message bodies byte-identical, including internal references
   try {
     const res = makeRes();
     await proxyToViewer(
-      makeReq(`/api/agents/${ENCODED_NAMESPACE}/messages?sessionId=session-9`),
+      makeReq(`/api/agents/${ENCODED_NAMESPACE}/message-sync?sessionId=session-9`),
       res,
       { findConnection: FIND_CONNECTION },
     );
@@ -451,7 +451,7 @@ test('rejects remote reads outside the whitelist locally without forwarding', as
     // HEAD is not part of the Phase 1 read surface either.
     const headRes = makeRes();
     await proxyToViewer(
-      makeReq(`/api/agents/${ENCODED_NAMESPACE}/messages`, { method: 'HEAD' }),
+      makeReq(`/api/agents/${ENCODED_NAMESPACE}/message-sync`, { method: 'HEAD' }),
       headRes,
       { findConnection: FIND_CONNECTION },
     );
@@ -465,7 +465,7 @@ test('rejects remote reads outside the whitelist locally without forwarding', as
 test('maps remote routing failures onto the operation error contract', async () => {
   await assert.rejects(
     proxyToViewer(
-      makeReq(`/api/agents/${encodeURIComponent('remote:server-b:agent-3')}/messages`),
+      makeReq(`/api/agents/${encodeURIComponent('remote:server-b:agent-3')}/message-sync`),
       makeRes(),
       { findConnection: FIND_CONNECTION },
     ),
@@ -474,7 +474,7 @@ test('maps remote routing failures onto the operation error contract', async () 
   );
   await assert.rejects(
     proxyToViewer(
-      makeReq(`/api/agents/${encodeURIComponent('remote:ghost:agent-3')}/messages`),
+      makeReq(`/api/agents/${encodeURIComponent('remote:ghost:agent-3')}/message-sync`),
       makeRes(),
       { findConnection: FIND_CONNECTION },
     ),
@@ -482,7 +482,7 @@ test('maps remote routing failures onto the operation error contract', async () 
     'unknown connection',
   );
   await assert.rejects(
-    proxyToViewer(makeReq(`/api/agents/${ENCODED_NAMESPACE}/messages`), makeRes()),
+    proxyToViewer(makeReq(`/api/agents/${ENCODED_NAMESPACE}/message-sync`), makeRes()),
     (error) => error.code === 'target_not_found',
     'unwired lookup fails explicitly instead of falling back to local',
   );
@@ -495,7 +495,7 @@ test('reports remote transport failures through the failure contract', async () 
   try {
     const res = makeRes();
     await proxyToViewer(
-      makeReq(`/api/agents/${ENCODED_NAMESPACE}/messages`),
+      makeReq(`/api/agents/${ENCODED_NAMESPACE}/message-sync`),
       res,
       { findConnection: FIND_CONNECTION },
     );
@@ -513,8 +513,8 @@ test('uses the injected module-level connection lookup as the default', async ()
   const fetchMock = mockFetch();
   try {
     const res = makeRes();
-    await proxyToViewer(makeReq(`/api/agents/${ENCODED_NAMESPACE}/messages`), res);
-    assert.equal(fetchMock.calls[0].url, `${REMOTE_ORIGIN}/api/agents/agent-3-22040/messages`);
+    await proxyToViewer(makeReq(`/api/agents/${ENCODED_NAMESPACE}/message-sync`), res);
+    assert.equal(fetchMock.calls[0].url, `${REMOTE_ORIGIN}/api/agents/agent-3-22040/message-sync`);
   } finally {
     fetchMock.restore();
     setProxyConnectionLookup(null);
@@ -529,11 +529,11 @@ test('keeps local reads and writes byte-identical when remote wiring is injected
     // Route-parameter addressing.
     const readRes = makeRes();
     await proxyToViewer(
-      makeReq('/api/agents/agent-1/messages?sessionId=session-1', { params: { agentId: 'agent-1' } }),
+      makeReq('/api/agents/agent-1/message-sync?sessionId=session-1', { params: { agentId: 'agent-1' } }),
       readRes,
       options,
     );
-    assert.equal(fetchMock.calls[0].url, `${LOCAL_ORIGIN}/api/agents/agent-1/messages?sessionId=session-1`);
+    assert.equal(fetchMock.calls[0].url, `${LOCAL_ORIGIN}/api/agents/agent-1/message-sync?sessionId=session-1`);
 
     // Query addressing resolves local scope and forwards the raw url.
     const templateRes = makeRes();

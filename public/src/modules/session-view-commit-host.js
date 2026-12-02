@@ -9,14 +9,13 @@ import * as orchestration from './orchestration-state.js';
 // 「classic 相先注册」的装载序，转换后不再成立。
 const policy = createSessionViewCommit({
   ...createSessionViewCommitHost(),
-  messagesRevision: () => identity._sessionViewMessagesRevision,
   inputRequestsRevision: () => identity._sessionViewInputRequestsRevision,
   switchEpoch: () => orchestration._switchEpoch,
   generation: () => identity._sessionViewGeneration,
   runtimeId: () => String(orchestration.currentRuntimeAgentId || '').trim(),
   modelRuntimeId: () => identity._sessionViewModelRuntimeId,
 });
-export const { isSessionViewMessagesCurrent, isSessionViewInputRequestsCurrent,
+export const { isSessionViewInputRequestsCurrent,
   isSessionViewTokenCurrent, commitSessionViewState, commitSessionViewPatch } = policy;
 window.KernelState.defineKey('session-view-commit', 'isSessionViewInputRequestsCurrent', isSessionViewInputRequestsCurrent);
 window.KernelState.defineKey('session-view-commit', 'isSessionViewTokenCurrent', isSessionViewTokenCurrent);

@@ -168,14 +168,14 @@ describe('P2-4 接口面：四个模块的公开导出', () => {
     ]);
 
     for (const name of ['shortenSourcePath', 'getHookInspectorSignature', 'getEmptyOverviewSnapshot',
-      'extractMessagesProbe', 'normalizeOverviewSnapshot', 'getOverviewSignature',
+      'normalizeOverviewSnapshot', 'getOverviewSignature',
       'normalizeHookInspector', 'setCurrentHookInspector', 'setCurrentOverviewSnapshot']) {
       assert.equal(typeof overviewData[name], 'function', `overview-data 缺少导出 ${name}`);
     }
     // setCurrentLogs 不在本模块：唯一实现是 classic app-core 的同名同步函数
     // （日志面板 onOpen 在首屏 classic 相就可点，写入口必须同步可用）。
     assert.equal(overviewData.setCurrentLogs, undefined, 'setCurrentLogs 不得在 overview-data 留第二份实现');
-    assert.equal(Object.keys(overviewData).length, 9);
+    assert.equal(Object.keys(overviewData).length, 8);
   });
 
   it('内部 helper 与可变 cache 不出现在导出面（不为测试造 API）', () => {
@@ -206,7 +206,7 @@ describe('P2-4 兼容桥：仍有 classic 消费方的入口', () => {
       'clearTruncatedHighlightData', 'renderJsonHighlight',
       'applyTemplate', 'parseToolResult', 'getToolRenderTemplate', 'getToolDisplayName',
       'shortenSourcePath', 'getHookInspectorSignature', 'getEmptyOverviewSnapshot',
-      'extractMessagesProbe', 'normalizeOverviewSnapshot', 'getOverviewSignature',
+      'normalizeOverviewSnapshot', 'getOverviewSignature',
       'normalizeHookInspector', 'setCurrentHookInspector', 'setCurrentOverviewSnapshot',
     ];
     for (const key of bridged) {
@@ -487,15 +487,6 @@ describe('P2-4 异步过期：后台模板预热的代次与焦点校验', () =>
 });
 
 describe('P2-4 原行为：overview 与 hook inspector 快照', () => {
-  it('extractMessagesProbe 拒绝畸形探测并补齐默认字段', () => {
-    const { extractMessagesProbe } = env.modules.overviewData;
-    assert.equal(extractMessagesProbe(null), null);
-    assert.equal(extractMessagesProbe({ _messagesProbe: { count: -1 } }), null);
-    assert.equal(extractMessagesProbe({ _messagesProbe: { count: 1, changeKind: 'bogus' } }), null);
-    assert.deepEqual(extractMessagesProbe({ _messagesProbe: { count: 2, changeKind: 'append' } }), {
-      seq: 0, count: 2, changeKind: 'append', sinceIndex: null, fakeFullBytes: 0,
-    });
-  });
 
   it('normalizeOverviewSnapshot 逐字段重建并丢弃未知键（含探测）', () => {
     const { normalizeOverviewSnapshot } = env.modules.overviewData;

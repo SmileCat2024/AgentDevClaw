@@ -18,8 +18,6 @@ import { APP_CORE_DOMAIN, APP_MAIN_DOMAIN, IDENTITY_DOMAIN, prepareClassicSandbo
 
 const OVERVIEW_DATA = 'public/src/modules/overview-data.js';
 const POLL_COORDINATOR = 'public/src/modules/poll-coordinator.js';
-const MESSAGE_PROBE = 'public/src/modules/message-probe.js';
-const MESSAGE_METRICS = 'public/src/modules/message-metrics.js';
 const COMMITTED_VIEW_RENDERER = 'public/src/modules/committed-view-renderer.js';
 const METADATA_COMMIT = 'public/src/modules/metadata-commit.js';
 const RUNTIME_POLL = 'public/src/modules/runtime-poll.js';
@@ -227,12 +225,12 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
 
   const payloads = {
     A: {
-      messages: { messages: [{ role: 'assistant', content: 'A' }] },
+      messages: { messageSync: { kind: 'snapshot', version: 'fixture.1' }, timestamps: [null], messages: [{ role: 'assistant', content: 'A' }] },
       overview: { modelName: 'model-a', usageStats: { lastRequestUsage: { inputTokens: 111 } } },
       input: [],
     },
     B: {
-      messages: { messages: [{ role: 'assistant', content: 'B' }] },
+      messages: { messageSync: { kind: 'snapshot', version: 'fixture.1' }, timestamps: [null], messages: [{ role: 'assistant', content: 'B' }] },
       overview: { modelName: 'model-b', usageStats: { lastRequestUsage: { inputTokens: 999 } } },
       input: [{
         requestId: 'choice-b',
@@ -247,7 +245,7 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
     const runtime = String(url).includes('/A/') ? 'A' : 'B';
     const payload = payloads[runtime];
     let body = {};
-    if (String(url).endsWith('/messages')) body = payload.messages;
+    if (String(url).split('?')[0].endsWith('/message-sync')) body = payload.messages;
     else if (String(url).endsWith('/input-requests')) body = payload.input;
     else if (String(url).endsWith('/overview')) body = payload.overview;
     return {
@@ -359,8 +357,6 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
   }, async (c) => {
     await c.load(OVERVIEW_DATA);
     const coordinatorMod = await c.load(POLL_COORDINATOR);
-    const probeMod = await c.load(MESSAGE_PROBE);
-    const metricsMod = await c.load(MESSAGE_METRICS);
     const rendererMod = await c.load(COMMITTED_VIEW_RENDERER);
     const metadataMod = await c.load(METADATA_COMMIT);
     const runtimePollMod = await c.load(RUNTIME_POLL);
@@ -369,15 +365,11 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
     const runtimeNotFoundMod = await c.load(RUNTIME_NOT_FOUND);
 
     c.window.createCommittedViewRenderer = rendererMod.createCommittedViewRenderer;
-    c.window.createMessageMetrics = metricsMod.createMessageMetrics;
-    c.window.computeSerializedBytes = metricsMod.computeSerializedBytes;
 
     Object.assign(c.window, coordinatorMod.createPollCoordinator(c.read('createPollCoordinatorHost()')));
-    Object.assign(c.window, probeMod.createMessageProbe(
-      c.read('createMessageProbeHost(createCommittedViewRenderer, createMessageMetrics, computeSerializedBytes)'),
-    ));
     Object.assign(c.window, metadataMod.createMetadataCommit(c.read('createMetadataCommitHost(createCommittedViewRenderer)')));
-    Object.assign(c.window, runtimePollMod.createRuntimePoll(c.read('createRuntimePollHost()')));
+    const { synchronizeRuntimeMessages } = await c.load('public/src/modules/message-sync-host.js');
+    Object.assign(c.window, runtimePollMod.createRuntimePoll({ ...c.read('createRuntimePollHost()'), syncMessages: synchronizeRuntimeMessages }));
     Object.assign(c.window, pollCycleMod.createPollCycle(c.read('createPollCycleHost()')));
     Object.assign(c.window, pollMaintenanceMod.createPollMaintenance(c.read('createPollMaintenanceHost()')));
     Object.assign(c.window, runtimeNotFoundMod.createRuntimeNotFound(c.read('createRuntimeNotFoundHost()')));
@@ -664,7 +656,7 @@ test('loadAgentData discards response bodies that finish after a newer switch', 
         const path = String(url);
         requests.push(path);
         let json;
-        if (path.endsWith('/messages')) json = async () => ({ messages: [{ role: 'assistant', content: 'A response' }] });
+        if (path.split('?')[0].endsWith('/message-sync')) json = async () => ({ messageSync: { kind: 'snapshot', version: 'fixture.1' }, timestamps: [null], messages: [{ role: 'assistant', content: 'A response' }] });
         else if (path.endsWith('/tools')) json = async () => { await toolsBarrier.promise; return []; };
         else if (path.endsWith('/hooks')) json = async () => ({ owner: 'A' });
         else if (path.endsWith('/overview')) json = async () => ({ modelName: 'model-a-response' });
@@ -771,7 +763,7 @@ test('loadAgentData refreshes composer metadata after committing the initial ove
           ok: true,
           json: async () => String(url).endsWith('/overview')
             ? { modelName: 'initial-model', thinkingEffort: 'high' }
-            : String(url).endsWith('/messages') ? { messages: [] } : [],
+            : String(url).split('?')[0].endsWith('/message-sync') ? { messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [], timestamps: [] } : [],
         };
       },
     },

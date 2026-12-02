@@ -61,8 +61,9 @@ const FACT_FRAME = {
 };
 
 describe('finish notification from thread-turn fact frames (frontend sandbox)', () => {
-  it('常态：runtimeAgentId 命中会话条目，标题取条目名、正文取会话标题 + 完整回复', async () => {
+  it('命中会话条目时，用条目标题和本轮交付摘要，不再请求消息历史', async () => {
     const notifications = [];
+    const requests = [];
     const ctx = loadNotifyModule({
       notifications,
       allAgents: [{
@@ -73,10 +74,7 @@ describe('finish notification from thread-turn fact frames (frontend sandbox)', 
         runtime_session_id: 'agent-7-9000',
         active_workspace_session_title: '修复登录超时',
       }],
-      fetchImpl: async () => ({
-        ok: true,
-        json: async () => ({ messages: [{ role: 'assistant', content: '这是完整回复预览' }] }),
-      }),
+      fetchImpl: async (...args) => { requests.push(args); },
     });
     ctx.run(`_presentAppNotification(${JSON.stringify({ ...FACT_FRAME, runtimeAgentId: 'agent-7-9000' })})`);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -84,7 +82,8 @@ describe('finish notification from thread-turn fact frames (frontend sandbox)', 
     assert.equal(notifications.length, 1);
     assert.match(notifications[0].title, /编程小助手 已完成/);
     assert.ok(notifications[0].options.body.includes('修复登录超时'));
-    assert.ok(notifications[0].options.body.includes('这是完整回复预览'), 'messages 接口的完整回复优先于帧内交付文本');
+    assert.ok(notifications[0].options.body.includes(FACT_FRAME.body));
+    assert.deepEqual(requests, [], 'finish notification must not read the transcript');
   });
 
   it('降级：条目查找与 messages 均落空时，正文由帧内 title + body 组装，不再退到兜底文案', async () => {

@@ -32,7 +32,7 @@ const HOP_BY_HOP_REQUEST_HEADERS = new Set([
 // behavior stays byte-identical.
 
 const REMOTE_READ_RESOURCES = new Set([
-  'messages',
+  'message-sync',
   'tools',
   'hooks',
   'overview',

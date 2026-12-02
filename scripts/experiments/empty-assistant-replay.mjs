@@ -33,10 +33,11 @@ const args = Object.fromEntries(process.argv.slice(2).map(arg => {
 }));
 const scenario = args.scenario || 'all';
 assert.ok(['all', 'virtual', 'grouped'].includes(scenario), 'Unknown scenario');
-const revision = args.revision || null;
-const source = rel => revision
-  ? execFileSync('git', ['show', revision + ':' + rel], { cwd: root, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 })
-  : fs.readFileSync(path.join(root, rel), 'utf8');
+// This historical reproduction targets the pre-ESM, pre-message-sync sources.
+const revision = args.revision || 'd1506d1e';
+const source = rel => execFileSync('git', ['show', revision + ':' + rel], {
+  cwd: root, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024,
+});
 function between(text, start, end) {
   const a = text.indexOf(start), b = text.indexOf(end, a);
   assert.ok(a >= 0 && b > a, `Source seam missing: ${start}`);

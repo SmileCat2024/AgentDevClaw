@@ -247,6 +247,7 @@ function _messagesEqual(a, b) {
   if ((a.content || '') !== (b.content || '')) return false;
   if ((a.reasoning || '') !== (b.reasoning || '')) return false;
   if ((a.toolCallId || '') !== (b.toolCallId || '')) return false;
+  if ((a._ts ?? null) !== (b._ts ?? null)) return false;
   if (JSON.stringify(a.images || []) !== JSON.stringify(b.images || [])) return false;
   const ac = a.toolCalls, bc = b.toolCalls;
   const acLen = ac ? ac.length : 0;
@@ -260,13 +261,13 @@ function _messagesEqual(a, b) {
   return true;
 }
 
-export function findFirstChangedMessageIndex(nextMessages, previousMessages) {
+export function findFirstChangedMessageIndex(nextMessages, previousMessages, from = 0) {
   if (!Array.isArray(nextMessages) || !Array.isArray(previousMessages)) {
     return 0;
   }
 
   const length = Math.min(nextMessages.length, previousMessages.length);
-  for (let i = 0; i < length; i++) {
+  for (let i = from; i < length; i++) {
     if (!_messagesEqual(nextMessages[i], previousMessages[i])) {
       return i;
     }
@@ -537,8 +538,8 @@ export async function checkGlobalChoiceAlerts() {
 
 // ── 兼容桥（KernelState，auto-title 域）─────────────────────────────────────────
 // 仍有 classic 消费方的入口逐键上桥（消费方都是晚绑定闭包，调用发生在轮询/装载期）：
-//   markAutoTitleCandidate       ← app-main.js（消息 probe host.markTitle）
-//   findFirstChangedMessageIndex ← app-main.js（消息 probe host.firstChanged）
+//   markAutoTitleCandidate       ← app-main.js（消息同步 host.markTitle）
+//   findFirstChangedMessageIndex ← app-main.js（消息同步 host.firstChanged）
 //   tryAutoTitleGeneration       ← app-main.js（运行时轮询 host.title）
 //   checkGlobalChoiceAlerts      ← app-main.js（轮询周期 host.checkChoices）
 // recheckAutoTitleCandidate 已改由 agent-data-loader.js 直接 import，桥已注销。

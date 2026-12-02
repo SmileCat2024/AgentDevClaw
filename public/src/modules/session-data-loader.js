@@ -42,16 +42,15 @@ export function createSessionDataLoader(host) {
       };
       // Independent producers share one visit token. Body paint never waits for
       // auxiliary panels, tools or detail, and their failures cannot discard it.
+      const paintInitialMessages = ({ current }) => {
+        host.recheckTitle();
+        if (current.messages.length > 0) host.clearLoading();
+        host.updateRollback();
+        host.render(current);
+      };
       const messages = loadPart('messages', async () => {
-        const data = await fetchJson('messages');
-        if (!Array.isArray(data?.messages)) throw new Error('Invalid runtime messages snapshot');
-        if (!host.isCurrent(token) || !host.messagesCurrent(token)) return;
-        host.patch(token, { messages: host.attachTimestamps(data.messages, data.timestamps) }, ({ current }) => {
-          host.recheckTitle();
-          if (current.messages.length > 0) host.clearLoading();
-          host.updateRollback();
-          host.render(current);
-        });
+        const outcome = await host.syncMessages(token, { wake: false, render: paintInitialMessages });
+        if (outcome === 'handled404') throw new Error('Message sync: runtime no longer exists (HTTP 410)');
       });
       const tools = loadPart('tools', async () => {
         const payload = await fetchJson('tools');

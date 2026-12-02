@@ -273,7 +273,7 @@ export const THREAD_BASE_ENDPOINTS = [
   // 运行时数据加载链（真实 switchAgent → loadAgentData）读的同一组端点：
   // 会话、消息、工具、钩子、overview、todo、输入请求与通知预热。
   /^\/api\/agents\/[^/]+\/(notification|queued-inputs|user-turn|detail)$/,
-  /^\/api\/agents\/[^/]+\/(sessions|messages|tools|hooks|overview|todo|input-requests|connection)/,
+  /^\/api\/agents\/[^/]+\/(sessions|message-sync|tools|hooks|overview|todo|input-requests|connection)/,
   /^\/api\/templates\/feature(\?|$)/,
   /^\/api\/mcp-info$/,
   /^\/api\/logs$/,
@@ -337,7 +337,7 @@ export async function withThreadCaseEnv(options, fn) {
   const baseFetch = fetchImpl || (async (url) => ({
     ok: true,
     status: 200,
-    json: async () => String(url).split('?')[0].endsWith('/messages') ? { messages: [] }
+    json: async () => String(url).split('?')[0].endsWith('/message-sync') ? { messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [], timestamps: [] }
       : ({ ok: true, agents: [], connected: [], threads: [], sessions: [], logs: [] }),
     text: async () => '',
   }));

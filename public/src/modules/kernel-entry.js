@@ -24,7 +24,7 @@ import './session-view-commit-host.js';
 import './runtime-status-loader-host.js';
 import './session-data-loader-host.js';
 import './poll-coordinator-host.js';
-import './message-probe-host.js';
+import './message-sync-host.js';
 import './metadata-commit-host.js';
 import './runtime-poll-host.js';
 import './poll-cycle-host.js';

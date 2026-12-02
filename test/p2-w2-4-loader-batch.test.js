@@ -128,10 +128,10 @@ describe('P2-4L 接口面：具名导出且不造 bridge', () => {
 
       const host = mod.createSessionDataLoaderHost();
       for (const key of ['isUiOnly', 'setRuntime', 'apply', 'capture', 'isCurrent',
-        'messagesCurrent', 'patch', 'focused', 'activePanel', 'fetch', 'notify',
+        'patch', 'focused', 'activePanel', 'fetch', 'notify',
         'resetSurface', 'render', 'renderPanel', 'clearTemplates', 'loadTemplates',
         'refreshBadges', 'resetRuntimeStatus', 'activateCollapse', 'clearRecap',
-        'emptyTodo', 'attachTimestamps', 'recheckTitle', 'clearLoading', 'updateRollback',
+        'emptyTodo', 'recheckTitle', 'clearLoading', 'updateRollback',
         'templateNames', 'warmTemplates', 'updateContext', 'updateModel', 'updateThinking',
         'updatePlan', 'loadDetail', 'loadLogs', 'warn', 'error']) {
         assert.equal(typeof host[key], 'function', `session host 缺少 ${key}`);
@@ -174,8 +174,8 @@ describe('P2-4L 原厂商行为（真实 ESM 整图）', () => {
     const fetchImpl = async (url) => {
       const target = String(url);
       calls.push(target);
-      if (target.endsWith('/messages')) {
-        return jsonResponse({ messages: [{ role: 'user', content: 'hi' }], timestamps: [1700000000000] });
+      if (target.split('?')[0].endsWith('/message-sync')) {
+        return jsonResponse({ messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [{ role: 'user', content: 'hi' }], timestamps: [1700000000000] });
       }
       if (target.endsWith('/tools')) return jsonResponse([]);
       if (target.endsWith('/hooks')) return jsonResponse({ lifecycleOrder: [], features: [], hooks: [] });
@@ -215,9 +215,9 @@ describe('P2-4L 原厂商行为（真实 ESM 整图）', () => {
       await loadAgentData('runtime-a');
 
       // 请求集合：正文 + 辅助面板 + 详情 + 运行时状态 + 切换后的模板映射
-      for (const suffix of ['/messages', '/tools', '/hooks', '/overview', '/todo', '/input-requests',
+      for (const suffix of ['/message-sync', '/tools', '/hooks', '/overview', '/todo', '/input-requests',
         '/notification', '/connection']) {
-        assert.ok(calls.some((url) => url.endsWith(suffix)), `缺少请求 ${suffix}`);
+        assert.ok(calls.some((url) => url.split('?')[0].endsWith(suffix)), `缺少请求 ${suffix}`);
       }
       assert.ok(calls.some((url) => url.includes('/api/templates/feature?agentId=runtime-a')));
       assert.ok(calls.some((url) => url.includes('/protoclaw/agent_detail?agentId=runtime-a')));
@@ -250,8 +250,8 @@ describe('P2-4L 原厂商行为（真实 ESM 整图）', () => {
     const fetchImpl = async (url) => {
       const target = String(url);
       calls.push(target);
-      if (target.endsWith('/messages')) {
-        return jsonResponse({ messages: [{ role: 'user', content: 'body' }], timestamps: [1700000001000] });
+      if (target.split('?')[0].endsWith('/message-sync')) {
+        return jsonResponse({ messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [{ role: 'user', content: 'body' }], timestamps: [1700000001000] });
       }
       if (target.endsWith('/hooks')) throw new Error('hooks boom');
       if (target.endsWith('/notification')) return jsonResponse({});

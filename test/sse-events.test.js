@@ -218,18 +218,17 @@ describe('sse-events: event publishing', () => {
     assert.equal(frame.data.data.callActive, true);
   });
 
-  it('messages event passes probe inline', async (t) => {
+  it('messages event identifies the runtime without carrying a change hint or body', async (t) => {
     const fake = makeFakeWorker();
     const h = makeHarness(t, { worker: fake.worker });
     await h.start();
     const s = await h.openStream();
     await s.readUntil(hasHello);
-    fake.emit({ kind: 'messages', agentId: 'a1', probe: { seq: 3, count: 10, changeKind: 'append', sinceIndex: 9, fakeFullBytes: 0 } });
+    fake.emit({ kind: 'messages', agentId: 'a1' });
     assert.ok(await s.readUntil((tx) => tx.includes('event: messages')));
 
     const frame = events(s.state.text).find((f) => f.event === 'messages');
-    assert.equal(frame.data.probe.seq, 3);
-    assert.equal(frame.data.probe.changeKind, 'append');
+    assert.deepEqual(frame.data, { kind: 'messages', agentId: 'a1' });
   });
 
   it('connection event passes state flags', async (t) => {
@@ -399,18 +398,17 @@ describe('sse-events: coalescing window', () => {
     assert.deepEqual(frames.map((f) => f.data.agentId).sort(), ['a1', 'a2']);
   });
 
-  it('messages keeps only the latest probe per agent', async (t) => {
+  it('coalesces repeated message wakeups for one runtime', async (t) => {
     const fake = makeFakeWorker();
     const h = makeHarness(t, { worker: fake.worker });
     await h.start();
     const s = await h.openStream();
     await s.readUntil(hasHello);
-    fake.emit({ kind: 'messages', agentId: 'a1', probe: { seq: 5, count: 1, changeKind: 'append', sinceIndex: 0, fakeFullBytes: 0 } });
-    fake.emit({ kind: 'messages', agentId: 'a1', probe: { seq: 6, count: 2, changeKind: 'tail', sinceIndex: 1, fakeFullBytes: 0 } });
+    fake.emit({ kind: 'messages', agentId: 'a1' });
+    fake.emit({ kind: 'messages', agentId: 'a1' });
     assert.ok(await s.readUntil((tx) => (tx.match(/: hb/g) || []).length >= 2));
     const frames = events(s.state.text).filter((f) => f.event === 'messages');
-    assert.equal(frames.length, 1);
-    assert.equal(frames[0].data.probe.seq, 6);
+    assert.deepEqual(frames.map(frame => frame.data), [{ kind: 'messages', agentId: 'a1' }]);
   });
 
   it('connection merge keeps latest state and OR-merges reconnected', async (t) => {

@@ -1457,6 +1457,7 @@ function buildChatRenderSignature(messages) {
     const renderState = {
       index,
       role: msg.role || '',
+      timestamp: msg._ts ?? null,
       content: msg.content || '',
       reasoning: msg.reasoning || '',
       toolCallId: msg.toolCallId || '',

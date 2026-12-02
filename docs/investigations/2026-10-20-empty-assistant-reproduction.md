@@ -12,7 +12,7 @@
 
 ## 反馈回路
 
-脚本：[scripts/experiments/empty-assistant-replay.mjs](../../scripts/experiments/empty-assistant-replay.mjs)。
+脚本：[scripts/experiments/empty-assistant-replay.mjs](../../scripts/experiments/empty-assistant-replay.mjs)。这是历史实验，默认从修复提交 `d1506d1e` 读取源码；不加载当前工作树的消息同步实现。
 
 使用真实 Chromium，加载目标版本的生产 CSS、Markdown/JSON 模板、SessionView、消息 diff、`runMessagesProbeCycle`、append/tail/full 渲染及过程可见性代码。消息接口用内存快照模拟，排除网络、凭证与模型输出随机性；无关壳层、滚动结算被简化。虚拟化实验在注入消息期间暂停 scroll 监听，主动设置阅读窗口，用于隔离消息到达对窗口的影响，**不是完整 SSE 网络端到端实验**。
 

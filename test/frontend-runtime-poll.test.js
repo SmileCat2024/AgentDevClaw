@@ -14,7 +14,7 @@ function fixture(overrides = {}) {
     syncInput: () => events.push('input'), title: () => events.push('title'), tail: async () => true,
     schedule: delay => events.push(['schedule', delay]), fastInterval: () => 1000, interval: () => 3000,
     fetch: async url => { requested.push(url); return { status: 200, ok: true, json: async () => ({}) }; },
-    notFound: async () => events.push('404'), messages: async () => 'committed',
+    notFound: async () => events.push('404'), syncMessages: async () => 'committed',
     probe: () => null, metadata: () => true, ...overrides,
   };
   return { ...createRuntimePoll(host), host, events, requested };
@@ -46,7 +46,7 @@ for (const lostAt of ['fetch', 'json']) {
         if (lostAt === 'fetch') current = false;
         return { status: 200, ok: true, json: async () => { current = false; return {}; } };
       },
-      messages: async () => { assert.fail('stale view reached messages'); },
+      syncMessages: async () => 'stale',
       metadata: () => { assert.fail('stale view reached metadata'); },
     });
     await f.runRuntimePoll();
@@ -59,7 +59,11 @@ for (const messages404 of [false, true]) {
     const f = fixture({
       sseActive: () => false,
       fetch: async () => ({ status: messages404 ? 200 : 404, ok: true, json: async () => ({}) }),
-      messages: async () => 'handled404',
+      syncMessages: async (token, { onNotFound }) => {
+        if (!messages404) return 'committed';
+        await onNotFound(token);
+        return 'handled404';
+      },
       metadata: () => { assert.fail('404 must not publish metadata'); },
     });
     await f.runRuntimePoll();

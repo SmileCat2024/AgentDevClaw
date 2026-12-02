@@ -7,8 +7,10 @@ const policy = createRuntimeNotFound({
   ...window.createRuntimeNotFoundHost(),
   isCurrent: isSessionViewTokenCurrent,
   patch: commitSessionViewPatch,
-  loadAgents,
-  schedule: schedulePoll,
+  // The session loader reaches this host through message sync. Resolve the
+  // snapshot loader binding only when recovery runs, after the graph is ready.
+  loadAgents: (...args) => loadAgents(...args),
+  schedule: (...args) => schedulePoll(...args),
 });
 export const { handleCoreResponsesNotFound } = policy;
 window.KernelState.defineKey('runtime-not-found', 'handleCoreResponsesNotFound', handleCoreResponsesNotFound);

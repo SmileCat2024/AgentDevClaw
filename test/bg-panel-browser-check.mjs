@@ -312,7 +312,13 @@ function createMockServer() {
         sendJson(res, { error: 'unknown runtime' }, 404);
         return;
       }
-      if (endpoint === 'messages') return sendJson(res, MESSAGES);
+      if (endpoint === 'message-sync') {
+        const { messages, timestamps = messages.map(() => null) } = MESSAGES;
+        const version = 'fixture.1';
+        return sendJson(res, new URL(req.url, 'http://local').searchParams.get('from') === version
+          ? { messageSync: { kind: 'unchanged', version } }
+          : { messageSync: { kind: 'snapshot', version }, messages, timestamps });
+      }
       if (endpoint === 'tools') return sendJson(res, []);
       if (endpoint === 'hooks' || endpoint === 'overview') return sendJson(res, {});
       if (endpoint === 'todo') return sendJson(res, {});

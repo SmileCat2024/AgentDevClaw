@@ -22,7 +22,6 @@ import { currentRuntimeAgentId, setCurrentRuntimeAgentId } from './orchestration
 import { focusedAgentId } from './agent-store-state.js';
 import { activeFeaturePanel } from './render-entry-state.js';
 import {
-  isSessionViewMessagesCurrent,
   isSessionViewTokenCurrent,
   commitSessionViewPatch,
   commitSessionViewState,
@@ -33,7 +32,6 @@ import {
   collectTemplateNames,
   warmTemplatesInBackground,
 } from './template-engine.js';
-import { attachMessagesTimestamps } from './message-timeline.js';
 import { recheckAutoTitleCandidate } from './auto-title.js';
 import { clearChatLoadingSession } from './chat-loading-host.js';
 import { clearRecapForNewMessage } from './p2-w2-3a-recap-state.js';
@@ -52,7 +50,6 @@ export function createSessionDataLoaderHost() {
     apply: (patch) => window.applySessionViewPatch(patch),
     capture: (id) => window.captureSessionViewToken(id),
     isCurrent: (token) => isSessionViewTokenCurrent(token),
-    messagesCurrent: (token) => isSessionViewMessagesCurrent(token),
     patch: (...args) => commitSessionViewPatch(...args),
     focused: () => focusedAgentId,
     activePanel: () => activeFeaturePanel,
@@ -82,7 +79,6 @@ export function createSessionDataLoaderHost() {
     clearRecap: () => { clearRecapForNewMessage(); },
     // 桥接期：定义于 todo-plan（计划面板与首屏 rail 同步交互绑定，随联合迁移收敛）
     emptyTodo: () => window.getEmptyTodoPlan(),
-    attachTimestamps: (...args) => attachMessagesTimestamps(...args),
     recheckTitle: () => recheckAutoTitleCandidate(),
     clearLoading: () => clearChatLoadingSession(),
     updateRollback: () => updateRollbackActionVisibility(),

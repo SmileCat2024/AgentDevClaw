@@ -5,7 +5,12 @@ export function createRuntimePoll(host) {
     const token = host.capture();
     const runtimeId = token.runtimeId;
     const forceFull = host.consumeForceFull();
-    const sse = host.sseActive() && !forceFull;
+    const sse = host.sseActive() && !forceFull && !String(runtimeId).startsWith('remote:');
+    // Body sync starts before the auxiliary requests. With live notifications,
+    // this also checks for a missed last event even if other SSE events arrive.
+    const bodyReconcile = host.syncMessages(token, {
+      wake: forceFull, minInterval: sse ? 30_000 : 0, onNotFound: host.notFound,
+    }).catch(error => { host.warn?.(error); return 'unavailable'; });
     const statusTask = sse ? host.guard(runtimeId, token) : host.status(runtimeId, token);
     if (sse) {
       await statusTask;
@@ -31,9 +36,10 @@ export function createRuntimePoll(host) {
     }
     const overviewJson = await overviewRes.json();
     if (!host.isCurrent(token)) { host.schedule(host.fastInterval()); return; }
-    const outcome = await host.messages(token, host.probe(overviewJson));
-    if (outcome === 'handled404') { await host.notFound(token); return; }
-    if (outcome !== 'committed') { host.schedule(host.fastInterval()); return; }
+    if (await bodyReconcile === 'handled404' || !host.isCurrent(token)) {
+      host.schedule(host.fastInterval());
+      return;
+    }
     // Messages have already painted before waiting for auxiliary status work.
     const focusedStatus = await statusTask;
     await host.refreshCalls(host.agents(), {

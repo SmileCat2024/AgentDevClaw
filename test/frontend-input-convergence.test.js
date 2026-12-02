@@ -326,7 +326,6 @@ function createSseGraphHostStubs({ container, pollState } = {}) {
   return {
     createAgentCallStatesHost: () => ({}),
     createMetadataCommitHost: () => ({}),
-    createMessageProbeHost: () => ({}),
     createAgentSnapshotLoaderHost: () => ({}),
     createRuntimeNotFoundHost: () => ({}),
     // 轮询协调器宿主（生产由 app-main 提供）：input-actions / choice-input 已改为
@@ -374,7 +373,6 @@ function createSseGraphHostStubs({ container, pollState } = {}) {
     createAgentCallStatesHost: () => ({}),
     createAgentSnapshotLoaderHost: () => ({ state: { suppressRender: true } }),
     createMetadataCommitHost: () => ({}),
-    createMessageProbeHost: () => ({}),
     createSessionDataLoaderHost: () => ({}),
     createRuntimeStatusLoaderHost: () => ({}),
     createRuntimeNotFoundHost: () => ({}),
