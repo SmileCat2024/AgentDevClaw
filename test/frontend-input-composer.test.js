@@ -349,9 +349,6 @@ function buildInputGlobals(doc, state, getRuntimeAgentId) {
     _setActionBtnSend: () => {},
     _setActionBtnStop: () => {},
     _setActionBtnSending: () => {},
-    _beginSubmitFeedbackWindow: () => {},
-    _endSubmitFeedbackWindow: () => {},
-    _nextPaint: async () => {},
     autoResize: () => {},
     updateInputModelSwitcher: () => {},
     updateThinkingEffortSwitcher: () => {},
@@ -794,54 +791,88 @@ describe('composer session draft isolation (ticket 036)', () => {
     assert.equal(taRestore.value, 'hello session a');
   }));
 
-  it('routes the send button through pending prompt activation', () => withInputCase((ctx) => {
-    const calls = [];
-    ctx.window.ClawSlash = {
-      submitWithPendingPrompts: (textarea, submit) => {
-        calls.push({ textarea, submit });
-      },
-    };
-    ctx.run('renderInputRequests([])');
-    const textarea = ctx.run("document.getElementById('input-persistent')");
-    const sendButton = ctx.run("document.getElementById('persistent-action-btn')");
-    sendButton.onclick();
-    assert.equal(calls.length, 1, 'send button delegates through prompt activation');
-    assert.equal(calls[0].textarea, textarea);
-    assert.equal(typeof calls[0].submit, 'function');
-
-    // 待应答 lease 在场时发送按钮仍是同一枚、同一路径：不做端点绑定切换。
-    renderInputSurfaceWithLease(ctx, { requestId: 'r1' });
-    const requestButton = ctx.run("document.querySelector('.persistent-action-btn')");
-    requestButton.onclick();
-    assert.equal(calls.length, 2, 'request send button delegates through the same prompt activation');
-    assert.equal(calls[1].textarea, textarea);
-    assert.equal(typeof calls[1].submit, 'function');
-  }));
-
-  it('activates pending prompts before invoking the supplied submit path and hands refs to the payload consumer', async () => {
-    const invokeCalls = [];
-    await withInputEsmCase({
-      globals: {
-        fetch: slashFetchStub(invokeCalls),
-        getCurrentRuntimeRecord: () => ({ id: 'agent-1' }),
-        SessionReference: { activeKey: () => 'session-a' },
-      },
-    }, async ({ c }) => {
-      const { ClawSlash, SlashMenu } = await c.load(SLASH_MENU);
-      const ta = mountSlashTextarea(c, '/grill-me 请审查方案');
-      mountPromptPill(c, SlashMenu, ta, { name: 'skill.grill-me', ref: 'skill.grill-me' }, '/grill-me 请审查方案');
-      assert.equal(ta.value, '请审查方案', '选中 prompt 命令只消费命令段，正文保留');
-
-      let submittedText = null;
-      await ClawSlash.submitWithPendingPrompts(ta, async () => {
-        submittedText = String(ta.value);
+  for (const trigger of ['Enter', 'button']) {
+    it(`sends the captured text and skill through ${trigger} without touching the next draft`, async () => {
+      const calls = [];
+      const posted = Promise.withResolvers();
+      const receipt = Promise.withResolvers();
+      await withInputEsmCase({
+        globals: {
+          ...slashTargetGlobals(),
+          fetch: async (url, options) => {
+            if (options?.method === 'POST') calls.push(url);
+            if (url === '/api/agents/agent-1/user-turn') {
+              posted.resolve(JSON.parse(options.body));
+              return receipt.promise;
+            }
+            return { ok: true, json: async () => ({ ok: true, commands: [] }) };
+          },
+        },
+      }, async ({ c }) => {
+        const { SlashMenu } = await c.load(SLASH_MENU);
+        c.read('renderInputRequests([])');
+        const ta = c.document.getElementById('input-persistent');
+        mountPromptPill(c, SlashMenu, ta, { name: 'skill.grill-me' }, '/grill-me abc');
+        assert.equal(ta.value, 'abc');
+        const send = trigger === 'Enter'
+          ? ta.onkeydown({ key: 'Enter', preventDefault() {} })
+          : c.document.getElementById('persistent-action-btn').onclick();
+        assert.equal(ta.value, '');
+        assert.equal(c.document.getElementById('slash-prompt-bar'), null);
+        ta.value += 'X';
+        ta.oninput();
+        const payload = await posted.promise;
+        assert.equal(payload.text, '/grill-me abc');
+        assert.deepEqual(payload.capabilityActivations, ['skill.grill-me']);
+        assert.equal(ta.value, 'X');
+        receipt.resolve({ ok: true, json: async () => ({ delivery: 'queued', id: 'first' }) });
+        await send;
+        assert.equal(ta.value, 'X');
+        assert.equal(c.read("_sessionInputCache['session-a']"), 'X');
+        assert.deepEqual(calls, ['/api/agents/agent-1/user-turn'], 'the skill travels with the message, not a separate action');
       });
-      assert.equal(submittedText, '/grill-me 请审查方案');
-      assert.deepEqual([...ClawSlash.consumeActivations()], ['skill.grill-me']);
-      assert.deepEqual(invokeCalls, ['skill.grill-me'], '激活走真实 capability_invoke 投递');
-      assert.equal(c.read("document.getElementById('slash-prompt-bar')"), null, '激活成功后 pill 消费清空');
     });
-  });
+  }
+
+  for (const status of [409, 503]) {
+    it(`preserves the next draft after HTTP ${status} and recovers the first without sending it again`, async () => {
+      const receipt = Promise.withResolvers();
+      const posts = [];
+      const toasts = [];
+      await withInputEsmCase({ globals: {
+        ...slashTargetGlobals(),
+        fetch: async (url, options) => {
+          if (options?.method !== 'POST') return { ok: true, json: async () => ({ ok: true, commands: [] }) };
+          posts.push(JSON.parse(options.body));
+          return receipt.promise;
+        },
+      } }, async ({ c }) => {
+        const { SlashMenu } = await c.load(SLASH_MENU);
+        c.window.ClawToast = { show: value => toasts.push(value), dismiss() {} };
+        c.read('renderInputRequests([])');
+        const ta = c.document.getElementById('input-persistent');
+        mountPromptPill(c, SlashMenu, ta, { name: 'skill.grill-me' }, '/grill-me abc');
+        const send = ta.onkeydown({ key: 'Enter', preventDefault() {} });
+        ta.value = 'next';
+        ta.oninput();
+        receipt.resolve({ ok: false, status, json: async () => ({ error: 'request failed' }) });
+        await send;
+        assert.equal(ta.value, 'next');
+        assert.equal(c.document.getElementById('slash-prompt-bar'), null);
+        const notice = toasts.at(-1);
+        assert.ok(notice?.action, 'the first draft remains recoverable');
+        if (status === 503) assert.match(notice.title, /未确认|not confirmed/);
+        notice.action.onClick();
+        assert.equal(ta.value, 'next', 'recovery must not overwrite the next draft');
+        ta.value = '';
+        ta.oninput();
+        notice.action.onClick();
+        assert.equal(ta.value, 'abc');
+        assert.match(c.document.getElementById('slash-prompt-bar').innerHTML, /grill-me/);
+        assert.equal(posts.length, 1, 'recovering a draft does not resend it');
+      });
+    });
+  }
 
   it('rebinds the slash prompt pill bar on session switch only', () => withInputCase((ctx) => {
     let rebound = 0;
@@ -954,71 +985,50 @@ describe('slash prompt pill session isolation (attachment buckets per session)',
 
       const taB = mountComposer(c);
       taB.value = 'hello from b';
-      let submittedB = false;
-      await ClawSlash.submitWithPendingPrompts(taB, async () => { submittedB = true; });
-      assert.equal(submittedB, true, 'B 无 pill：发送照常');
-      assert.equal(taB.value, 'hello from b', 'B 的消息文本不加命令前缀');
-      assert.deepEqual(invokeCalls, [], 'B 的发送不得 invoke A 的 pill');
-      assert.equal(ClawSlash.consumeActivations(), null, 'B 的发送不携带激活 refs');
+      assert.deepEqual(ClawSlash.takePrompts(), [], 'B does not take A’s selection');
+      assert.deepEqual(invokeCalls, [], 'switching conversations does not invoke a skill');
 
       // 切回会话 A：pill 恢复显示（回归点：切会话即清空的旧行为导致丢失）
       switchSession(c, state, 'session-a', 'agent-1');
       assert.equal(pillNames(c), 1, '切回会话 A 后 pill 必须恢复显示');
       assert.deepEqual(pillLabels(c), ['grill-me'], '恢复的是会话 A 原来那条 pill（命令身份不变）');
 
-      // A 内提交：invoke 只针对 A 的 pill，refs 移交，A 桶消费清空
-      const taA = c.read("document.getElementById('input-persistent')");
-      taA.value = '请审查方案';
-      let submittedText = null;
-      await ClawSlash.submitWithPendingPrompts(taA, async () => { submittedText = String(taA.value); });
-      assert.equal(submittedText, '/grill-me 请审查方案');
-      assert.deepEqual([...ClawSlash.consumeActivations()], ['skill.grill-me']);
-      assert.deepEqual(invokeCalls, ['skill.grill-me'], 'A 的提交只 invoke A 的 pill');
-      assert.equal(pillNames(c), null, '提交成功后 A 桶清空、bar 移除');
+      const prompts = ClawSlash.takePrompts();
+      assert.equal(pillNames(c), null, 'taking the selection removes it immediately');
+      assert.deepEqual(ClawSlash.preparePrompts(prompts, '请审查方案'), {
+        text: '/grill-me 请审查方案', capabilityActivations: ['skill.grill-me'],
+      });
+      assert.deepEqual(invokeCalls, [], 'preparing a skill does not invoke the runtime');
     });
   });
 
-  it('submit is pinned to its session: mid-flight switch keeps pills in the original bucket and never submits', async () => {
-    const invokeCalls = [];
-    const calls = { count: 0 };
+  it('restores the whole captured draft to the original conversation if navigation wins before delivery', async () => {
+    const posts = [];
     await withInputEsmCase({
       globals: (state) => ({
-        // 第一次 invoke 期间切走会话：模拟 await 窗口内的会话切换
-        fetch: async (url, options = {}) => {
-          if (String(url) === '/protoclaw/capability_invoke') {
-            calls.count += 1;
-            invokeCalls.push(JSON.parse(options.body || '{}').ref);
-            if (calls.count === 1) { state.liveKey = 'session-b'; state.syncIdentity(); }
-            return { ok: true, status: 200, json: async () => ({ ok: true, result: 'ok' }) };
-          }
-          return { ok: true, status: 200, json: async () => ({ ok: true, commands: [] }) };
+        fetch: async (url, options) => {
+          if (options?.method === 'POST') posts.push(url);
+          return { ok: true, json: async () => ({ ok: true, commands: [] }) };
         },
         ...slashTargetGlobals(),
         SessionReference: { activeKey: () => state.liveKey },
       }),
     }, async ({ c, state }) => {
-      const { ClawSlash, SlashMenu } = await c.load(SLASH_MENU);
+      const { SlashMenu } = await c.load(SLASH_MENU);
       const ta = mountComposer(c);
-      mountPromptPill(c, SlashMenu, ta, PILL_CMD);
-      mountPromptPill(c, SlashMenu, ta, { name: 'skill.some-other', ref: 'skill.some-other' });
-      assert.equal(pillNames(c), 2);
-      assert.deepEqual(pillLabels(c), ['grill-me', 'some-other'], '两条 pill 的身份与挂载顺序');
-
-      ta.value = 'A 的消息';
-      let submitted = false;
-      await ClawSlash.submitWithPendingPrompts(ta, async () => { submitted = true; });
-      assert.deepEqual(invokeCalls, ['skill.grill-me'],
-        '切走前的第一次 invoke 已发出，后续 invoke 阻断');
-      assert.equal(submitted, false, '会话已切走：A 的消息文本不得投进 B');
-      assert.equal(ClawSlash.consumeActivations(), null, '激活 refs 不移交发送管线');
-
-      // 切回 A：两个 pill 都还在原会话桶（切回后仍可发送）
-      state.liveKey = 'session-a';
-      c.window.currentRuntimeAgentId = 'agent-1';
-      c.window.__syncInputIdentity();
-      c.read('currentInputRequests = []; renderInputRequests([])');
-      assert.equal(pillNames(c), 2, 'pill 留在原会话桶，切回后仍可发送');
-      assert.deepEqual(pillLabels(c), ['grill-me', 'some-other'], '原会话桶里的 pill 身份未变');
+      mountPromptPill(c, SlashMenu, ta, { name: 'skill.some-other' });
+      mountPromptPill(c, SlashMenu, ta, PILL_CMD, '/grill-me A 的消息');
+      const send = ta.onkeydown({ key: 'Enter', preventDefault() {} });
+      switchSession(c, state, 'session-b', 'agent-2');
+      ta.value = 'B 的草稿';
+      ta.oninput();
+      await send;
+      assert.deepEqual(posts, []);
+      assert.equal(ta.value, 'B 的草稿');
+      assert.equal(pillNames(c), null);
+      switchSession(c, state, 'session-a', 'agent-1');
+      assert.equal(ta.value, 'A 的消息');
+      assert.deepEqual(pillLabels(c), ['some-other', 'grill-me']);
     });
   });
 });
@@ -1380,106 +1390,6 @@ describe('input surface mode matrix (contract §3, ticket 036)', () => {
     assert.equal(composer.readInputSurfaceModeState([], true).hasThreadAwaitTarget, false);
     assert.equal(composer.resolveInputSurfaceMode(composer.readInputSurfaceModeState([], true)), 'hidden');
   }));
-});
-
-// ── 图片附件：转存 await 期间的移除竞态 + 按会话分桶（真实实现）─────────────
-// persistent-input 迁 ESM 后不再按源码切片重放：两个用例直接驱动真实
-// `_resolvePendingImagesForTarget` / `clearPendingInputImages`，网络面用可控的
-// fetch 桩把「转存请求在途」这一窗口显式打开。
-
-function withImageCase(label, fn) {
-  return withP2EsmCase(inputModuleCaseOptions(label), async (c) => {
-    const persistent = await c.load(PERSISTENT_INPUT);
-    return fn({ c, persistent, seam: persistent.__testInputState });
-  });
-}
-
-describe('pending image removal race during await (remote image review S1)', () => {
-  it('drop removal during the transfer await: removed entry never sent, kept entry always sent', async () => {
-    await withImageCase('image-race-drop', async ({ persistent, seam }) => {
-      const realFetch = globalThis.fetch;
-      let releaseTransfer = null;
-      globalThis.fetch = () => new Promise((resolve) => {
-        releaseTransfer = () => resolve({ ok: true, status: 200, json: async () => ({ path: '/images/transferred.png' }) });
-      });
-      try {
-        // 目标宿主机是本地：_hostKey 不一致的条目必须转存（走 fetch —— 在途窗口）
-        const removed = { source: 'removed', path: '/images/old.png', mediaType: 'image/png', _hostKey: 'remote:conn-1', _uploadPromise: null };
-        const kept = { source: 'kept', path: '/images/kept.png', mediaType: 'image/png', _hostKey: 'local', _uploadPromise: null };
-        const bucket = seam.imageBucket;
-        bucket.push(removed, kept);
-
-        const pending = persistent._resolvePendingImagesForTarget('agent-1', 'default');
-        // 等转存请求真正发出，再模拟用户点「移除」（UI 动作 splice 同一个桶）
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        bucket.splice(bucket.indexOf(removed), 1);
-        releaseTransfer();
-
-        const outcome = await pending;
-        assert.deepEqual(outcome.images.map((img) => String(img.path)), ['/images/kept.png'],
-          'await 期间被移除的附件不得随消息发送');
-        assert.equal(outcome.failedCount, 0, '用户主动移除不算上传失败');
-      } finally {
-        globalThis.fetch = realFetch;
-      }
-    });
-  });
-
-  it('removal racing a failed transfer: user-removed entry is not counted as failure (review R1)', async () => {
-    await withImageCase('image-race-failure', async ({ persistent, seam }) => {
-      const realFetch = globalThis.fetch;
-      let rejectTransfer = null;
-      globalThis.fetch = () => new Promise((_resolve, reject) => {
-        rejectTransfer = () => reject(new Error('tunnel reset after removal'));
-      });
-      try {
-        const removed = { source: 'removed', path: '/images/old.png', mediaType: 'image/png', _hostKey: 'remote:conn-1', _uploadPromise: null };
-        const kept = { source: 'kept', path: '/images/kept.png', mediaType: 'image/png', _hostKey: 'local', _uploadPromise: null };
-        const bucket = seam.imageBucket;
-        bucket.push(removed, kept);
-
-        const pending = persistent._resolvePendingImagesForTarget('agent-1', 'default');
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        bucket.splice(bucket.indexOf(removed), 1);
-        rejectTransfer();
-
-        const outcome = await pending;
-        assert.deepEqual(outcome.images.map((img) => String(img.path)), ['/images/kept.png'],
-          '失败与移除同窗口时，移除者不发送、保留者照常发送');
-        assert.equal(outcome.failedCount, 0, '已移除附件的转存失败不得计入 failedCount');
-      } finally {
-        globalThis.fetch = realFetch;
-      }
-    });
-  });
-});
-
-// ── 图片附件会话隔离：按会话 key 分桶，挂载/消费/清空互不串扰 ─────────────
-describe('pending image session isolation (attachment buckets per session)', () => {
-  it('keeps per-session buckets: no carry-over on switch, clear scoped to the sending session', async () => {
-    await withImageCase('image-buckets', async ({ c, persistent, seam }) => {
-      let activeKey = 'rt-a::sess-a';
-      c.window.SessionReference = { activeKey: () => activeKey };
-
-      const imgA = { source: 'img-a', path: '/images/img-a.png', mediaType: 'image/png', _hostKey: 'local', _uploadPromise: null };
-      seam.imageBucket.push(imgA);
-      const visibleInA = seam.imageBucket.length;
-      // 切换到会话 B：输入框读 B 桶，A 的附件不可见（预览随当前桶渲染）
-      activeKey = 'rt-b::sess-b';
-      const visibleInB = seam.imageBucket.length;
-      seam.imageBucket.push({ source: 'img-b', path: '/images/img-b.png', mediaType: 'image/png', _hostKey: 'local', _uploadPromise: null });
-      // 会话 A 发送：resolve / 清空只作用于 A 的桶（发送时刻同步捕获的 key）
-      const resolved = await persistent._resolvePendingImagesForTarget('agent-a', 'rt-a::sess-a');
-      persistent.clearPendingInputImages('rt-a::sess-a');
-
-      assert.equal(visibleInA, 1, '挂载时刻附件属于挂载会话的桶');
-      assert.equal(visibleInB, 0, '切换会话后输入框不得残留上一会话的图片');
-      assert.deepEqual(resolved.images.map((img) => String(img.path)), ['/images/img-a.png'], 'resolve 只消费发送会话的桶');
-      assert.equal(resolved.failedCount, 0);
-      assert.equal((seam.pendingImageBuckets.get('rt-a::sess-a') || []).length, 0, '发送成功的会话桶被清空');
-      assert.equal(seam.pendingImageBuckets.get('rt-b::sess-b').length, 1, '其他会话挂载的附件不受发送清空影响');
-    });
-  });
 });
 
 // ── 队列气泡：输入身份过滤 + 会话隔离投影（user-turn kind 适配）──────────

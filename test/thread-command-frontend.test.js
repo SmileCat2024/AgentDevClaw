@@ -193,7 +193,7 @@ describe('thread direct delivery restores consumed pills on failure (classic sub
         },
         fetch: async (url) => {
           if (String(url).includes('/input') && submitRejects) {
-            throw new Error('thread input unavailable');
+            return { ok: false, status: 409, json: async () => ({ message: 'thread input unavailable' }) };
           }
           return {
             ok: true,
@@ -210,8 +210,6 @@ describe('thread direct delivery restores consumed pills on failure (classic sub
         // 被 withP2EsmCase 自动消费：这里显式消费一次——编排域（app-main）必须最先
         // 求值，否则后续 import 的宿主模块在求值期取不到 createXHost 工厂。
         await consumePendingClassicPrep();
-        // BOOT_NEUTRALIZER 关掉了首屏 rAF；本用例要跑真实 _nextPaint 的 paint 门槛。
-        c.sandbox.run('requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 0);');
         // 真实提交链：与生产同一份 persistent-input.js（P4 输入面批次起是 ESM）。
         const persistent = await c.load('public/src/modules/persistent-input.js');
         // 刷新引擎（P4 T3 起是 ESM）：交互域在**装载期**取它的窄宿主
@@ -228,13 +226,14 @@ describe('thread direct delivery restores consumed pills on failure (classic sub
 
         c.expose('ClawToast', { show: (value) => toasts.push(value) });
         c.expose('SessionReference', {
-          peek: () => [{ agentId: 'programming-helper', sessionId: 'session-7', title: '引用' }],
+          peek: () => [],
           consume: () => [{ agentId: 'programming-helper', sessionId: 'session-7', title: '引用' }],
           restore: (refs) => restoredRefs.push(refs),
         });
         c.expose('ClawSlash', {
-          consumeActivations: () => ['skill.grill-me'],
-          restoreActivations: (refs) => restoredActivations.push(refs),
+          takePrompts: () => ['skill.grill-me'],
+          preparePrompts: (prompts, text) => ({ text, capabilityActivations: prompts }),
+          restorePrompts: (refs) => restoredActivations.push(refs),
         });
         // 编排 owner：焦点 runtime 与切换代次（token 判定的两个输入）
         const orchestration = await c.load('public/src/modules/orchestration-state.js');
@@ -339,7 +338,7 @@ describe('submitQueuedInput restores consumed attachments to the originating con
           userTurnCalls.push(String(url));
           // 请求已带三类附件发出、响应未回：此刻用户导航到另一个对话。
           visit.selectEditableConversation({ agentId: 'programming-helper', sessionId: 'session-B' });
-          return { ok: false, status: 500, json: async () => ({ error: 'user-turn unavailable' }) };
+          return { ok: false, status: 409, json: async () => ({ error: 'user-turn unavailable' }) };
         },
       }), async (c) => {
         prepareThreadClassicSandbox(c.sandbox, { renderAgentList: () => {} });
@@ -355,8 +354,9 @@ describe('submitQueuedInput restores consumed attachments to the originating con
         const topicPicker = await c.load('public/src/modules/topic-reference-picker.js');
         c.expose('ClawToast', { show: (value) => toasts.push(value) });
         c.expose('ClawSlash', {
-          consumeActivations: () => ['skill.grill-me'],
-          restoreActivations: (refs, key) => restoredActivations.push({ refs, key }),
+          takePrompts: () => ['skill.grill-me'],
+          preparePrompts: (prompts, text) => ({ text, capabilityActivations: prompts }),
+          restorePrompts: (refs, key) => restoredActivations.push({ refs, key }),
         });
         const orchestration = await c.load('public/src/modules/orchestration-state.js');
         orchestration.setCurrentRuntimeAgentId('rt-1');

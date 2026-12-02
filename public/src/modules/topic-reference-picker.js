@@ -151,8 +151,8 @@ export function restoreTopicReferences(refs, key = activeReferenceKey()) {
 }
 
 /** 乐观气泡快照（不消费）。 */
-export function peekTopicReferences() {
-  return _refs().slice();
+export function peekTopicReferences(key = activeReferenceKey()) {
+  return (_topicReferences.get(key) || []).slice();
 }
 
 /** 引用 pill HTML（与图片缩略图、会话引用 pill 同在附件预览区渲染）。 */

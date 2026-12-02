@@ -58,7 +58,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { checkChatHostContinuity, checkChatReloadContinuity, checkThreadViewportHandoff, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
+import { checkChatHostContinuity, checkChatReloadContinuity, checkComposerClickWithSkill, checkThreadViewportHandoff, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -966,6 +966,8 @@ async function run() {
     if (chatOnly) {
       await checkChatHostContinuity(browser, `http://127.0.0.1:${port}`, chatResponses);
       await checkChatReloadContinuity(browser, `http://127.0.0.1:${port}`, chatResponses);
+      chatResponses = createChatContinuityResponses();
+      await checkComposerClickWithSkill(browser, `http://127.0.0.1:${port}`, chatResponses);
       for (const scrollCase of ['trimmed', 'identical', 'empty']) {
         chatResponses = createChatContinuityResponses({ scrollCase });
         await checkThreadViewportHandoff(browser, `http://127.0.0.1:${port}`, chatResponses);

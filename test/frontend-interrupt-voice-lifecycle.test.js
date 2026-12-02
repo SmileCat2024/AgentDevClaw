@@ -105,11 +105,6 @@ async function withComposerClickCase({ buttonClasses = [], textarea = null, sess
 
     },
   }, async (c) => {
-    // 真实浏览器有 rAF；经典基座为省句柄把 sandbox.requestAnimationFrame 中和成
-    // 返回 0 的空实现，而提交路径的 paint 门槛（_nextPaint）必须等到回调——这里
-    // 恢复一个「立即回调」的同义实现（模块裸引用的是 globalThis，故一并替换）。
-    c.window.requestAnimationFrame = (cb) => c.window.setTimeout(() => cb(Date.now()), 0);
-    globalThis.requestAnimationFrame = c.window.requestAnimationFrame;
     // 侧栏绘制与聊天跟随属 UI 落点：sidebar-render 的 classic renderAgentList 依赖
     // sidebar-layout（P4 已迁 ESM，不在本基座的 classic 链里），chat-viewport 的
     // 跟随入口同样未装载。本文件只判定「走了哪个端点」，两处按记录器覆盖。
@@ -138,7 +133,9 @@ describe('persistent input interrupt precedence', () => {
     await withComposerClickCase({ buttonClasses: ['is-stop'], voice: { recording: true } }, async ({
       persistent, voiceState, fetchCalls, stopRecordingCalls,
     }) => {
-      persistent.onPersistentBtnClick();
+      persistent.onPersistentBtnClick({ detail: 2 });
+      assert.deepEqual(fetchCalls, [], 'a second rapid click must not stop the agent');
+      persistent.onPersistentBtnClick({ detail: 1 });
       // 空输入 + stop 语义 = 中断：走真实 interruptAgent（端点在网络面可见）
       assert.equal(fetchCalls.length, 1);
       assert.match(fetchCalls[0].url, /\/interrupt$/);

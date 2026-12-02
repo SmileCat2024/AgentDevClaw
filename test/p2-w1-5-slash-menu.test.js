@@ -9,7 +9,7 @@
  * 覆盖：
  *   1. 注册 → 前缀过滤 → Enter 执行 host 命令 → 命令段消费 + 菜单关闭；
  *   2. 会话命令拉取（GET /protoclaw/commands）→ prompt 型 pill 暂存 →
- *      ClawSlash.submitWithPendingPrompts 逐个 invoke → 激活 refs 移交发送管线；
+ *      ClawSlash.preparePrompts 编码激活 refs，不另发 invoke；
  *   3. 兼容面：window.ClawSlash（仍有 classic 消费方）指向同一命名导出；
  *      window.SlashMenu 不再存在（唯一消费方 slash-commands 已 import）。
  *
@@ -352,24 +352,12 @@ describe('slash-menu：会话命令与 prompt pill 激活交接', () => {
     assert.match(bar.innerHTML, /\/activate/);
     assert.equal(posts.length, 0, '选中 pill 时不投递 invoke');
 
-    let submitted = 0;
-    textarea.value = '额外说明';
-    const ok = await module.ClawSlash.submitWithPendingPrompts(textarea, async () => { submitted += 1; });
-
-    assert.equal(ok, true);
-    assert.equal(submitted, 1, '激活成功后走原提交入口');
-    const [post] = posts;
-    assert.equal(post.url, '/protoclaw/capability_invoke');
-    const body = JSON.parse(post.options.body);
-    assert.equal(body.ref, 'voice.activate');
-    assert.deepEqual(body.args, {});
-    assert.equal(body.agentId, 'programming-helper');
-    assert.equal(body.runtimeId, 'rt-1');
-    assert.equal(body.sessionId, 'sess-1');
-    assert.equal(textarea.value, '/activate 额外说明', '短名前缀并入消息文本');
-    // 激活 refs 移交给发送管线，取走即清空
-    assert.deepEqual(module.ClawSlash.consumeActivations(), ['voice.activate']);
-    assert.equal(module.ClawSlash.consumeActivations(), null);
+    textarea.value = '下一条草稿';
+    const prompts = module.ClawSlash.takePrompts();
+    const prepared = module.ClawSlash.preparePrompts(prompts, '额外说明');
+    assert.deepEqual(prepared, { text: '/activate 额外说明', capabilityActivations: ['voice.activate'] });
+    assert.deepEqual(posts, [], 'a selected skill is only carried on the message');
+    assert.equal(textarea.value, '下一条草稿', 'preparing a message does not rewrite the editor');
     // pill 路径只做激活投递（不广播事实）：广播是 invoke 型命令执行侧的语义
     assert.equal(dispatched.some((event) => event && event.type === 'claw:capability-invoked'), false);
   });
@@ -416,12 +404,15 @@ describe('slash-menu：会话命令与 prompt pill 激活交接', () => {
     });
   });
 
-  it('restores handed-off refs when the send fails so a retry still carries them', async () => {
-    const { module } = await loadSlashMenu();
-    module.ClawSlash.restoreActivations(['skill.a']);
-    assert.deepEqual(module.ClawSlash.consumeActivations(), ['skill.a']);
-    module.ClawSlash.restoreActivations([]);
-    assert.equal(module.ClawSlash.consumeActivations(), null, '空数组不覆盖已清空状态');
+  it('puts a rejected submission’s skill back in the originating selection', async () => {
+    const { module, dom, textarea } = await loadSlashMenu();
+    dom.fire('input', { target: textarea });
+    const skill = { name: 'skill.a' };
+    module.ClawSlash.restorePrompts([skill]);
+    assert.equal(module.ClawSlash.hasPendingPrompts(), true);
+    assert.match(dom.document.getElementById('slash-prompt-bar').innerHTML, /\/a/);
+    assert.deepEqual(module.ClawSlash.takePrompts(), [skill]);
+    assert.equal(module.ClawSlash.hasPendingPrompts(), false);
   });
 });
 
@@ -430,7 +421,7 @@ describe('slash-menu：ESM 兼容面', () => {
     const { module } = await loadSlashMenu();
     // ClawSlash 仍有 classic 消费方（persistent-input / input-composer）
     assert.equal(globalThis.window.ClawSlash, module.ClawSlash);
-    for (const key of ['consumeActivations', 'restoreActivations', 'rebindSession', 'submitWithPendingPrompts']) {
+    for (const key of ['takePrompts', 'restorePrompts', 'rebindSession', 'preparePrompts']) {
       assert.equal(typeof module.ClawSlash[key], 'function', `${key} 仍在命名空间面上`);
     }
     // SlashMenu 的消费方已全部 import（slash-commands）→ 不挂 window 面

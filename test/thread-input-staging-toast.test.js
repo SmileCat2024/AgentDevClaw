@@ -116,7 +116,6 @@ async function submitQueuedInputWith(deliveryAttempt) {
           return { ok: true, delivery: 'thread_queued', threadId, commandId: 'cmd-1', deliveryAttempt };
         },
         SessionReference: { peek: () => [], consume: () => [{ agentId: 'programming-helper', sessionId: 's-1' }] },
-        ClawSlash: { consumeActivations: () => [] },
         ClawToast: { show: (value) => toasts.push(value) },
         ClawFW: { actions: { registerMany() {} }, requestImmediatePoll() {} },
         _requestNotifyPermission() {},

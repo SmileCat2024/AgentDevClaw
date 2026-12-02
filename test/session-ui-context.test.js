@@ -191,21 +191,8 @@ test('viewer session binding freezes context key against host active drift', asy
   });
 });
 
-test('submit success clears the live textarea, not a detached reference', () => {
-  // await fetch 期间输入面可能整块重建；提交前抓取的 textarea 会脱离 DOM。
-  // 成功分支必须重新解析 live 元素，否则已发送文本经草稿写回"复活"。
-  // ADR-0035 后普通发言只有一条提交路径（submitQueuedInput），此契约只剩
-  // 该处需要锁定；input-helpers 的 /input 文本编排已退役。
-  const persistentInputSource = fs.readFileSync(
-    new URL('../public/src/modules/persistent-input.js', import.meta.url),
-    'utf8',
-  );
-  assert.ok(
-    persistentInputSource.includes("const liveTextarea = document.getElementById('input-persistent')"),
-    'submitQueuedInput should resolve the live textarea after await',
-  );
-
-  // 动作提交实现已迁 input-actions.js；退役的 /input 文本编排在两个文件里都不许回来。
+test('action submission does not reintroduce the retired text-lease composer', () => {
+  // The composer’s draft behavior is covered through its real send entry.
   const inputActionsSource = fs.readFileSync(
     new URL('../public/src/modules/input-actions.js', import.meta.url),
     'utf8',

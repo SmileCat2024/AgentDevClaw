@@ -85,6 +85,8 @@ export function createChatContinuityResponses({ scrollCase } = {}) {
         delivery.resolve(JSON.parse(body));
         void acknowledge.promise.then(() => send({ ok: true, deliveryAttempt: { delivered: 0 } }));
       });
+    } else if (pathname === '/protoclaw/commands') {
+      send({ ok: true, commands: [{ ref: 'skill.grill-me', name: 'grill-me', kind: 'prompt' }] });
     } else if (pathname === '/protoclaw/usage/summary') {
       // Home portal widgets, as the real routes answer an empty day.
       send({ totals: { totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, requests: 0 }, groups: [] });
@@ -96,6 +98,54 @@ export function createChatContinuityResponses({ scrollCase } = {}) {
     return true;
   };
   return fixture;
+}
+
+export async function checkComposerClickWithSkill(browser, url, fixture) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  const posts = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && /\/input$|\/user-turn$|\/capability_invoke$/.test(pathname)) posts.push(pathname);
+  });
+  try {
+    await page.goto(`${url}/?sse=0`);
+    await page.waitForFunction(({ agentId, oldSession, threadId }) =>
+      window.getThreadForSession?.(agentId, oldSession)?.threadId === threadId,
+    { agentId, oldSession, threadId });
+    await page.locator(`[data-agent-id="${oldRuntime}"]`).click();
+    await page.locator('#chat-container').getByText(oldText, { exact: true }).waitFor();
+    const textarea = page.locator('#input-persistent');
+    const pill = page.locator('#slash-prompt-bar');
+    const button = page.locator('#persistent-action-btn');
+    await textarea.fill('/grill-me abc123');
+    await page.locator('.slash-menu-item').filter({ hasText: 'skill.grill-me' }).waitFor();
+    await textarea.press('Enter');
+    await pill.getByText('/grill-me', { exact: true }).waitFor();
+    assert.equal(await textarea.inputValue(), 'abc123');
+    assert.deepEqual(posts, [], 'selecting a skill is not a send or an invoke');
+    await button.click();
+    assert.equal(await textarea.inputValue(), '', 'click clears the editor before acknowledgment');
+    assert.equal(await pill.count(), 0);
+    await page.keyboard.type('X');
+    const route = `/protoclaw/threads/${threadId}/input`;
+    const acknowledged = page.waitForResponse(response => response.url().endsWith(route));
+    assert.deepEqual(await fixture.delivery.promise, {
+      text: '/grill-me abc123', source: 'chat-composer', images: [], capabilityActivations: ['skill.grill-me'],
+    });
+    fixture.acknowledge.resolve();
+    await acknowledged;
+    await page.getByText(/已暂存|Staged ·/).waitFor();
+    assert.equal(await textarea.inputValue(), 'X', 'click leaves the editor ready for the next keystroke');
+    assert.deepEqual(posts, [route]);
+    assert.deepEqual(errors, []);
+    console.log('  click sends the skill with one message; typing before acknowledgment leaves only the new draft');
+  } finally {
+    fixture.acknowledge.resolve();
+    await page.close();
+  }
 }
 
 export async function checkChatHostContinuity(browser, url, fixture) {
@@ -221,15 +271,17 @@ export async function checkChatHostContinuity(browser, url, fixture) {
     await page.evaluate(() => { window.__editorProbe.expectFocus = true; });
     const sent = page.waitForRequest(request => request.method() === 'POST'
       && new URL(request.url()).pathname === `/protoclaw/threads/${threadId}/input`);
+    await textarea.fill('abc123');
     await textarea.press('Enter');
+    assert.equal(await textarea.inputValue(), '', 'Enter clears the editor before the thread acknowledges');
+    await page.keyboard.type('X');
     await sent;
-    assert.deepEqual(await fixture.delivery.promise, { text: '接续完 draft', source: 'chat-composer', images: [] });
-    await textarea.fill('the next draft');
+    assert.deepEqual(await fixture.delivery.promise, { text: 'abc123', source: 'chat-composer', images: [] });
     const acknowledged = page.waitForResponse(response => response.url().endsWith(`/threads/${threadId}/input`));
     fixture.acknowledge.resolve();
     await acknowledged;
     await page.getByText(/已暂存|Staged ·/).waitFor();
-    assert.equal(await textarea.inputValue(), 'the next draft', 'the previous send must not erase a later draft');
+    assert.equal(await textarea.inputValue(), 'X', 'the previous send leaves only the text typed after Enter');
     assert.deepEqual(await page.evaluate(() => window.__editorProbe.errors), []);
     assert.deepEqual(errors, []);
     console.log('  Enter sends to the thread without a runtime; delayed acknowledgment preserves the next draft');

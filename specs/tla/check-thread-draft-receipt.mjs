@@ -1,10 +1,10 @@
 import { checkProtocolModel } from './protocol-model-runner.mjs';
 
 const variations = [
-  ['head-fences-send', 'HeadDoesNotCancelSend'],
-  ['same-key-only', 'OnlyCurrentVisitClears'],
-  ['ignore-edit', 'OnlyCapturedEditClears'],
-  ['clear-image-bucket', 'NewAttachmentsRemain'],
+  ['defer-clear', 'CaptureEmptiesDraft'],
+  ['fence-on-head', 'HeadDoesNotCancelSend'],
+  ['clear-on-ack', 'ReceiptPreservesDraft'],
+  ['overwrite-on-reject', 'RecoveryRequiresEmptyDraft'],
 ];
 checkProtocolModel('ThreadDraftReceipt', [
   { name: 'capture-and-settle', constants: { Mode: 'reference' }, checks: variations.map(([, check]) => check) },

@@ -118,7 +118,6 @@ async function withPersistentInputCase(fn) {
           peek: () => [],
           consume: () => [],
         },
-        ClawSlash: { consumeActivations: () => [] },
         ClawToast: { show() {} },
         ClawFW: { actions: { registerMany() {} }, requestImmediatePoll() {} },
         _requestNotifyPermission() {},
@@ -248,7 +247,14 @@ for (const scenario of ['unchanged', 'retyped same text', 'reopened same thread'
       await posted.promise;
       assert.equal(submitCalls[0].threadId, 'th-1');
       assert.deepEqual(submitCalls[0].payload.images.map(image => image.path), [original.path]);
-      if (scenario === 'reopened same thread') { closeConversationVisit(); open(); }
+      assert.equal(textarea.value, '', 'Send removes the captured draft before the receipt');
+      assert.equal(persistent.__testInputState.imageBucket.length, 0);
+      if (scenario === 'reopened same thread') {
+        closeConversationVisit();
+        open();
+        textarea.value = 'draft from the new visit';
+        composer._cacheSessionInput(textarea);
+      }
       if (scenario === 'retyped same text') {
         textarea.value = 'intermediate edit';
         composer._cacheSessionInput(textarea);
@@ -258,7 +264,9 @@ for (const scenario of ['unchanged', 'retyped same text', 'reopened same thread'
       persistent.__testInputState.imageBucket.push(later);
       receipt.resolve({ ok: true, deliveryAttempt: { delivered: 0 } });
       await submission;
-      assert.equal(textarea.value, scenario === 'unchanged' ? '' : '看看这张图');
+      assert.equal(textarea.value, {
+        unchanged: '', 'retyped same text': '看看这张图', 'reopened same thread': 'draft from the new visit',
+      }[scenario]);
       assert.deepEqual(persistent.__testInputState.imageBucket, [later]);
     });
     assert.deepEqual(logs, [], `unexpected console output: ${describeLogs(logs)}`);
@@ -296,7 +304,7 @@ test('failed thread image upload aborts the submit and keeps the attachments', a
   // 就绪解析必须转存；转存请求失败 → failedCount > 0 → 提交中止。
   const { logs } = await withPersistentInputCase(async ({ persistent, textarea, submitCalls, setFetch }) => {
     setFetch(async () => { throw new Error('upload unavailable'); });
-    persistent.__testInputState.imageBucket.push({ path: '/uploads/attach.png', mediaType: 'image/png', source: 'paste', _hostKey: 'remote:conn-1' });
+    persistent.__testInputState.imageBucket.push({ path: '/uploads/attach.png', mediaType: 'image/png', source: 'paste', _hostKey: 'remote:conn-1', _base64: 'aW1hZ2U=' });
 
     await persistent.submitQueuedInput();
 

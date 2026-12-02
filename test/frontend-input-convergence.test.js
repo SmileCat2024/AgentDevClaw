@@ -1458,23 +1458,34 @@ it('idle text lease uses user-turn and preserves immediate echo without waiting 
 it('switching sessions during image preparation cannot reroute A input to B thread', async () => {
   const ctx = createConvergenceSandbox();
   ctx.run('renderInputRequests([])');
-  const ready = deferred();
-  ctx._resolvePendingImagesForTarget = () => ready.promise;
+  const persistent = await ctx.loadModule('public/src/modules/persistent-input.js');
+  const uploading = Promise.withResolvers();
+  const uploaded = Promise.withResolvers();
+  persistent.__testInputState.imageBucket.push({ mediaType: 'image/png', _hostKey: 'remote:original', _base64: 'aW1hZ2U=' });
   const sends = [];
   ctx.fetch = async (url, options) => {
-    if (url !== '/protoclaw/threads' || (options?.method ?? 'GET') !== 'GET') sends.push(url);
+    if (url === '/protoclaw/images/upload') {
+      uploading.resolve();
+      return uploaded.promise;
+    }
+    if (options?.method === 'POST') sends.push(url);
     return { ok: true, json: async () => ({}) };
   };
-  ctx.window.submitThreadCommand = async (threadId) => { sends.push(threadId); return {}; };
-  ctx.run("document.getElementById('input-persistent').value = 'A input'");
+  ctx.window.submitThreadInput = async (threadId) => { sends.push(threadId); return {}; };
+  const textarea = ctx.document.getElementById('input-persistent');
+  textarea.value = 'A input';
   const submit = ctx.run('submitQueuedInput()');
-  await new Promise((resolve) => setImmediate(resolve));
+  await Promise.race([uploading.promise, submit.then(() => assert.fail('send finished before uploading the image'))]);
   ctx.currentRuntimeAgentId = 'agent-2';
   ctx.state.liveKey = 'session-b';
-  ctx.window.resolveThreadInputRoute = () => ({ route: 'thread', thread: { threadId: 'B-thread' } });
-  ready.resolve({ images: [], failedCount: 0 });
+  ctx.window.getActiveThreadInputTarget = () => ({ threadId: 'B-thread' });
+  ctx.run('renderInputRequests([])');
+  textarea.value = 'B draft';
+  uploaded.resolve({ ok: true, json: async () => ({ path: '/uploads/a.png' }) });
   await submit;
   assert.deepEqual(sends, [], 'a navigation during preparation leaves A draft unsent');
+  assert.equal(textarea.value, 'B draft');
+  assert.equal(ctx.run("_sessionInputCache['session-a']"), 'A input');
 });
 
 it('action receipt cannot clear a newer input lease in the same session', async () => {

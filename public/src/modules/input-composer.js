@@ -111,15 +111,16 @@ import {
 // 届时可直接删）。
 window.KernelState.defineKey('input-composer', '_sessionInputCache', {}); // { cacheKey: text } — 每个会话 persistent 输入框内容缓存
 
-// An editing revision is independent of both the conversation key and the
-// Session being displayed. Equal text after undo/retyping is still a new edit.
-const draftEdits = new WeakMap();
-function noteDraftEdit(textarea) { draftEdits.set(textarea, {}); }
-export function readDraftEdit(textarea) { return draftEdits.get(textarea); }
+export function clearComposerDraft(textarea, key) {
+  textarea.value = '';
+  delete sessionInputCache[key];
+  const alias = _resolveSessionDraftAliasKey(key);
+  if (alias && alias !== key) delete sessionInputCache[alias];
+  autoResize(textarea);
+}
 
-// Real-time cache for the persistent composer draft per session.
+// Real-time cache for the persistent composer draft per conversation.
 export function _cacheSessionInput(textarea) {
-  if (textarea) noteDraftEdit(textarea);
   const key = textarea?.dataset?.sessionKey || window._getSessionInputCacheKey();
   if (!key) return;
   sessionInputCache[key] = textarea.value || '';
@@ -151,7 +152,7 @@ const _lastKnownSessionThreadPair = new Map(); // sessionKey → threadKey（页
 
 function _resolveSessionDraftAliasKey(primaryKey) {
   const threadId = String(window.getActiveThreadInputTarget?.()?.threadId || '').trim();
-  if (threadId) {
+  if (threadId && primaryKey === `thread:${threadId}`) {
     const sessionKey = getRuntimeContextKey();
     if (sessionKey && sessionKey !== `thread:${threadId}`) {
       _lastKnownSessionThreadPair.set(sessionKey, `thread:${threadId}`);
@@ -395,7 +396,6 @@ function buildComposerCard() {
   ta.rows = 1;
   ta.id = 'input-persistent';
   ta.oninput = function() { autoResize(this); _cacheSessionInput(this); };
-  ta.oncompositionstart = () => noteDraftEdit(ta);
   ta.onpaste = handleInputPaste;
   taArea.appendChild(ta);
   body.appendChild(taArea);
@@ -455,14 +455,8 @@ function buildComposerCard() {
   const sendBtn = document.createElement('button');
   sendBtn.className = 'persistent-action-btn';
   sendBtn.id = 'persistent-action-btn';
-  sendBtn.onclick = function() {
-    const textarea = document.getElementById('input-persistent');
-    if (window.ClawSlash?.submitWithPendingPrompts && textarea) {
-      void window.ClawSlash.submitWithPendingPrompts(textarea, onPersistentBtnClick);
-    } else {
-      onPersistentBtnClick();
-    }
-  };
+  sendBtn.type = 'button';
+  sendBtn.onclick = onPersistentBtnClick;
   sendBtn.innerHTML = _COMPOSER_SEND_SVG + _COMPOSER_STOP_SVG;
 
   right.appendChild(modelBtn);
@@ -512,14 +506,6 @@ export function applyComposerMode(card) {
 
   sendBtn.id = 'persistent-action-btn';
   sendBtn.title = getCurrentLanguage() === 'zh' ? '发送' : 'Send';
-  sendBtn.onclick = function() {
-    const textarea = document.getElementById('input-persistent');
-    if (window.ClawSlash?.submitWithPendingPrompts && textarea) {
-      void window.ClawSlash.submitWithPendingPrompts(textarea, onPersistentBtnClick);
-    } else {
-      onPersistentBtnClick();
-    }
-  };
   _syncPersistentActionButton();
 }
 

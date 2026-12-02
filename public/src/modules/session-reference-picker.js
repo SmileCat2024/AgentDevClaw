@@ -190,8 +190,8 @@ export function restoreSessionReferences(refs, key = activeReferenceKey()) {
 }
 
 /** 乐观气泡快照（不消费）。 */
-export function peekSessionReferences() {
-  return _refs().slice();
+export function peekSessionReferences(key = activeReferenceKey()) {
+  return (_sessionReferences.get(key) || []).slice();
 }
 
 /** user-turn body 的 metadata 片段；无引用时返回 null（不产生空字段）。 */

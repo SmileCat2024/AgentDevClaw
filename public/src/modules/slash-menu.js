@@ -7,10 +7,9 @@
  *   （document 级 capture 监听，只读 value，不修改输入模块任何行为；
  *   移除本模块系统照常工作）
  * - 键盘归属规则：菜单有可选项时 Enter/↑/↓/Tab/Esc 归菜单（capture 拦截，
- *   Enter = 执行 + 消费整条输入），空态或关闭时键盘归输入框 —— / 开头的
- *   文本此时作为普通消息正常发送，发送路径对 slash 零感知
- * - 命令执行是控制动作（调用 handler / 投递 capability），绝不构造
- *   user-turn 消息
+ *   Enter = 选中命令），空态或关闭时，Enter 交给输入框发送。
+ * - 即时命令是控制动作。待发送技能只记录选中状态；发送入口取走选中项，
+ *   通过 preparePrompts 构造随消息传递的激活字段。
  *
  * 命令条目结构：{ name, title?, description?, destination?: 'host'|'session', handler?, parameters? }
  * - host：前端本地执行（handler）
@@ -62,25 +61,14 @@ let _activeTa = null;
 let _formCmd = null;
 let _dirtyKeys = new Set();
 // 动态清单拉取去重键（agentId::sessionId），菜单每次从隐藏转可见时重拉
-let _lastFetchKey = null;
-// prompt 型命令的待发 pill（激活暂存）：选中不执行，发送 Enter 时统一
-// invoke（成功后命令短名并入消息文本原样发出，注入由 feature 在 CallStart 完成）。
+let _commandRequest = null;
+// prompt 型命令选中时只挂 pill。发送时短名随正文、完整 ref 随激活字段投递，
+// 消费消息的运行时负责激活。
 // 触发由该状态驱动，不做字符串解析；pill 按会话分桶（key 复用附件类会话态的
 // 权威判定 SessionReference.activeKey，与图片桶 / 会话引用同源）：会话 A 挂的
 // pill 不被会话 B 的发送消费，切回 A 后 pill 恢复显示；Esc / 删除按钮只清当前桶
 const _pendingPromptBuckets = new Map(); // key → [cmd]
-let _lastPromptKey = null;
-
-// 当前会话的 pill 桶 key：挂载 / 切换 / 提交三时刻读同一值（key 短暂读空的
-// 加载窗口期回退最近已知 key，不误落 default 桶）
-function _activePromptKey() {
-  const key = activeKey();
-  if (typeof key === 'string' && key) {
-    _lastPromptKey = key;
-    return key;
-  }
-  return _lastPromptKey || 'default';
-}
+const _activePromptKey = activeKey;
 
 function _currentPrompts() {
   const key = _activePromptKey();
@@ -103,7 +91,7 @@ function _currentTa() {
 }
 
 function _allCommands() {
-  return _hostCommands.concat(_sessionCommands);
+  return _hostCommands.concat(_commandRequest?.key === _targetKey(_currentTarget()) ? _sessionCommands : []);
 }
 
 // ── 动态清单拉取（拉取式：唤起时取一次）────────────────────────
@@ -128,17 +116,26 @@ function _currentTarget() {
   return { agentId, runtimeId, sessionId };
 }
 
+function _targetKey({ agentId, runtimeId, sessionId }) {
+  return runtimeId && sessionId ? JSON.stringify([agentId, runtimeId, sessionId]) : '';
+}
+
 function _maybeFetchSessionCommands() {
-  const { agentId, runtimeId, sessionId } = _currentTarget();
-  if (!runtimeId || !sessionId) return;
-  const key = agentId + '::' + runtimeId + '::' + sessionId;
-  if (_lastFetchKey === key) return;
-  _lastFetchKey = key;
+  const target = _currentTarget();
+  const key = _targetKey(target);
+  if (!key || _commandRequest?.key === key) return;
+  const request = _commandRequest = { key };
+  _sessionCommands = [];
+  const { agentId, runtimeId, sessionId } = target;
   const url = '/protoclaw/commands?agentId=' + encodeURIComponent(agentId)
     + '&runtimeId=' + encodeURIComponent(runtimeId)
     + '&sessionId=' + encodeURIComponent(sessionId);
   fetch(url).then(function (res) { return res.ok ? res.json() : null; }).then(function (data) {
-    if (!data || data.ok !== true) return;
+    if (_commandRequest !== request) return;
+    if (_targetKey(_currentTarget()) !== key || data?.ok !== true) {
+      _commandRequest = null;
+      return;
+    }
     const list = Array.isArray(data.commands) ? data.commands : [];
     _sessionCommands = list.filter(function (c) {
       return c && typeof c.name === 'string' && c.name;
@@ -161,7 +158,7 @@ function _maybeFetchSessionCommands() {
     }
   }).catch(function () {
     // 拉取失败仅意味着本次会话命令缺席，宿主命令仍可用；下次唤起重试
-    _lastFetchKey = null;
+    if (_commandRequest === request) _commandRequest = null;
   });
 }
 
@@ -327,15 +324,13 @@ function _remainingText(value) {
 
 async function _execute(cmd, ta) {
   if (!cmd) return;
-  // prompt 型：选中不执行——挂 pill，用户补充说明后随 Enter 发送时统一触发
+  // 选中命令只消费斜杠片段，命令后的正文仍属于草稿。
+  if (ta) {
+    ta.value = _remainingText(ta.value);
+    autoResize(ta);
+    window._cacheSessionInput(ta);
+  }
   if (cmd.kind === 'prompt' && cmd.destination === 'session') {
-    if (ta) {
-      ta.value = _remainingText(ta.value);
-      // 桥接期晚绑定（首次使用处）：_cacheSessionInput 定义于 input-composer
-      // （输入域，仍是 classic）；迁为 import 后删除 window. 前缀
-      autoResize(ta);
-      window._cacheSessionInput(ta);
-    }
     if (!_currentPrompts().some(function (p) { return p.name === cmd.name; })) {
       _currentPrompts().push(cmd);
     }
@@ -344,13 +339,6 @@ async function _execute(cmd, ta) {
     ta?.focus();
     return;
   }
-  // 消费语义：命令执行只吃掉命令段（含同步草稿缓存，防切换会话后
-  // 复活）；命令段之后的正文保留在输入框，由用户继续编辑或发送
-  if (ta) {
-    ta.value = _remainingText(ta.value);
-    autoResize(ta);
-    window._cacheSessionInput(ta);
-  }
   if (cmd.destination === 'session') {
     if (cmd.parameters && Object.keys(cmd.parameters).length > 0) {
       _formCmd = cmd;
@@ -358,8 +346,8 @@ async function _execute(cmd, ta) {
       _focusFirstField();
       return;
     }
-    await _invokeSessionCommand(cmd, {});
     _hide();
+    await _invokeSessionCommand(cmd, {});
     return;
   }
   _hide();
@@ -383,6 +371,7 @@ function _completeCommand(ta) {
   // 补全替换命令段，命令后的正文原样保留
   ta.value = '/' + cmd.name + ' ' + _remainingText(ta.value);
   autoResize(ta);
+  window._cacheSessionInput(ta);
   _syncFromInput(ta);
 }
 
@@ -485,85 +474,36 @@ function _renderPillBar() {
   }).join('');
 }
 
-// 发送时统一触发：逐个 invoke（选中校验 + 审计），成功后把激活 refs 移交
-// 发送管线（consumeActivations），消息文本仍写短名前缀保持会话流可读。
-// 消息真正触发技能注入的是随 user-turn 流动的结构化通知，不是文本解析
-const _handoffActivations = new Map();
-let _promptSubmitInFlight = false;
-
+// The composer owns submission. Slash only edits the selection and prepares
+// the wire payload from the selection already taken out of the editor.
 export const ClawSlash = {
-  /** 发送管线取走并清空本次发送携带的激活 refs（无则返回 null） */
-  consumeActivations(key = _activePromptKey()) {
-    const refs = _handoffActivations.get(key) || null;
-    _handoffActivations.delete(key);
-    return refs;
+  hasPendingPrompts: (key = _activePromptKey()) => !!_pendingPromptBuckets.get(key)?.length,
+  rebindSession() {
+    _hide();
+    _renderPillBar();
   },
-  /** 发送失败时归还发起对话的激活，不覆盖期间新增的激活。 */
-  restoreActivations(refs, key = _activePromptKey()) {
-    if (Array.isArray(refs) && refs.length > 0) {
-      _handoffActivations.set(key, [...new Set([...(_handoffActivations.get(key) || []), ...refs])]);
-    }
+  takePrompts(key = _activePromptKey()) {
+    const prompts = _pendingPromptBuckets.get(key) || [];
+    _pendingPromptBuckets.delete(key);
+    _hide();
+    _renderPillBar();
+    return prompts;
   },
-  /**
-   * 会话切换后重绑 pill bar（input-composer 的会话重绑调用）：按新会话桶
-   * 渲染——新会话无 pill 则收起 bar，切回旧会话自动恢复其 pill。invoke
-   * 目标是提交时刻的当前会话（_currentTarget），与 pill 展示会话天然一致。
-   */
-  rebindSession: _renderPillBar,
-  /** 先激活待发技能，再调用当前输入框对应的提交入口。 */
-  async submitWithPendingPrompts(ta, submit) {
-    if (_promptSubmitInFlight) return false;
-    // 提交会话在触发时刻定格：invoke / 移桶 / 前缀拼接都锚定该 key，
-    // await 期间切会话不得把 A 的激活与文本投进 B
-    const submitKey = _activePromptKey();
-    const pills = (_pendingPromptBuckets.get(submitKey) || []).slice();
-    if (pills.length === 0) {
-      await submit();
-      return true;
-    }
-    _promptSubmitInFlight = true;
-    try {
-      const rest = (typeof ta.value === 'string' ? ta.value : '').trim();
-      for (const cmd of pills) {
-        if (_activePromptKey() !== submitKey) return false; // 桶未动，切回后仍可发送
-        const r = await _postCapabilityInvoke(cmd, {});
-        if (!r.ok) {
-          ClawToast.show({
-            id: 'slash-prompt-failed',
-            status: 'error',
-            title: getCurrentLanguage() === 'zh' ? '技能激活失败，消息未发送' : 'Skill activation failed, message not sent',
-            description: r.error + ' — ' + cmd.name,
-            autoDismiss: 6000,
-          });
-          return false;
-        }
-      }
-      if (_activePromptKey() !== submitKey) return false;
-      // 激活成功：refs 移交发送管线；已消费 pill 从提交会话的桶移除
-      //（非"当前桶"——invoke await 期间会话可能已切换）
-      ClawSlash.restoreActivations(pills.map(function (c) { return c.ref || c.name; }).filter(Boolean), submitKey);
-      const bucket = _pendingPromptBuckets.get(submitKey);
-      if (Array.isArray(bucket)) {
-        _pendingPromptBuckets.set(submitKey, bucket.filter(function (p) { return !pills.includes(p); }));
-      }
-      const prefix = pills.map(function (c) { return '/' + _shortName(c); }).join(' ');
-      ta.value = prefix + (rest ? ' ' + rest : '');
-      autoResize(ta);
-      _renderPillBar();
-      await submit();
-      return true;
-    } finally {
-      _promptSubmitInFlight = false;
-    }
+  restorePrompts(prompts, key = _activePromptKey()) {
+    if (!prompts.length) return;
+    const current = _pendingPromptBuckets.get(key) || [];
+    _pendingPromptBuckets.set(key, [...prompts, ...current.filter(cmd => !prompts.some(item => item.name === cmd.name))]);
+    if (_activePromptKey() === key) _renderPillBar();
+  },
+  // 选项来自命令清单。发送时只编码；消费该消息的运行时负责激活，
+  // 发起时连接的运行时可能在投递前退出，也可能根本不存在。
+  preparePrompts(prompts, text) {
+    return {
+      text: [...prompts.map(cmd => '/' + _shortName(cmd)), ...(text ? [text] : [])].join(' '),
+      capabilityActivations: prompts.map(cmd => cmd.ref || cmd.name),
+    };
   },
 };
-
-async function _dispatchPrompts(ta) {
-  await ClawSlash.submitWithPendingPrompts(ta, function () {
-    // 原生 Enter 保持输入框原有的提交端点与键盘行为。
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  });
-}
 
 // ── 参数表单（FeatureManifestSettingProperty 渲染）───────────────
 
@@ -724,18 +664,13 @@ document.addEventListener('input', function (e) {
 }, true);
 
 document.addEventListener('keydown', function (e) {
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+  if (e.key === 'Enter' && e.repeat) return;
   if (!_visible) {
-    // 菜单关闭但当前会话存在 prompt pill：Enter = 统一触发后发送；Esc = 清空 pill
-    if (_currentPrompts().length > 0 && _isInputTextarea(e.target)) {
-      if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        void _dispatchPrompts(e.target);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        _clearPrompts();
-      }
+    if (e.key === 'Escape' && _isInputTextarea(e.target) && _currentPrompts().length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      _clearPrompts();
     }
     return;
   }
@@ -760,20 +695,8 @@ document.addEventListener('keydown', function (e) {
     _hide();
     return;
   }
-  // 空态时键盘归输入框：/ 开头文本回车即普通消息发送（但有 prompt pill
-  // 时 Enter 归 pill 派发——命令前缀需并入消息，且 pill 触发先于发送）
-  if (!_formCmd && _filtered.length === 0) {
-    if (_currentPrompts().length > 0 && e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      void _dispatchPrompts(e.target);
-      return;
-    }
-    // 放行 Enter = 普通消息发送：发送成功后输入框被程序化清空，不会触发
-    // input 事件，空态浮层须在此主动关闭（否则悬挂到用户下次键入）
-    if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) _hide();
-    return;
-  }
+  // An empty menu has no command to select. The composer handles Enter.
+  if (!_formCmd && _filtered.length === 0) return;
   if (_formCmd) {
     // 输入框聚焦但表单打开（焦点曾在表单后回到输入框）：Esc 已处理，Enter 提交
     if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
@@ -843,8 +766,6 @@ export const SlashMenu = {
   },
 };
 
-// 桥接期：既有公开命名空间协议。ClawSlash 仍有 classic 消费方——发送管线
-// persistent-input（consumeActivations / restoreActivations）与 input-composer
-// （submitWithPendingPrompts / rebindSession）；这两个文件迁为 import 后删除本行。
+// 输入模块在运行期通过此桥读取菜单的待发送选择。
 // SlashMenu 的唯一消费方（slash-commands.js）已改为直接 import，不再挂 window 面。
 window.ClawSlash = ClawSlash;

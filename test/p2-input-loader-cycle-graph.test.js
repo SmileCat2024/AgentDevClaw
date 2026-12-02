@@ -177,7 +177,7 @@ test('生产入口整图求值：kernel-entry → p2-entry 下新增环与 impor
     const projectData = await c.load(PROJECT_DATA);
     assert.equal(typeof projectData.updateAgentRecord, 'function');
     assert.equal(typeof projectData.getPathLeaf, 'function');
-    assert.equal(typeof slash.ClawSlash.submitWithPendingPrompts, 'function');
+    assert.equal(typeof slash.ClawSlash.preparePrompts, 'function');
     // 传输层公开命名空间仍在（classic 消费方协议）
     assert.equal(c.window.ClawFW.SseClient.getLastQueuedSnapshot, sse.getLastQueuedSnapshot,
       'ClawFW.SseClient 命名空间指向真实模块导出');
