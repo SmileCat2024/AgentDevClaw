@@ -5,6 +5,7 @@ import {
   submitUserTurn,
   UserTurnDeliveryError,
 } from '../server/shared/user-turn.js';
+import { buildLocalFailureResponse } from '../server/shared/operation-contract.js';
 import {
   getUISurfaceStore,
   setupUISurfaceRoutes,
@@ -204,6 +205,24 @@ describe('Claw user-turn contract', () => {
         return true;
       },
     );
+  });
+
+  it('reports a successful HTTP status without an acceptance receipt as unconfirmed', async () => {
+    for (const response of [new Response(null, { status: 204 }), new Response('not JSON'), jsonResponse({}),
+      jsonResponse({ ok: false }), jsonResponse({ success: 'true', delivery: 'queued' }),
+      jsonResponse({ success: true }), jsonResponse({ success: true, delivery: 'unknown' })]) {
+      await assert.rejects(
+        submitUserTurn({ agentId: 'agent-a', text: 'new turn' }, {
+          viewerOrigin: 'http://viewer.test',
+          fetchImpl: async () => response,
+        }),
+        (error) => {
+          assert.equal(error.status, 502);
+          assert.equal(buildLocalFailureResponse(error).code, 'operation_result_unknown');
+          return true;
+        },
+      );
+    }
   });
 
   it('normalizes transport failures as retryable delivery errors', async () => {

@@ -835,8 +835,14 @@ export async function submitQueuedInput() {
       body: JSON.stringify({ ...payload, ...(images.length ? { images } : {}), operationId: `user-turn:${Date.now()}` }),
     });
     if (res.ok) {
+      const delivery = await res.json().catch(() => null);
+      if (delivery?.success !== true || delivery.ok === false
+        || !['input', 'queued', 'thread_queued', 'consumed', 'direct', 'delivered'].includes(delivery.delivery)) {
+        // The request may already have taken effect; keep it recoverable without resending.
+        const zh = getCurrentLanguage() === 'zh';
+        throw new Error(zh ? '未收到有效的发送回执。' : 'No valid delivery receipt was received.');
+      }
       accepted = true;
-      const delivery = await res.json().catch(() => ({}));
       const stillOwnsView = !!stillCurrent();
       if (stillOwnsView) {
         window._clearRecapForNewMessage(); // 桥接期：定义于 recap-hint
@@ -886,7 +892,7 @@ export async function submitQueuedInput() {
           queuedTexts.push(text || (images && images.length ? '🖼' : '') || ' ');
         }
         window.updateQueueIndicator(); // 桥接期：定义于 p2-w2-3a-queue-projection
-      } else if (targetRuntimeId) {
+      } else if (targetRuntimeId && delivery.delivery !== 'consumed') {
         // 空闲直投（lease / 即时消费）：乐观回显先上屏，真实消息经
         // poll 回流后由对账无缝替换；排队路径走上方气泡，不回显。
         // 引用 chips 只随乐观气泡呈现（服务端消息不持久化引用字段，

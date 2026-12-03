@@ -1301,7 +1301,7 @@ it('late queued POST receipt does not resurrect a consumed bubble in the live in
   await new Promise((resolve) => setImmediate(resolve));
   ctx.emitQueued([{ id: 'q-fast', text: 'fast queued message' }]);
   ctx.emitQueued([]);
-  receipt.resolve({ ok: true, json: async () => ({ delivery: 'queued', id: 'q-fast' }) });
+  receipt.resolve({ ok: true, json: async () => ({ success: true, delivery: 'queued', id: 'q-fast' }) });
   await submit;
   assert.deepEqual(queueBubbleTexts(ctx), [], 'already consumed input must not return to the staging stack');
 });
@@ -1381,7 +1381,7 @@ it('direct POST receipt after switching sessions cannot echo or scroll in the ot
   ctx.run('applySessionViewPatch({ inputRequests: [] })');
   const textarea = ctx.run("document.getElementById('input-persistent')");
   textarea.value = 'draft B';
-  receipt.resolve({ ok: true, json: async () => ({ delivery: 'direct' }) });
+  receipt.resolve({ ok: true, json: async () => ({ success: true, delivery: 'input', requestId: 'slot' }) });
   await submit;
   assert.deepEqual(echoes, [], 'A must not appear in B');
   assert.equal(followCalls, 0, 'A must not force B to scroll');
@@ -1446,7 +1446,7 @@ it('idle text lease uses user-turn and preserves immediate echo without waiting 
     // Thread-store may refresh its index while a submit is in flight. Observe writes,
     // not that independent read, when asserting where the composer delivered input.
     if (url !== '/protoclaw/threads' || (options?.method ?? 'GET') !== 'GET') requests.push(url);
-    return { ok: true, json: async () => ({ delivery: 'input', requestId: 'slot' }) };
+    return { ok: true, json: async () => ({ success: true, delivery: 'input', requestId: 'slot' }) };
   };
   await ctx.run('submitQueuedInput()');
   assert.deepEqual(requests, ['/api/agents/agent-1/user-turn']);
@@ -1699,7 +1699,7 @@ describe('ordinary text lease updates leave the persistent composer untouched', 
         method: init.method || 'GET',
         body: init.body ? JSON.parse(init.body) : null,
       });
-      return { ok: true, status: 200, json: async () => ({ delivery: 'input' }) };
+      return { ok: true, status: 200, json: async () => ({ success: true, delivery: 'input', requestId: 'slot' }) };
     };
     // 只观察对运行时的提交（POST /api/agents/…）；夹具里另有后台模块的读取请求。
     const submissions = () => requests.filter((entry) => entry.method === 'POST'

@@ -825,7 +825,7 @@ describe('composer session draft isolation (ticket 036)', () => {
         assert.equal(payload.text, '/grill-me abc');
         assert.deepEqual(payload.capabilityActivations, ['skill.grill-me']);
         assert.equal(ta.value, 'X');
-        receipt.resolve({ ok: true, json: async () => ({ delivery: 'queued', id: 'first' }) });
+        receipt.resolve({ ok: true, json: async () => ({ success: true, delivery: 'queued', id: 'first' }) });
         await send;
         assert.equal(ta.value, 'X');
         assert.equal(c.read("_sessionInputCache['session-a']"), 'X');
@@ -834,8 +834,14 @@ describe('composer session draft isolation (ticket 036)', () => {
     });
   }
 
-  for (const status of [409, 503]) {
-    it(`preserves the next draft after HTTP ${status} and recovers the first without sending it again`, async () => {
+  for (const { status, json, unconfirmed, name } of [
+    { status: 409, json: async () => ({ error: 'request rejected' }), name: 'HTTP 409' },
+    { status: 503, json: async () => ({ error: 'request failed' }), unconfirmed: true, name: 'HTTP 503' },
+    { status: 200, json: async () => ({ ok: false }), unconfirmed: true, name: 'HTTP 200 with a failure body' },
+    { status: 200, json: async () => { throw new SyntaxError('incomplete JSON'); }, unconfirmed: true, name: 'HTTP 200 with broken JSON' },
+    { status: 200, json: async () => ({ success: true }), unconfirmed: true, name: 'HTTP 200 without a delivery result' },
+  ]) {
+    it(`preserves the next draft after ${name} and recovers the first without sending it again`, async () => {
       const receipt = Promise.withResolvers();
       const posts = [];
       const toasts = [];
@@ -855,13 +861,13 @@ describe('composer session draft isolation (ticket 036)', () => {
         const send = ta.onkeydown({ key: 'Enter', preventDefault() {} });
         ta.value = 'next';
         ta.oninput();
-        receipt.resolve({ ok: false, status, json: async () => ({ error: 'request failed' }) });
+        receipt.resolve({ ok: status === 200, status, json });
         await send;
         assert.equal(ta.value, 'next');
         assert.equal(c.document.getElementById('slash-prompt-bar'), null);
         const notice = toasts.at(-1);
         assert.ok(notice?.action, 'the first draft remains recoverable');
-        if (status === 503) assert.match(notice.title, /未确认|not confirmed/);
+        if (unconfirmed) assert.match(notice.title, /未确认|not confirmed/);
         notice.action.onClick();
         assert.equal(ta.value, 'next', 'recovery must not overwrite the next draft');
         ta.value = '';
@@ -910,7 +916,7 @@ describe('composer session draft isolation (ticket 036)', () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (url, opts) => {
       fetchCalls.push({ url: String(url), opts });
-      return { ok: true, status: 200, json: async () => ({ delivery: 'direct' }) };
+      return { ok: true, status: 200, json: async () => ({ success: true, delivery: 'input', requestId: 'slot' }) };
     };
     try {
       await ctx.run('submitQueuedInput()');

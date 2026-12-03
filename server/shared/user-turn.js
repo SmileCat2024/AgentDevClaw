@@ -30,6 +30,7 @@ export class UserTurnDeliveryError extends LocalOperationError {
     idempotencyKey,
     traceId,
     cause,
+    resultUnknown,
   } = {}) {
     super(message, {
       code,
@@ -41,6 +42,7 @@ export class UserTurnDeliveryError extends LocalOperationError {
       idempotencyKey,
       traceId,
       cause,
+      resultUnknown,
       transport: code === 'delivery_unavailable',
     });
     this.name = 'UserTurnDeliveryError';
@@ -170,7 +172,16 @@ export async function submitUserTurn({
   }
   const result = await readJson(response);
 
-  if (!response.ok || !result?.success) {
+  if (response.ok && (result?.success !== true || result.ok === false
+    || !['input', 'queued', 'thread_queued', 'consumed', 'direct', 'delivered'].includes(result.delivery))) {
+    // A response without confirmed acceptance does not prove that the input was rejected.
+    throw new UserTurnDeliveryError('User turn receipt did not confirm delivery', {
+      ...metadata,
+      status: 502,
+      resultUnknown: true,
+    });
+  }
+  if (!response.ok) {
     const code = result?.code || 'delivery_failed';
     throw new UserTurnDeliveryError(result?.error || `User turn delivery failed: HTTP ${response.status}`, {
       code,

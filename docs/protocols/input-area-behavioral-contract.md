@@ -21,7 +21,7 @@
 
 - **sessionKey**：会话身份键（当前实现为 `getRuntimeContextKey()`）。草稿、语音、recap、模式签名都以它关联会话。契约要求：同一运行会话的 key 稳定，切换会话必变，且同步可取（不依赖异步缓存）。
 - **input lease**：runtime 主动请求输入的槽位。worker 侧不变量：一个 agent 实例同时最多持有一个 lease；渲染器同样防御性单取 `requests[0]`。
-- **delivery**：`POST /user-turn` 响应的投递语义：`direct`（空闲立即消费）/ `queued`（call 间排队）/ `thread_queued`（交接中兜底进 Thread Inbox）。
+- **delivery**：`POST /user-turn` 回执的投递结果：`input`（转交给文本输入槽）、`queued`（进入运行时邮箱）、`thread_queued`（由 Thread Inbox 接收）、`consumed`（该输入已消费，不再次回显）。历史直投值 `direct`、`delivered` 按 `input` 呈现。
 - **interrupting 粘性态**：打断请求发出后的过渡态，直到同 call 终态（call.finish / callActive:false）才解除；期间任何中间轮询状态都不得把 UI 恢复成 idle。
 
 ## 2. 数据契约（与输入区直接交互的 API）
@@ -30,7 +30,7 @@
 |---|---|---|---|
 | `GET /api/agents/:id/input-requests` | GET | 拉 input lease | 返回数组；单 lease 不变量由 worker 保证，渲染器防御性单取第一个 |
 | `POST /api/agents/:id/input` | POST | 响应请求卡 | body: `{ requestId, input, response: { kind: 'text'\|'action'\|'choices', ... } }`；必须带幂等键 |
-| `POST /api/agents/:id/user-turn` | POST | 常驻条提交 | body: `{ text, images?, source, capabilityActivations?, operationId }`；响应 `{ delivery: 'direct'\|'queued'\|'thread_queued' }` |
+| `POST /api/agents/:id/user-turn` | POST | 常驻条提交 | body: `{ text, images?, source, capabilityActivations?, operationId }`；接收回执 `{ success: true, delivery, ... }`，取值见 §1 |
 | `GET /api/agents/:id/queued-inputs` | GET | 真实排队队列 | 每轮 poll 同步，是排队气泡的真相源 |
 | `POST /api/agents/:id/interrupt` | POST | 打断 | 幂等键；失败才回滚本地乐观态 |
 | `POST /protoclaw/images/upload` | POST | 附件上传 | base64 → `{ path, mediaType, url }` |
@@ -170,7 +170,7 @@
 2. 正文、图片、引用和待发送技能任一存在即可发言。只发图片或引用时，`text` 用 `' '` 占位。
 3. 提交时立即取走发起对话的正文、图片、引用和已选技能。输入框可继续写下一条，按钮在提交期间显示发送中，不接受重复提交或停止。桌面通知仍在用户手势内申请。
 4. 附件准备和投递只读本次取走的内容。技能短名只拼进请求正文，`capabilityActivations` 随同一条消息投递，消费消息的运行时负责激活。线程按 `threadId` 投递，准备期间换头不取消发送；主动离开发起对话时，如果请求尚未发出，就取消本次投递。独立 Session 走带幂等键和 `operationId` 的 `/user-turn`。
-5. 成功回执不写输入框、草稿缓存或附件。线程已接收但未送达时提示已暂存；独立 Session 按响应展示排队气泡或直投反馈。发起视图仍有效时才更新该视图的跟随和回显。
+5. 成功回执不写输入框、草稿缓存或附件。线程已接收但未送达时提示已暂存；独立 Session 的 `/user-turn` 须同时返回 HTTP 成功、`success: true` 和已知的 `delivery`，才按结果展示排队或直投反馈。仅有 HTTP 2xx 不算已接收。发起视图仍有效时才更新该视图的跟随和回显。
 6. 确认未发送时，只向原对话的空草稿归还整条消息。原对话已有新草稿时保留新草稿，提供手动取回的入口。网络中断或响应无法确认是否送达时，不自动归还或重发；提示核对记录，仍可手动取回。
 
 ### 6.2 请求卡提交（`POST /input`，kind: text）
