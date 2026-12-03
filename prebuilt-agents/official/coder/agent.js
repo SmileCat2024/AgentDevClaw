@@ -228,7 +228,7 @@ export const staticFeatureManifest = [
   },
   {
     name: 'shell',
-    create: ({ workspaceDir }) => new ShellFeature({ workspaceDir }),
+    create: ({ workspaceDir, config }) => new ShellFeature({ workspaceDir, scopedWakeup: config.runtime?.coderShellWakeup }),
   },
   {
     name: 'image-reader',

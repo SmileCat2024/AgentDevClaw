@@ -27,6 +27,7 @@ async function until(fn, description, ms = 8000) {
 const launcher = 'scripts/isolated-claw.mjs';
 const frame = data => `data: ${JSON.stringify(data)}\n\n`;
 
+const ownershipProbe = process.env.CODER_JOB_PROBE_DURABLE === 'shell-ownership';
 const dispatchProbe = process.env.CODER_JOB_PROBE_DISPATCH === '1';
 const containerProbe = process.env.CODER_JOB_PROBE_DISPATCH === 'container';
 const unfinishedReplyProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === '1';
@@ -34,7 +35,7 @@ const backgroundRotation = process.env.CODER_JOB_PROBE_ROTATION === 'background'
 const rotationProbe = backgroundRotation || process.env.CODER_JOB_PROBE_ROTATION === '1';
 const suspendedInterruptProbe = process.env.CODER_JOB_PROBE_DURABLE === 'interrupt-suspended';
 const durable = dispatchProbe || unfinishedReplyProbe || rotationProbe || suspendedInterruptProbe || process.env.CODER_JOB_PROBE_DURABLE === '1';
-test(containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'the normal interrupt endpoint publishes the result of a suspended Coder job' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
+test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeup' : containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'the normal interrupt endpoint publishes the result of a suspended Coder job' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
   : 'retiring one real Coder session does not stop its Bash work in a shared runtime', { timeout: 45_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'claw-coder-stop-'));
   const data = join(root, 'claw');
@@ -76,7 +77,9 @@ test(containerProbe ? 'public coder_shell still dispatches and delivers replies 
       const trip = rotationProbe && !rotationTriggered && jobInput?.includes('coder-probe-rotate');
       if (trip) rotationTriggered = true;
       if (resuming) resumedJobs.push(jobInput);
-      const report = resuming ? 'rotation-report' : jobInput?.match(/coder-probe-report-[12]/)?.[0];
+      const shellReport = ownershipProbe && typeof lastContent === 'string' && lastContent.includes('[后台任务')
+        && lastContent.includes('退出码: 0') ? 'owned-wakeup-report' : undefined;
+      const report = shellReport || (resuming ? 'rotation-report' : jobInput?.match(/coder-probe-report-[12]/)?.[0]);
       if (unfinishedReplyProbe && report) { replyRequested.resolve(); await releaseReportTurn.promise; }
       let delta = { role: 'assistant', content: report || 'probe ready' };
       let toolCall = false;
@@ -179,6 +182,20 @@ test(containerProbe ? 'public coder_shell still dispatches and delivers replies 
         && text.includes('coder-probe-report-1')), 'container reply can be read by thread');
       ledger = openCoderJobLedger(join(data, 'workspaces', 'coder'));
       assert.equal(ledger.ownsExecutionTarget(worker.threadId), false);
+      return;
+    }
+    if (ownershipProbe) {
+      const origin = await request('/protoclaw/prebuilt_sessions', { agentId: 'programming-helper', openDirectory: cwd });
+      ledger = openCoderJobLedger(join(data, 'workspaces', 'coder'));
+      const { jobId } = ledger.submit({ recipientThreadId: origin.threadId, targetThreadId: worker.threadId,
+        requestKey: 'shell-ownership', instruction: 'coder-stop-probe-request' });
+      await until(() => readFile(join(cwd, 'probe-started'), 'utf8').catch(() => ''), 'owned Bash child started');
+      await until(async () => (await request(`/protoclaw/threads/${worker.threadId}/events?after=0`)).events
+        .some(event => event.type === 'turn.completed'), 'job reached the background wait');
+      assert.equal(ledger.get(jobId).result, null);
+      await writeFile(join(cwd, 'probe-release'), 'release');
+      const result = await until(() => ledger.get(jobId).result, 'owned Shell wakeup settles the job');
+      assert.deepEqual(result, { outcome: 'completed', report: 'owned-wakeup-report' });
       return;
     }
     if (rotationProbe) {

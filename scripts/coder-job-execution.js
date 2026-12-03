@@ -1,21 +1,76 @@
 // Runtime half of ADR-0063. The parent grants execution and owns the
 // ledger. This object holds one volatile grant and never restarts it.
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
-export function createCoderJobExecution({ agent, arbiter, registerReport, persist, hasLiveBackground = () => true }) {
+export function createCoderJobExecution({ agent, arbiter, registerReport, persist, hasLiveBackground = () => false }) {
+  const turnScope = new AsyncLocalStorage();
   const runtimeIdentity = randomUUID();
   let active = null;
   let pendingFact = null;
   let closed = false;
   let pause;
   const seen = new Set();
+  const ownedTurns = new Map();
   function conclude(grant, kind, fields) {
     if (active !== grant || closed) return;
     active = null;
     pendingFact = { jobId: grant.jobId, executionId: grant.executionId, kind, ...fields };
   }
 
+  function enqueueOwned(grant, turn) {
+    grant.turns.add(turn.id);
+    ownedTurns.set(turn.id, grant);
+    try {
+      const entry = arbiter.enqueue({ ...turn, consumeQueuedInputs: false, deferOnDenied: false });
+      // clearQueued resolves the envelope without emitting callFinished. Never
+      // leave a job waiting forever on a wakeup the arbiter removed.
+      if (entry && typeof arbiter.waitForCompletion === 'function') {
+        void arbiter.waitForCompletion(turn.id).then(() => {
+          ownedTurns.delete(turn.id);
+          if (grant.turns.delete(turn.id)) conclude(grant, 'uncertain', { reason: 'job_turn_not_admitted' });
+        });
+      }
+    } catch (error) {
+      ownedTurns.delete(turn.id);
+      grant.turns.delete(turn.id);
+      throw error;
+    }
+  }
+
   return Object.freeze({
+    // Always shadow any inherited scope (the queue can be kicked by a Shell
+    // callback). A late tool callback cannot borrow a different active turn.
+    async runInTurn(envelope, run) {
+      const grant = ownedTurns.get(envelope.id) ?? null;
+      if (grant && (closed || grant !== active || grant.canceling || grant.pausedForRotation)) {
+        throw new Error('Coder job turn authorization is no longer active');
+      }
+      const scope = { grant, open: true };
+      try { return await turnScope.run(scope, run); }
+      finally { scope.open = false; }
+    },
+    getWorkScope() {
+      const scope = turnScope.getStore();
+      return !closed && scope?.open && scope.grant === active ? active?.executionId : undefined;
+    },
+    deliverWakeup({ eventId, workScope, text, workIds }) {
+      const grant = active;
+      if (closed || !grant || grant.executionId !== workScope || grant.finishing || grant.pausedForRotation) {
+        throw new Error('Shell wakeup does not belong to a current Coder execution');
+      }
+      // A cancellation is already responsible for this work. Absorb its
+      // notices without allowing another turn to start under the grant.
+      if (grant.canceling) return;
+      // Dedicated arbiter entry, never a busy-time interjection in Viewer.
+      enqueueOwned(grant, { id: randomUUID(), source: 'shell', sourceRef: eventId,
+        text, kind: 'reminder', retainOnInterrupt: true,
+        ...(workIds?.length ? { metadata: { shell: { taskId: workIds.at(-1), taskIds: workIds } } } : {}) });
+    },
+    canRotate() {
+      return !active || (!active.canceling && !active.finishing
+        && active.turns.size === (active.turns.has(arbiter.getStatus().activeEnvelopeId) ? 1 : 0));
+    },
     inspect({ runtimeIdentity: expectedIdentity, acknowledgedExecutionId } = {}) {
       if (expectedIdentity === runtimeIdentity && pendingFact?.executionId === acknowledgedExecutionId) pendingFact = null;
       const { threadId, headGeneration, sessionId } = agent.getRuntimeInputIdentity();
@@ -36,8 +91,9 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       // its arbiter envelope to settle before assessing the snapshot.
       if (!pause) {
         pause = (async () => {
-          if (arbiter.getStatus().activeEnvelopeId === executionId) await arbiter.waitForCompletion(executionId);
-          if (active !== grant || (!grant.pausedForRotation && !grant.waitingForWakeup)
+          const runningTurn = arbiter.getStatus().activeEnvelopeId;
+          if (grant.turns.has(runningTurn)) await arbiter.waitForCompletion(runningTurn);
+          if (active !== grant || grant.turns.size || (!grant.pausedForRotation && !grant.waitingForWakeup)
               || arbiter.getStatus().status !== 'idle' || hasLiveBackground()
               || agent.collectPendingWakeups().length) return { ok: false, error: 'coder_job_not_quiescent' };
           await arbiter.close('Coder checkpoint');
@@ -63,12 +119,12 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       if (closed || active || pendingFact || seen.has(executionId) || arbiter.getStatus().status !== 'idle') {
         return { ok: false, error: 'coder_job_execution_unavailable' };
       }
-      const grant = { jobId, executionId };
+      const grant = { jobId, executionId, turns: new Set() };
       seen.add(executionId);
       active = grant;
       try {
-        arbiter.enqueue({
-          id: executionId, source: 'coder-job', sourceRef: jobId, deferOnDenied: false,
+        enqueueOwned(grant, {
+          id: executionId, source: 'coder-job', sourceRef: jobId,
           text: resume
             ? `继续此前的任务。根据接续上下文和已有产物完成剩余事项，不要重复已完成的操作。\n\n原指令：${instruction}`
             : instruction,
@@ -90,17 +146,14 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       }
       if (!grant.canceling) {
         grant.canceling = true;
-        // Interrupt the owned arbiter envelope, never an unrelated turn.
-        if (arbiter.getStatus().activeEnvelopeId === executionId) {
+        // Interrupt an owned turn only. Queued owned turns will fail admission.
+        if (grant.turns.has(arbiter.getStatus().activeEnvelopeId)) {
           arbiter.interruptActive('coder job cancellation requested', { clearQueue: false });
           agent.interrupt('coder-job-cancel');
-        } else if (arbiter.getStatus().status !== 'idle') {
-          grant.canceling = false;
-          return { ok: false, error: 'coder_job_waiting_for_owned_turn' };
         }
       }
-      if (arbiter.getStatus().status === 'idle') {
-        if (hasLiveBackground()) return { ok: true, meta: { status: 'waiting_for_background' } };
+      if (!grant.turns.size) {
+        if (hasLiveBackground(executionId)) return { ok: true, meta: { status: 'waiting_for_background' } };
         conclude(grant, 'canceled');
       }
       return { ok: true };
@@ -108,15 +161,10 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
 
     async onCallFinished(envelope) {
       const grant = active;
-      if (!grant || closed) return;
-      if (grant.finishing) return;
-      const taskIds = envelope.metadata?.shell?.taskIds;
-      const waking = envelope.source === 'shell' && envelope.kind === 'reminder' && Array.isArray(taskIds)
-        && taskIds.some(id => grant.shellWakeups?.has(id));
-      const owned = envelope.id === grant.executionId || waking;
-      if (!owned) return;
+      if (!grant || closed || !grant.turns.delete(envelope.id) || grant.finishing) return;
+      ownedTurns.delete(envelope.id);
       if (grant.canceling) {
-        if (!hasLiveBackground()) conclude(grant, 'canceled');
+        if (!grant.turns.size && !hasLiveBackground(grant.executionId)) conclude(grant, 'canceled');
         return;
       }
       if ((envelope.interruptedBy ?? envelope.outcome?.interruptedBy) === 'context_rotation') {
@@ -128,10 +176,10 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
         conclude(grant, 'uncertain', { reason: 'job_turn_did_not_complete' });
         return;
       }
-      const pending = envelope.outcome?.pendingWakeups ?? [];
-      if (pending.length || hasLiveBackground()) {
+      const pending = agent.collectPendingWakeups?.() ?? envelope.outcome?.pendingWakeups ?? [];
+      if (grant.turns.size || pending.some(work => work.source === 'shell' && work.workScope === grant.executionId)
+          || hasLiveBackground(grant.executionId)) {
         grant.waitingForWakeup = true;
-        grant.shellWakeups = new Set(pending.filter(work => work.source === 'shell').map(work => work.id));
         return;
       }
       // Capture the final response from the authorized execution, not from

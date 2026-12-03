@@ -381,6 +381,12 @@ class SessionLifecycle {
       ...(this.coderJobDispatch ? {
         coderJobDispatch: this.coderJobDispatch.request,
       } : {}),
+      ...(agentId === 'coder' && this.sessionId && this.coderJobDispatch ? {
+        coderShellWakeup: {
+          getWorkScope: () => this.coderJobExecution?.getWorkScope(),
+          deliver: event => this.coderJobExecution.deliverWakeup(event),
+        },
+      } : {}),
     };
 
     // Populated during start()
@@ -1239,19 +1245,27 @@ SessionLifecycle.prototype.start = async function () {
   }
 
   // ── CallArbiter ──
-  this.callArbiter = new CallArbiter(this.agent);
-  if (agentId === 'coder' && this.sessionId && process.connected) {
-    const hasLiveBackground = () => {
-      const registry = this.agent.features?.get('shell')?.getBgRegistry?.();
-      return registry?.list().some(task => task.status === 'running'
-        && (task.sessionId == null || task.sessionId === this.sessionId)) ?? false;
+  this.callArbiter = new CallArbiter(this.agent, {
+    runInTurn: (envelope, run) => this.coderJobExecution ? this.coderJobExecution.runInTurn(envelope, run) : run(),
+  });
+  if (this.runtime.coderShellWakeup) {
+    const hasLiveBackground = (workScope) => {
+      const shell = this.agent.features?.get('shell');
+      const registry = shell?.getBgRegistry?.();
+      const access = shell?.getBackgroundAccess?.();
+      return registry?.list().some(task => {
+        if (task.status !== 'running') return false;
+        if (workScope === undefined) return task.sessionId == null || task.sessionId === this.sessionId;
+        const registered = registry.get(task.id);
+        return registered?.access === access && registered?.work.workScope === workScope;
+      }) ?? false;
     };
     this.coderJobExecution = createCoderJobExecution({ agent: this.agent, arbiter: this.callArbiter,
       persist: () => this.agent.saveSession(this.sessionId, sessionStore), hasLiveBackground,
       registerReport: (report) => this.coderJobDispatch.request('registerReport', report),
     });
     this.agent.features?.get('context-rotation-trigger')?.setRotationEligibility?.(
-      () => !hasLiveBackground() && this.agent.collectPendingWakeups().length === 0,
+      () => this.coderJobExecution.canRotate() && !hasLiveBackground() && this.agent.collectPendingWakeups().length === 0,
     );
     this.callArbiter.on('callFinished', (envelope) => this.coderJobExecution.onCallFinished(envelope));
   }

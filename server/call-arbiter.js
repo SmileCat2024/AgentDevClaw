@@ -70,9 +70,10 @@ export class CallArbiter {
    * @param {object} [options.turnControl] — bound host permitSegment(turnId, segment)
    * and finishTurn(turnId, outcome). Transport failures must reject, not grant.
    */
-  constructor(agentInstance, { turnControl } = {}) {
+  constructor(agentInstance, { turnControl, runInTurn = (_envelope, run) => run() } = {}) {
     this._agent = agentInstance;
     this._turnControl = turnControl;
+    this._runInTurn = runInTurn;
     this._queue = [];
     this._deferred = [];
     this._active = false;
@@ -134,6 +135,7 @@ export class CallArbiter {
         ...(envelope.retainOnInterrupt === true ? { retainOnInterrupt: true } : {}) } : {}),
       ...(envelope.kind === 'resume' ? { kind: 'resume' } : {}),
       ...(envelope.deferOnDenied === false ? { deferOnDenied: false } : {}),
+      ...(envelope.consumeQueuedInputs === false ? { consumeQueuedInputs: false } : {}),
       status: 'queued',
       createdAt: Date.now(),
       result: null,
@@ -428,7 +430,7 @@ export class CallArbiter {
 
     // Run asynchronously so enqueue() returns immediately
     const admission = { onAdmitted, beforeInputConfirmation, startSignal: stopSignal?.signal };
-    this._execution = this._runEnvelope(envelope, admission)
+    this._execution = this._runInTurn(envelope, async () => this._runEnvelope(envelope, admission))
       .catch((err) => {
         if (this._turnControl && this._drainInterrupts(envelope)) {
           if (executionStartedAt === undefined) envelope.sourceRef = '';
@@ -550,6 +552,7 @@ export class CallArbiter {
       const turnOptions = {
         ...(envelope._segmentCount === 1 && envelope.kind === 'reminder' ? { kind: 'reminder' } : {}),
         ...(envelope._segmentCount === 1 && envelope.source ? { source: envelope.source } : {}),
+        ...(envelope.consumeQueuedInputs === false ? { consumeQueuedInputs: false } : {}),
         ...(envelope._segmentCount === 1 && envelope.sourceRef ? { sourceRef: envelope.sourceRef } : {}),
         ...(envelope._segmentCount === 1 && envelope.inputReceipt ? { inputReceipt: envelope.inputReceipt } : {}),
         ...(envelope._segmentCount === 1 && envelope.acknowledgeInputReceipt

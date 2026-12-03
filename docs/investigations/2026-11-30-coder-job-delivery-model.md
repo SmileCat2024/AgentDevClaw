@@ -98,6 +98,14 @@
 - **实现回归。** `test/coder-job-outcome-properties.test.js`（seed 6308）在原实现上缩减到中断后查不到结果；修订后覆盖结果不可改写、执行槽需核对、复开账本及共用续办。隔离探针验证了停会话后仍有 Bash 写入、未完成回复不会成为成功结果，以及自动换代后原工单续跑。`CODER_JOB_PROBE_DURABLE=interrupt-suspended node --test test/coder-runtime-stop-probe.mjs` 经界面同款中断接口停止正在等待 Bash 的 Coder，验证原调度线程收到中断结果、执行槽仍待核对。
 - **旧账本迁移。** 用修订前源码 `7592d465` 创建 SQLite v7 账本：未发旧停止通知转待接管，已发不重发，发送中和不明转交付待核对；已有人工结清和正常完成结果保持原状。待接管结果交接后重开数据库，没有第二次通知授权。
 
+## 2026-12-03：完成报告的来源
+
+报告不可覆盖和通知送达不保证报告来源正确。旧运行时把整个会话的待唤醒任务当作工单任务；一个普通轮留下的 Shell 任务完成后，其唤醒回复可用当前工单的有效授权登记为完成报告。
+
+- `node specs/tla/check-coder-job-report-origin.mjs`：检查普通轮不能产生工单报告，以及工单自己的终态提醒排队后，在公平调度下可以完成工单。把会话待唤醒清单改作工单的归属名单，TLC 找到了普通轮报告被接受的反例。模型只覆盖一张工单、两种后台任务和普通轮交错，不模拟模型正文或外部进程。
+- `node --test test/coder-job-execution-interrupt.test.js test/coder-job-shell-ownership.test.js`：原反例修复前提交了旧任务回复、修复后提交工单原回复；集成测试让真实 Shell 把同一聚合窗口内的任务按归属拆开，使用真实 Agent、轮次仲裁器及临时 SQLite 核对结果。模型、Viewer 邮箱和进程退出由夹具控制。
+- `CODER_JOB_PROBE_DURABLE=shell-ownership node --test test/coder-runtime-stop-probe.mjs`：隔离宿主运行真实 Coder 和 `bash_bg`；Shell 未退出时没有终态，退出唤醒后工单账本保存后继轮回复。`CODER_JOB_PROBE_ROTATION=background` 验证接续等待后台工作并由后继会话完成同一工单。
+
 ## 模型边界
 
 有限域：一条执行线程和一个发起线程（另有错误目标身份）；1–2 张工单、1–3 个执行/接收代号、有限结果值。崩溃和接续压缩成代号切换及相应原子转换；回执丢失以请求重试表达，不模拟网络；归档只抽象为暂停接收/启动；普通用户轮不建模，收件方忙闲也不进入模型，因为通知在步骤边界并入进行中的轮次、交接不等空闲。交接的有界性以公平性假设表达（`FairHandoff`），不是模型结论。模型没有文件系统、部署、重启扫描实现或 LLM。换代、权限检查、持久事务本身如何实现，以及外部副作用、结果文件持久性、幂等记录保留、人工处置、真实并发与产品唤醒策略，必须按[实施工单](../tickets/2026-11-30-coder-durable-job-delivery.md)实证。模型不是生产测试通过证明。

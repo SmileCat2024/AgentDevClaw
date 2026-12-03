@@ -10,7 +10,7 @@ test('stopping a suspended Coder ends the grant without claiming its background 
   assert.equal(execution.start({ ...identity, runtimeIdentity: execution.inspect().meta.runtimeIdentity,
     executionId: 'execution', jobId: 'job', instruction: 'work' }).ok, true);
   await execution.onCallFinished({ id: 'execution', status: 'completed',
-    outcome: { pendingWakeups: [{ source: 'shell', id: 'owned-bg' }] } });
+    outcome: { pendingWakeups: [{ source: 'shell', id: 'owned-bg', workScope: 'execution' }] } });
   execution.onUserInterrupt({ active: true });
   assert.equal(execution.inspect().meta.fact, null, 'an unrelated active turn can be stopped without ending the job');
   execution.onUserInterrupt({ active: false });
@@ -18,23 +18,70 @@ test('stopping a suspended Coder ends the grant without claiming its background 
   assert.equal(execution.inspect().meta.fact.kind, 'uncertain');
 });
 
+test('a session pending snapshot cannot give an older Shell task ownership of a new job', async () => {
+  const identity = { threadId: 'coder', sessionId: 's', headGeneration: 1 };
+  const reports = [];
+  const execution = createCoderJobExecution({ agent: { getRuntimeInputIdentity: () => identity },
+    arbiter: { getStatus: () => ({ status: 'idle' }), enqueue() {} }, hasLiveBackground: () => false,
+    registerReport: async report => reports.push(report.report) });
+  assert.equal(execution.start({ ...identity, runtimeIdentity: execution.inspect().meta.runtimeIdentity,
+    executionId: 'execution', jobId: 'job', instruction: 'work' }).ok, true);
+  await execution.onCallFinished({ id: 'execution', status: 'completed', result: 'job reply',
+    outcome: { pendingWakeups: [{ source: 'shell', id: 'older-ordinary-task' }] } });
+  await execution.onCallFinished({ id: 'wake', kind: 'reminder', source: 'shell', status: 'completed',
+    metadata: { shell: { taskIds: ['older-ordinary-task'] } }, result: 'unrelated reply' });
+  assert.deepEqual(reports, ['job reply']);
+});
+
+test('canceling the job while an ordinary turn is busy revokes a queued owned wakeup', async () => {
+  const identity = { threadId: 'coder', sessionId: 's', headGeneration: 1 };
+  const turns = [];
+  const reports = [];
+  let status = { status: 'idle' };
+  const execution = createCoderJobExecution({ agent: { getRuntimeInputIdentity: () => identity },
+    arbiter: { getStatus: () => status, enqueue: turn => turns.push(turn),
+      interruptActive: () => assert.fail('cancellation must not interrupt the ordinary turn') },
+    registerReport: async report => reports.push(report) });
+  const grant = { ...identity, runtimeIdentity: execution.inspect().meta.runtimeIdentity,
+    executionId: 'execution', jobId: 'job', instruction: 'work' };
+  assert.equal(execution.start(grant).ok, true);
+  await execution.onCallFinished({ id: 'execution', status: 'completed',
+    outcome: { pendingWakeups: [{ source: 'shell', id: 'task', workScope: 'execution' }] } });
+  status = { status: 'running', activeEnvelopeId: 'ordinary' };
+  execution.deliverWakeup({ eventId: 'shell-event', workScope: 'execution', text: 'Shell exited' });
+  assert.equal(execution.canRotate(), false, 'a queued owned wakeup is not a checkpoint');
+  assert.equal(execution.cancel(grant).ok, true);
+  const wake = turns.at(-1);
+  await assert.rejects(execution.runInTurn(wake, () => assert.fail('revoked wakeup must not run')),
+    /authorization is no longer active/);
+  await execution.onCallFinished({ ...wake, status: 'failed' });
+  assert.equal(execution.inspect().meta.fact?.kind, 'canceled');
+  assert.deepEqual(reports, []);
+});
+
 for (const interrupted of [true, false]) {
   test(`only an owned Shell wakeup can settle the job (${interrupted ? 'interrupted' : 'completed'})`, async () => {
     const identity = { threadId: 'coder', sessionId: 's', headGeneration: 1 };
     const reports = [];
+    const turns = [];
     const execution = createCoderJobExecution({ agent: { getRuntimeInputIdentity: () => identity },
-      arbiter: { getStatus: () => ({ status: 'idle' }), enqueue() {} }, hasLiveBackground: () => false,
+      arbiter: { getStatus: () => ({ status: 'idle' }), enqueue: turn => turns.push(turn) }, hasLiveBackground: () => false,
       registerReport: async report => reports.push(report) });
     assert.equal(execution.start({ ...identity, runtimeIdentity: execution.inspect().meta.runtimeIdentity,
       executionId: 'execution', jobId: 'job', instruction: 'work' }).ok, true);
     await execution.onCallFinished({ id: 'execution', status: 'completed',
-      outcome: { pendingWakeups: [{ source: 'shell', id: 'owned-bg' }] } });
+      outcome: { pendingWakeups: [{ source: 'shell', id: 'owned-bg', workScope: 'execution' }] } });
     const wake = (taskId, status) => execution.onCallFinished({ id: taskId, kind: 'reminder', source: 'shell', status,
       metadata: { shell: { taskIds: [taskId] } }, result: 'complete report' });
     await wake('foreign-bg', 'completed');
     assert.equal(execution.inspect().meta.fact, null);
     assert.equal(reports.length, 0);
-    await wake('owned-bg', interrupted ? 'cancelled' : 'completed');
+    // A similarly shaped mailbox reminder cannot authorize a job turn, even
+    // when it names a task that really belongs to that job.
+    await wake('owned-bg', 'completed');
+    assert.equal(reports.length, 0);
+    execution.deliverWakeup({ eventId: 'shell-event', workScope: 'execution', workIds: ['owned-bg'], text: 'Shell exited' });
+    await execution.onCallFinished({ ...turns.at(-1), status: interrupted ? 'cancelled' : 'completed', result: 'complete report' });
     assert.equal(execution.inspect().meta.fact.kind, interrupted ? 'uncertain' : 'result');
     assert.deepEqual(reports.map(report => report.report), interrupted ? [] : ['complete report']);
   });
