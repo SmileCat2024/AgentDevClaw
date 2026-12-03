@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { get } from 'node:http';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ const CHILD_SOURCE = String.raw`
   const app = express();
   app.use(authMiddleware);
   registerAuthRoutes(app, express);
+  app.get('/protoclaw/health', (_req, res) => res.json({ ok: true, state: 'ready' }));
   app.get('/api/protected', (_req, res) => res.json({ ok: true }));
   const { listenHttp } = await import('./local-features/http-test-listener.mjs');
   const server = await listenHttp(app);
@@ -148,6 +150,33 @@ describe('authentication HTTP boundary', () => {
     const sessionCookie = cookieFrom(setup);
     assert.match(sessionCookie, /^claw_session=[a-f0-9]{64}$/);
     assert.match(setup.headers.get('cache-control') || '', /no-store/);
+
+    const desktopProbeHeaders = { 'x-claw-desktop-probe': '1' };
+    const desktopHealth = await request(baseUrl, '/protoclaw/health', { headers: desktopProbeHeaders });
+    assert.equal(desktopHealth.status, 200);
+    assert.deepEqual(await desktopHealth.json(), { ok: true, state: 'ready' });
+    assert.match(desktopHealth.headers.get('cache-control') || '', /no-store/);
+
+    for (const [path, init, label] of [
+      ['/protoclaw/health', {}, 'ordinary health request'],
+      ['/protoclaw/health', { method: 'POST', headers: desktopProbeHeaders }, 'non-GET request'],
+      ['/protoclaw/health', { headers: { ...desktopProbeHeaders, 'x-forwarded-for': '192.0.2.1' } }, 'forwarded request'],
+      ['/api/protected', { headers: desktopProbeHeaders }, 'other protected route'],
+    ]) {
+      const protectedResponse = await request(baseUrl, path, init);
+      assert.equal(protectedResponse.status, 401, `${label} must still require authentication`);
+    }
+
+    // Fetch sets Host from the URL. Use the HTTP client to test the actual wire header.
+    const otherHostStatus = await new Promise((resolve, reject) => {
+      get(`${baseUrl}/protoclaw/health`, {
+        headers: { ...desktopProbeHeaders, host: `claw.example.test:${port}` },
+      }, (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on('error', reject);
+    });
+    assert.equal(otherHostStatus, 401, 'non-loopback Host must still require authentication');
 
     const unauthorized = await request(baseUrl, '/api/protected');
     assert.equal(unauthorized.status, 401);

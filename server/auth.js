@@ -334,8 +334,26 @@ export function resolveRequestAuth(req) {
   return authenticateInternal(req) || authenticateSession(req);
 }
 
+function isLocalDesktopHealthProbe(req, pathname) {
+  if (req.method !== 'GET' || pathname !== '/protoclaw/health' || req.headers['x-claw-desktop-probe'] !== '1') {
+    return false;
+  }
+  // This marker selects the probe, not a caller identity. Inspect the actual
+  // socket, never req.ip or a forwarded address. Leave proxied health requests
+  // on the existing authentication path.
+  const { remoteAddress, localPort } = req.socket;
+  return (remoteAddress === '127.0.0.1' || remoteAddress === '::ffff:127.0.0.1')
+    && req.headers.host === `127.0.0.1:${localPort}`
+    && !Object.keys(req.headers).some((name) => name === 'forwarded' || name.startsWith('x-forwarded-'));
+}
+
 export function authMiddleware(req, res, next) {
   const pathname = String(req.path || req.url || '').split('?')[0];
+  if (isLocalDesktopHealthProbe(req, pathname)) {
+    setNoStore(res);
+    next();
+    return;
+  }
   if (!state.enabled || !isProtectedPath(pathname) || isAuthPublicPath(pathname)) {
     next();
     return;

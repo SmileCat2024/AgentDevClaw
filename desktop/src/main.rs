@@ -11,9 +11,8 @@
 //           冷启动把参数拼进窗口 URL query，已运行则经 single-instance argv
 //           转发；前端统一在 public/src/modules/desktop-open.js 消费
 //   权限：WebView 权限对 Claw 服务源自动放行（通知等），不弹用户询问
-//   就绪探测：只有 Claw health 返回 ready 的端口占用者才视为可连接目标；
-//           访问保护开启时 health 也要认证，探测在无凭证被拒后带内部令牌
-//           重试（见 service_ready_pid）
+//   就绪探测：直连本机 health，不读或发送内部令牌；只将返回 ready 的服务
+//           视为可连接目标（就绪响应不是服务身份凭证）。
 //   关窗：弹确认弹窗（壳内嵌 close-dialog 页面承载，不依赖服务就绪）：
 //         「最小化到系统托盘」隐藏界面，服务和宿主继续运行，可从托盘恢复；
 //         「退出程序」走退出路径；Esc / Alt+F4 取消
@@ -201,28 +200,12 @@ fn json_u32_field(body: &str, key: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// 内部服务令牌：Claw 数据根 auth.json 的 serviceToken（server/auth.js 无条件
-/// 落盘，是外部进程接入平台的既定凭证）。文件缺失或读取失败视为无令牌。
-fn service_token() -> Option<String> {
-    let root = claw_data_root()?;
-    let text = std::fs::read_to_string(root.join("auth.json")).ok()?;
-    json_string_field(&text, "serviceToken")
-        .filter(|token| !token.is_empty())
-        .map(str::to_string)
-}
-
-/// `/protoclaw/health` 请求报文；带 token 时以 Bearer 形式携带内部令牌。
-fn health_request(port: u16, token: Option<&str>) -> Vec<u8> {
-    let mut request = format!(
-        "GET /protoclaw/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
-    );
-    if let Some(token) = token {
-        request.push_str("Authorization: Bearer ");
-        request.push_str(token);
-        request.push_str("\r\n");
-    }
-    request.push_str("\r\n");
-    request.into_bytes()
+/// 标记只用于让真实 Claw 识别本机只读探测，不携带任何凭证。
+fn health_request(port: u16) -> String {
+    format!(
+        "GET /protoclaw/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         X-Claw-Desktop-Probe: 1\r\nConnection: close\r\n\r\n"
+    )
 }
 
 /// 响应首行的状态码（`HTTP/1.1 200 OK` → 200），首行不是 HTTP/1.x 时为 None。
@@ -235,7 +218,7 @@ fn http_status(line: &str) -> Option<u16> {
 }
 
 /// 发一次健康探测，返回 (状态码, 响应体)。连不上或应答不是 HTTP 时为 None。
-fn health_get(port: u16, token: Option<&str>) -> Option<(u16, String)> {
+fn health_get(port: u16) -> Option<(u16, String)> {
     let address = format!("127.0.0.1:{port}");
     let Ok(mut stream) = TcpStream::connect_timeout(
         &address.parse().expect("loopback addr"),
@@ -244,7 +227,7 @@ fn health_get(port: u16, token: Option<&str>) -> Option<(u16, String)> {
         return None;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
-    if stream.write_all(&health_request(port, token)).is_err() {
+    if stream.write_all(health_request(port).as_bytes()).is_err() {
         return None;
     }
 
@@ -268,22 +251,10 @@ fn ready_pid(port: u16, status: u16, body: &str) -> Option<u32> {
     json_u32_field(body, "pid").filter(|pid| *pid > 0)
 }
 
-/// 只把返回 Claw ready 健康响应的本地服务视为可连接目标，并记住 PID，
-/// 避免后续退出请求误发给已经接管该端口的其他进程。
-///
-/// 访问保护开启时 health 与其他 `/protoclaw/*` 一样要求认证（server/auth.js
-/// 只放行 auth/status、auth/login 与 shutdown），无凭证探测恒为 401——壳若
-/// 只发无凭证请求就永远认不出就绪的服务，表现为每次启动干等满就绪超时、
-/// 服务已在运行时又多起一个 supervisor。所以先无凭证探测，被拒（401）才带
-/// 内部令牌重试：访问保护关闭时令牌不出网，也不会一上来就把令牌交给任意
-/// 端口占用者。
+/// 只把返回 Claw ready 健康响应的本地服务视为可连接目标。
+/// PID 用于后续比较，不是经认证的进程身份。401 不触发凭证重试。
 fn service_ready_pid(port: u16) -> Option<u32> {
-    let (status, body) = health_get(port, None)?;
-    if status != 401 {
-        return ready_pid(port, status, &body);
-    }
-    let token = service_token()?;
-    let (status, body) = health_get(port, Some(&token))?;
+    let (status, body) = health_get(port)?;
     ready_pid(port, status, &body)
 }
 
@@ -1348,16 +1319,15 @@ SINGLE='keep  spaces'
     }
 
     #[test]
-    fn health_request_carries_token_only_when_given() {
-        let anonymous = String::from_utf8(health_request(24200, None)).unwrap();
-        assert!(anonymous.starts_with("GET /protoclaw/health HTTP/1.1\r\n"));
-        assert!(anonymous.contains("Host: 127.0.0.1:24200\r\n"));
-        assert!(!anonymous.contains("Authorization"));
-        assert!(anonymous.ends_with("\r\n\r\n"));
-
-        let authorized = String::from_utf8(health_request(24200, Some("abc123"))).unwrap();
-        assert!(authorized.contains("Authorization: Bearer abc123\r\n"));
-        assert!(authorized.ends_with("\r\n\r\n"));
+    fn desktop_health_request_is_credential_free() {
+        let request = health_request(24200);
+        assert!(request.starts_with("GET /protoclaw/health HTTP/1.1\r\n"));
+        assert!(request.contains("Host: 127.0.0.1:24200\r\n"));
+        assert!(request.contains("X-Claw-Desktop-Probe: 1\r\n"));
+        let lower = request.to_ascii_lowercase();
+        assert!(!lower.contains("authorization:"));
+        assert!(!lower.contains("cookie:"));
+        assert!(request.ends_with("\r\n\r\n"));
     }
 
     #[test]
@@ -1377,15 +1347,6 @@ SINGLE='keep  spaces'
         assert_eq!(ready_pid(24200, 503, r#"{"ok":false,"state":"starting","pid":1234,"appPort":24200}"#), None);
         assert_eq!(ready_pid(24200, 200, r#"{"ok":true,"state":"ready","pid":1234,"appPort":14200}"#), None);
         assert_eq!(ready_pid(24200, 200, r#"{"ok":true,"state":"ready","appPort":24200}"#), None);
-    }
-
-    #[test]
-    fn service_token_is_read_from_persisted_auth_config() {
-        // server/auth.js 落盘的 auth.json 形态
-        let auth = "{\n  \"enabled\": true,\n  \"passwordSalt\": \"ab\",\n  \"serviceToken\": \"0123abcdef\"\n}\n";
-        assert_eq!(json_string_field(auth, "serviceToken"), Some("0123abcdef"));
-        // 缺字段 / 损坏文件不 panic
-        assert_eq!(json_string_field("{ not json", "serviceToken"), None);
     }
 
     #[test]
