@@ -15,10 +15,10 @@ import {
   createCallEnvelope,
   enqueueRuntimeEnvelope,
   refreshRuntimeExecutionState,
-  updateEnvelopeStatus,
   EnvelopeSource,
-  EnvelopeStatus,
 } from '../runtime-call-envelope.js';
+import { randomUUID } from 'node:crypto';
+import { sourceInputId } from '../manual-stop-input-authority.js';
 import { DISPATCH_FIRED_TIMEOUT_MS } from '../shared/constants.js';
 import { cleanSessionText } from '../shared/string-helpers.js';
 import {
@@ -29,6 +29,11 @@ import {
 } from '../shared/agent-access.js';
 import { readSessionIndex } from '../shared/session-access.js';
 import { blocksPortalRuntimeStart } from './im-config.js';
+
+export function dispatchDeadlinePassed(schedule) {
+  const since = schedule.awaitingResponseSince ?? Date.parse(schedule.firedAt);
+  return !Number.isFinite(since) || Date.now() - since >= DISPATCH_FIRED_TIMEOUT_MS;
+}
 
 // ── Shared dependency wiring ──────────────────────────────────────
 
@@ -55,6 +60,11 @@ export function initDispatchEngine(deps) {
 async function fireSingleTarget(s, target) {
   const _ctx = _shared.getCtx();
   const { getProjectAdapter, saveDispatchSchedules } = _shared;
+  const reject = error => {
+    if (s.status !== 'fired' || s.cancelRequested) return;
+    (s.admittedInputs ??= []).push({ error });
+    saveDispatchSchedules();
+  };
 
   const agentId = target.agentId || s.targetAgentId;
   let sessionId = target.sessionId || s.targetSessionId;
@@ -83,11 +93,11 @@ async function fireSingleTarget(s, target) {
         console.log(`[Dispatch] __latest__ resolved to ${sessionId} for ${agentId}`);
       } else {
         console.warn(`[Dispatch] __latest__ found no sessions for ${agentId}, skipping`);
-        return;
+        return reject('No matching session for latest target');
       }
     } catch (err) {
       console.error(`[Dispatch] __latest__ resolution failed for ${agentId}:`, err.message);
-      return;
+      return reject(err.message);
     }
   }
 
@@ -96,7 +106,7 @@ async function fireSingleTarget(s, target) {
     const runtime = getAgentRuntime(agentId, sessionId);
     if (!isManagedRuntimeRunning(runtime)) {
       console.log(`[Dispatch] onlyActiveSessions: session ${sessionId} not running, skipping`);
-      return;
+      return reject('Target session is not active');
     }
   }
 
@@ -142,6 +152,7 @@ async function fireSingleTarget(s, target) {
 
       const session = await _ctx.createPrebuiltSession(agentId, createOpts);
       sessionId = session.id;
+      if (s.cancelRequested || s.admissionsComplete || ['cancelled', 'failed', 'uncertain'].includes(s.status)) return;
       if (!s.targets) { s.targetSessionId = sessionId; saveDispatchSchedules(); }
       await _ctx.startManagedAgent(agent, sessionId);
       const connected = await _ctx.waitForManagedRuntimeReady(agent.id, 15000, sessionId);
@@ -158,56 +169,50 @@ async function fireSingleTarget(s, target) {
     }
   } catch (err) {
     console.error(`[Dispatch] failed to start runtime for ${agentId}/${sessionId}:`, err.message);
-    s.status = 'failed';
-    s.lastError = err instanceof Error ? err.message : String(err);
-    s.result = s.result || '(dispatch target is unavailable)';
-    s.completedAt = new Date().toISOString();
-    saveDispatchSchedules();
-    return;
+    return reject(err instanceof Error ? err.message : String(err));
   }
 
-  // A delete may have settled the schedule while the target was starting.
-  if (s.status === 'cancelled' || s.status === 'failed') return;
+  // A cancellation or deadline may have closed admission while the target started.
+  if (s.cancelRequested || s.admissionsComplete || ['cancelled', 'failed', 'uncertain'].includes(s.status)) return;
+  if (s.status === 'fired' && s.deliveryVersion && dispatchDeadlinePassed(s)) {
+    return reject('Dispatch deadline passed before the target was ready');
+  }
   const runtimeKey = getManagedRuntimeKey(agentId, sessionId);
+  const binding = _ctx.getScheduledInputBinding(agentId, sessionId);
+  if (!binding) return reject('Schedule target has no managed input binding');
 
   // 回写解析后的真实目标到 schedule（兼容旧记录，无需回写时跳过）
   if (!s.targets) {
     s.resolvedTargetSessionId = sessionId;
     s.resolvedRuntimeKey = runtimeKey;
   }
-  s.awaitingResponseSince = Date.now();
-  saveDispatchSchedules();
-
-  // The envelope is an observation record, not execution authority.
+  s.awaitingResponseSince ??= Date.now();
   const envelope = createCallEnvelope({
-    runtimeKey,
-    agentId,
-    sessionId: sessionId || '',
-    source: EnvelopeSource.DISPATCH,
-    sourceRef: s.id,
-    text: s.message,
+    runtimeKey, agentId, sessionId, source: EnvelopeSource.DISPATCH, sourceRef: s.id, text: s.message,
   });
+  // Persist the delivery identity before the mailbox can grant execution.
+  // The envelope remains an observation record, not execution authority.
+  const sourceRef = `dispatch-${randomUUID()}`;
+  const item = { agentId, binding, inputId: sourceInputId(EnvelopeSource.DISPATCH, sourceRef), envelopeId: envelope.id, runtimeKey };
+  (s.admittedInputs ??= []).push(item);
+  s.envelopeId = envelope.id;
+  saveDispatchSchedules();
   enqueueRuntimeEnvelope(envelope);
   refreshRuntimeExecutionState(runtimeKey);
-  s.envelopeId = envelope.id;
   try {
-    const receipt = _ctx.submitScheduledInput(agentId, sessionId, {
-      text: s.message, kind: 'reminder', source: EnvelopeSource.DISPATCH, sourceRef: envelope.id,
+    _ctx.submitScheduledInput(binding, {
+      text: s.message, kind: 'reminder', source: EnvelopeSource.DISPATCH, sourceRef,
     });
-    (s.admittedInputs ??= []).push({ ...receipt, envelopeId: envelope.id, runtimeKey });
   } catch (error) {
-    const message = String(error?.message || error);
-    updateEnvelopeStatus(envelope.id, { status: EnvelopeStatus.FAILED, error: message, result: message });
-    refreshRuntimeExecutionState(runtimeKey);
-    (s.admittedInputs ??= []).push({ envelopeId: envelope.id, runtimeKey, error: message });
+    // A missing receipt is not a rejection. Reconciliation always reads the ledger first.
+    item.error = String(error?.message || error);
+    saveDispatchSchedules();
   }
-  saveDispatchSchedules();
-
-  console.log(`[Dispatch] fired → ${agentId}::${sessionId} (runtimeKey=${runtimeKey}, envelope=${envelope.id}): ${s.message.slice(0, 50)}...`);
+  console.log(`[Dispatch] fired → ${agentId}::${sessionId} (envelope=${envelope.id})`);
 }
 
 async function fireDispatchNow(schedule) {
-  const { dispatchSchedules, dispatchTimers } = _shared;
+  const { dispatchSchedules, reconcileScheduledInputs } = _shared;
   const _ctx = _shared.getCtx();
   const { emitDispatchReadyEvent, saveDispatchSchedules } = _shared;
 
@@ -266,51 +271,23 @@ async function fireDispatchNow(schedule) {
     return;
   }
 
-  // ── send_message action: existing logic ──
+  // ── send_message action ──
   s.status = 'fired';
-  delete s.admissionsComplete;
-  delete s.admittedInputs;
+  s.deliveryVersion = 1;
+  s.admissionsComplete = false;
+  s.admittedInputs = [];
+  delete s.envelopeId;
+  delete s.lastError;
   s.firedAt = new Date().toISOString();
   s.awaitingResponseSince = Date.now();
   saveDispatchSchedules();
 
-  // 启动 fired 超时看门狗
-  const watchdogKey = `__watchdog_${s.id}`;
-  const watchdog = setTimeout(() => {
-    const current = dispatchSchedules.get(s.id);
-    if (current && current.status === 'fired' && !current.admittedInputs?.length) {
-      current.status = 'failed';
-      current.result = current.result || '(dispatch response timed out)';
-      current.lastError = 'runtime did not respond before timeout';
-      current.completedAt = new Date().toISOString();
-      if (current.envelopeId) {
-        updateEnvelopeStatus(current.envelopeId, {
-          status: EnvelopeStatus.FAILED,
-          error: current.lastError,
-          result: current.result,
-        });
-        if (current.resolvedRuntimeKey) refreshRuntimeExecutionState(current.resolvedRuntimeKey);
-      }
-      saveDispatchSchedules();
-      console.warn(`[Dispatch] watchdog: schedule ${s.id} timed out, marking failed`);
-    }
-  }, DISPATCH_FIRED_TIMEOUT_MS);
-  dispatchTimers.set(watchdogKey, watchdog);
-
-  // Phase 4: multi-target support
-  if (Array.isArray(s.targets) && s.targets.length > 0) {
-    await Promise.allSettled(s.targets.map(target => fireSingleTarget(s, target)));
-  } else {
-    await fireSingleTarget(s, {
-      agentId: s.targetAgentId,
-      sessionId: s.targetSessionId,
-      newSessionType: s.newSessionType,
-      projectId: s.projectId,
-    });
-  }
-  if (s.status === 'fired' && s.admittedInputs?.length) {
+  const targets = s.targets?.length ? s.targets : [{ agentId: s.targetAgentId, sessionId: s.targetSessionId }];
+  await Promise.all(targets.map(target => fireSingleTarget(s, target)));
+  if (s.status === 'fired' && !s.admissionsComplete) {
     s.admissionsComplete = true;
     saveDispatchSchedules();
+    reconcileScheduledInputs();
   }
 }
 
@@ -322,95 +299,20 @@ async function fireDispatchNow(schedule) {
  * fired（刚触发/已超时）。
  */
 function restoreDispatchSchedulesOnBoot() {
-  const { dispatchSchedules, dispatchTimers } = _shared;
-  const { saveDispatchSchedules, scheduleDispatchFire, emitDispatchReadyEvent } = _shared;
-
-  let restoredTimers = 0, restoredIdle = 0, restoredReady = 0;
-  let expiredTimersFired = 0, firedTimeouts = 0;
-  let restoredBoot = 0;
-  const fires = [];
+  const { dispatchSchedules, scheduleDispatchFire, emitDispatchReadyEvent, prepareScheduledInputsOnBoot, recoverScheduledInputs } = _shared;
+  prepareScheduledInputsOnBoot();
+  const fires = [recoverScheduledInputs()];
 
   for (const s of dispatchSchedules.values()) {
     const triggerType = s.trigger?.type || 'timer';
-
-    // ── fired：检查是否超时 ──
-    if (s.status === 'fired') {
-      // A durable admission is not a missed legacy callback. Reconciliation
-      // must read its ledger outcome even after the old watchdog budget.
-      if (s.admittedInputs?.length) {
-        s.admissionsComplete = true;
-        continue;
-      }
-      const since = s.awaitingResponseSince || (s.firedAt ? new Date(s.firedAt).getTime() : 0);
-      const elapsed = since ? (Date.now() - since) : DISPATCH_FIRED_TIMEOUT_MS + 1;
-      if (elapsed >= DISPATCH_FIRED_TIMEOUT_MS) {
-        s.status = 'failed';
-        s.result = s.result || '(dispatch response timed out after server restart)';
-        s.lastError = 'runtime did not respond before timeout';
-        s.completedAt = new Date().toISOString();
-        if (s.envelopeId) {
-          updateEnvelopeStatus(s.envelopeId, {
-            status: EnvelopeStatus.FAILED,
-            error: s.lastError,
-            result: s.result,
-          });
-          if (s.resolvedRuntimeKey) refreshRuntimeExecutionState(s.resolvedRuntimeKey);
-        }
-        firedTimeouts++;
-        console.warn(`[Dispatch] recovery: schedule ${s.id} fired too long (${Math.round(elapsed / 1000)}s), marking failed`);
-      } else {
-        // 刚触发不久，仍然在等待响应，保留 fired 状态但启动超时看门狗
-        const remaining = DISPATCH_FIRED_TIMEOUT_MS - elapsed;
-        const watchdog = setTimeout(() => {
-          const current = dispatchSchedules.get(s.id);
-          if (current && current.status === 'fired') {
-            current.status = 'failed';
-            current.result = current.result || '(dispatch response timed out)';
-            current.lastError = 'runtime did not respond before timeout';
-            current.completedAt = new Date().toISOString();
-            if (current.envelopeId) {
-              updateEnvelopeStatus(current.envelopeId, {
-                status: EnvelopeStatus.FAILED,
-                error: current.lastError,
-                result: current.result,
-              });
-              if (current.resolvedRuntimeKey) refreshRuntimeExecutionState(current.resolvedRuntimeKey);
-            }
-            saveDispatchSchedules();
-            console.warn(`[Dispatch] watchdog: schedule ${s.id} timed out, marking failed`);
-          }
-        }, remaining);
-        // 不存到 dispatchTimers，因为这是超时看门狗不是定时 fire
-        dispatchTimers.set(`__watchdog_${s.id}`, watchdog);
-      }
-      continue;
-    }
-
-    // ── 以下只处理 pending ──
     if (s.status !== 'pending') continue;
 
     if (triggerType === 'timer') {
       const fireAt = new Date(s.fireAt).getTime();
-      if (fireAt > Date.now()) {
-        // 未来 timer：正常恢复
-        scheduleDispatchFire(s);
-        restoredTimers++;
-      } else {
-        // 过期 timer：立即 fire（当前系统语义更偏向"错过也应执行"的续接任务）
-        console.log(`[Dispatch] recovery: expired timer ${s.id} (fireAt=${s.fireAt}), firing now`);
-        fires.push(fireDispatchNow(s));
-        expiredTimersFired++;
-      }
+      if (fireAt > Date.now()) scheduleDispatchFire(s);
+      else fires.push(fireDispatchNow(s)); // Missed timers still fire on boot.
     } else if (triggerType === 'on-idle') {
       scheduleDispatchFire(s);
-      restoredIdle++;
-    } else if (triggerType === 'on-ready') {
-      // 恢复到监听体系：emitDispatchReadyEvent 会在 runtime 启动时被调用，
-      // 但如果当前已有 runtime 处于 ready 状态，也需要立即检查一次
-      restoredReady++;
-    } else if (triggerType === 'on-boot') {
-      // on-boot schedules are fired by fireBootSchedules() after server is fully ready
-      restoredBoot++;
     }
   }
 
@@ -432,10 +334,6 @@ function restoreDispatchSchedulesOnBoot() {
     }
   }
 
-  if (restoredTimers + restoredIdle + restoredReady + restoredBoot + expiredTimersFired + firedTimeouts > 0) {
-    saveDispatchSchedules();
-    console.log(`[Dispatch] recovery sweep: ${restoredTimers} timers, ${restoredIdle} idle, ${restoredReady} ready, ${restoredBoot} boot restored; ${expiredTimersFired} expired timers fired; ${firedTimeouts} fired timed out`);
-  }
   return Promise.all(fires);
 }
 

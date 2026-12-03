@@ -110,7 +110,10 @@ import {
   readModelPresets, writeModelPresetsFile,
   resolveSessionModelInfo,
 } from './server/routes/model-config.js';
-import { setupDispatchRoutes, getProjectAdapter, fireBootSchedules, reconcileScheduledInputs } from './server/routes/dispatch.js';
+import {
+  setupDispatchRoutes, getProjectAdapter, fireBootSchedules, prepareScheduledInputsOnBoot,
+  restoreDispatchSchedulesOnBoot, reconcileScheduledInputs,
+} from './server/routes/dispatch.js';
 import { createSseEventsModule, createSseCompressionFilter } from './server/routes/sse-events.js';
 import { setupAppNotificationRoutes, observeCallStatusSnapshot, observeThreadTurnFact } from './server/routes/app-notification.js';
 import { setupRuntimeRegistrationRoutes } from './server/routes/runtime-registration.js';
@@ -547,16 +550,17 @@ setupPreflightRoutes(app, express);
 
 // ── Dispatch API → server/routes/dispatch.js ──
 setupDispatchRoutes(app, express, {
-  submitScheduledInput(agentId, sessionId, turn) {
+  getScheduledInputBinding(agentId, sessionId) {
     const runtime = getAgentRuntime(agentId, sessionId);
-    const binding = runtime?.stopBinding;
-    if (!binding || !isManagedRuntimeRunning(runtime)) throw new Error('Schedule target has no managed input binding');
-    const result = viewerWorker.submitUserTurn(binding.viewerId, { ...turn, sessionId });
+    return isManagedRuntimeRunning(runtime) ? runtime.stopBinding : null;
+  },
+  submitScheduledInput(binding, turn) {
+    const result = viewerWorker.submitUserTurn(binding.viewerId, { ...turn, sessionId: binding.sessionId });
     if (!result.success || !result.id) throw new Error(result.error || 'Schedule input was not admitted');
-    return { binding, inputId: result.id };
   },
   readScheduledInput: manualStop.inputResult,
   cancelScheduledInput: manualStop.cancelPendingInput,
+  cancelUnlinkedLegacyDispatchInputs: manualStop.cancelUnlinkedLegacyDispatchInputs,
   readWorkspaceState,
   writeWorkspaceState,
   readProjectIMWorkspaceConfig,
@@ -2271,6 +2275,9 @@ async function main() {
     warn: (file, reason) => console.warn('[manual-stop-migration]', file, reason),
   });
 
+  // Cancel expired/orphaned dispatch inputs before any replacement can claim them.
+  prepareScheduledInputsOnBoot();
+
   // One-time cleanup of stale empty sessions from previous runs.
   // Only runs at startup — never during normal operation.
   for (const agentId of WORKSPACE_SESSION_AGENT_IDS) {
@@ -2355,6 +2362,8 @@ async function main() {
     httpServer.once('error', onError);
     httpServer.once('listening', onListening);
   });
+  // The boot migrations may have run long enough for more inputs to expire.
+  reconcileScheduledInputs({ deferRearm: true });
   // Runtime registration and turn permits use the host HTTP listener. Run
   // crash recovery only after it is reachable, even for a local child process.
   try {
@@ -2400,6 +2409,7 @@ async function main() {
     try { reconcileScheduledInputs(); }
     catch (error) { console.warn('[dispatch] reconcile:', error.message); }
   }, 500).unref();
+  void restoreDispatchSchedulesOnBoot().catch(error => console.warn('[dispatch] recover:', error.message));
   fireBootSchedules();
   // 投影后台预热：服务就绪（markReady）后再触发，避免首建/增量刷新与启动
   // 步骤共享事件循环拖慢就绪（真实数据上全量首建分钟级）。请求侧超时降级，

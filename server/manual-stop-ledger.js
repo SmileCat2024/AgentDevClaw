@@ -319,7 +319,20 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
       return tx(() => run("UPDATE stop_inputs SET state = 'cancelled' WHERE scope = ? AND id = ? AND state = 'pending'",
         requireId(scope), requireId(inputId)).changes === 1);
     },
-    inputResult(scope, inputId) {
+    cancelUnlinkedLegacyDispatchInputs(shouldCancel) {
+      return tx(() => {
+        const rows = all(`SELECT scope, id, json_extract(payload, '$.turn.sourceRef') AS ref FROM stop_inputs
+          WHERE state = 'pending' AND requires_offer = 0
+          AND json_extract(payload, '$.turn.source') = 'dispatch'
+          AND json_extract(payload, '$.turn.kind') = 'reminder'`);
+        for (const { scope, id, ref } of rows) {
+          if (typeof ref !== 'string' || !/^env-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(ref)
+            || !shouldCancel(scope, id)) continue;
+          run("UPDATE stop_inputs SET state = 'cancelled' WHERE scope = ? AND id = ?", scope, id);
+        }
+      });
+    },
+    inputResult(scope, inputId, isLive = () => true) {
       const row = input(requireId(scope), inputId);
       if (!row) return { status: 'unknown' };
       if (row.state !== 'consumed') return { status: row.state };
@@ -329,7 +342,7 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
         const { status, response, error, reason } = JSON.parse(consumed.outcome);
         return { status, ...(response !== undefined ? { response } : {}), ...(error ? { error } : {}), ...(reason ? { reason } : {}) };
       }
-      return { status: owner?.epoch === row.lease_epoch ? 'running' : 'uncertain' };
+      return { status: owner?.epoch === row.lease_epoch && isLive(row.lease_epoch, JSON.parse(owner.binding)) ? 'running' : 'uncertain' };
     },
     needsOffer(scope, epoch, inputId) {
       const row = input(scope, inputId);

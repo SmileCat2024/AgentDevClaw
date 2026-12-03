@@ -38,7 +38,7 @@ function renderDispatchConfigEditor(_block) {
 
   const pendingSchedules = schedules.filter(s => s.status === 'pending');
   const firedSchedules = schedules.filter(s => s.status === 'fired');
-  const doneSchedules = schedules.filter(s => ['completed', 'failed', 'cancelled'].includes(s.status)).slice(-20).reverse();
+  const doneSchedules = schedules.filter(s => ['completed', 'failed', 'cancelled', 'uncertain'].includes(s.status)).slice(-20).reverse();
 
   // Workspace cards — click to open "add task" modal for that workspace
   let agentCards;
@@ -87,7 +87,7 @@ function renderDispatchConfigEditor(_block) {
       : new Date(s.firedAt || s.completedAt || s.fireAt).toLocaleTimeString(isZh ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const timeLabel = isPending ? (isZh ? '下次 ' : 'next ') + timeStr
       : isFired ? (isZh ? '执行中' : 'running')
-      : timeStr;
+      : s.status === 'uncertain' ? (isZh ? '结果未确认' : 'Outcome unconfirmed') : timeStr;
 
     return [
       '<div class="dispatch-row-v2" onclick="window.showDispatchDetail(\'' + escapeHtml(s.id) + '\')">',
@@ -172,7 +172,7 @@ function renderDispatchDetailModal(scheduleId, isZh, schedules) {
     : '\u{23F0}';
   const modeLabel = s.targetSessionId ? (s.targetSessionId === '__latest__' ? (isZh ? '最新对话' : 'Latest session') : (isZh ? '续接对话' : 'Continue'))
     : (isZh ? '新建会话' : 'New session');
-  const statusLabel = { pending: isZh ? '已部署' : 'Armed', fired: isZh ? '已触发' : 'Triggered', completed: isZh ? '已完成' : 'Completed', failed: isZh ? '失败' : 'Failed', cancelled: isZh ? '已取消' : 'Cancelled' }[s.status] || s.status;
+  const statusLabel = { pending: isZh ? '已部署' : 'Armed', fired: isZh ? '已触发' : 'Triggered', completed: isZh ? '已完成' : 'Completed', failed: isZh ? '失败' : 'Failed', uncertain: isZh ? '结果未确认' : 'Outcome unconfirmed', cancelled: isZh ? '已取消' : 'Cancelled' }[s.status] || s.status;
   const statusIcon = { pending: '\u{23F3}', fired: '\u{26A1}', completed: '\u{2705}', failed: '\u{274C}', cancelled: '\u{1F6AB}' }[s.status] || '';
 
   function fmtTime(iso) {

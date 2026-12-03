@@ -94,10 +94,11 @@ function makeMockCtx(overrides = {}) {
       calls.startManagedAgent.push({ agent, sessionId, opts });
     },
     waitForManagedRuntimeReady: async () => true,
-    submitScheduledInput(agentId, sessionId, turn) {
+    getScheduledInputBinding: (agentId, sessionId) => ({ agentId, sessionId }),
+    submitScheduledInput({ agentId, sessionId }, turn) {
       (calls.scheduledInputs ??= []).push({ agentId, sessionId, turn });
-      return { inputId: turn.sourceRef };
     },
+    readScheduledInput: () => ({ status: 'pending' }),
     activatePrebuiltSession: async (agentId, sessionId) => {
       calls.activatePrebuiltSession = calls.activatePrebuiltSession || [];
       calls.activatePrebuiltSession.push({ agentId, sessionId });
@@ -521,7 +522,7 @@ describe('Dispatch module — restoreDispatchSchedulesOnBoot', () => {
   beforeEach(() => dispatchSetup());
   afterEach(() => dispatchTeardown());
 
-  it('marks fired schedules as failed when timed out', () => {
+  it('marks expired legacy schedules without receipts as unconfirmed', () => {
     const s = makePendingSchedule({
       id: 'boot-timeout-1',
       status: 'fired',
@@ -532,12 +533,12 @@ describe('Dispatch module — restoreDispatchSchedulesOnBoot', () => {
 
     restoreDispatchSchedulesOnBoot();
 
-    assert.equal(s.status, 'failed');
+    assert.equal(s.status, 'uncertain');
     assert.ok(s.result);
     assert.ok(s.completedAt);
   });
 
-  it('keeps recently fired schedules with watchdog', () => {
+  it('marks a recent legacy schedule without receipts as unconfirmed', () => {
     const s = makePendingSchedule({
       id: 'boot-recent-1',
       status: 'fired',
@@ -548,7 +549,7 @@ describe('Dispatch module — restoreDispatchSchedulesOnBoot', () => {
 
     restoreDispatchSchedulesOnBoot();
 
-    assert.equal(s.status, 'fired');
+    assert.equal(s.status, 'uncertain');
   });
 
   it('restores future timer schedules', () => {

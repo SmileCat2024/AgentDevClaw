@@ -108,9 +108,17 @@ export function createManualStopService(directory) {
       });
     },
     close: () => ledger.close(),
+    cancelUnlinkedLegacyDispatchInputs(receipts) {
+      const known = new Set(receipts.filter(({ binding }) => operationScope(binding?.viewerId, binding))
+        .map(({ binding, inputId }) => JSON.stringify([binding.scope, inputId])));
+      ledger.cancelUnlinkedLegacyDispatchInputs((scope, inputId) => !known.has(JSON.stringify([scope, inputId])));
+    },
     inputResult(binding, inputId) {
       const scope = operationScope(binding?.viewerId, binding);
-      return scope ? ledger.inputResult(scope, inputId) : { status: 'unknown' };
+      return scope ? ledger.inputResult(scope, inputId, (epoch, current) => {
+        const live = bindings.get(current?.viewerId);
+        return live?.scope === scope && live.epoch === epoch;
+      }) : { status: 'unknown' };
     },
     cancelPendingInput(binding, inputId) {
       const scope = operationScope(binding?.viewerId, binding);

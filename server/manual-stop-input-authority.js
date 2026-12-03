@@ -3,6 +3,7 @@ import { bridgeParamsToSubmitTurnArgs } from './thread-control/thread-controller
 
 const threadScope = threadId => `thread:${threadId}`;
 const keyedId = (prefix, key) => `${prefix}-${createHash('sha256').update(key).digest('hex')}`;
+export const sourceInputId = (source, ref) => keyedId('input', JSON.stringify([source ?? null, ref]));
 const reject = (code, error, retryable) => ({ success: false, code, error, retryable });
 
 /** One durable input authority. A mailbox/turn adapter is granted only by the
@@ -131,7 +132,7 @@ export function createManualStopInputAuthority(ledger) {
         }
         const sessionSubmissionId = threadId === null ? submissionId(input) : null;
         const inputId = identity?.commandId ?? sessionSubmissionId ?? (input.source === 'thread' && sourceRef ? sourceRef
-          : sourceRef ? keyedId('input', JSON.stringify([input.source ?? null, sourceRef]))
+          : sourceRef ? sourceInputId(input.source, sourceRef)
             : idempotencyKey ? keyedId('submission', idempotencyKey) : randomUUID());
         let state;
         let duplicate = false;

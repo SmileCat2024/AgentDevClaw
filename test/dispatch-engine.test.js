@@ -6,8 +6,8 @@
  *
  * Focus areas:
  * 1. fireSingleTarget — new session creation, existing session restart, __latest__ resolution, onlyActiveSessions guard
- * 2. fireDispatchNow — send_message status transitions, envelope creation, watchdog timer, start_agent path
- * 3. restoreDispatchSchedulesOnBoot — fired timeout, fired recovery, timer restore, expired timer fire, on-boot counting
+ * 2. fireDispatchNow — send_message admission, status transitions, start_agent path
+ * 3. restoreDispatchSchedulesOnBoot — durable input recovery and trigger restoration
  * 4. fireBootSchedules — on-boot fire, skip non-on-boot, skip completed
  *
  * Uses node:test format per project convention.
@@ -16,7 +16,8 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'path';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { createManualStopService } from '../server/manual-stop-service.js';
 import { tmpdir } from 'os';
 
 import {
@@ -31,6 +32,9 @@ import {
   setSchedulesPath,
   setDispatchCtx,
   getDispatchState,
+  loadDispatchSchedules,
+  reconcileScheduledInputs,
+  saveDispatchSchedules,
   registerProjectAdapter,
 } from '../server/routes/dispatch.js';
 
@@ -88,10 +92,11 @@ function makeMockCtx(overrides = {}) {
       calls.startManagedAgent.push({ agent, sessionId, opts });
     },
     waitForManagedRuntimeReady: async () => true,
-    submitScheduledInput(agentId, sessionId, turn) {
+    getScheduledInputBinding: (agentId, sessionId) => ({ agentId, sessionId }),
+    submitScheduledInput({ agentId, sessionId }, turn) {
       (calls.scheduledInputs ??= []).push({ agentId, sessionId, turn });
-      return { inputId: turn.sourceRef };
     },
+    readScheduledInput: () => ({ status: 'pending' }),
     activatePrebuiltSession: async (agentId, sessionId) => {
       calls.activatePrebuiltSession = calls.activatePrebuiltSession || [];
       calls.activatePrebuiltSession.push({ agentId, sessionId });
@@ -290,7 +295,7 @@ describe('Dispatch engine — fireDispatchNow', () => {
     assert.equal(s.status, 'completed');
   });
 
-  it('send_message: sets status fired, creates watchdog and envelope', async () => {
+  it('send_message remains fired while the host mailbox reports pending', async () => {
     const s = makePendingSchedule({
       id: 'fdn-engine-2',
       targetAgentId: 'ph',
@@ -304,8 +309,7 @@ describe('Dispatch engine — fireDispatchNow', () => {
     assert.equal(s.status, 'fired');
     assert.ok(s.firedAt);
     assert.ok(s.awaitingResponseSince);
-    // watchdog timer should exist
-    assert.ok(getDispatchState().dispatchTimers.has(`__watchdog_${s.id}`));
+    assert.deepEqual(ctx._calls.scheduledInputs.map(({ sessionId, turn }) => [sessionId, turn.text]), [['sess-1', 'fire me']]);
   });
 
   it('start_agent: calls requirePrebuiltAgentForRuntime and marks completed for non-boot', async () => {
@@ -393,7 +397,7 @@ describe('Dispatch engine — restoreDispatchSchedulesOnBoot', () => {
   beforeEach(() => engineSetup());
   afterEach(() => engineTeardown());
 
-  it('marks fired schedules as failed when timed out', () => {
+  it('marks expired legacy schedules without receipts as unconfirmed', () => {
     const s = makePendingSchedule({
       id: 'restore-engine-1',
       status: 'fired',
@@ -404,12 +408,12 @@ describe('Dispatch engine — restoreDispatchSchedulesOnBoot', () => {
 
     restoreDispatchSchedulesOnBoot();
 
-    assert.equal(s.status, 'failed');
+    assert.equal(s.status, 'uncertain');
     assert.ok(s.result);
     assert.ok(s.completedAt);
   });
 
-  it('keeps recently fired schedules and installs watchdog', () => {
+  it('settles a recently fired legacy schedule without a receipt without waiting for a retired callback', () => {
     const s = makePendingSchedule({
       id: 'restore-engine-2',
       status: 'fired',
@@ -420,8 +424,7 @@ describe('Dispatch engine — restoreDispatchSchedulesOnBoot', () => {
 
     restoreDispatchSchedulesOnBoot();
 
-    assert.equal(s.status, 'fired');
-    assert.ok(getDispatchState().dispatchTimers.has(`__watchdog_${s.id}`), 'should install watchdog');
+    assert.equal(s.status, 'uncertain');
   });
 
   it('restores future timer schedules', () => {
@@ -472,7 +475,7 @@ describe('Dispatch engine — restoreDispatchSchedulesOnBoot', () => {
     assert.ok(true);
   });
 
-  it('marks failed schedule with envelope status update', () => {
+  it('does not treat an envelope without an input receipt as execution evidence', () => {
     const s = makePendingSchedule({
       id: 'restore-engine-6',
       status: 'fired',
@@ -485,8 +488,177 @@ describe('Dispatch engine — restoreDispatchSchedulesOnBoot', () => {
 
     restoreDispatchSchedulesOnBoot();
 
-    assert.equal(s.status, 'failed');
+    assert.equal(s.status, 'uncertain');
     assert.ok(s.lastError);
+  });
+});
+
+describe('Dispatch restart with the persistent host mailbox', () => {
+  beforeEach(() => engineSetup());
+  // Close SQLite before deleting its directory (Windows locks the open DB).
+  let host;
+  afterEach(() => { host?.close(); host = null; engineTeardown(); });
+
+  function restartFixture({ rejectBeforeAdmission = false, seedLegacy = false, ...overrides } = {}) {
+    const path = join(_tmpDir, 'dispatch-schedules.json');
+    host = createManualStopService(_tmpDir);
+    const runtime = { agentId: 'ph', selectedSessionId: 'sess-1', viewerAgentId: 'viewer-1' };
+    const old = host.bind(runtime, 'original');
+    const box = binding => host.mailbox(binding.viewerId, { runtimeInstanceId: binding.runtimeInstanceId, workSessionId: binding.sessionId });
+    let inputId;
+    let beforeReceipt;
+    const ctx = makeMockCtx();
+    Object.assign(ctx, {
+      getScheduledInputBinding: () => old,
+      submitScheduledInput(binding, turn) {
+        beforeReceipt = readFileSync(path, 'utf8');
+        if (rejectBeforeAdmission) throw new Error('mailbox did not accept input');
+        ({ id: inputId } = box(binding).submit(turn));
+        if (seedLegacy) {
+          // Recreate an old payload whose generated envelope reference never
+          // made it back to the dispatch file.
+          ctx.legacyInputId = box(binding).submit({ ...turn, sourceRef: 'env-12345678-abcd-1234-abcd-123456789abc' }).id;
+          ctx.linkedLegacyInputId = box(binding).submit({ ...turn, sourceRef: 'env-12345678-abcd-1234-abcd-123456789def' }).id;
+          ctx.normalInputId = box(binding).submit({ text: 'not a scheduled input' }).id;
+        }
+      },
+      readScheduledInput: (...args) => host.inputResult(...args),
+      cancelScheduledInput: (...args) => host.cancelPendingInput(...args),
+      cancelUnlinkedLegacyDispatchInputs: receipts => host.cancelUnlinkedLegacyDispatchInputs(receipts),
+    });
+    setDispatchCtx(ctx);
+    const s = makePendingSchedule({ id: 'restart', targetAgentId: 'ph', targetSessionId: 'sess-1', ...overrides });
+    getDispatchState().dispatchSchedules.set(s.id, s);
+    return {
+      s, ctx,
+      async restart({ loseReceipt, expired, beforeRestart }) {
+        const data = JSON.parse(loseReceipt ? beforeReceipt : readFileSync(path, 'utf8'));
+        if (expired) {
+          data.schedules[0].firedAt = new Date(Date.now() - 600_000).toISOString();
+          data.schedules[0].awaitingResponseSince = Date.now() - 600_000;
+        }
+        beforeRestart?.(data.schedules[0], old);
+        writeFileSync(path, JSON.stringify(data));
+        resetDispatchState();
+        host.close();
+        host = createManualStopService(_tmpDir);
+        loadDispatchSchedules();
+        await restoreDispatchSchedulesOnBoot();
+        reconcileScheduledInputs();
+        return getDispatchState().dispatchSchedules.get(s.id);
+      },
+      outcome: (id = inputId) => host.inputResult(old, id),
+      consume({ replacement = false, finish = false } = {}) {
+        const binding = replacement ? host.bind(runtime, 'replacement') : old;
+        const { runtimeInstanceId } = binding;
+        const turnId = replacement ? 'new-turn' : 'old-turn';
+        const mailbox = box(binding);
+        const claimed = mailbox.claim({ runtimeInstanceId, turnId, idle: true });
+        if (!claimed) return null;
+        assert.equal(host.execution({ ...binding, action: 'permit', turnId, segment: 1 }), 'permitted');
+        assert.equal(mailbox.confirm(claimed.inputLease), true);
+        if (finish) host.execution({ ...binding, action: 'finish', turnId, outcome: { status: 'completed', response: 'observed reply' } });
+        return claimed.id;
+      },
+      inputId: () => inputId,
+    };
+  }
+
+  it('does not leave an executable message after an expired dispatch loses its receipt', async () => {
+    const f = restartFixture();
+    await fireDispatchNow(f.s);
+    assert.equal(f.outcome().status, 'pending');
+    const s = await f.restart({ loseReceipt: true, expired: true });
+    assert.equal(f.consume({ replacement: true }), null, `message still executable after scheduler reports ${s.status}`);
+    assert.equal(f.outcome().status, 'cancelled');
+    assert.equal(s.status, 'cancelled');
+  });
+
+  it('settles an expired pending delivery instead of leaving an offline target in fired', async () => {
+    const f = restartFixture();
+    await fireDispatchNow(f.s);
+    assert.equal(f.outcome().status, 'pending');
+    const s = await f.restart({ expired: true });
+    assert.equal(s.status, 'cancelled');
+    assert.equal(f.outcome().status, 'cancelled');
+    assert.equal(f.consume({ replacement: true }), null);
+  });
+
+  it('wakes only the resolved session and settles from the original input after a lost receipt', async () => {
+    const f = restartFixture({ targetSessionId: '__latest__' });
+    f.ctx.listPrebuiltSessions = async () => ({ sessions: [{ id: 'sess-1' }] });
+    await fireDispatchNow(f.s);
+    f.ctx._calls.startManagedAgent.length = 0;
+    f.ctx.listPrebuiltSessions = async () => ({ sessions: [{ id: 'not-the-original' }] });
+    const s = await f.restart({ loseReceipt: true });
+    assert.equal(s.status, 'fired');
+    assert.deepEqual(f.ctx._calls.startManagedAgent.map(x => x.sessionId), ['sess-1']);
+    assert.equal(f.consume({ replacement: true, finish: true }), f.inputId());
+    reconcileScheduledInputs();
+    assert.equal(s.status, 'completed');
+    assert.equal(s.result, 'observed reply');
+    assert.equal(f.consume({ replacement: true }), null);
+  });
+
+  it('does not wake an active-only delivery on restart', async () => {
+    const f = restartFixture();
+    await fireDispatchNow(f.s);
+    f.ctx._calls.startManagedAgent.length = 0;
+    f.s.onlyActiveSessions = true;
+    saveDispatchSchedules();
+    assert.equal((await f.restart({})).status, 'fired');
+    assert.deepEqual(f.ctx._calls.startManagedAgent, []);
+    assert.equal(f.outcome().status, 'pending');
+  });
+
+  it('does not replay an input the mailbox never admitted', async () => {
+    const f = restartFixture({ rejectBeforeAdmission: true });
+    await fireDispatchNow(f.s);
+    const s = await f.restart({ loseReceipt: true });
+    assert.equal(s.status, 'failed');
+    assert.match(s.result, /not admitted/);
+    assert.equal(f.consume({ replacement: true }), null);
+  });
+
+  it('does not time out a live consuming turn or replay it after an unknown outcome', async () => {
+    const f = restartFixture({ repeatInterval: 60 });
+    await fireDispatchNow(f.s);
+    assert.equal(f.consume(), f.inputId());
+    f.s.awaitingResponseSince = Date.now() - 600_000;
+    reconcileScheduledInputs();
+    assert.equal(f.s.status, 'fired');
+    assert.equal(f.outcome().status, 'running');
+    const s = await f.restart({ expired: true });
+    assert.equal(s.status, 'uncertain');
+    assert.equal(s.loopFiredCount, 0);
+    assert.equal(f.consume({ replacement: true }), null);
+  });
+
+  it('settles a partially dispatched batch only after its admitted target reaches an outcome', async () => {
+    const f = restartFixture({ targets: [{ agentId: 'ph', sessionId: 'sess-1' }, { agentId: 'offline', sessionId: 'sess-2' }] });
+    const lookup = f.ctx.getScheduledInputBinding;
+    f.ctx.getScheduledInputBinding = agentId => agentId === 'ph' ? lookup() : null;
+    await fireDispatchNow(f.s);
+    assert.equal(f.outcome().status, 'pending');
+    const s = await f.restart({ loseReceipt: true });
+    assert.equal(s.status, 'fired', 'an unprepared target must not hide the pending delivery');
+    assert.equal(f.consume({ replacement: true, finish: true }), f.inputId());
+    reconcileScheduledInputs();
+    assert.equal(s.status, 'failed');
+    assert.match(s.result, /observed reply/);
+    assert.equal(f.consume({ replacement: true }), null);
+  });
+
+  it('cancels orphaned legacy dispatch inputs without sweeping unrelated mailbox traffic', async () => {
+    const f = restartFixture({ seedLegacy: true });
+    await fireDispatchNow(f.s);
+    await f.restart({ beforeRestart(record, binding) {
+      record.admittedInputs.push({ binding, inputId: f.ctx.linkedLegacyInputId, runtimeKey: 'ph::sess-1' });
+    } });
+    assert.equal(f.outcome(f.ctx.legacyInputId).status, 'cancelled');
+    assert.equal(f.outcome(f.ctx.linkedLegacyInputId).status, 'pending');
+    assert.equal(f.outcome(f.ctx.normalInputId).status, 'pending');
+    assert.equal(f.outcome().status, 'pending');
   });
 });
 

@@ -32,6 +32,7 @@ const ownershipProbe = process.env.CODER_JOB_PROBE_DURABLE === 'shell-ownership'
 const dispatchProbe = process.env.CODER_JOB_PROBE_DISPATCH === '1';
 const containerProbe = process.env.CODER_JOB_PROBE_DISPATCH === 'container';
 const scheduledStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'scheduled-stop';
+const scheduledRestartProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'scheduled-restart';
 const archiveProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'archive';
 const upgradeStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'upgrade-stop';
 const browserStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'browser-stop';
@@ -42,7 +43,7 @@ const backgroundRotation = process.env.CODER_JOB_PROBE_ROTATION === 'background'
 const rotationProbe = backgroundRotation || process.env.CODER_JOB_PROBE_ROTATION === '1';
 const suspendedInterruptProbe = process.env.CODER_JOB_PROBE_DURABLE === 'interrupt-suspended';
 const durable = dispatchProbe || unfinishedReplyProbe || rotationProbe || suspendedInterruptProbe || process.env.CODER_JOB_PROBE_DURABLE === '1';
-test(archiveProbe ? 'archive cancels queued Coder input; unarchive after restart delivers only fresh input' : scheduledStopProbe ? 'scheduled input before stop is cancelled and later input reaches the model' : ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeup' : containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'manual stop does not target a suspended Coder job without an active turn' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
+test(scheduledRestartProbe ? 'dispatch restart cancels expired input and wakes the original standalone session for the remaining input' : archiveProbe ? 'archive cancels queued Coder input; unarchive after restart delivers only fresh input' : scheduledStopProbe ? 'scheduled input before stop is cancelled and later input reaches the model' : ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeup' : containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'manual stop does not target a suspended Coder job without an active turn' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
   : 'retiring one real Coder session does not stop its Bash work in a shared runtime', { timeout: 45_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'claw-coder-stop-'));
   const data = join(root, 'claw');
@@ -70,11 +71,12 @@ test(archiveProbe ? 'archive cancels queued Coder input; unarchive after restart
       // after an interrupted turn. Observe the last marker in that message.
       const lastMessage = body.messages?.at(-1);
       const lastContent = lastMessage?.content;
-      if (scheduledStopProbe || archiveProbe) {
-        const markers = JSON.stringify(body.messages).match(/(?:schedule-stop|archive-probe)-(?:hold|cancel|survive)/g) ?? [];
+      if (scheduledStopProbe || archiveProbe || scheduledRestartProbe) {
+        const markers = JSON.stringify(body.messages).match(/(?:schedule-stop|archive-probe|schedule-restart)-(?:hold|cancel|survive)/g) ?? [];
         scheduledModelInputs.push(...markers);
         if (markers.includes('schedule-stop-hold') && !markers.includes('schedule-stop-survive')
-          || markers.includes('archive-probe-hold') && !markers.includes('archive-probe-survive')) {
+           || markers.includes('archive-probe-hold') && !markers.includes('archive-probe-survive')
+           || markers.includes('schedule-restart-hold') && !markers.includes('schedule-restart-survive')) {
           await releaseScheduledTurn.promise;
         }
       }
@@ -184,8 +186,8 @@ test(archiveProbe ? 'archive cancels queued Coder input; unarchive after restart
       return payload;
     }
     const create = () => request('/protoclaw/acp/coder/sessions', { agentId: 'coder', cwd, model: containerProbe ? 'container-probe' : 'stop-probe', runtimeMode: containerProbe ? 'container' : 'standard' });
-    if (scheduledStopProbe) {
-      const agentId = 'programming-helper';
+    if (scheduledStopProbe || scheduledRestartProbe) {
+      const agentId = scheduledRestartProbe ? 'agent-studio' : 'programming-helper';
       const { session } = await request('/protoclaw/prebuilt_sessions', { agentId, openDirectory: cwd });
       await request('/protoclaw/start_agent', { agentId, sessionId: session.id });
       const { agent } = await request(`/protoclaw/runtime_status?agentId=${agentId}&sessionId=${session.id}`);
@@ -194,6 +196,37 @@ test(archiveProbe ? 'archive cancels queued Coder input; unarchive after restart
         targetAgentId: agentId, targetSessionId: session.id, secondsFromNow: 0.01, message,
       });
       const readSchedule = async id => (await request('/protoclaw/dispatch/schedules')).schedules.find(item => item.id === id);
+      if (scheduledRestartProbe) {
+        await request(`${base}/user-turn`, { text: 'schedule-restart-hold', sessionId: session.id });
+        await until(() => scheduledModelInputs.includes('schedule-restart-hold'), 'hold turn reaches mock model');
+        const overdue = await schedule('schedule-restart-cancel');
+        const surviving = await schedule('schedule-restart-survive');
+        await until(async () => {
+          const queued = await request(`${base}/queued-inputs`);
+          return ['schedule-restart-cancel', 'schedule-restart-survive'].every(text => queued.some(input => input.text === text));
+        }, 'both dispatch messages are durably queued');
+        await stopIsolate();
+        // Emulate downtime and loss of the post-submit update, without sleeping
+        // through the queue deadline or running a second service on this data.
+        const path = join(data, 'dispatch-schedules.json');
+        const stored = JSON.parse(await readFile(path, 'utf8'));
+        const expired = stored.schedules.find(record => record.id === overdue.id);
+        expired.awaitingResponseSince = Date.now() - 600_000;
+        stored.schedules.find(record => record.id === surviving.id).admissionsComplete = false;
+        await writeFile(path, JSON.stringify(stored));
+        releaseScheduledTurn.resolve();
+        await startIsolate();
+        assert.equal((await readSchedule(overdue.id)).status, 'cancelled');
+        const done = await until(async () => {
+          const state = await readSchedule(surviving.id);
+          return !['pending', 'fired'].includes(state.status) && state;
+        }, 'original offline session completes surviving dispatch without manual start');
+        assert.equal(done.status, 'completed', done.result);
+        assert.equal(done.result, 'probe ready');
+        assert.equal(scheduledModelInputs.includes('schedule-restart-cancel'), false);
+        assert.equal(scheduledModelInputs.filter(text => text === 'schedule-restart-survive').length, 1);
+        return;
+      }
       await request(`${base}/user-turn`, { text: 'schedule-stop-hold', sessionId: session.id });
       await until(() => scheduledModelInputs.includes('schedule-stop-hold'), 'first turn reaches mock model');
       const target = await until(async () => (await request(`${base}/notification`)).stopTarget, 'first turn has a stop target');

@@ -10,7 +10,7 @@
  *   waitForManagedRuntimeReady, activatePrebuiltSession
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'path';
 
 import {
@@ -24,11 +24,14 @@ import { normalizePathCasing } from '../shared/fs-helpers.js';
 import { resolveSessionTarget } from '../shared/operation-target.js';
 import {
   getManagedRuntimeKey,
+  getAgentRuntime,
+  isManagedRuntimeRunning,
 } from '../shared/agent-access.js';
 import { onRuntimeReady } from '../shared/runtime-hooks.js';
 
 import {
   initDispatchEngine,
+  dispatchDeadlinePassed,
   fireSingleTarget,
   fireDispatchNow,
   restoreDispatchSchedulesOnBoot,
@@ -47,6 +50,7 @@ const dispatchIdleCheckers = new Map();    // scheduleId → setInterval handle 
 // ── ctx injection (set by setupDispatchRoutes or setDispatchCtx) ──
 
 let _ctx = {};
+let bootInputsPrepared = false;
 
 // ── Project abstraction layer ─────────────────────────────────────
 
@@ -212,19 +216,20 @@ class QqbotProjectAdapter {
 // ── Dispatch helper functions ─────────────────────────────────────
 
 function loadDispatchSchedules() {
-  try {
-    if (!existsSync(DISPATCH_SCHEDULES_PATH)) return;
-    const raw = JSON.parse(readFileSync(DISPATCH_SCHEDULES_PATH, 'utf8'));
-    const arr = Array.isArray(raw?.schedules) ? raw.schedules : [];
-    for (const s of arr) {
-      if (s && s.id) dispatchSchedules.set(s.id, s);
-    }
-  } catch {}
+  let content;
+  try { content = readFileSync(DISPATCH_SCHEDULES_PATH, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  const { schedules } = JSON.parse(content);
+  if (!Array.isArray(schedules)) throw new Error('Invalid dispatch schedule store');
+  for (const s of schedules) {
+    if (s && s.id) dispatchSchedules.set(s.id, s);
+  }
 }
 
 function saveDispatchSchedules() {
-  const arr = Array.from(dispatchSchedules.values());
-  writeFileSync(DISPATCH_SCHEDULES_PATH, JSON.stringify({ schedules: arr }, null, 2), 'utf8');
+  const staged = `${DISPATCH_SCHEDULES_PATH}.tmp`;
+  writeFileSync(staged, JSON.stringify({ schedules: [...dispatchSchedules.values()] }, null, 2), { encoding: 'utf8', flush: true });
+  renameSync(staged, DISPATCH_SCHEDULES_PATH);
 }
 
 function scheduleDispatchFire(schedule) {
@@ -322,7 +327,6 @@ export function setupDispatchRoutes(app, express, ctx) {
 
   // ── Dispatch init (was module-top-level in server.js) ──
   loadDispatchSchedules();
-  restoreDispatchSchedulesOnBoot();
 
   // Phase 0: register runtime-ready callback for event-driven dispatch schedules
   onRuntimeReady((agentId, sessionId) => emitDispatchReadyEvent(agentId, sessionId));
@@ -468,26 +472,12 @@ export function setupDispatchRoutes(app, express, ctx) {
       s.status = 'cancelled';
       saveDispatchSchedules();
     } else if (s.status === 'fired') {
-      for (const item of s.admittedInputs ?? []) {
-        if (item.inputId) _ctx.cancelScheduledInput?.(item.binding, item.inputId);
-        updateEnvelopeStatus(item.envelopeId, { status: EnvelopeStatus.CANCELLED, result: '(cancelled while firing)' });
-        refreshRuntimeExecutionState(item.runtimeKey);
-      }
-      // 清除看门狗定时器
-      const watchdogKey = `__watchdog_${s.id}`;
-      const watchdog = dispatchTimers.get(watchdogKey);
-      if (watchdog) { clearTimeout(watchdog); dispatchTimers.delete(watchdogKey); }
-      // Stuck in fired — runtime likely crashed or never responded
-      s.status = 'cancelled';
-      s.result = '(cancelled while firing)';
-      if (s.envelopeId) {
-        updateEnvelopeStatus(s.envelopeId, {
-          status: EnvelopeStatus.CANCELLED,
-          result: s.result,
-        });
-        if (s.resolvedRuntimeKey) refreshRuntimeExecutionState(s.resolvedRuntimeKey);
-      }
+      // Stop further admissions durably before touching the mailbox. A consumed
+      // input still owns its outcome; this endpoint does not interrupt its turn.
+      s.cancelRequested = true;
+      s.admissionsComplete = true;
       saveDispatchSchedules();
+      reconcileScheduledInputs();
     }
     res.json({ ok: true });
   });
@@ -512,20 +502,9 @@ export function setupDispatchRoutes(app, express, ctx) {
   });
 }
 
-function settleDispatchResult({ scheduleId, response, error, cancelled = false }) {
-  const s = dispatchSchedules.get(scheduleId);
-  if (s?.status !== 'fired' || s.action?.type === 'start_agent') return;
-  delete s.admittedInputs;
-  const watchdogKey = `__watchdog_${scheduleId}`;
-  const watchdog = dispatchTimers.get(watchdogKey);
-  if (watchdog) { clearTimeout(watchdog); dispatchTimers.delete(watchdogKey); }
-  const runtimeKey = s.resolvedRuntimeKey || getManagedRuntimeKey(s.targetAgentId, s.resolvedTargetSessionId || s.targetSessionId);
-  const status = cancelled ? 'cancelled' : error ? 'failed' : 'completed';
-  if (s.envelopeId) {
-    updateEnvelopeStatus(s.envelopeId, { status, error: error || null, result: error || response || '' });
-    refreshRuntimeExecutionState(runtimeKey);
-  }
-  if (status === 'completed' && s.repeatInterval > 0) {
+function settleDispatchResult(s, { status, response, error }, { deferRearm }) {
+  // Keep per-target receipts for reconciliation and diagnosis until the next fire.
+  if (status === 'completed' && !s.cancelRequested && s.repeatInterval > 0) {
     s.loopFiredCount = (s.loopFiredCount || 0) + 1;
     const maxReached = s.loopMaxCount && s.loopFiredCount >= s.loopMaxCount;
     const timeReached = s.loopEndTime && Date.now() >= s.loopEndTime;
@@ -540,35 +519,99 @@ function settleDispatchResult({ scheduleId, response, error, cancelled = false }
       s._lastFiredAt = Date.now();
       s.result = response || '';
       saveDispatchSchedules();
-      scheduleDispatchFire(s);
+      if (!deferRearm) scheduleDispatchFire(s);
       return;
     }
     response = (maxReached ? 'Reached max count' : 'Reached end time') + (response ? ': ' + response : '');
   }
   s.status = status;
-  s.result = error || response || '';
+  s.result = [error, response].filter(Boolean).join('\n');
+  if (error) s.lastError = error;
   s.completedAt = new Date().toISOString();
   saveDispatchSchedules();
 }
 
-export function reconcileScheduledInputs() {
-  if (!_ctx.readScheduledInput) return;
-  for (const schedule of dispatchSchedules.values()) {
-    if (schedule.status !== 'fired' || !schedule.admissionsComplete || !schedule.admittedInputs?.length) continue;
-    const results = schedule.admittedInputs.map(item => ({ item, outcome: item.error
-      ? { status: 'failed', error: item.error } : _ctx.readScheduledInput(item.binding, item.inputId) }));
-    if (results.some(({ outcome }) => ['pending', 'running'].includes(outcome.status))) continue;
+function scheduledInputOutcome(schedule, item, cancelPending) {
+  if (!item.inputId) return { status: schedule.deliveryVersion === 1 ? 'failed' : 'uncertain', error: item.error };
+  let result = _ctx.readScheduledInput(item.binding, item.inputId);
+  if (cancelPending && result.status === 'pending') {
+    _ctx.cancelScheduledInput(item.binding, item.inputId);
+    result = _ctx.readScheduledInput(item.binding, item.inputId);
+  }
+  if (result.status === 'unknown') {
+    return schedule.deliveryVersion === 1 ? { status: 'failed', error: item.error || 'Dispatch input was not admitted' }
+      : { status: 'uncertain', error: 'Legacy dispatch input receipt could not be verified' };
+  }
+  return result;
+}
+
+export function reconcileScheduledInputs({ deferRearm = false } = {}) {
+  for (const s of dispatchSchedules.values()) {
+    if (s.status !== 'fired') continue;
+    const expired = dispatchDeadlinePassed(s);
+    const cancelPending = s.cancelRequested || expired;
+    if (!s.admissionsComplete && !cancelPending) continue;
+    s.admissionsComplete = true;
+    const items = s.admittedInputs ?? [];
+    if (items.some(item => item.inputId) && !_ctx.readScheduledInput) continue;
+    const results = items.map(item => ({ item, outcome: scheduledInputOutcome(s, item, cancelPending) }));
     for (const { item, outcome } of results) {
+      if (!item.envelopeId || ['pending', 'running'].includes(outcome.status)) continue;
       const status = ['completed', 'cancelled'].includes(outcome.status) ? outcome.status : EnvelopeStatus.FAILED;
       updateEnvelopeStatus(item.envelopeId, { status, result: outcome.response || '', error: outcome.error || null });
       refreshRuntimeExecutionState(item.runtimeKey);
     }
-    const failure = results.find(({ outcome }) => !['completed', 'cancelled'].includes(outcome.status))?.outcome;
-    const cancelled = !failure && results.some(({ outcome }) => outcome.status === 'cancelled');
-    settleDispatchResult({ scheduleId: schedule.id, cancelled,
-      response: results.map(({ outcome }) => outcome.response).filter(Boolean).join('\n'),
-      error: failure ? failure.error || `Dispatch outcome: ${failure.status}` : cancelled ? 'Dispatch input cancelled' : undefined });
+    if (results.some(({ outcome }) => ['pending', 'running'].includes(outcome.status))) continue;
+    const missing = (s.targets?.length || 1) - items.length;
+    for (let i = 0; i < missing; i++) {
+      results.push({ outcome: s.cancelRequested ? { status: 'cancelled' }
+        : s.deliveryVersion === 1 ? { status: 'failed', error: 'Dispatch ended before all targets were prepared' }
+          : { status: 'uncertain', error: 'Legacy dispatch has no receipt for every target' } });
+    }
+    const outcomes = results.map(({ outcome }) => outcome);
+    // A known result from one target cannot hide an unknown result from another.
+    const problem = outcomes.find(outcome => outcome.status === 'uncertain')
+      ?? outcomes.find(outcome => !['completed', 'cancelled'].includes(outcome.status));
+    const status = problem ? (problem.status === 'uncertain' ? 'uncertain' : 'failed')
+      : outcomes.some(outcome => outcome.status === 'cancelled') ? 'cancelled' : 'completed';
+    s.targetOutcomes = outcomes.map(({ status, error }) => ({ status, ...(error && { error }) }));
+    settleDispatchResult(s, { status,
+      response: outcomes.map(outcome => outcome.response).filter(Boolean).join('\n'),
+      error: problem ? problem.error || (status === 'uncertain' ? 'Dispatch input was consumed, but its turn result is not confirmed' : `Dispatch outcome: ${problem.status}`)
+        : status === 'cancelled' ? 'Dispatch input cancelled' : undefined }, { deferRearm });
   }
+}
+
+export function prepareScheduledInputsOnBoot() {
+  if (bootInputsPrepared) return;
+  const fired = [...dispatchSchedules.values()].filter(s => s.status === 'fired');
+  _ctx.cancelUnlinkedLegacyDispatchInputs?.(fired.flatMap(s => s.admittedInputs ?? []));
+  for (const s of fired) s.admissionsComplete = true;
+  reconcileScheduledInputs({ deferRearm: true });
+  bootInputsPrepared = true;
+}
+
+async function recoverScheduledInputs() {
+  reconcileScheduledInputs({ deferRearm: true });
+  const wake = new Map();
+  for (const s of dispatchSchedules.values()) {
+    if (s.status !== 'fired' || s.onlyActiveSessions || s.cancelRequested) continue;
+    for (const item of s.admittedInputs ?? []) {
+      const { binding, inputId } = item;
+      if (!inputId || !binding?.scope?.startsWith('session:') || _ctx.readScheduledInput(binding, inputId).status !== 'pending') continue;
+      const agentId = item.agentId ?? JSON.parse(binding.scope.slice('session:'.length))[0];
+      const sessionId = binding.sessionId;
+      wake.set(item.runtimeKey, { agentId, sessionId });
+    }
+  }
+  await Promise.all([...wake.values()].map(async ({ agentId, sessionId }) => {
+    try {
+      if (isManagedRuntimeRunning(getAgentRuntime(agentId, sessionId))) return;
+      await _ctx.startManagedAgent(await _ctx.requirePrebuiltAgentForRuntime(agentId), sessionId);
+    } catch (error) {
+      console.warn(`[Dispatch] could not recover ${agentId}/${sessionId}:`, error.message);
+    }
+  }));
 }
 
 // ── Test/utility exports ──────────────────────────────────────────
@@ -584,6 +627,7 @@ export function resetDispatchState() {
   dispatchIdleCheckers.clear();
   dispatchSchedules.clear();
   dispatchRuntimeActivity.clear();
+  bootInputsPrepared = false;
 }
 
 export function setSchedulesPath(p) {
@@ -602,6 +646,9 @@ export function setDispatchCtx(ctx) {
     scheduleDispatchFire,
     emitDispatchReadyEvent,
     getProjectAdapter,
+    reconcileScheduledInputs,
+    prepareScheduledInputsOnBoot,
+    recoverScheduledInputs,
   });
 }
 
