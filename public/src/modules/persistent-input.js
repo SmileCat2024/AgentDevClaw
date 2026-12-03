@@ -944,10 +944,8 @@ export async function submitQueuedInput() {
   }
 }
 
-// 返回 { ok } 供编排方（如运行期回退 rollback-dialog.js）判断结果：
-//   { ok: true }                    — 打断请求已被服务端接受
-//   { ok: false, reason }           — 未发出或失败（'no-runtime' / 'suppressed'
-//                                     / 'request-failed'，失败原因已自行 toast）
+// { ok: true, receipt } 表示收到宿主判定，不代表原轮已停止。
+// 未确认时保留原操作并提供查询入口，不从运行状态反推回执。
 export async function interruptAgent() {
   if (!currentRuntimeAgentId) return { ok: false, reason: 'no-runtime' };
   const targetRuntimeId = currentRuntimeAgentId;
@@ -986,10 +984,9 @@ export async function interruptAgent() {
       clearInterruptSuppression(targetRuntimeId);
       if (normalizeAgentIdentity(currentRuntimeAgentId) === normalizeAgentIdentity(targetRuntimeId)) _syncPersistentActionButton();
     }
-    if (receipt.admission === 'unconfirmed') throw new Error('Stop admission not confirmed');
     return { ok: true, receipt };
   } catch (e) {
-    console.error('[Manual stop] request not confirmed:', e);
+    if (!e.unconfirmed) console.error('[Manual stop] request rejected:', e);
     clearInterruptSuppression(targetRuntimeId);
     if (normalizeAgentIdentity(currentRuntimeAgentId) === normalizeAgentIdentity(targetRuntimeId)) {
       _syncPersistentActionButton();
@@ -997,13 +994,15 @@ export async function interruptAgent() {
       window.updateNotificationStatus(lastNotificationStatusPayload || null);
     }
     window.renderAgentList(); // 桥接期：sidebar-render（classic）
-    window.ClawToast?.show?.({
-      id: `interrupt-failed-${targetRuntimeId}`,
-      status: 'error',
-      title: getCurrentLanguage() === 'zh' ? '停止请求失败' : 'Stop request failed',
-      description: e instanceof Error ? e.message : String(e),
-    });
-    return { ok: false, reason: 'request-failed', error: e };
+    if (!e.unconfirmed) {
+      window.ClawToast?.show?.({
+        id: `interrupt-failed-${targetRuntimeId}`,
+        status: 'error',
+        title: getCurrentLanguage() === 'zh' ? '停止请求未受理' : 'Stop request not accepted',
+        description: e instanceof Error ? e.message : String(e),
+      });
+    }
+    return { ok: false, reason: e.unconfirmed ? 'unconfirmed' : 'request-failed', error: e };
   }
 }
 

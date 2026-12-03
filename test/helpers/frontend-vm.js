@@ -123,17 +123,21 @@ export function createFrontendSandbox(overrides = {}) {
     readyState: 'complete',
   };
 
-  const localStorageData = {};
-  const localStorageStub = {
-    getItem(key) { return localStorageData[key] ?? null; },
-    setItem(key, value) { localStorageData[key] = String(value); },
-    removeItem(key) { delete localStorageData[key]; },
-    clear() { Object.keys(localStorageData).forEach(k => delete localStorageData[k]); },
-  };
+  function createStorage() {
+    const data = new Map();
+    return {
+      getItem(key) { return data.get(key) ?? null; },
+      setItem(key, value) { data.set(key, String(value)); },
+      removeItem(key) { data.delete(key); },
+      clear() { data.clear(); },
+    };
+  }
+  const localStorageStub = createStorage();
 
   const windowStub = {
     document: documentStub,
     localStorage: localStorageStub,
+    sessionStorage: createStorage(),
     // 浏览器全局：模块相就要求的真实必备面。app-ui 顶层建窄栏 ResizeObserver，
     // 渲染链用 CSS.escape / CSS.supports（selector 转义与能力探测）。沙箱缺它们
     // 会让迁进模块相的代码在求值期抛 ReferenceError（stub 是 no-op，不模拟回调）。

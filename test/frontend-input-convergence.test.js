@@ -1250,7 +1250,8 @@ it('request composer keeps interrupting sticky through a stale running frame unt
     updateNotificationStatus({ callActive: true, stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' }, runtime: { callActive: true, callStartedAt: 100 } });`);
   const request = deferred();
   const requests = [];
-  ctx.fetch = (url) => { requests.push(url); return request.promise; };
+  let stopPayload;
+  ctx.fetch = (url, init) => { requests.push(url); stopPayload = JSON.parse(init.body); return request.promise; };
   const button = ctx.state.container.querySelector('.persistent-action-btn');
   button.onclick();
   assert.deepEqual(requests, ['/api/agents/agent-1/manual-stop']);
@@ -1259,7 +1260,10 @@ it('request composer keeps interrupting sticky through a stale running frame unt
   button.onclick();
   assert.equal(requests.length, 1, 'no duplicate interrupt or accidental text submission');
   assert.equal(button.classList.contains('is-interrupting'), true);
-  request.resolve({ ok: true, status: 200, json: async () => ({ ok: true, receipt: { admission: 'accepted' } }) });
+  request.resolve({ ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+    operationId: stopPayload.operationId, admission: 'accepted',
+    target: { epoch: 1, turnId: 'turn-a' }, cancelledInputIds: [],
+  } }) });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(button.classList.contains('is-interrupting'), true, 'HTTP acceptance is not call termination');
   ctx.run(`updateNotificationStatus({ callActive: false, state: { type: 'call.finish', timestamp: 200,

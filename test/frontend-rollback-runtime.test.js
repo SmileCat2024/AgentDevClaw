@@ -290,7 +290,10 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
         if (String(url).endsWith('/manual-stop')) {
           state.calls.interruptAgent.push(body);
           return { ...state.flags.interruptResult, status: state.flags.interruptResult.ok ? 200 : 503,
-            json: async () => ({ ok: state.flags.interruptResult.ok, receipt: { admission: 'accepted' } }) };
+            json: async () => ({ ok: state.flags.interruptResult.ok, receipt: {
+              operationId: body.operationId, admission: 'accepted',
+              target: { epoch: body.target.epoch, turnId: body.target.turnId }, cancelledInputIds: [],
+            } }) };
         }
         state.calls.requests.push({ url: String(url), method: init.method || 'GET', body });
         return {

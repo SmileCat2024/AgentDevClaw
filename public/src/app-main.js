@@ -85,6 +85,7 @@ import { getCurrentLanguage, showAgentStartError } from './modules/i18n-environm
 import { invoke } from './modules/transport.js';
 import { closeConversationVisit, notifyConversationHandoffChanged, readConversationVisit } from './modules/conversation-visit.js';
 import { submitManualHandoff } from './modules/manual-thread-handoff.js';
+import { recoverManualStopReceipts } from './modules/manual-stop.js';
 import { domRefs } from './modules/p2-bootstrap-dom.js';
 import { callActivity } from './modules/p2-bootstrap-call-activity.js';
 import { chatSurface } from './modules/p2-bootstrap-chat-surface.js';
@@ -1191,5 +1192,6 @@ window.KernelState.claim('app-main', {
 // 变异实测），但会推迟页面 load 事件——既有语义是 fire-and-forget，没有理由换。
 (async () => {
   await window.__clawAuthReady;
+  void recoverManualStopReceipts();
   await window.startApplication();
 })();

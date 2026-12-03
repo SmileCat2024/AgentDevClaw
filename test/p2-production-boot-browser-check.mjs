@@ -60,6 +60,8 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { checkChatHostContinuity, checkChatReloadContinuity, checkComposerClickWithSkill, checkThreadViewportHandoff, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
 
+import { checkManualStopReload } from './manual-stop-reload-browser-case.mjs';
+
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
 const INDEX_HTML = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
@@ -950,8 +952,9 @@ async function runDeferredRailClickProbe(browser, port) {
 
 async function run() {
   const chatOnly = process.argv.includes('--chat-continuity');
-  let chatResponses = chatOnly ? createChatContinuityResponses() : null;
-  if (chatOnly) resetGate([]);
+  const stopOnly = process.argv.includes('--manual-stop-reload');
+  let chatResponses = chatOnly || stopOnly ? createChatContinuityResponses() : null;
+  if (chatOnly || stopOnly) resetGate([]);
   const server = createMockServer(args => chatResponses?.respond(args));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
@@ -963,6 +966,11 @@ async function run() {
     browser = await chromium.launch({
       executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     });
+    if (stopOnly) {
+      await checkManualStopReload(browser, `http://127.0.0.1:${port}`);
+      assert.deepEqual(unhandled, [], `Unexpected browser requests: ${unhandled.join(' | ')}`);
+      return;
+    }
     if (chatOnly) {
       await checkChatHostContinuity(browser, `http://127.0.0.1:${port}`, chatResponses);
       await checkChatReloadContinuity(browser, `http://127.0.0.1:${port}`, chatResponses);
