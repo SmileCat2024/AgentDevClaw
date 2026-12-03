@@ -18,7 +18,7 @@ import {
   updateEnvelopeStatus,
   EnvelopeStatus,
 } from '../runtime-call-envelope.js';
-import { USER_DATA_ROOT, LONG_POLL_DEFAULT_SEC, LONG_POLL_MAX_SEC, DISPATCH_IDLE_THRESHOLD_DEFAULT_SEC, DISPATCH_IDLE_POLL_MIN_MS } from '../shared/constants.js';
+import { USER_DATA_ROOT, DISPATCH_IDLE_THRESHOLD_DEFAULT_SEC, DISPATCH_IDLE_POLL_MIN_MS } from '../shared/constants.js';
 import { sanitizeSessionFragment, cleanSessionText } from '../shared/string-helpers.js';
 import { normalizePathCasing } from '../shared/fs-helpers.js';
 import { resolveSessionTarget } from '../shared/operation-target.js';
@@ -40,8 +40,6 @@ import {
 let DISPATCH_SCHEDULES_PATH = path.join(USER_DATA_ROOT, 'dispatch-schedules.json');
 
 const dispatchSchedules = new Map();       // scheduleId → schedule object
-const dispatchQueue = new Map();           // runtimeKey → [{ id, text, scheduleId }]
-const dispatchPendingPolls = new Map();    // runtimeKey → resolveFn
 const dispatchTimers = new Map();          // scheduleId → setTimeout handle
 const dispatchRuntimeActivity = new Map(); // runtimeKey → { lastActiveAt, status: 'idle'|'active' }
 const dispatchIdleCheckers = new Map();    // scheduleId → setInterval handle (for on-idle triggers)
@@ -229,24 +227,6 @@ function saveDispatchSchedules() {
   writeFileSync(DISPATCH_SCHEDULES_PATH, JSON.stringify({ schedules: arr }, null, 2), 'utf8');
 }
 
-function pushDispatchMessage(runtimeKey, text, scheduleId = null) {
-  const msg = { id: `dm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text, scheduleId };
-  // if a poll is already waiting, deliver directly — no need to queue
-  const resolver = dispatchPendingPolls.get(runtimeKey);
-  if (resolver) {
-    dispatchPendingPolls.delete(runtimeKey);
-    resolver(msg);
-    return;
-  }
-  // otherwise queue for next poll
-  const queue = dispatchQueue.get(runtimeKey);
-  if (queue) {
-    queue.push(msg);
-  } else {
-    dispatchQueue.set(runtimeKey, [msg]);
-  }
-}
-
 function scheduleDispatchFire(schedule) {
   const triggerType = schedule.trigger?.type || 'timer';
 
@@ -306,14 +286,16 @@ function scheduleDispatchFire(schedule) {
 }
 
 function emitDispatchReadyEvent(agentId, sessionId) {
+  const fires = [];
   for (const s of dispatchSchedules.values()) {
     if (s.status !== 'pending') continue;
     if (s.trigger?.type !== 'on-ready') continue;
     // Match by agentId (schedule may target the workspace or a specific session)
     if (s.targetAgentId !== agentId) continue;
     if (s.targetSessionId && s.targetSessionId !== sessionId) continue;
-    fireDispatchNow(s);
+    fires.push(fireDispatchNow(s));
   }
+  return Promise.all(fires);
 }
 
 function cancelEventTrigger(scheduleId) {
@@ -486,6 +468,11 @@ export function setupDispatchRoutes(app, express, ctx) {
       s.status = 'cancelled';
       saveDispatchSchedules();
     } else if (s.status === 'fired') {
+      for (const item of s.admittedInputs ?? []) {
+        if (item.inputId) _ctx.cancelScheduledInput?.(item.binding, item.inputId);
+        updateEnvelopeStatus(item.envelopeId, { status: EnvelopeStatus.CANCELLED, result: '(cancelled while firing)' });
+        refreshRuntimeExecutionState(item.runtimeKey);
+      }
       // 清除看门狗定时器
       const watchdogKey = `__watchdog_${s.id}`;
       const watchdog = dispatchTimers.get(watchdogKey);
@@ -505,111 +492,10 @@ export function setupDispatchRoutes(app, express, ctx) {
     res.json({ ok: true });
   });
 
-  app.get('/protoclaw/dispatch/poll', async (req, res) => {
-    let target;
-    try {
-      target = resolveSessionTarget(req.query);
-    } catch (error) {
-      return res.status(error.status || 400).json({ error: error.message, code: error.code });
-    }
-    const { agentId, sessionId } = target;
-    const timeoutMs = Math.min(Number(req.query.timeout) || LONG_POLL_DEFAULT_SEC, LONG_POLL_MAX_SEC) * 1000;
-    const runtimeKey = getManagedRuntimeKey(agentId, sessionId);
-
-    const queue = dispatchQueue.get(runtimeKey);
-    if (queue && queue.length > 0) {
-      return res.json(queue.shift());
-    }
-
-    // One runtime has one polling consumer. Replace an older waiter explicitly
-    // so it cannot later delete or respond in place of this request.
-    const previous = dispatchPendingPolls.get(runtimeKey);
-    previous?.cancel?.();
-
-    let settled = false;
-    let timer = null;
-    const settle = (send) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (dispatchPendingPolls.get(runtimeKey) === resolver) {
-        dispatchPendingPolls.delete(runtimeKey);
-      }
-      send?.();
-    };
-    const resolver = (msg) => settle(() => res.json(msg));
-    resolver.cancel = () => settle(() => res.status(204).end());
-
-    timer = setTimeout(() => settle(() => res.status(204).end()), timeoutMs);
-    dispatchPendingPolls.set(runtimeKey, resolver);
-
-    req.once('close', () => settle());
-  });
-
-  app.post('/protoclaw/dispatch/respond', express.json(), (req, res) => {
-    const { scheduleId, response, error } = req.body || {};
-    if (scheduleId) {
-      const s = dispatchSchedules.get(scheduleId);
-      if (s) {
-        // start_agent schedules don't expect responses; just acknowledge
-        if ((s.action?.type || 'send_message') === 'start_agent') {
-          return res.json({ ok: true });
-        }
-        // 清除看门狗定时器（如果存在）
-        const watchdogKey = `__watchdog_${scheduleId}`;
-        const watchdog = dispatchTimers.get(watchdogKey);
-        if (watchdog) { clearTimeout(watchdog); dispatchTimers.delete(watchdogKey); }
-
-        // Update activity tracking for the target runtime
-        // 优先使用 fire 阶段解析后的真实目标，避免 __latest__ 导致 key 错位
-        const resolvedSessionId = s.resolvedTargetSessionId || s.targetSessionId;
-        const runtimeKey = s.resolvedRuntimeKey || getManagedRuntimeKey(s.targetAgentId, resolvedSessionId);
-        dispatchRuntimeActivity.set(runtimeKey, { lastActiveAt: Date.now(), status: 'active' });
-        if (s.envelopeId) {
-          updateEnvelopeStatus(s.envelopeId, {
-            status: error ? EnvelopeStatus.FAILED : EnvelopeStatus.COMPLETED,
-            error: error || null,
-            result: error || response || '',
-          });
-          refreshRuntimeExecutionState(runtimeKey);
-        }
-
-        // Check if this is a repeating schedule (Phase 2: repeatInterval)
-        if (!error && s.repeatInterval && s.repeatInterval > 0) {
-          s.loopFiredCount = (s.loopFiredCount || 0) + 1;
-          // Check loop termination conditions
-          const maxReached = s.loopMaxCount && s.loopFiredCount >= s.loopMaxCount;
-          const timeReached = s.loopEndTime && Date.now() >= s.loopEndTime;
-          if (maxReached || timeReached) {
-            s.status = 'completed';
-            s.result = (maxReached ? 'Reached max count' : 'Reached end time') + (response ? ': ' + response : '');
-            s.completedAt = new Date().toISOString();
-            saveDispatchSchedules();
-          } else {
-            // Re-arm: only on-ready needs to become a timer after the first fire.
-            // on-idle already has dedicated checker logic and should remain on-idle.
-            if (s.trigger?.type === 'on-ready' && !s.trigger.originalType) {
-              s.trigger.originalType = s.trigger.type;
-              s.trigger.type = 'timer';
-            }
-            s.status = 'pending';
-            s.fireAt = new Date(Date.now() + s.repeatInterval * 1000).toISOString();
-            s.firedAt = new Date().toISOString();
-            s._lastFiredAt = Date.now(); // track for on-idle cooldown
-            s.result = response || '';
-            saveDispatchSchedules();
-            scheduleDispatchFire(s);
-          }
-        } else {
-          s.status = error ? 'failed' : 'completed';
-          s.result = error || response || '';
-          s.completedAt = new Date().toISOString();
-          saveDispatchSchedules();
-        }
-      }
-    }
-    res.json({ ok: true });
-  });
+  // Explicit retirement; neither endpoint can deliver or settle a schedule.
+  const retired = (_req, res) => res.status(410).json({ code: 'dispatch_uses_host_mailbox' });
+  app.get('/protoclaw/dispatch/poll', retired);
+  app.post('/protoclaw/dispatch/respond', retired);
 
   app.post('/protoclaw/dispatch/agent_status', express.json(), (req, res) => {
     let target;
@@ -626,6 +512,65 @@ export function setupDispatchRoutes(app, express, ctx) {
   });
 }
 
+function settleDispatchResult({ scheduleId, response, error, cancelled = false }) {
+  const s = dispatchSchedules.get(scheduleId);
+  if (s?.status !== 'fired' || s.action?.type === 'start_agent') return;
+  delete s.admittedInputs;
+  const watchdogKey = `__watchdog_${scheduleId}`;
+  const watchdog = dispatchTimers.get(watchdogKey);
+  if (watchdog) { clearTimeout(watchdog); dispatchTimers.delete(watchdogKey); }
+  const runtimeKey = s.resolvedRuntimeKey || getManagedRuntimeKey(s.targetAgentId, s.resolvedTargetSessionId || s.targetSessionId);
+  const status = cancelled ? 'cancelled' : error ? 'failed' : 'completed';
+  if (s.envelopeId) {
+    updateEnvelopeStatus(s.envelopeId, { status, error: error || null, result: error || response || '' });
+    refreshRuntimeExecutionState(runtimeKey);
+  }
+  if (status === 'completed' && s.repeatInterval > 0) {
+    s.loopFiredCount = (s.loopFiredCount || 0) + 1;
+    const maxReached = s.loopMaxCount && s.loopFiredCount >= s.loopMaxCount;
+    const timeReached = s.loopEndTime && Date.now() >= s.loopEndTime;
+    if (!maxReached && !timeReached) {
+      if (s.trigger?.type === 'on-ready' && !s.trigger.originalType) {
+        s.trigger.originalType = s.trigger.type;
+        s.trigger.type = 'timer';
+      }
+      s.status = 'pending';
+      s.fireAt = new Date(Date.now() + s.repeatInterval * 1000).toISOString();
+      s.firedAt = new Date().toISOString();
+      s._lastFiredAt = Date.now();
+      s.result = response || '';
+      saveDispatchSchedules();
+      scheduleDispatchFire(s);
+      return;
+    }
+    response = (maxReached ? 'Reached max count' : 'Reached end time') + (response ? ': ' + response : '');
+  }
+  s.status = status;
+  s.result = error || response || '';
+  s.completedAt = new Date().toISOString();
+  saveDispatchSchedules();
+}
+
+export function reconcileScheduledInputs() {
+  if (!_ctx.readScheduledInput) return;
+  for (const schedule of dispatchSchedules.values()) {
+    if (schedule.status !== 'fired' || !schedule.admissionsComplete || !schedule.admittedInputs?.length) continue;
+    const results = schedule.admittedInputs.map(item => ({ item, outcome: item.error
+      ? { status: 'failed', error: item.error } : _ctx.readScheduledInput(item.binding, item.inputId) }));
+    if (results.some(({ outcome }) => ['pending', 'running'].includes(outcome.status))) continue;
+    for (const { item, outcome } of results) {
+      const status = ['completed', 'cancelled'].includes(outcome.status) ? outcome.status : EnvelopeStatus.FAILED;
+      updateEnvelopeStatus(item.envelopeId, { status, result: outcome.response || '', error: outcome.error || null });
+      refreshRuntimeExecutionState(item.runtimeKey);
+    }
+    const failure = results.find(({ outcome }) => !['completed', 'cancelled'].includes(outcome.status))?.outcome;
+    const cancelled = !failure && results.some(({ outcome }) => outcome.status === 'cancelled');
+    settleDispatchResult({ scheduleId: schedule.id, cancelled,
+      response: results.map(({ outcome }) => outcome.response).filter(Boolean).join('\n'),
+      error: failure ? failure.error || `Dispatch outcome: ${failure.status}` : cancelled ? 'Dispatch input cancelled' : undefined });
+  }
+}
+
 // ── Test/utility exports ──────────────────────────────────────────
 
 export function resetDispatchState() {
@@ -638,8 +583,6 @@ export function resetDispatchState() {
   }
   dispatchIdleCheckers.clear();
   dispatchSchedules.clear();
-  dispatchQueue.clear();
-  dispatchPendingPolls.clear();
   dispatchRuntimeActivity.clear();
 }
 
@@ -656,7 +599,6 @@ export function setDispatchCtx(ctx) {
     dispatchTimers,
     getCtx: () => _ctx,
     saveDispatchSchedules,
-    pushDispatchMessage,
     scheduleDispatchFire,
     emitDispatchReadyEvent,
     getProjectAdapter,
@@ -666,8 +608,6 @@ export function setDispatchCtx(ctx) {
 export function getDispatchState() {
   return {
     dispatchSchedules,
-    dispatchQueue,
-    dispatchPendingPolls,
     dispatchTimers,
     dispatchRuntimeActivity,
     dispatchIdleCheckers,
@@ -682,7 +622,6 @@ export {
   ProgrammingHelperProjectAdapter,
   loadDispatchSchedules,
   saveDispatchSchedules,
-  pushDispatchMessage,
   scheduleDispatchFire,
   emitDispatchReadyEvent,
   cancelEventTrigger,

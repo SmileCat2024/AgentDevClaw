@@ -172,6 +172,7 @@ function setupAcpHarness(overrides = {}) {
   const app = makeMockApp();
   setupAcpRoutes(app, makeMockExpress(), {
     ...ctx,
+    cancelPrompt: overrides.cancelPrompt,
     threadDelete: ctx.threadDelete,
     acpPresetsPath: overrides.acpPresetsPath,
     acpModelConfigPath: overrides.acpModelConfigPath,
@@ -197,11 +198,11 @@ async function callCreate(app, body) {
   return res;
 }
 
-async function callInterrupt(app, clawSessionId) {
+async function callInterrupt(app, clawSessionId, body = { commandId: 'prompt-a', operationId: 'stop-a' }) {
   const handlers = app._routes['POST /protoclaw/acp/coder/sessions/:clawSessionId/interrupt'];
   const main = handlers[handlers.length - 1];
   const res = makeMockRes();
-  await main({ params: { clawSessionId }, body: {} }, res);
+  await main({ params: { clawSessionId }, body }, res);
   return res;
 }
 
@@ -521,80 +522,24 @@ describe('ACP create — rollback ladder', () => {
 // ── interrupt precision ───────────────────────────────────────────
 
 describe('ACP interrupt', () => {
-  it('targets the exact session runtime viewerAgentId, never sibling sessions', async () => {
-    seedRuntime({ sessionId: 'sess-a', viewerAgentId: 'viewer-A' });
-    seedRuntime({ sessionId: 'sess-b', viewerAgentId: 'viewer-B' });
-    const { app } = setupAcpHarness();
-    const fetchStub = stubFetch(okViewerResponse);
-    try {
-      const res = await callInterrupt(app, 'sess-a');
-      assert.equal(res.statusCode, 200);
-      assert.deepEqual(res.body, { ok: true, clawSessionId: 'sess-a', viewerAgentId: 'viewer-A' });
-
-      assert.equal(fetchStub.calls.length, 1);
-      assert.equal(fetchStub.calls[0].url, `${VIEWER_ORIGIN}/api/agents/viewer-A/interrupt`);
-      assert.equal(fetchStub.calls[0].init.method, 'POST');
-    } finally {
-      fetchStub.restore();
-    }
+  it('cancels the identified admitted prompt even with no connected runtime', async () => {
+    const requests = [];
+    const { app } = setupAcpHarness({
+      threadBySessionResult: { threadId: 'thread-a' },
+      cancelPrompt: (...args) => { requests.push(args); return { status: 'cancelled' }; },
+    });
+    const res = await callInterrupt(app, 'sess-a');
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, { ok: true, clawSessionId: 'sess-a', status: 'cancelled' });
+    assert.deepEqual(requests, [['thread-a', 'prompt-a', 'stop-a']]);
   });
 
-  it('returns 404 when no runtime is bound to the session (fetch untouched)', async () => {
-    seedRuntime({ sessionId: 'sess-a', viewerAgentId: 'viewer-A' });
-    const { app } = setupAcpHarness();
-    const fetchStub = stubFetch(okViewerResponse);
-    try {
-      const res = await callInterrupt(app, 'sess-unknown');
-      assert.equal(res.statusCode, 404);
-      assert.equal(res.body.code, 'runtime_not_found');
-      assert.equal(fetchStub.calls.length, 0);
-    } finally {
-      fetchStub.restore();
-    }
-  });
-
-  it('returns 404 when the session runtime already exited', async () => {
-    seedRuntime({ sessionId: 'sess-a', viewerAgentId: 'viewer-A', running: false });
-    const { app } = setupAcpHarness();
-    const fetchStub = stubFetch(okViewerResponse);
-    try {
-      const res = await callInterrupt(app, 'sess-a');
-      assert.equal(res.statusCode, 404);
-      assert.equal(fetchStub.calls.length, 0);
-    } finally {
-      fetchStub.restore();
-    }
-  });
-
-  it('returns 502 when the ViewerWorker interrupt chain is unreachable', async () => {
-    seedRuntime({ sessionId: 'sess-a', viewerAgentId: 'viewer-A' });
-    const { app } = setupAcpHarness();
-    const fetchStub = stubFetch(() => { throw new Error('ECONNREFUSED'); });
-    try {
-      const res = await callInterrupt(app, 'sess-a');
-      assert.equal(res.statusCode, 502);
-      assert.equal(res.body.code, 'viewer_unreachable');
-    } finally {
-      fetchStub.restore();
-    }
-  });
-
-  it('returns 502 when the ViewerWorker interrupt endpoint errors', async () => {
-    seedRuntime({ sessionId: 'sess-a', viewerAgentId: 'viewer-A' });
-    const { app } = setupAcpHarness();
-    const fetchStub = stubFetch(() => ({
-      ok: false,
-      status: 404,
-      json: async () => ({ error: 'Agent not found' }),
-    }));
-    try {
-      const res = await callInterrupt(app, 'sess-a');
-      assert.equal(res.statusCode, 502);
-      assert.equal(res.body.code, 'viewer_interrupt_failed');
-      assert.equal(res.body.viewerBody.error, 'Agent not found');
-    } finally {
-      fetchStub.restore();
-    }
+  it('rejects missing prompt identity or an unknown session without stopping anything', async () => {
+    const { app } = setupAcpHarness({ cancelPrompt: () => assert.fail('no prompt was addressed') });
+    assert.equal((await callInterrupt(app, 'sess-a', {})).body.code, 'invalid_params');
+    const missing = await callInterrupt(app, 'sess-unknown');
+    assert.equal(missing.statusCode, 404);
+    assert.equal(missing.body.code, 'thread_not_found');
   });
 
   it('resolveSessionViewerAgentId falls back to selectedSessionId scan (shared-process key drift)', () => {

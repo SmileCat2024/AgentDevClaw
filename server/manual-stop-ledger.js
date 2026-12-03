@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
 
 const schema = `
   CREATE TABLE IF NOT EXISTS stop_domains (
     scope TEXT PRIMARY KEY, seq INTEGER NOT NULL DEFAULT 0,
-    epoch INTEGER NOT NULL DEFAULT 0, active_turn TEXT
+    epoch INTEGER NOT NULL DEFAULT 0, active_turn TEXT, sealed INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS stop_bindings (
     scope TEXT NOT NULL, epoch INTEGER NOT NULL, binding TEXT NOT NULL,
     PRIMARY KEY (scope, epoch)
   );
+  CREATE INDEX IF NOT EXISTS stop_session_bindings_by_address ON stop_bindings(
+    json_extract(binding, '$.viewerId'), json_extract(binding, '$.sessionId')) WHERE scope LIKE 'session:%';
   CREATE TABLE IF NOT EXISTS stop_turns (
     scope TEXT NOT NULL, id TEXT NOT NULL, epoch INTEGER NOT NULL,
     segment INTEGER NOT NULL DEFAULT 1, outcome TEXT, first_stop TEXT,
@@ -23,12 +26,14 @@ const schema = `
     admitted_at INTEGER NOT NULL, requires_offer INTEGER NOT NULL DEFAULT 0, offered_epoch INTEGER,
     PRIMARY KEY (scope, id), UNIQUE (scope, seq)
   );
+  CREATE TABLE IF NOT EXISTS stop_input_imports (legacy_id TEXT PRIMARY KEY);
   CREATE INDEX IF NOT EXISTS stop_input_pending ON stop_inputs(scope, seq) WHERE state = 'pending';
   CREATE INDEX IF NOT EXISTS stop_input_cancelled ON stop_inputs(scope, cancelled_by, seq) WHERE cancelled_by IS NOT NULL;
   CREATE TABLE IF NOT EXISTS stop_operations (
     scope TEXT NOT NULL, id TEXT NOT NULL, turn TEXT NOT NULL, epoch INTEGER NOT NULL,
     admission TEXT NOT NULL CHECK (admission IN ('unconfirmed', 'retired', 'ended', 'accepted')),
     cutoff INTEGER, handoff TEXT CHECK (handoff IN ('accepted', 'joined')),
+    mode TEXT NOT NULL DEFAULT 'manual',
     PRIMARY KEY (scope, id)
   );
   CREATE INDEX IF NOT EXISTS stop_operations_pending ON stop_operations(scope, epoch, turn)
@@ -66,8 +71,8 @@ function encodePayload(value) {
  * A successful retried write returns its existing decision, not a new permit.
  * This module neither dispatches work nor reports an execution outcome itself.
  */
-export function openManualStopLedger(filename, { now = Date.now } = {}) {
-  const db = new DatabaseSync(filename, { timeout: 1000 });
+export function openManualStopLedger(directory, { now = Date.now } = {}) {
+  const db = new DatabaseSync(join(directory, 'manual-stop.db'), { timeout: 1000 });
   try {
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
     db.exec(schema);
@@ -84,6 +89,10 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
     if (!columns.has('lease_epoch')) db.exec(`UPDATE stop_inputs SET lease_epoch = (
       SELECT epoch FROM stop_turns WHERE stop_turns.scope = stop_inputs.scope AND stop_turns.id = stop_inputs.lease_turn
     ) WHERE lease_turn IS NOT NULL`);
+    const domainColumns = new Set(db.prepare('PRAGMA table_info(stop_domains)').all().map(row => row.name));
+    if (!domainColumns.has('sealed')) db.exec('ALTER TABLE stop_domains ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0');
+    const operationColumns = new Set(db.prepare('PRAGMA table_info(stop_operations)').all().map(row => row.name));
+    if (!operationColumns.has('mode')) db.exec("ALTER TABLE stop_operations ADD COLUMN mode TEXT NOT NULL DEFAULT 'manual'");
     db.exec('COMMIT');
   } catch (error) {
     db.close();
@@ -154,36 +163,77 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
         if (row.epoch !== expectedEpoch) return { result: 'stale-binding', epoch: row.epoch };
         let encoded = null;
         if (binding !== null) {
-          const { runtimeInstanceId, sessionId, headGeneration = null } = binding;
+          const { runtimeInstanceId, sessionId, headGeneration = null, viewerId } = binding;
           if (headGeneration !== null && (!Number.isSafeInteger(headGeneration) || headGeneration < 1)) fail('invalid_binding');
-          encoded = JSON.stringify({ runtimeInstanceId: requireId(runtimeInstanceId), sessionId: requireId(sessionId), headGeneration });
+          encoded = JSON.stringify({ runtimeInstanceId: requireId(runtimeInstanceId), sessionId: requireId(sessionId), headGeneration,
+            ...(viewerId ? { viewerId: requireId(viewerId) } : {}) });
         }
         if (encoded === row.binding) return { result: 'unchanged', epoch: row.epoch };
+        if (encoded !== null && row.sealed) {
+          const retired = JSON.parse(row.binding);
+          if (binding.sessionId === retired?.sessionId || binding.headGeneration <= retired?.headGeneration) {
+            return { result: 'sealed-binding', epoch: row.epoch };
+          }
+        }
         const epoch = row.epoch + 1;
         if (encoded !== null) run('INSERT INTO stop_bindings(scope, epoch, binding) VALUES (?, ?, ?)', scope, epoch, encoded);
-        run('UPDATE stop_domains SET epoch = ?, active_turn = NULL WHERE scope = ?', epoch, scope);
+        run('UPDATE stop_domains SET epoch = ?, active_turn = NULL, sealed = 0 WHERE scope = ?', epoch, scope);
         // Do not manufacture a receiver decision or outcome for the retired turn.
         return { result: 'bound', epoch };
       });
     },
+    sealBinding(scope, expectedEpoch, sealed) {
+      return tx(() => run('UPDATE stop_domains SET sealed = ? WHERE scope = ? AND epoch = ? AND sealed = ?',
+        Number(sealed), requireId(scope), expectedEpoch, Number(!sealed)).changes === 1);
+    },
+    hasUnsettledConsumption(scope) {
+      return Boolean(get(`SELECT 1 FROM stop_turns t WHERE t.scope = ? AND t.outcome IS NULL
+        AND (t.first_stop IS NOT NULL OR EXISTS (SELECT 1 FROM stop_inputs i
+          WHERE i.scope = t.scope AND i.state = 'consumed' AND i.lease_epoch = t.epoch AND i.lease_turn = t.id)) LIMIT 1`,
+      requireId(scope)));
+    },
+    listBindings() {
+      return all(`SELECT d.scope, d.epoch, d.sealed, b.binding FROM stop_domains d
+        JOIN stop_bindings b ON b.scope = d.scope AND b.epoch = d.epoch`)
+        .map(row => ({ scope: row.scope, epoch: row.epoch, sealed: Boolean(row.sealed), binding: JSON.parse(row.binding) }));
+    },
     readBinding(scope, epoch) {
       if (epoch === undefined) {
         const row = domain(scope);
-        return row ? { epoch: row.epoch, binding: JSON.parse(row.binding), turnId: row.active_turn } : null;
+        return row ? { epoch: row.epoch, binding: JSON.parse(row.binding), turnId: row.active_turn,
+          ...(row.sealed ? { sealed: true } : {}) } : null;
       }
       const row = get('SELECT binding FROM stop_bindings WHERE scope = ? AND epoch = ?', requireId(scope), epoch);
       return row ? { epoch, binding: JSON.parse(row.binding) } : null;
     },
 
-    admitInput(scope, { inputId, payload, policy = 'cancel', requiresOffer = false }) {
+    resolveHistoricalSessionScope(viewerId, sessionId) {
+      const matches = all(`SELECT DISTINCT scope FROM stop_bindings WHERE scope LIKE 'session:%'
+        AND json_extract(binding, '$.viewerId') = ? AND json_extract(binding, '$.sessionId') = ? LIMIT 2`, viewerId, sessionId);
+      if (matches.length > 1) fail('ambiguous_input_binding');
+      return matches[0]?.scope ?? null;
+    },
+    countPendingInputs(scope) {
+      return get("SELECT count(*) AS n FROM stop_inputs WHERE scope = ? AND state = 'pending'", requireId(scope)).n;
+    },
+    readMatchingInput(scope, { inputId, payload, policy }) {
+      const existing = input(scope, inputId);
+      if (!existing) return null;
+      if (existing.payload !== encodePayload(payload) || existing.policy !== policy || existing.requires_offer) fail('input_conflict');
+      return { ...publicInput(existing), duplicate: true, timestamp: existing.admitted_at };
+    },
+    admitInput(scope, { inputId, payload, policy = 'cancel', requiresOffer = false, legacyId }) {
       requireId(inputId);
       if (policy !== 'cancel' && policy !== 'retain') fail('invalid_input_policy');
       const encoded = encodePayload(payload);
       return tx(() => {
+        if (legacyId && !run('INSERT OR IGNORE INTO stop_input_imports(legacy_id) VALUES (?)', legacyId).changes) {
+          return { duplicate: true };
+        }
         const row = createDomain(scope);
         const existing = input(scope, inputId);
         if (existing) {
-          if (existing.payload !== encoded || existing.policy !== policy || Boolean(existing.requires_offer) !== requiresOffer) fail('input_conflict');
+          if (!legacyId && (existing.payload !== encoded || existing.policy !== policy || Boolean(existing.requires_offer) !== requiresOffer)) fail('input_conflict');
           return { ...publicInput(existing), duplicate: true, timestamp: existing.admitted_at };
         }
         const seq = row.seq + 1;
@@ -212,6 +262,26 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
       });
     },
     readInput,
+    cancelPendingInput(scope, inputId) {
+      return tx(() => run("UPDATE stop_inputs SET state = 'cancelled' WHERE scope = ? AND id = ? AND state = 'pending'",
+        requireId(scope), requireId(inputId)).changes === 1);
+    },
+    inputResult(scope, inputId) {
+      const row = input(requireId(scope), inputId);
+      if (!row) return { status: 'unknown' };
+      if (row.state !== 'consumed') return { status: row.state };
+      const consumed = row.lease_turn && turn(scope, row.lease_turn);
+      const owner = domain(scope);
+      if (consumed?.outcome) {
+        const { status, response, error, reason } = JSON.parse(consumed.outcome);
+        return { status, ...(response !== undefined ? { response } : {}), ...(error ? { error } : {}), ...(reason ? { reason } : {}) };
+      }
+      return { status: owner?.epoch === row.lease_epoch ? 'running' : 'uncertain' };
+    },
+    needsOffer(scope, epoch, inputId) {
+      const row = input(scope, inputId);
+      return row?.state === 'pending' && row.requires_offer === 1 && row.offered_epoch !== epoch;
+    },
     listOfferedInputs(scope, epoch) {
       const owner = domain(scope);
       if (!owner?.binding || owner.epoch !== epoch) return [];
@@ -232,7 +302,7 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
       requireId(target.turnId);
       return tx(() => {
         const row = domain(scope);
-        if (!row?.binding || row.epoch !== target.epoch) return 'stale-binding';
+        if (!row?.binding || row.epoch !== target.epoch || row.sealed) return 'stale-binding';
         const previous = turn(scope, target.turnId);
         if (previous) {
           if (previous.epoch !== target.epoch || row.active_turn !== target.turnId) return 'inactive-turn';
@@ -276,14 +346,16 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
       return tx(() => {
         const owner = domain(scope);
         const active = currentTurn(scope, target);
-        if (!active && !(idle && owner?.binding && owner.epoch === target.epoch
-          && owner.active_turn === null && !turn(scope, target.turnId))) return { result: 'inactive-turn' };
+        if (owner?.sealed || (!active && !(idle && owner?.binding && owner.epoch === target.epoch
+          && owner.active_turn === null && !turn(scope, target.turnId)))) return { result: 'inactive-turn' };
         if (active?.first_stop != null) return { result: 'stopping' };
         const first = get("SELECT * FROM stop_inputs WHERE scope = ? AND state = 'pending' ORDER BY seq LIMIT 1", scope);
         const row = inputId === undefined ? first : input(scope, inputId);
         if (!row || row.state !== 'pending') return { result: row?.state ?? 'unknown-input' };
         if (first.id !== row.id) return { result: 'not-queue-head' };
         if (row.requires_offer && row.offered_epoch !== target.epoch) return { result: 'not-offered' };
+        const payload = JSON.parse(row.payload);
+        if (active && payload.turn?.startOnly === true) return { result: 'requires-new-turn' };
         let leaseId = row.lease;
         const time = now();
         const sameLease = row.lease_epoch === target.epoch && row.lease_turn === target.turnId && row.lease_until > time;
@@ -295,7 +367,7 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
           run('UPDATE stop_inputs SET lease = ?, lease_turn = ?, lease_epoch = ?, lease_until = ? WHERE scope = ? AND id = ?',
             leaseId, target.turnId, target.epoch, time + leaseMs, scope, row.id);
         }
-        return { result: 'claimed', leaseId, inputId: row.id, timestamp: row.admitted_at, payload: JSON.parse(row.payload) };
+        return { result: 'claimed', leaseId, inputId: row.id, timestamp: row.admitted_at, payload };
       });
     },
 
@@ -311,7 +383,7 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
             ? 'already-consumed' : 'stale-lease';
         }
         const active = currentTurn(scope, target);
-        if (!active) return 'inactive-turn';
+        if (!active || domain(scope).sealed) return 'inactive-turn';
         if (active.first_stop !== null) return 'stopping';
         if (row.lease !== leaseId || row.lease_turn !== target.turnId || row.lease_epoch !== target.epoch
           || !(row.lease_until > now())) return 'stale-lease';
@@ -320,35 +392,60 @@ export function openManualStopLedger(filename, { now = Date.now } = {}) {
       });
     },
 
-    submitStop(scope, operationId, target) {
+    submitStop(scope, operationId, target, mode = 'manual') {
+      if (mode !== 'manual' && mode !== 'turn-only') fail('invalid_stop_mode');
       requireId(operationId);
       requireId(target.turnId);
       if (!Number.isSafeInteger(target.epoch) || target.epoch < 1) fail('invalid_target');
       return tx(() => {
         const prior = operation(requireId(scope), operationId);
-        if (prior && (prior.turn !== target.turnId || prior.epoch !== target.epoch)) fail('stop_operation_conflict');
+        if (prior && (prior.turn !== target.turnId || prior.epoch !== target.epoch || prior.mode !== mode)) fail('stop_operation_conflict');
         if (prior && prior.admission !== 'unconfirmed') return stopReceipt(scope, prior);
         const owner = domain(scope);
         const observed = turn(scope, target.turnId);
         let admission = 'unconfirmed';
         if (observed?.epoch === target.epoch && observed.outcome !== null) admission = 'ended';
         else if (owner && owner.epoch > target.epoch) admission = 'retired';
-        else if (currentTurn(scope, target)) admission = 'accepted';
-        const cutoff = admission === 'accepted' ? owner.seq : null;
+        else if (!owner?.sealed && currentTurn(scope, target)) admission = 'accepted';
+        const cutoff = admission === 'accepted' && mode === 'manual' ? owner.seq : null;
         if (!prior) {
-          run('INSERT INTO stop_operations(scope, id, turn, epoch, admission, cutoff) VALUES (?, ?, ?, ?, ?, ?)',
-            scope, operationId, target.turnId, target.epoch, admission, cutoff);
+          run('INSERT INTO stop_operations(scope, id, turn, epoch, admission, cutoff, mode) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            scope, operationId, target.turnId, target.epoch, admission, cutoff, mode);
         } else {
           run('UPDATE stop_operations SET admission = ?, cutoff = ? WHERE scope = ? AND id = ?',
             admission, cutoff, scope, operationId);
         }
-        if (admission === 'accepted') {
+        if (cutoff !== null) {
           run("UPDATE stop_inputs SET state = 'cancelled', cancelled_by = ? WHERE scope = ? AND seq <= ? AND state = 'pending' AND policy = 'cancel'",
             operationId, scope, cutoff);
+        }
+        if (admission === 'accepted') {
           run('UPDATE stop_turns SET first_stop = COALESCE(first_stop, ?) WHERE scope = ? AND id = ?', operationId, scope, target.turnId);
         }
         return stopReceipt(scope, operation(scope, operationId));
       });
+    },
+    // ACP owns one admitted prompt, not whichever turn happens to be active.
+    // Pending cancellation and consumed-turn lookup use the same input facts.
+    cancelPrompt(scope, inputId, operationId) {
+      requireId(operationId);
+      const decision = tx(() => {
+        const prior = operation(requireId(scope), operationId);
+        const row = input(scope, inputId);
+        if (!row) return { status: 'unknown' };
+        if (prior && (prior.mode !== 'turn-only' || prior.turn !== row.lease_turn || prior.epoch !== row.lease_epoch)) {
+          fail('stop_operation_conflict');
+        }
+        if (row.state === 'consumed') return { target: { epoch: row.lease_epoch, turnId: row.lease_turn } };
+        if (row.state === 'pending') {
+          run("UPDATE stop_inputs SET state = 'cancelled' WHERE scope = ? AND id = ?", scope, inputId);
+        }
+        return { status: 'cancelled' };
+      });
+      if (!decision.target) return decision;
+      // Consumption identity is immutable. The stop transaction still decides
+      // whether that exact turn ended or was replaced before stop admission.
+      return { status: 'turn', receipt: this.submitStop(scope, operationId, decision.target, 'turn-only') };
     },
     readStop(scope, operationId) {
       // Read both the operation and its attached outcome/cancellation facts in one snapshot.

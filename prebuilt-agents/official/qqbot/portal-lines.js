@@ -59,7 +59,7 @@ export function buildOutboundText({ status, resultText, error }) {
  * 门户线路运行时。
  *
  * @param {object} options
- * @param {object} options.agent 门户 agent 实例（提供 features 与 _callArbiter）
+ * @param {object} options.agent 门户 agent 实例
  * @param {string} options.serverOrigin 服务端 origin
  * @param {string} options.portalAgentId 门户自身的 agentId（识别「目标是接线员」）
  * @param {(message: string, level?: string) => void} [options.logger]
@@ -78,6 +78,7 @@ export function createPortalLines({
   const connecting = new Map();
   let sseAbort = null;
   let started = false;
+  let submitPortalInput = null;
   /** 重连等待的唤醒器：close() 立即放行，避免收尾时白等一个重连周期。 */
   let reconnectWake = null;
 
@@ -257,7 +258,6 @@ export function createPortalLines({
             carrier,
             lineId,
             text,
-            sourceRef: msg.from_user_id || '',
             metadata,
           });
           if (replyText) {
@@ -283,7 +283,6 @@ export function createPortalLines({
         carrier,
         lineId,
         text,
-        sourceRef: metadata?.[ch.featureName]?.senderId || '',
         metadata,
       }),
     };
@@ -293,14 +292,14 @@ export function createPortalLines({
    * 入站分发：按本线路的 boundTarget 决定交门户还是投线程，返回要同步
    * 回给平台的文本（空串表示不回）。
    */
-  async function dispatchInbound({ carrier, lineId, text, sourceRef, metadata }) {
+  async function dispatchInbound({ carrier, lineId, text, metadata }) {
     const conn = connections.get(carrier);
     const target = conn?.boundTarget || null;
     const feature = featureOf(carrier);
 
     // 未绑定，或绑定目标是接线员线程：门户自己处理
     if (!target || target.agentId === portalAgentId) {
-      return dispatchToPortal({ carrier, lineId, text, sourceRef, metadata, feature, target });
+      return dispatchToPortal({ carrier, lineId, text, metadata, feature, target });
     }
     // 线程 Inbox 的幂等键要消息级唯一，不能用对端 ID（见 messageRefOf 说明）
     return dispatchToThread({
@@ -310,10 +309,9 @@ export function createPortalLines({
   }
 
   /** 目标 = 门户自身：交门户 CallArbiter，结果作为返回值同步回给平台。 */
-  async function dispatchToPortal({ carrier, lineId, text, sourceRef, metadata, feature, target }) {
-    const arbiter = agent?._callArbiter;
-    if (!arbiter) {
-      log(`线路 ${lineId} 收到消息但门户 CallArbiter 未就绪`, 'warn');
+  async function dispatchToPortal({ carrier, lineId, text, metadata, feature, target }) {
+    if (!submitPortalInput) {
+      log(`线路 ${lineId} 收到消息但门户输入邮箱未就绪`, 'warn');
       return '⚠ 门户尚未就绪，请稍后重试。';
     }
     // 对端按线程记：出站路径对「本线程该发到哪」与外部线程同构，但接线员
@@ -324,19 +322,17 @@ export function createPortalLines({
       peerByThread.set(target?.threadId || `line:${lineId}`, peer);
     }
 
-    const entry = arbiter.enqueue({
-      source: carrier,
-      sourceRef: sourceRef || '',
-      text,
-      ...(metadata && typeof metadata === 'object' && Object.keys(metadata).length > 0
-        ? { metadata }
-        : {}),
-    });
-    const finished = await arbiter.waitForCompletion(entry.id);
-    if (finished.status === 'failed') {
-      return buildOutboundText({ status: 'failed', error: finished.error });
+    const turn = { source: carrier, text,
+      ...(metadata && typeof metadata === 'object' && Object.keys(metadata).length > 0 ? { metadata } : {}),
+    };
+    try {
+      const outcome = await submitPortalInput({ ...turn, sourceRef: `${lineId}:${messageRefOf(carrier, metadata, text)}` });
+      if (outcome?.status === 'cancelled') return '本条消息已取消。';
+      if (outcome?.status === 'completed') return buildOutboundText({ status: 'completed', resultText: outcome.response });
+      return buildOutboundText({ status: 'failed', error: outcome?.error || '未取得消息处理结果' });
+    } catch (error) {
+      return buildOutboundText({ status: 'failed', error });
     }
-    return buildOutboundText({ status: 'completed', resultText: finished.result });
   }
 
   /**
@@ -547,6 +543,7 @@ export function createPortalLines({
   }
 
   return {
+    setPortalInput(submit) { submitPortalInput = submit; },
     connectLine,
     disconnectCarrier,
     syncLines,

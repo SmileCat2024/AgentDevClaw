@@ -20,6 +20,8 @@ Coder 工单协议的实验见 [CoderJobDelivery.tla](CoderJobDelivery.tla) 与[
 
 对话运行状态的[契约、落地边界和基线反例](../../docs/investigations/2026-12-02-runtime-status-contract.md)：运行 `node specs/tla/check-runtime-status.mjs <execution|sync|binding|stop>`，分别检查[执行事实](RuntimeExecution.tla)、[两段同步](RuntimeStatusSync.tla)、[执行者及连接归属](RuntimeBinding.tla)和[定向停止与回执](RuntimeStop.tla)。停止模型的取消截点只覆盖单个有序队列；跨层取消的反例见[取消截点实验](PROTOCOL-GAPS.md#二取消截点与跨层取消)。[手动停止候选协议](../../docs/investigations/2026-12-02-stop-admission-contract.md)区分两类证据：`node specs/tla/check-runtime-status.mjs stop-admission` 检查[单次停止](StopAdmission.tla)；`node specs/tla/check-runtime-status.mjs stop-protocol` 运行[组合参考模型](StopProtocol.tla)，完整探索尚未验完。基线严格回放预期因契约断言失败，不能作为生产正确性的证明。
 
+独立会话输入重投见 [SessionInputReplay.tla](SessionInputReplay.tla)。运行 `node specs/tla/check-session-input-replay.mjs` 检查同一会话内的提交键唯一性、停止后不复活、回读不受新输入门禁影响和不同载荷不覆盖原记录。丢键、先检查新输入门禁、覆盖原载荷是预期失败的对照。模型假定会话归属已确定、账本事务是原子的；[入口测试](../../test/session-input-replay.test.js)另行检查真实传输与账本回读。
+
 本试验检查“领取命令 → 写入内存 Context → 保存 Session 快照 → ack”与保存失败、取消、runtime 重启的交错。它是诊断工具，不是新的产品契约，也不代表整个命令系统已获证明。生产实现未因本试验改变。
 
 ## 基准与前置条件

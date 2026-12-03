@@ -298,6 +298,7 @@ export function createAgentLifecycleModule(ctx) {
     readViewerJson,
     exitCallbacks: _exitCallbacks,
     onCoderJobDispatch: ctx.onCoderJobDispatch,
+    manualStop: ctx.manualStop,
   });
 
   // ── Stop managed agent ────────────────────────────────────────

@@ -802,7 +802,7 @@ describe('composer session draft isolation (ticket 036)', () => {
           fetch: async (url, options) => {
             if (options?.method === 'POST') calls.push(url);
             if (url === '/api/agents/agent-1/user-turn') {
-              posted.resolve(JSON.parse(options.body));
+              posted.resolve({ payload: JSON.parse(options.body), key: options.headers['x-idempotency-key'] });
               return receipt.promise;
             }
             return { ok: true, json: async () => ({ ok: true, commands: [] }) };
@@ -810,6 +810,8 @@ describe('composer session draft isolation (ticket 036)', () => {
         },
       }, async ({ c }) => {
         const { SlashMenu } = await c.load(SLASH_MENU);
+        const { selectEditableConversation } = await c.load('public/src/modules/conversation-visit.js');
+        selectEditableConversation({ agentId: 'programming-helper', sessionId: 'session-a' });
         c.read('renderInputRequests([])');
         const ta = c.document.getElementById('input-persistent');
         mountPromptPill(c, SlashMenu, ta, { name: 'skill.grill-me' }, '/grill-me abc');
@@ -821,7 +823,9 @@ describe('composer session draft isolation (ticket 036)', () => {
         assert.equal(c.document.getElementById('slash-prompt-bar'), null);
         ta.value += 'X';
         ta.oninput();
-        const payload = await posted.promise;
+        const { payload, key } = await posted.promise;
+        assert.equal(payload.sessionId, 'session-a');
+        assert.ok(key);
         assert.equal(payload.text, '/grill-me abc');
         assert.deepEqual(payload.capabilityActivations, ['skill.grill-me']);
         assert.equal(ta.value, 'X');

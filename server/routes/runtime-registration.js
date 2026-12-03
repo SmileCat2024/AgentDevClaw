@@ -79,6 +79,7 @@ export function setupRuntimeRegistrationRoutes(app, express, deps = {}) {
           agentId: cleanSessionText(req.body?.agentId),
           sessionId: cleanSessionText(req.body?.sessionId),
           viewerAgentId,
+          runtimeInstanceId: cleanSessionText(req.body?.runtimeInstanceId),
         });
         if (!handled) {
           res.status(409).json({
@@ -88,7 +89,7 @@ export function setupRuntimeRegistrationRoutes(app, express, deps = {}) {
           });
           return;
         }
-        res.json({ ok: true, accepted: true, viewerAgentId });
+        res.json({ ok: true, accepted: true, viewerAgentId, ...(handled.result?.scope ? { stopBinding: handled.result } : {}) });
         return;
       }
       // 身份冲突拒绝：viewerAgentId 不得占用运行中托管 runtime 或 prebuilt

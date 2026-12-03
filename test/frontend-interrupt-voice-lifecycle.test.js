@@ -117,6 +117,8 @@ async function withComposerClickCase({ buttonClasses = [], textarea = null, sess
     // 焦点 runtime：生产由切换链写入 orchestration owner（本用例按真实 setter 设置）
     const orchestration = await c.load('public/src/modules/orchestration-state.js');
     orchestration.setCurrentRuntimeAgentId('agent-1');
+    const runtimeStatus = await c.load('public/src/modules/p2-w2-2-runtime-status-owner.js');
+    runtimeStatus.setLastNotificationStatusPayload({ stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' } });
     const persistent = await c.load(PERSISTENT_INPUT);
     const voiceState = await c.load(VOICE_STATE);
     voiceState.setVoiceRecording(Boolean(voice.recording));
@@ -135,10 +137,10 @@ describe('persistent input interrupt precedence', () => {
     }) => {
       persistent.onPersistentBtnClick({ detail: 2 });
       assert.deepEqual(fetchCalls, [], 'a second rapid click must not stop the agent');
-      persistent.onPersistentBtnClick({ detail: 1 });
+      await persistent.onPersistentBtnClick({ detail: 1 });
       // 空输入 + stop 语义 = 中断：走真实 interruptAgent（端点在网络面可见）
       assert.equal(fetchCalls.length, 1);
-      assert.match(fetchCalls[0].url, /\/interrupt$/);
+      assert.match(fetchCalls[0].url, /\/manual-stop$/);
       assert.equal(stopRecordingCalls.length, 0, '中断优先于语音停止');
       assert.equal(voiceState.voicePendingSend, false);
     });

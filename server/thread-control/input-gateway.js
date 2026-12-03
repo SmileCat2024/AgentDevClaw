@@ -29,10 +29,8 @@
  * 时经 bridge.submitTurn 原样转发——身份在直投 / 入箱两条路径都不丢失
  * （ADR-0024 决策 3）。
  *
- * 边界记录（A12 已知窗口）：runtime 条目被删除后（共享进程退出）网关
- * 无法从 viewerAgentId 反查 (agentId, sessionId)——请求体不含会话事实，
- * 只能回退直投，由 submitUserTurn 报出真实的运行时错误。窗口为毫秒级
- * 竞态（successor runtime 注册前），不做请求体接口扩展。
+ * runtime 条目消失后网关不从请求体推导线程归属。带 sessionId 的独立会话
+ * 输入可以由宿主查回历史回执，但历史地址不能受理新输入（ADR-0065）。
  *
  * IM 渠道（qqbot）当前经 CallArbiter 在 runtime 内路由，不经 viewer
  * user-turn。当 IM 线路绑定指向线程宿主（coder）时，应在 IM 的目标会话
@@ -58,10 +56,12 @@ export { UserTurnDeliveryError };
 export async function deliverUserInput(
   {
     viewerAgentId,
+    sessionId,
     text,
     images,
     source,
     sourceRef,
+    idempotencyKey,
     // 输入身份（'user' 缺省 / 'reminder' 机器通报），随 user-turn 契约流动
     kind,
     capabilityActivations,
@@ -82,13 +82,20 @@ export async function deliverUserInput(
   if (route.route === 'rejected') {
     throw route.error;
   }
+  if (route.route === 'thread' && sessionId !== undefined && sessionId !== route.thread.headSessionId) {
+    throw new UserTurnDeliveryError('Input does not target the bound session', {
+      code: 'runtime_not_accepting_input', status: 409, retryable: true,
+    });
+  }
   if (route.route !== 'thread') {
     return submitUserTurn({
       agentId: normalizedViewerId,
+      sessionId,
       text: normalizedText,
       ...(normalizedImages.length > 0 ? { images: normalizedImages } : {}),
       source,
       sourceRef,
+      idempotencyKey,
       ...(isReminder ? { kind: 'reminder' } : {}),
       ...(Array.isArray(capabilityActivations) ? { capabilityActivations } : {}),
       ...(turnMetadata ? { turnMetadata } : {}),
@@ -101,6 +108,7 @@ export async function deliverUserInput(
     images: normalizedImages,
     source,
     sourceRef,
+    idempotencyKey,
     isReminder,
     capabilityActivations,
     turnMetadata,
@@ -257,6 +265,7 @@ async function _stageThreadCommand(
     images,
     source,
     sourceRef,
+    idempotencyKey,
     isReminder,
     capabilityActivations,
     turnMetadata,
@@ -291,7 +300,7 @@ async function _stageThreadCommand(
     kind: isReminder ? 'reminder' : 'user_message',
     text,
     source: String(source || '').trim() || 'gateway',
-    idempotencyKey: sourceRef ? `gw-${sourceRef}` : '',
+    idempotencyKey: sourceRef ? `gw-${sourceRef}` : idempotencyKey ? `gw-op-${idempotencyKey}` : '',
     // 来源侧引用（ADR-0031 步骤一）：携带 sourceRef 的输入进入线程域后换得
     // 新 commandId，原始事件引用随指令记录持久化。宿主观察者结合来源、
     // metadata 中的工作引用与 pendingWakeups 关联等待关系；事件引用本身

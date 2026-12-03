@@ -250,7 +250,7 @@ export function createClawClient(options = {}) {
       const { body } = await requestJson(
         'POST',
         `/protoclaw/acp/coder/sessions/${encodeURIComponent(clawSessionId)}/interrupt`,
-        undefined,
+        { commandId: context.commandId, operationId: context.operationId },
         { ...context, clawSessionId },
       );
       return body;

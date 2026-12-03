@@ -88,6 +88,10 @@ function makeMockCtx(overrides = {}) {
       calls.startManagedAgent.push({ agent, sessionId, opts });
     },
     waitForManagedRuntimeReady: async () => true,
+    submitScheduledInput(agentId, sessionId, turn) {
+      (calls.scheduledInputs ??= []).push({ agentId, sessionId, turn });
+      return { inputId: turn.sourceRef };
+    },
     activatePrebuiltSession: async (agentId, sessionId) => {
       calls.activatePrebuiltSession = calls.activatePrebuiltSession || [];
       calls.activatePrebuiltSession.push({ agentId, sessionId });
@@ -161,15 +165,15 @@ describe('Dispatch engine — fireSingleTarget', () => {
       message: 'create and fire',
     });
 
+    s.status = 'fired';
     await fireSingleTarget(s, { agentId: 'ph', sessionId: null });
 
     assert.ok(ctx._calls.createPrebuiltSession, 'should call createPrebuiltSession');
     assert.equal(ctx._calls.createPrebuiltSession[0].agentId, 'ph');
     assert.ok(s.awaitingResponseSince, 'should set awaitingResponseSince');
     assert.ok(s.envelopeId, 'should create envelope');
-    // message should be queued
-    const queues = Array.from(getDispatchState().dispatchQueue.values());
-    assert.ok(queues.some(q => q.some(m => m.scheduleId === s.id)), 'message should be queued');
+    assert.deepEqual(ctx._calls.scheduledInputs.map(({ agentId, sessionId, turn }) => [agentId, sessionId, turn.text]),
+      [['ph', 'new-sess-1', 'create and fire']]);
   });
 
   it('starts runtime when session exists but is not running', async () => {

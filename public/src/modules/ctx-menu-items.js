@@ -85,6 +85,7 @@ import { isAssemblySession } from './assembly-data.js';
 import { SIDEBAR_TODO_COLORS } from './sidebar-pin-color.js';
 import { ClawToast } from './toast-notify.js';
 import { escapeHtml } from './markdown-utils.js';
+import { stopObservedTurn } from './manual-stop.js';
 // project-data 已是 ESM：updateAgentRecord / getPathLeaf 为 export function
 // （函数声明，装载即初始化），直调不再经 window 桥晚绑定。
 import { updateAgentRecord, getPathLeaf, phFetchSessionsWithOwnership, getPhSessionOwnershipParams } from './project-data.js';
@@ -1310,11 +1311,7 @@ function dispatchCtxAction(action, target) {
           if (!threadToInterrupt?.headViewerAgentId) {
             throw new Error(isZh ? 'head 会话 runtime 未运行' : 'head runtime is not running');
           }
-          const response = await fetch('/api/agents/' + encodeURIComponent(threadToInterrupt.headViewerAgentId) + '/interrupt', {
-            method: 'POST',
-            headers: { 'x-idempotency-key': newIdempotencyKey() },
-          });
-          if (!response.ok) throw new Error(isZh ? `中断请求失败 (${response.status})` : `interrupt failed (${response.status})`);
+          await stopObservedTurn(threadToInterrupt.headViewerAgentId, threadToInterrupt.headStopTarget);
           await afterThreadMutation(ns);
         } catch (error) {
           ClawToast.error(error?.message || 'Thread interrupt failed');

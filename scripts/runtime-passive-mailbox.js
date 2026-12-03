@@ -110,7 +110,7 @@ export function createPassiveMailboxLoop(ctx) {
     // Thread commands use a durable claim that remains in Viewer until the
     // Agent snapshot is saved and CallArbiter acknowledges the exact lease.
     const identity = ctx.agent?.getRuntimeInputIdentity?.();
-    if (identity?.threadId && Number.isInteger(identity.headGeneration)) {
+    if (ctx.hostOwned || (identity?.threadId && Number.isInteger(identity.headGeneration))) {
       const claim = await fetchImpl(
         `${viewerUrl}/api/agents/${encodeURIComponent(agentId)}/command-input/claim`,
         {
@@ -127,7 +127,8 @@ export function createPassiveMailboxLoop(ctx) {
         if (data?.input?.inputLease) return data.input;
         throw new Error('Viewer returned a command claim without a durable input lease');
       }
-      if (!claim.ok && claim.status !== 204 && claim.status !== 404) {
+      if (ctx.hostOwned && claim.status === 204) return null;
+      if (!claim.ok && (ctx.hostOwned || claim.status !== 404)) {
         throw new Error(`Command input claim failed: ${claim.status}`);
       }
     }

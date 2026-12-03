@@ -22,6 +22,10 @@ test('real shared runtime loads two Session-bound assemblies independently and r
     { id: 'first', workspaceAgentId: 'main' }, { id: 'second', workspaceAgentId: 'reviewer' },
     { id: 'bad', workspaceAgentId: 'missing' },
   ] }));
+  const acknowledge = identity => runtime.send({ ...identity, type: 'runtime-identity-accepted', stopBinding: {
+    scope: `fixture:${identity.sessionId}`, epoch: 1, runtimeInstanceId: identity.runtimeInstanceId,
+    sessionId: identity.sessionId, viewerId: identity.viewerAgentId, headGeneration: null,
+  } });
   let viewer, runtime;
   let output = '';
   try {
@@ -48,7 +52,7 @@ test('real shared runtime loads two Session-bound assemblies independently and r
     // thus sidebar visibility) cannot overtake identity publication.
     await new Promise((resolve) => setTimeout(resolve, 250));
     assert.equal(output.includes('已连接到 ViewerWorker'), false, 'child must not reach Viewer registration before the ack');
-    runtime.send({ ...firstIdentity, type: 'runtime-identity-accepted' });
+    acknowledge(firstIdentity);
     assert.deepEqual([first.assembly, first.sessionId, first.name], ['main', 'first', 'Main helper']);
     const assembled = Promise.all([
       waitMessage(runtime, (msg) => msg.type === 'assembly-probe' && msg.sessionId === 'second', 'second assembly-probe'),
@@ -60,7 +64,7 @@ test('real shared runtime loads two Session-bound assemblies independently and r
     assert.match(identity.viewerAgentId, /^agent-/);
     assert.deepEqual([second.assembly, second.name], ['reviewer', 'Review helper']);
     const secondReady = waitMessage(runtime, (msg) => msg.type === 'session-ready' && msg.sessionId === 'second', 'second session-ready');
-    runtime.send({ ...identity, type: 'runtime-identity-accepted' });
+    acknowledge(identity);
     await secondReady;
     const bad = waitMessage(runtime, (msg) => msg.type === 'session-error' && msg.sessionId === 'bad');
     runtime.send({ type: 'add-session', sessionId: 'bad' });

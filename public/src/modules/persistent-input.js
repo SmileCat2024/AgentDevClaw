@@ -118,6 +118,7 @@ import {
 import { isSessionViewTokenCurrent } from './session-view-commit-host.js';
 import { callActivity } from './p2-bootstrap-call-activity.js';
 import { newIdempotencyKey } from './input-actions.js';
+import { createManualStopRequest } from './manual-stop.js';
 import {
   showPersistentComposerCard,
   applyComposerMode,
@@ -681,13 +682,15 @@ function recoverSubmission(draft, cacheKey, attachmentKey, sendId, error, outcom
   };
   const restored = !outcomeUnknown && restoreIfEmpty();
   const choice = error?.legacyCode === 'input_mode_conflict' || error?.code === 'input_mode_conflict';
+  const cancelled = error?.legacyCode === 'command_cancelled' || error?.code === 'command_cancelled';
   const zh = getCurrentLanguage() === 'zh';
   const id = `composer-unsent-${sendId}`;
   window.ClawToast?.show?.({
     id,
-    status: !error || choice ? 'info' : 'error',
+    status: !error || choice || cancelled ? 'info' : 'error',
     title: outcomeUnknown ? (zh ? '未确认消息是否送达' : 'Message delivery not confirmed')
       : !error ? (zh ? '会话已切换，消息尚未发送' : 'Conversation changed; message not sent')
+      : cancelled ? (zh ? '消息已被停止操作取消' : 'Message was cancelled by a stop')
       : choice ? (zh ? '请先完成选择' : 'Please complete the pending choice first')
         : (zh ? '消息发送失败' : 'Failed to send message'),
     description: [error?.message, restored
@@ -829,10 +832,12 @@ export async function submitQueuedInput() {
       return;
     }
 
+    const sessionId = visit?.kind === 'session' ? visit.sessionId : viewToken?.identity?.sessionId;
     const res = await fetch(`/api/agents/${targetRuntimeId}/user-turn`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-idempotency-key': sendId },
-      body: JSON.stringify({ ...payload, ...(images.length ? { images } : {}), operationId: `user-turn:${Date.now()}` }),
+      body: JSON.stringify({ ...payload, ...(images.length ? { images } : {}), ...(sessionId ? { sessionId } : {}),
+        operationId: `user-turn:${Date.now()}` }),
     });
     if (res.ok) {
       const delivery = await res.json().catch(() => null);
@@ -948,18 +953,14 @@ export async function interruptAgent() {
   const targetRuntimeId = currentRuntimeAgentId;
   if (isInterruptSuppressed(targetRuntimeId)) return { ok: false, reason: 'suppressed' };
   // 桥接期：定义于 runtime-status（运行时状态域收敛时改 import）
-  const wasCalling = window.isRuntimeCalling(targetRuntimeId);
-
-  // 立即进入粘性的 interrupting 状态；中间阶段仍然是“正在停止”，绝不伪装成
-  // idle。后续同一 call 的 callActive:true 只是排空中的旧状态，不能恢复按钮。
-  markInterruptPending(targetRuntimeId, getNotificationCallStartedAt(lastNotificationStatusPayload));
-  callActivity._agentCallActive.delete(targetRuntimeId);
-  setLocalQueuedInputPending(false);
-  setPendingQueuedCount(0);
-  setQueuedTexts([]);
-  setQueuedProjectionRuntimeId(String(targetRuntimeId || '').trim() || null);
-  setLastQueueBubbleSignature('');
-  window.updateQueueIndicator(); // 桥接期：定义于 p2-w2-3a-queue-projection
+  const observed = lastNotificationStatusPayload;
+  const stop = createManualStopRequest(targetRuntimeId, observed?.stopTarget);
+  if (!stop) {
+    window.ClawFW?.requestImmediatePoll?.();
+    window.ClawToast?.error?.(getCurrentLanguage() === 'zh' ? '当前轮次尚未确认，请刷新状态后再停止' : 'The current turn is not confirmed yet');
+    return { ok: false, reason: 'no-stop-target' };
+  }
+  markInterruptPending(targetRuntimeId, getNotificationCallStartedAt(observed));
   _setActionBtnInterrupting();
   // 明确展示过渡态，直到同一 call 的终态到达。
   const statusEl = document.getElementById('notification-status');
@@ -978,24 +979,18 @@ export async function interruptAgent() {
   setLastRenderedNotificationRuntime(null);
   window.renderAgentList(); // 桥接期：sidebar-render（classic）
 
-  console.log(`[Interrupt] sending POST /api/agents/${targetRuntimeId}/interrupt`);
   try {
-    const res = await fetch(`/api/agents/${encodeURIComponent(targetRuntimeId)}/interrupt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-idempotency-key': newIdempotencyKey() },
-    });
-    const data = await res.json().catch(() => ({}));
-    console.log(`[Interrupt] response:`, res.status, data);
-    if (!res.ok || data?.success === false || data?.error) {
-      throw new Error(data?.error || `HTTP ${res.status}`);
+    const receipt = await stop();
+    window.ClawFW?.requestImmediatePoll?.();
+    if (receipt.admission !== 'accepted' || receipt.outcome || receipt.targetRetired) {
+      clearInterruptSuppression(targetRuntimeId);
+      if (normalizeAgentIdentity(currentRuntimeAgentId) === normalizeAgentIdentity(targetRuntimeId)) _syncPersistentActionButton();
     }
-    return { ok: true };
+    if (receipt.admission === 'unconfirmed') throw new Error('Stop admission not confirmed');
+    return { ok: true, receipt };
   } catch (e) {
-    console.error('[Interrupt] request failed:', e);
-    // 请求没有被接受时才回滚 interrupting。成功请求没有任何超时回滚；它必须
-    // 等待 call.finish/callActive:false，以免旧轮询制造“假恢复”。
+    console.error('[Manual stop] request not confirmed:', e);
     clearInterruptSuppression(targetRuntimeId);
-    if (wasCalling) callActivity._agentCallActive.set(targetRuntimeId, true);
     if (normalizeAgentIdentity(currentRuntimeAgentId) === normalizeAgentIdentity(targetRuntimeId)) {
       _syncPersistentActionButton();
       // 桥接期：updateNotificationStatus 定义于 runtime-status（classic）

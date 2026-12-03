@@ -17,7 +17,7 @@ const runtimeInstanceId = 'three-queues-runtime';
 
 test('one stop cut covers Thread Inbox and Viewer leases; the next input reaches the model through CallArbiter', { timeout: 8000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'stop-three-queues-'));
-  const filename = join(dir, 'stop.db');
+  const filename = dir;
   const ledger = openManualStopLedger(filename);
   const authority = createManualStopInputAuthority(ledger);
   const requests = [];

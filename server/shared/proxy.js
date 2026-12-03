@@ -51,7 +51,7 @@ const REMOTE_READ_RESOURCES = new Set([
 const REMOTE_WRITE_RESOURCES = new Set([
   'input',
   'queued-inputs',
-  'interrupt',
+  'manual-stop',
   'user-turn',
 ]);
 

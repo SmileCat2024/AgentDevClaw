@@ -25,7 +25,7 @@
  * @param {Function} deps.ensureHeadRuntime head runtime 就绪闸（agentId, sessionId）→ { ok, ... } | { ok: false, code, message }
  * @param {Function} deps.submitUserTurn viewer user-turn 客户端（server/shared/user-turn.js），kind='resume' 时空 text 放行
  */
-export function createThreadRestartResume({ control, ensureHeadRuntime, submitUserTurn, ownsDurableExecution = () => false }) {
+export function createThreadRestartResume({ control, ensureHeadRuntime, submitUserTurn, ownsDurableExecution = () => false, hasPendingInput = () => false, suppressUnprovenResume = () => false }) {
   if (!control?.core || !control?.board) {
     throw new Error('createThreadRestartResume: missing required dependency "control" (core/board)');
   }
@@ -93,7 +93,7 @@ export function createThreadRestartResume({ control, ensureHeadRuntime, submitUs
       const pendingCount = (Array.isArray(record.commands) ? record.commands : [])
         .filter((command) => command?.status === 'pending').length;
 
-      if (pendingCount > 0) {
+      if (pendingCount > 0 || hasPendingInput(threadId)) {
         // 欠着活：拉起即可，pending 指令由 runtime-ready 补投链自然消费。
         const wake = await wakeHead(agentId, headSessionId, threadId, failed);
         if (wake) resumed.push({ threadId, action: 'wake_pending_commands', pendingCount });
@@ -102,6 +102,10 @@ export function createThreadRestartResume({ control, ensureHeadRuntime, submitUs
 
       // ADR-0063: the board can still show a durable job's interrupted turn.
       // An empty resume prompt would run that job outside its execution grant.
+      if (suppressUnprovenResume(threadId)) {
+        skipped.push({ threadId, reason: 'stop_or_consumption_requires_reconciliation' });
+        continue;
+      }
       if (ownsDurableExecution(record)) {
         skipped.push({ threadId, reason: 'durable_execution' });
         continue;

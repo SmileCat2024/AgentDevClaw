@@ -96,7 +96,7 @@ describe('proxy gate for remote writes', () => {
       const writes = [
         { method: 'POST', url: `/api/agents/${ENCODED_NAMESPACE}/input`, body: '{"text":"hello"}' },
         { method: 'POST', url: `/api/agents/${ENCODED_NAMESPACE}/queued-inputs`, body: '{"text":"queued"}' },
-        { method: 'POST', url: `/api/agents/${ENCODED_NAMESPACE}/interrupt`, body: '{}' },
+        { method: 'POST', url: `/api/agents/${ENCODED_NAMESPACE}/manual-stop`, body: '{}' },
         { method: 'POST', url: `/api/agents/${ENCODED_NAMESPACE}/user-turn`, body: '{"text":"turn"}' },
       ];
       for (const { method, url, body } of writes) {
@@ -123,7 +123,7 @@ describe('proxy gate for remote writes', () => {
     try {
       const res = makeRes();
       await proxyToViewer(
-        makeReq(`/api/agents/${ENCODED_NAMESPACE}/interrupt`, {
+        makeReq(`/api/agents/${ENCODED_NAMESPACE}/manual-stop`, {
           method: 'POST',
           body: '{}',
           query: { idempotencyKey: 'idem-query' },
@@ -144,7 +144,7 @@ describe('proxy gate for remote writes', () => {
       const writes = [
         { url: `/api/agents/${ENCODED_NAMESPACE}/input`, body: '{"text":"hello"}' },
         { url: `/api/agents/${ENCODED_NAMESPACE}/queued-inputs`, body: '{"text":"queued"}' },
-        { url: `/api/agents/${ENCODED_NAMESPACE}/interrupt`, body: '{}' },
+        { url: `/api/agents/${ENCODED_NAMESPACE}/manual-stop`, body: '{}' },
         { url: `/api/agents/${ENCODED_NAMESPACE}/user-turn`, body: '{"text":"turn"}' },
       ];
       for (const { url, body } of writes) {
@@ -244,13 +244,23 @@ describe('user-turn remote forward base', () => {
       return { ok: true, status: 200, json: async () => ({ success: true, delivery: 'delivered' }) };
     };
     const result = await submitUserTurn(
-      { agentId: NAMESPACE, text: 'hi', idempotencyKey: 'idem-7' },
+      { agentId: NAMESPACE, sessionId: 'remote:server-a:session-7', text: 'hi', idempotencyKey: 'idem-7' },
       { findConnection: FIND_CONNECTION, fetchImpl },
     );
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, `${REMOTE_ORIGIN}/api/agents/agent-9/user-turn`);
     assert.equal(calls[0].init.headers['x-idempotency-key'], 'idem-7');
+    assert.equal(JSON.parse(calls[0].init.body).sessionId, 'session-7');
     assert.equal(result.delivery, 'delivered');
+  });
+
+  it('keeps the receiving host’s cancelled-input receipt when forwarding a replay', async () => {
+    await assert.rejects(submitUserTurn(
+      { agentId: NAMESPACE, sessionId: 'remote:server-a:session-7', text: 'hi', idempotencyKey: 'idem-7' },
+      { findConnection: FIND_CONNECTION, fetchImpl: async () => Response.json({
+        ok: false, code: 'operation_rejected', legacyCode: 'command_cancelled', inputId: 'original-input', retryable: false,
+      }, { status: 409 }) },
+    ), { code: 'command_cancelled', inputId: 'original-input', status: 409, retryable: false });
   });
 
   it('keeps the local viewer origin for plain ids and omits the key header when absent', async () => {

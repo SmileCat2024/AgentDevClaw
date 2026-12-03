@@ -227,7 +227,7 @@ async function readSessionSnapshotForContinuity(agentId, sessionId) {
   }
 }
 
-async function cleanupEmptySessions(agentId) {
+async function cleanupEmptySessions(agentId, { preserveInput = () => false } = {}) {
   const index = await readSessionIndex(agentId);
 
   // Build message count map for sessions still in the placeholder title state
@@ -244,7 +244,7 @@ async function cleanupEmptySessions(agentId) {
     }
   }
 
-  const candidates = selectEmptySessions(index.sessions, sessionMessageCounts);
+  const candidates = selectEmptySessions(index.sessions, sessionMessageCounts).filter(id => !preserveInput(id));
   if (candidates.length === 0) return 0;
   const toDelete = [];
   for (const id of candidates) {

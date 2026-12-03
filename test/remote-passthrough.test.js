@@ -384,7 +384,7 @@ test('Phase 2: keyless writes to pass-through resources hit the idempotency gate
   try {
     const writes = [
       { method: 'POST', url: `/api/agents/${ENCODED_NAMESPACE}/input`, body: '{"text":"hello"}' },
-      { method: 'POST', url: `/api/agents/${ENCODED_NAMESPACE}/interrupt`, body: '{}' },
+      { method: 'POST', url: `/api/agents/${ENCODED_NAMESPACE}/manual-stop`, body: '{}' },
     ];
     for (const { method, url, body } of writes) {
       const res = makeRes();

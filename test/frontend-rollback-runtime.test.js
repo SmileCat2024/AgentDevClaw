@@ -266,10 +266,7 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
       }),
       // 打断链（真实实现属 persistent-input 域）：按用例设置的行为记录调用。
       isRuntimeCalling: () => state.flags.runtimeCalling,
-      interruptAgent: async () => {
-        state.calls.interruptAgent.push(Date.now());
-        return state.flags.interruptResult;
-      },
+
       notifyInputSurfaceChanged: () => { state.calls.surfaceNotices += 1; },
       detachTransientInputContent: () => {},
       hidePersistentComposerCard: () => {},
@@ -289,6 +286,11 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
         let body = null;
         if (init.body) {
           try { body = JSON.parse(init.body); } catch { body = init.body; }
+        }
+        if (String(url).endsWith('/manual-stop')) {
+          state.calls.interruptAgent.push(body);
+          return { ...state.flags.interruptResult, status: state.flags.interruptResult.ok ? 200 : 503,
+            json: async () => ({ ok: state.flags.interruptResult.ok, receipt: { admission: 'accepted' } }) };
         }
         state.calls.requests.push({ url: String(url), method: init.method || 'GET', body });
         return {
@@ -335,6 +337,8 @@ async function withRollbackCase(options, fn) {
     // 状态键注册壳（ESM 相）：先注册，owner 随后在本文件 import 链里 claim 吸收。
     await c.load('public/src/modules/rollback-dialog.js');
     await c.load('public/src/modules/rollback-dialog-runtime.js');
+    const runtimeStatus = await c.load('public/src/modules/p2-w2-2-runtime-status-owner.js');
+    runtimeStatus.setLastNotificationStatusPayload({ stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' } });
     // 压缩状态 owner：`_partialCompactContextKey` 桥键已注销（唯一消费方改 import），
     // 该键的断言直读 owner 活绑定。
     const rollbackDomain = await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');

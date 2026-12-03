@@ -229,7 +229,20 @@ export async function commitThreadHead({ core, board, agentId, snapshotLoader, c
   if (coderJobHandoff?.sealRecipientHead) {
     expectedRevision = await coderJobHandoff.sealRecipientHead({ ...commit, expectedRevision });
   }
-  return core.commitSessionSuccession({ ...commit, expectedRevision, evidence: fullEvidence });
+  let releaseStopFence;
+  try {
+    return await core.commitSessionSuccession({ ...commit, expectedRevision, evidence: fullEvidence,
+      fenceRetiringHead: identity => { releaseStopFence = coderJobHandoff?.fenceRetiringHead?.(identity); },
+    });
+  } catch (error) {
+    if (releaseStopFence) {
+      // ThreadStore can report an index-write failure after the thread file
+      // committed. Only unseal after positively reading the effective head.
+      const current = await core.getThread(commit.threadId).catch(() => null);
+      if (current?.headSessionId === commit.fromSessionId) releaseStopFence();
+    }
+    throw error;
+  }
 }
 
 export function createThreadIntegration({

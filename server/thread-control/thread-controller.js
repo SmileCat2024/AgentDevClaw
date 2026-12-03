@@ -132,9 +132,9 @@ let _defaultControl = null;
  * 注意：只有会话归属线程（当前仅 coder 工作空间经 thread-integration 创建）
  * 才会产生投递；无线程的工作空间（PH 等）完全不经过本控制面。
  */
-export function getThreadControl() {
+export function getThreadControl(options) {
   if (!_defaultControl) {
-    _defaultControl = createThreadControl();
+    _defaultControl = createThreadControl(options);
   }
   return _defaultControl;
 }

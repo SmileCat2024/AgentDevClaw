@@ -207,16 +207,21 @@ export function startContainerRuntime({ argv, env, cwd, ipc }) {
   const ticket = issueManagedSpawnTicket({
     agentId,
     sessionId,
-    onRegister: (viewerAgentId) => {
+    onRegister: (viewerAgentId, runtimeInstanceId) => {
       if (handle.exitCode !== null) {
         throw new Error('container runtime exited before registration');
       }
+      let accepted = false;
+      let stopBinding;
       handle.emit('identity', {
         agentId,
         sessionId: sessionId || null,
         viewerAgentId,
-        accept: () => {}, // HTTP 响应即回执（路由在 onRegister 返回后应答）
+        runtimeInstanceId,
+        accept: (binding) => { accepted = true; stopBinding = binding; },
       });
+      if (!accepted) throw new Error('Managed runtime identity was not accepted');
+      return stopBinding;
     },
   });
 

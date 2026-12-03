@@ -30,12 +30,17 @@ const frame = data => `data: ${JSON.stringify(data)}\n\n`;
 const ownershipProbe = process.env.CODER_JOB_PROBE_DURABLE === 'shell-ownership';
 const dispatchProbe = process.env.CODER_JOB_PROBE_DISPATCH === '1';
 const containerProbe = process.env.CODER_JOB_PROBE_DISPATCH === 'container';
-const unfinishedReplyProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === '1';
+const scheduledStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'scheduled-stop';
+const upgradeStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'upgrade-stop';
+const browserStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'browser-stop';
+const remoteStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'remote-stop';
+const manualStopProbe = upgradeStopProbe || browserStopProbe || remoteStopProbe || process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'manual-stop';
+const unfinishedReplyProbe = manualStopProbe || process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === '1';
 const backgroundRotation = process.env.CODER_JOB_PROBE_ROTATION === 'background';
 const rotationProbe = backgroundRotation || process.env.CODER_JOB_PROBE_ROTATION === '1';
 const suspendedInterruptProbe = process.env.CODER_JOB_PROBE_DURABLE === 'interrupt-suspended';
 const durable = dispatchProbe || unfinishedReplyProbe || rotationProbe || suspendedInterruptProbe || process.env.CODER_JOB_PROBE_DURABLE === '1';
-test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeup' : containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'the normal interrupt endpoint publishes the result of a suspended Coder job' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
+test(scheduledStopProbe ? 'scheduled input before stop is cancelled and later input reaches the model' : ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeup' : containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'manual stop does not target a suspended Coder job without an active turn' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
   : 'retiring one real Coder session does not stop its Bash work in a shared runtime', { timeout: 45_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'claw-coder-stop-'));
   const data = join(root, 'claw');
@@ -47,6 +52,9 @@ test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeu
   const dispatchCommands = new Map();
   const toolReplies = [];
   const observedDeliveries = [];
+  const upgradeInputs = [];
+  const scheduledModelInputs = [];
+  const releaseScheduledTurn = Promise.withResolvers();
   const releaseFirstFollowup = Promise.withResolvers();
   const releaseInterruptedFollowup = Promise.withResolvers();
   const replyRequested = Promise.withResolvers();
@@ -60,6 +68,11 @@ test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeu
       // after an interrupted turn. Observe the last marker in that message.
       const lastMessage = body.messages?.at(-1);
       const lastContent = lastMessage?.content;
+      if (scheduledStopProbe) {
+        const markers = JSON.stringify(body.messages).match(/schedule-stop-(?:hold|cancel|survive)/g) ?? [];
+        scheduledModelInputs.push(...markers);
+        if (markers.includes('schedule-stop-hold') && !markers.includes('schedule-stop-survive')) await releaseScheduledTurn.promise;
+      }
       if ((dispatchProbe || containerProbe) && lastMessage?.role === 'tool' && typeof lastContent === 'string') toolReplies.push(lastContent);
       const deliveredJob = typeof lastContent === 'string'
         ? [...lastContent.matchAll(/\[Coder 监视 [^\]]+\] threadId=\S+ commandId=([\w-]+)/g)].at(-1)?.[1] : undefined;
@@ -72,6 +85,7 @@ test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeu
         || (backgroundRotation && m.content.includes('coder-probe-rotate'))));
       const useTool = run && body.tools?.some(x => x.function?.name === 'bash_bg') && streamCount++ === 0;
       const jobInput = body.messages?.findLast(m => m.role === 'user' && typeof m.content === 'string')?.content;
+      if (jobInput?.startsWith('legacy-upgrade-')) upgradeInputs.push(jobInput);
       const resuming = rotationProbe && jobInput?.includes('继续此前的任务。')
         && body.tools?.some(tool => tool.function?.name === 'bash_bg');
       const trip = rotationProbe && !rotationTriggered && jobInput?.includes('coder-probe-rotate');
@@ -132,10 +146,13 @@ test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeu
     }));
     const defaults = join(root, 'default.json');
     await writeFile(defaults, JSON.stringify({ defaultModel: { model: 'probe' } }));
+    // The real connection registry reserves 22100–22199 for tunnel endpoints.
+    const remotePort = remoteStopProbe ? process.env.CLAW_TEST_REMOTE_PORT || '22198' : null;
     async function startIsolate({ admitJobs = true } = {}) {
       ready = undefined;
       isolate = spawn(process.execPath, [launcher, 'start', '--data-dir', data, '--seed-file', `${presets}=presets.json`, '--seed-file', `${defaults}=default.json`, '--ready-timeout', '12000',
-        ...containerArgs, ...(!admitJobs ? ['--env', 'CLAW_CODER_JOB_ADMISSION_PAUSED=1'] : []),
+        ...containerArgs, ...(remotePort ? ['--port', remotePort] : []),
+        ...(!admitJobs ? ['--env', 'CLAW_CODER_JOB_ADMISSION_PAUSED=1'] : []),
       ], { stdio: ['ignore', 'pipe', 'pipe'] });
       const lines = createInterface({ input: isolate.stdout });
       lines.on('line', line => {
@@ -162,6 +179,44 @@ test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeu
       return payload;
     }
     const create = () => request('/protoclaw/acp/coder/sessions', { agentId: 'coder', cwd, model: containerProbe ? 'container-probe' : 'stop-probe', runtimeMode: containerProbe ? 'container' : 'standard' });
+    if (scheduledStopProbe) {
+      const agentId = 'programming-helper';
+      const { session } = await request('/protoclaw/prebuilt_sessions', { agentId, openDirectory: cwd });
+      await request('/protoclaw/start_agent', { agentId, sessionId: session.id });
+      const { agent } = await request(`/protoclaw/runtime_status?agentId=${agentId}&sessionId=${session.id}`);
+      const base = `/api/agents/${encodeURIComponent(agent.runtime_session_id)}`;
+      const schedule = message => request('/protoclaw/dispatch/schedules', {
+        targetAgentId: agentId, targetSessionId: session.id, secondsFromNow: 0.01, message,
+      });
+      const readSchedule = async id => (await request('/protoclaw/dispatch/schedules')).schedules.find(item => item.id === id);
+      await request(`${base}/user-turn`, { text: 'schedule-stop-hold', sessionId: session.id });
+      await until(() => scheduledModelInputs.includes('schedule-stop-hold'), 'first turn reaches mock model');
+      const target = await until(async () => (await request(`${base}/notification`)).stopTarget, 'first turn has a stop target');
+      const before = await schedule('schedule-stop-cancel');
+      const queued = await until(async () => (await request(`${base}/queued-inputs`)).find(input => input.text === 'schedule-stop-cancel'), 'scheduler admitted its input before stop');
+      const payload = { target, operationId: 'stop-before-schedule' };
+      const { receipt } = await request(`${base}/manual-stop`, payload);
+      assert.deepEqual(receipt.cancelledInputIds, [queued.id]);
+      const after = await schedule('schedule-stop-survive');
+      const readBack = (await request(`${base}/manual-stop`, payload)).receipt;
+      assert.deepEqual(readBack.cancelledInputIds, [queued.id]);
+      const cancelled = await until(async () => {
+        const state = await readSchedule(before.id);
+        return state.status !== 'fired' && state.status !== 'pending' && state;
+      }, 'scheduler reports pre-stop cancellation');
+      assert.equal(cancelled.status, 'cancelled');
+      releaseScheduledTurn.resolve();
+      const completed = await until(async () => {
+        const state = await readSchedule(after.id);
+        return state.status !== 'fired' && state.status !== 'pending' && state;
+      }, 'scheduler reports post-stop execution');
+      assert.equal(completed.status, 'completed', completed.result);
+      assert.equal(completed.result, 'probe ready');
+      assert.ok(scheduledModelInputs.includes('schedule-stop-survive'));
+      assert.equal(scheduledModelInputs.includes('schedule-stop-cancel'), false);
+      assert.equal((await fetch(`${ready.url}/protoclaw/dispatch/poll?agentId=${agentId}&sessionId=${session.id}`)).status, 410);
+      return;
+    }
     const worker = await create();
     if (containerProbe) {
       const parent = await request('/protoclaw/prebuilt_sessions', { agentId: 'programming-helper', openDirectory: cwd });
@@ -231,6 +286,115 @@ test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeu
       const before = ledger.get(jobId);
       assert.equal(before.state, 'running');
       assert.equal(before.result, null);
+      if (manualStopProbe) {
+        const runtime = await request(`/protoclaw/runtime_status?agentId=coder&sessionId=${worker.clawSessionId}`);
+        const base = `/api/agents/${encodeURIComponent(runtime.agent.runtime_session_id)}`;
+        const target = await until(async () => (await request(`${base}/notification`)).stopTarget, 'observed stop target');
+        const old = await fetch(ready.url + `${base}/interrupt`, { method: 'POST' });
+        assert.ok(old.status === 404 || old.status === 410);
+        let body = { operationId: 'probe-stop', target };
+        let admitted;
+        if (browserStopProbe) {
+          const { chromium } = await import('playwright');
+          const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+          const browser = await chromium.launch({ executablePath });
+          try {
+            const page = await browser.newPage();
+            await page.goto(ready.url, { waitUntil: 'domcontentloaded' });
+            await page.locator(`[data-agent-id="${target.viewerId}"]`).click({ timeout: 8000 });
+            const stop = page.locator('#persistent-action-btn.is-stop');
+            const response = page.waitForResponse(res => res.request().method() === 'POST'
+              && new URL(res.url()).pathname === `${base}/manual-stop`, { timeout: 8000 });
+            const [receiptResponse] = await Promise.all([response, stop.click({ timeout: 8000 })]);
+            body = receiptResponse.request().postDataJSON();
+            assert.deepEqual(body.target, target);
+            assert.equal(receiptResponse.request().headers()['x-idempotency-key'], body.operationId);
+            assert.equal(receiptResponse.ok(), true);
+            admitted = (await receiptResponse.json()).receipt;
+            await stop.waitFor({ state: 'hidden', timeout: 8000 });
+          } finally { await browser.close(); }
+        } else if (remoteStopProbe) {
+          const peerData = join(root, 'peer');
+          const peer = spawn(process.execPath, [launcher, 'start', '--data-dir', peerData], { stdio: ['ignore', 'pipe', 'pipe'] });
+          let peerReady;
+          let peerOutput = '';
+          createInterface({ input: peer.stdout }).on('line', line => {
+            peerOutput += `${line}\n`;
+            if (line.startsWith('{"event":"ready"')) peerReady = JSON.parse(line);
+          });
+          peer.stderr.on('data', chunk => { peerOutput += chunk; });
+          try {
+            await until(() => peerReady || (peer.exitCode !== null && Promise.reject(new Error(peerOutput))), 'remote proxy host ready');
+            const setup = await fetch(`${peerReady.url}/protoclaw/remote_connections`, {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: 'stop-peer', mode: 'manual', enabled: true, localPort: Number(new URL(ready.url).port) }),
+            });
+            assert.equal(setup.ok, true, await setup.text());
+            const remote = `${peerReady.url}/api/agents/${encodeURIComponent(`remote:stop-peer:${target.viewerId}`)}`;
+            const observation = await fetch(`${remote}/notification`);
+            assert.equal(observation.ok, true);
+            assert.deepEqual((await observation.json()).stopTarget, target);
+            const headers = { 'content-type': 'application/json', 'x-idempotency-key': body.operationId };
+            const legacy = await fetch(`${remote}/interrupt`, { method: 'POST', headers });
+            assert.ok([403, 404, 410].includes(legacy.status));
+            const submit = async (payload) => {
+              const response = await fetch(`${remote}/manual-stop`, { method: 'POST', headers, body: JSON.stringify(payload) });
+              const reply = await response.json();
+              assert.equal(response.ok, true, JSON.stringify(reply));
+              return reply.receipt;
+            };
+            admitted = await submit(body);
+            const remoteOutcome = await until(async () => (await submit({ ...body, query: true })).outcome, 'remote receipt reaches terminal state');
+            assert.equal(remoteOutcome.status, 'cancelled');
+          } finally {
+            const exit = peer.exitCode === null ? once(peer, 'exit') : null;
+            const stopper = spawn(process.execPath, [launcher, 'stop', '--data-dir', peerData], { stdio: 'ignore' });
+            const [code] = await once(stopper, 'exit');
+            assert.equal(code, 0, peerOutput);
+            await exit;
+          }
+        } else {
+          admitted = (await request(`${base}/manual-stop`, body)).receipt;
+        }
+        assert.equal(admitted.admission, 'accepted');
+        const settled = await until(async () => {
+          const receipt = (await request(`${base}/manual-stop`, { ...body, query: true })).receipt;
+          return receipt.outcome && receipt;
+        }, 'durable stop outcome');
+        assert.equal(settled.handoff, 'accepted');
+        assert.equal(settled.outcome.status, 'cancelled');
+        assert.deepEqual((await request(`${base}/manual-stop`, body)).receipt, settled);
+        releaseReportTurn.resolve();
+        if (upgradeStopProbe) {
+          await stopIsolate();
+          const oldQueue = join(data, 'viewer-queued-inputs', 'queued-inputs');
+          await mkdir(oldQueue, { recursive: true });
+          const legacy = join(oldQueue, 'agent-before-cutover.json');
+          const input = { sessionId: worker.clawSessionId };
+          const file = JSON.stringify({ items: [
+            { ...input, id: 'unleased', text: 'legacy-upgrade-safe' },
+            { ...input, id: 'leased', text: 'legacy-upgrade-uncertain', inputLease: { leaseId: 'old-lease' } },
+          ] });
+          await writeFile(legacy, file);
+          await startIsolate();
+          await until(() => upgradeInputs.length > 0, 'startup delivers the migrated input to the model');
+          await until(async () => {
+            const state = await request(`/protoclaw/threads/${worker.threadId}/events?after=0`);
+            return state.events.some(event => event.type === 'turn.completed' && event.source === 'queued-input');
+          }, 'migrated input turn completes');
+          assert.deepEqual(upgradeInputs, ['legacy-upgrade-safe']);
+          assert.deepEqual((await request(`${base}/manual-stop`, { ...body, query: true })).receipt,
+            { ...settled, targetRetired: true });
+          await stopIsolate();
+          await startIsolate();
+          await request('/protoclaw/start_agent', { agentId: 'coder', sessionId: worker.clawSessionId });
+          const status = await request(`/protoclaw/runtime_status?agentId=coder&sessionId=${worker.clawSessionId}`);
+          assert.deepEqual(await request(`/api/agents/${status.agent.runtime_session_id}/queued-inputs`), []);
+          assert.deepEqual(upgradeInputs, ['legacy-upgrade-safe']);
+          assert.equal(await readFile(legacy, 'utf8'), file);
+        }
+        return;
+      }
       await request('/protoclaw/stop_agent', { agentId: 'coder', sessionId: worker.clawSessionId });
       releaseReportTurn.resolve();
       await stopIsolate();
@@ -440,10 +604,12 @@ test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeu
       const viewerId = running.agent.runtime_session_id;
       assert.ok(viewerId);
       assert.equal(ledger.get(jobId).state, 'running');
-      assert.equal((await request(`/api/agents/${encodeURIComponent(viewerId)}/interrupt`, {})).success, true);
-      await until(() => ledger.get(jobId).result?.outcome === 'interrupted', 'suspended job publishes an interruption');
-      assert.equal(ledger.get(jobId).uncertainty, 'job_stopped_while_suspended');
-      await until(() => observedDeliveries.includes(jobId), 'original recipient receives the interruption');
+      const path = `/api/agents/${encodeURIComponent(viewerId)}`;
+      const notification = await request(`${path}/notification`);
+      assert.equal(notification.stopTarget, undefined);
+      const retired = await fetch(ready.url + `${path}/interrupt`, { method: 'POST' });
+      assert.ok(retired.status === 404 || retired.status === 410, `legacy route returned ${retired.status}`);
+      assert.equal(ledger.get(jobId).result, null);
       assert.equal(ledger.activeExecution(worker.threadId).jobId, jobId);
       await writeFile(join(cwd, 'probe-release'), 'release');
       return;
@@ -500,6 +666,7 @@ test(ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeu
     releaseFirstFollowup.resolve();
     releaseInterruptedFollowup.resolve();
     releaseReportTurn.resolve();
+    releaseScheduledTurn.resolve();
     await writeFile(join(cwd, 'probe-release'), 'release').catch(() => {});
     if (isolate?.exitCode === null) {
       const child = spawn(process.execPath, [launcher, 'stop', '--data-dir', data, '--timeout', '5000'], { stdio: 'ignore' });

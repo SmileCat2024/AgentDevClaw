@@ -434,11 +434,14 @@ export function createSessionManager(options = {}) {
       // 恰好一次；失败（含 runtime 已结束的 404）不改变返回 cancelled 的
       // 决定。投递 promise 存入 prompt：runPrompt 返回前 await 它 settle，
       // 保证请求有机会到达 server（进程早退不吞掉 interrupt）。
-      prompt.interruptDelivery = clawClient.interruptSession(session.clawSessionId, {
-          method: 'session/cancel',
-          acpSessionId,
-          promptGeneration: prompt.generation,
-        }).then(
+      prompt.interruptDelivery = (async () => {
+        await prompt.admission;
+        if (!prompt.commandId) return;
+        return clawClient.interruptSession(session.clawSessionId, {
+          method: 'session/cancel', acpSessionId, promptGeneration: prompt.generation,
+          commandId: prompt.commandId, operationId: prompt.stopOperationId,
+        });
+      })().then(
         () => {
           prompt.lastKnownState = 'interrupt_delivered';
           trace?.record('acp.prompt.interrupt_delivered', {
@@ -493,6 +496,8 @@ export function createSessionManager(options = {}) {
     const prompt = {
       generation: session.cancelGeneration,
       commandId: null,
+      admission: null,
+      stopOperationId: randomUUID(),
       lastKnownState: 'prompt_received',
       cancelled: false,
       interruptRequested: false,
@@ -568,13 +573,15 @@ export function createSessionManager(options = {}) {
       // 内容键会误杀「已执行完成后故意重发相同文本」的合法意图。
       const idempotencyKey = `acp-${randomUUID()}`;
       try {
-        const delivery = await clawClient.appendUserMessage(session.threadId, { text, idempotencyKey }, {
+        const delivery = await (prompt.admission = clawClient.appendUserMessage(session.threadId, { text, idempotencyKey }, {
           method: 'session/prompt',
           acpSessionId,
           clawSessionId: session.clawSessionId,
           promptGeneration: prompt.generation,
-        });
-        prompt.commandId = delivery?.commandId ?? delivery?.id ?? idempotencyKey;
+        }).then(result => {
+          prompt.commandId = result?.commandId ?? result?.id ?? idempotencyKey;
+          return result;
+        }));
         prompt.lastKnownState = 'command_accepted';
         trace?.record('acp.prompt.command_accepted', {
           acpSessionId,

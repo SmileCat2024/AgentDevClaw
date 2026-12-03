@@ -59,11 +59,13 @@ export function startLocalRuntime({ argv, env, cwd, ipc = false }) {
         agentId: message.agentId,
         sessionId: message.sessionId,
         viewerAgentId,
-        accept: () => child.send({
+        runtimeInstanceId: message.runtimeInstanceId,
+        accept: (stopBinding) => child.send({
           type: 'runtime-identity-accepted',
           agentId: message.agentId,
           sessionId: message.sessionId,
           viewerAgentId,
+          ...(stopBinding ? { stopBinding } : {}),
         }),
       });
       return;

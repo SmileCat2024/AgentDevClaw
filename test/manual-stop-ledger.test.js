@@ -19,7 +19,7 @@ const interrupted = { status: 'cancelled', reason: 'interrupted' };
 
 function fixture(t, options) {
   const dir = mkdtempSync(join(tmpdir(), 'claw-manual-stop-'));
-  const filename = join(dir, 'ledger.db');
+  const filename = dir;
   const ledgers = new Set();
   t.after(() => {
     for (const ledger of ledgers) ledger.close();

@@ -30,7 +30,7 @@ agentId / runtimeId / sessionId 别名族（`request-target.js` 的 `IDENTITY_FI
 
 代理闸路径（`/api/agents` 族）：
 
-- **白名单扩列**：`input`、`queued-inputs`、`interrupt`、`user-turn` 四个写资源放行，转发语义与读一致（隧道 origin + `rewriteProxyUrl` 还原裸 id）。白名单之外的写维持 `remote_write_disabled`。
+- **白名单扩列**：`input`、`queued-inputs`、`manual-stop`、`user-turn` 四个写资源放行（手动停止按 [ADR-0065](0065-runtime-status-and-interrupt-semantics.md) 原样转发目标与操作 ID，旧 `interrupt` 不再放行），转发语义与读一致（隧道 origin + `rewriteProxyUrl` 还原裸 id）。白名单之外的写维持 `remote_write_disabled`。
 - **幂等闸**：远程写请求必须携带幂等键（既有 operationId 体系的 `idempotencyKey`，经 `x-idempotency-key` 头或 query 传递）；无键本地闸直接 400（`idempotency_key_required`，不可重试），请求不过隧道。本地请求不要求幂等键——本地分支零改动。
 
 protoclaw 族（路由内命名空间分支，不走代理闸）：路由识别 `remote:` 前缀身份 → 经共享 helper 转发到远程同名路由（裸 id），返回远程响应原文；本地分支保持既有 IPC 路径。Host 域读（`model_config` preset 列表）按当前会话命名空间派生 connectionId，经 `resolveHostTarget` 显式转发（ADR-0008 #5：host 默认本地、远程必须显式），远程返回自己的 preset 列表，远程端零改动（ADR-0008 #6）。
@@ -49,7 +49,7 @@ protoclaw 族（路由内命名空间分支，不走代理闸）：路由识别 
 
 | 端点 / 位置 | 家族 | 远程适配 |
 |---|---|---|
-| `POST /api/agents/:id/input`、`/queued-inputs`、`/interrupt`、`/user-turn` | 代理闸 | 白名单放行 + 幂等闸，转发语义与读一致 |
+| `POST /api/agents/:id/input`、`/queued-inputs`、`/manual-stop`、`/user-turn` | 代理闸 | 白名单放行 + 幂等闸，转发语义与读一致 |
 | `submitUserTurn`（`server/shared/user-turn.js`，input-gateway / embedded-connector 的服务端投递客户端） | protoclaw | `forwardBase` 修转发基址（远程 target 不再拼出 undefined URL），agentId 已是裸 id |
 | `POST /protoclaw/swap_model`、`POST /protoclaw/swap_thinking_effort` | protoclaw | 路由内命名空间分支 → 转发远程同名路由（裸 runtimeId/agentId/sessionId） |
 | `GET /protoclaw/model_config` | protoclaw（host 域） | 会话命名空间 → `resolveHostTarget` 显式转发，远程返回自己的 preset 列表 |

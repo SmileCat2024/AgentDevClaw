@@ -70,7 +70,7 @@ const TURN_TERMINAL_FACT_STATUS = Object.freeze({
  *   重复读索引（PH 线程化后 1400+ 线程 → 近 3000 次 mkdir+stat），是列表
  *   延迟的主要组成。不注入时回退逐线程解析（保持既有注入方兼容）。
  */
-export function setupThreadRoutes(app, express, { control, lifecycle, threadDelete, resolveSessionOpenDirectory, resolveSessionTitle, resolveSessionChainMeta, resolveHeadSessionFields, tryDeliver, ensureHeadRuntime, rotationService, deliverInput = deliverThreadInput, publishThreadEvent = publishThreadEventDefault, onTurnTerminalFact, adoptHeadIdentity, stopManagedAgent, retiredSessionSnapshotLoader = null, coderJobHandoff = null, appendCoderDispatch = null, coderCommandCounts = null, deliverCoderCommands = null } = {}) {
+export function setupThreadRoutes(app, express, { control, lifecycle, threadDelete, resolveSessionOpenDirectory, resolveSessionTitle, resolveSessionChainMeta, resolveHeadSessionFields, tryDeliver, ensureHeadRuntime, rotationService, deliverInput = deliverThreadInput, publishThreadEvent = publishThreadEventDefault, onTurnTerminalFact, adoptHeadIdentity, stopManagedAgent, retiredSessionSnapshotLoader = null, coderJobHandoff = null, appendCoderDispatch = null, coderCommandCounts = null, deliverCoderCommands = null, resolveStopTarget = () => null } = {}) {
   if (!control?.core || !control?.board || !control?.archive) {
     throw new Error('setupThreadRoutes requires a control ({core, board, archive})');
   }
@@ -331,7 +331,11 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
           const headProjectDir = fields?.openDirectory ?? null;
           const headSessionTitle = fields?.title ?? null;
           const headProjectId = fields?.projectId ?? '';
-          return { ...withState, headViewerAgentId, headProjectDir, headProjectId, headSessionTitle };
+          const candidate = headViewerAgentId ? resolveStopTarget(headViewerAgentId) : null;
+          const headStopTarget = candidate?.scope === `thread:${thread.threadId}`
+            && candidate.sessionId === thread.headSessionId && candidate.headGeneration === core.headGeneration(thread)
+            ? candidate : null;
+          return { ...withState, headViewerAgentId, headStopTarget, headProjectDir, headProjectId, headSessionTitle };
         }),
       );
       // 条件刷新（20s 轮询路径）：threads 无天然整数 revision——数据源是线程
@@ -559,28 +563,6 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
         delivery,
         ...(runtimeWake ? { runtimeWake } : {}),
       });
-    } catch (err) {
-      _errorResponse(res, err);
-    }
-  });
-
-  // ── durable command 取消（用户 interrupt 的身份回执）───────────────
-  // Viewer 已在线性化截点记录 command identity 后，由 runtime 异步回传到
-  // Inbox。headGeneration 是 fencing 守卫：迟到的旧 head 回执不得取消新 head
-  // 的命令；cancelCommand 本身再以 pending/delivered 状态单向收口。
-  app.post('/protoclaw/threads/:threadId/commands/:commandId/cancel', jsonMiddleware, async (req, res) => {
-    try {
-      const threadId = String(req.params.threadId || '').trim();
-      const commandId = String(req.params.commandId || '').trim();
-      const thread = await core.getThread(threadId);
-      if (!thread) return res.status(404).json({ ok: false, code: 'thread_not_found' });
-      const expectedGeneration = Number(req.body?.headGeneration);
-      if (!Number.isInteger(expectedGeneration) || expectedGeneration !== Number(core.headGeneration(thread))) {
-        return res.status(409).json({ ok: false, code: 'head_mismatch', message: 'Command cancellation targets a stale WorkThread head' });
-      }
-      const command = await core.cancelCommand(threadId, commandId);
-      if (!command) return res.status(404).json({ ok: false, code: 'command_not_found' });
-      res.json({ ok: true, command });
     } catch (err) {
       _errorResponse(res, err);
     }

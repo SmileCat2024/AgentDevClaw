@@ -8,11 +8,40 @@ const reject = (code, error, retryable) => ({ success: false, code, error, retry
 /** One durable input authority. A mailbox/turn adapter is granted only by the
  * host supplying a binding; Viewer registration cannot create or change it. */
 export function createManualStopInputAuthority(ledger) {
+  function describeDirectInput(input) {
+    const { sessionId: _session, commandIdentity: _identity, ...turn } = input;
+    return { payload: { turn }, policy: turn.kind === 'reminder' && turn.retainOnInterrupt === true ? 'retain' : 'cancel' };
+  }
+
+  function projectSubmission(scope, { inputId, state, duplicate }) {
+    if (state === 'cancelled') return { ...reject('command_cancelled', 'Input was cancelled by a committed stop', false), id: inputId };
+    if (state === 'consumed') return { success: true, delivery: 'consumed', id: inputId, duplicate: true };
+    return { success: true, delivery: 'queued', id: inputId, queueLength: ledger.countPendingInputs(scope),
+      ...(duplicate ? { duplicate } : {}) };
+  }
+
+  function submissionId(input) {
+    return input.idempotencyKey && !input.commandIdentity && input.source !== 'thread'
+      ? keyedId('submission', input.idempotencyKey) : null;
+  }
+
+  function readSessionSubmission(scope, input) {
+    const inputId = submissionId(input);
+    if (!inputId) return null;
+    try {
+      const row = ledger.readMatchingInput(scope, { inputId, ...describeDirectInput(input) });
+      return row ? projectSubmission(scope, row) : null;
+    } catch (error) {
+      if (error.code === 'input_conflict') return reject('input_conflict', 'Input identity is already in use', false);
+      throw error;
+    }
+  }
+
   const commandJournal = {
-    admit(command) {
+    admit(command, { preserveId = false } = {}) {
       const { threadId, idempotencyKey, commandId, kind, text, source, images, metadata, capabilityActivations, originSourceRef } = command;
       const scope = threadScope(threadId);
-      const inputId = idempotencyKey ? keyedId('cmd', idempotencyKey) : commandId;
+      const inputId = !preserveId && idempotencyKey ? keyedId('cmd', idempotencyKey) : commandId;
       const prior = ledger.readInputPayload(scope, inputId);
       if (prior) return { command: commandProjection(prior), duplicate: true };
       const args = bridgeParamsToSubmitTurnArgs({ kind, text, images, metadata, capabilityActivations });
@@ -21,8 +50,20 @@ export function createManualStopInputAuthority(ledger) {
         turn: { text: args.text, kind: args.kind, images: args.images, metadata: args.turnMetadata,
           capabilityActivations: args.capabilityActivations, source: 'thread', sourceRef: inputId },
       };
-      const outcome = ledger.admitInput(scope, { inputId, payload, requiresOffer: true });
+      const outcome = ledger.admitInput(scope, { inputId, payload, requiresOffer: true,
+        policy: kind === 'system_continuation' ? 'retain' : 'cancel' });
       return { command: commandProjection({ ...outcome, payload }), duplicate: outcome.duplicate };
+    },
+    state(threadId, inputId) {
+      return ledger.readInput(threadScope(threadId), inputId)?.state;
+    },
+    hasPending(threadId) {
+      return ledger.pendingInputs(threadScope(threadId), 1).length > 0;
+    },
+    needsReoffer(threadId, inputId) {
+      const scope = threadScope(threadId);
+      const binding = ledger.readBinding(scope);
+      return Boolean(binding?.binding && ledger.needsOffer(scope, binding.epoch, inputId));
     },
     pending(threadId) {
       return ledger.pendingInputs(threadScope(threadId)).filter(row => row.payload.command).map(commandProjection);
@@ -33,7 +74,8 @@ export function createManualStopInputAuthority(ledger) {
   };
 
   function commandProjection(row) {
-    return { ...row.payload.command, commandId: row.inputId, status: row.state === 'cancelled' ? 'cancelled' : 'pending',
+      return { ...row.payload.command, commandId: row.inputId, status: row.state === 'cancelled' ? 'cancelled'
+        : row.state === 'consumed' ? 'delivered' : 'pending',
       attempts: 0, envelopeId: null, lastReason: row.state === 'cancelled' ? 'cancelled_by_interrupt' : null,
       createdAt: row.timestamp, updatedAt: row.timestamp, deliveredAt: null };
   }
@@ -52,7 +94,7 @@ export function createManualStopInputAuthority(ledger) {
     }
     function matches(identity) {
       return identity.runtimeInstanceId === runtimeInstanceId && identity.workSessionId === sessionId
-        && (identity.threadId ?? null) === threadId && identity.headGeneration === headGeneration;
+        && (identity.threadId ?? null) === threadId && (identity.headGeneration ?? null) === headGeneration;
     }
     function project({ inputId, timestamp, payload }) {
       return { ...payload.turn, sessionId, id: inputId, timestamp };
@@ -67,9 +109,14 @@ export function createManualStopInputAuthority(ledger) {
           || identity.commandId !== input.sourceRef)) {
           return reject('runtime_not_accepting_input', 'WorkThread binding does not match', true);
         }
-        const sourceRef = input.sourceRef;
-        const inputId = identity?.commandId ?? (input.source === 'thread' && sourceRef ? sourceRef
-          : sourceRef ? keyedId('input', JSON.stringify([input.source ?? null, sourceRef])) : randomUUID());
+        const { sourceRef, idempotencyKey } = input;
+        if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !idempotencyKey.trim() || idempotencyKey.length > 512)) {
+          return reject('invalid_input', 'Invalid input idempotency key', false);
+        }
+        const sessionSubmissionId = threadId === null ? submissionId(input) : null;
+        const inputId = identity?.commandId ?? sessionSubmissionId ?? (input.source === 'thread' && sourceRef ? sourceRef
+          : sourceRef ? keyedId('input', JSON.stringify([input.source ?? null, sourceRef]))
+            : idempotencyKey ? keyedId('submission', idempotencyKey) : randomUUID());
         let state;
         let duplicate = false;
         if (identity || input.source === 'thread') {
@@ -78,19 +125,19 @@ export function createManualStopInputAuthority(ledger) {
             return reject('runtime_not_accepting_input', 'Command not admitted for this mailbox', true);
           }
         } else {
-          const { sessionId: _session, commandIdentity: _identity, ...turn } = input;
           let outcome;
           try {
-            outcome = ledger.admitInput(scope, { inputId, payload: { turn },
-              policy: turn.kind === 'reminder' && turn.retainOnInterrupt === true ? 'retain' : 'cancel' });
+            outcome = ledger.admitInput(scope, { inputId, ...describeDirectInput(input) });
           } catch (error) {
-            if (error.code === 'input_conflict') return reject('invalid_input', 'Input identity is already in use', false);
+            if (error.code === 'input_conflict') return reject(
+              sessionSubmissionId ? 'input_conflict' : 'invalid_input', 'Input identity is already in use', false);
             throw error;
           }
+          if (threadId === null) return projectSubmission(scope, outcome);
           ({ state, duplicate } = outcome);
         }
-        if (state === 'cancelled') return reject('command_cancelled', 'Input was cancelled by a committed stop', false);
-        if (state === 'consumed') return { success: true, delivery: 'consumed', duplicate: true };
+        if (state === 'cancelled') return { ...reject('command_cancelled', 'Input was cancelled by a committed stop', false), id: inputId };
+        if (state === 'consumed') return { success: true, delivery: 'consumed', id: inputId, duplicate: true };
         return { success: true, delivery: 'queued', id: inputId, queueLength: mailbox.list().length, ...(duplicate ? { duplicate } : {}) };
       },
       list: () => isCurrent() ? ledger.listOfferedInputs(scope, epoch).map(project) : [],
@@ -112,5 +159,5 @@ export function createManualStopInputAuthority(ledger) {
     return { turnControl, mailbox, matches };
   }
 
-  return { commandJournal, forBinding };
+  return { commandJournal, forBinding, readSessionSubmission };
 }

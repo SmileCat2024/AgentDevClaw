@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Agent } from '@agentdevjs/core';
-import { ShellFeature } from '@agentdevjs/shell-feature';
+import { BG_AGGREGATION_WINDOW_MS, ShellFeature } from '@agentdevjs/shell-feature';
 import { CallArbiter } from '../server/call-arbiter.js';
 import { createCoderJobExecution } from '../scripts/coder-job-execution.js';
 import { createCoderJobExecutor } from '../server/coder-job-executor.js';
@@ -83,8 +83,15 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
     assert.equal(ledger.get(jobId).result, null);
     const ordinary = runTurn('later ordinary turn');
     await busy.promise;
-    foreign.emit('close', 0);
-    owned.emit('close', 0);
+    // Advance the real batching window without spending the test's wall-clock budget.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      foreign.emit('close', 0);
+      owned.emit('close', 0);
+      t.mock.timers.tick(BG_AGGREGATION_WINDOW_MS);
+    } finally {
+      t.mock.timers.reset();
+    }
     const event = await scopeNotice.promise;
     assert.match(event.text, /owned command/);
     assert.doesNotMatch(event.text, /foreign command/);

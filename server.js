@@ -30,10 +30,11 @@ import { renderConversationHtml } from './server/conversation-renderer.js';
 import { setupUsageRoutes } from './server/usage-ledger.js';
 import {
   authMiddleware, registerAuthRoutes, getInternalAuthToken,
-  requestHasSameOrigin, resolveRequestAuth,
+  requestHasSameOrigin, resolveRequestAuth, authenticateInternalToken,
 } from './server/auth.js';
 import { securityHeadersMiddleware } from './server/shared/security-headers.js';
 import { createServiceLifecycle } from './server/service-lifecycle.js';
+import { createManualStopService } from './server/manual-stop-service.js';
 import { ensureAppPortAvailable } from './server/boot/port-recovery.js';
 import { migrateLegacyAppConfig } from './server/app-config-migration.js';
 import { runStudioFeatureMigration } from './server/routes/studio-feature-migration.js';
@@ -109,7 +110,7 @@ import {
   readModelPresets, writeModelPresetsFile,
   resolveSessionModelInfo,
 } from './server/routes/model-config.js';
-import { setupDispatchRoutes, getProjectAdapter, fireBootSchedules } from './server/routes/dispatch.js';
+import { setupDispatchRoutes, getProjectAdapter, fireBootSchedules, reconcileScheduledInputs } from './server/routes/dispatch.js';
 import { createSseEventsModule, createSseCompressionFilter } from './server/routes/sse-events.js';
 import { setupAppNotificationRoutes, observeCallStatusSnapshot, observeThreadTurnFact } from './server/routes/app-notification.js';
 import { setupRuntimeRegistrationRoutes } from './server/routes/runtime-registration.js';
@@ -139,7 +140,7 @@ import { setupImageRoutes } from './server/routes/images.js';
 import { getUISurfaceStore, setupUISurfaceRoutes } from './server/routes/ui-surfaces.js';
 import { projectLayerPath } from './server/shared/feature-config-layers.js';
 import { getThreadControl } from './server/thread-control/thread-controller.js';
-import { getThreadIntegration } from './server/thread-control/thread-integration.js';
+import { getThreadIntegration, extractRetiredSnapshotConsumedRefs } from './server/thread-control/thread-integration.js';
 import { onRuntimeReady } from './server/shared/runtime-hooks.js';
 import { setupThreadRoutes } from './server/thread-control/thread-routes.js';
 import { openCoderJobLedger } from './server/coder-job-ledger.js';
@@ -247,9 +248,15 @@ app.use(securityHeadersMiddleware);
 // 已消费 sourceRef 记录从磁盘恢复，接收端按 sourceRef 幂等去重——
 // 「已接收未消费」不再因 worker 崩溃丢失，「标记 delivered 前崩溃重试」
 // 不再重复执行。目录随 AGENTDEV_DATA_DIR 隔离（与 UDS 管道同语义）。
+const manualStop = createManualStopService(resolveUserDataDir());
 const viewerWorker = new ViewerWorker(VIEWER_PORT, false, resolveInstanceUdsPath(), {
   queuedInputStoreDir: path.join(resolveUserDataDir(), 'viewer-queued-inputs'),
+  resolveHostInputMailbox: manualStop.mailbox,
+  readHostInputSubmission: manualStop.readSessionSubmission,
+  resolveManualStopTarget: manualStop.target,
 });
+const threadControl = getThreadControl({ commandJournal: manualStop.commandJournal });
+const threadIntegration = getThreadIntegration();
 const clawMcp = new ClawMCPServer();
 const tunnelManager = createTunnelManager();
 let remoteClawConnector = null;
@@ -330,6 +337,13 @@ setupRuntimeRegistrationRoutes(app, express, {
   viewerOrigin: VIEWER_ORIGIN,
   getPrebuiltAgentIds: async () => (await getAgentsLight()).map((agent) => agent.id),
 });
+app.post('/protoclaw/runtime/turn-control', express.json({ limit: '2mb' }), (req, res, next) => {
+  if (!authenticateInternalToken(req)) return res.status(401).json({ ok: false, code: 'AUTH_REQUIRED' });
+  try {
+    const result = manualStop.execution(req.body);
+    return result === null ? res.status(409).json({ ok: false }) : res.json({ ok: true, result });
+  } catch (error) { return next(error); }
+});
 
 // ── Project docset helpers extracted to server/routes/project-docset.js ──
 // ── Session helpers extracted to server/routes/session-helpers.js ──
@@ -343,6 +357,7 @@ const getInflightDeleteSessionIds = (agentId) => threadDelete.listInflightDelete
 // ── Agent Lifecycle → server/routes/agent-lifecycle.js ──
 const agentLifecycle = createAgentLifecycleModule({
   serviceLifecycle,
+  manualStop,
   sessionApi,
   getAgents, getAgentsLight, enrichAgent, requireAgentLight,
   resolveRuntimeDisplayName,
@@ -460,8 +475,6 @@ agentLifecycle.onAgentExit((agentId, sessionId) => {
   sessionReconcile.onRuntimeExit(agentId, sessionId);
 });
 
-const threadControl = getThreadControl();
-const threadIntegration = getThreadIntegration();
 // T002：接力共享提交点（compact / summary / trim / rotation 共用）——
 // successor READY 门禁 + T001 身份门 + 失败收敛 + 重启恢复。
 const threadSuccession = createThreadSuccessionService({
@@ -534,6 +547,16 @@ setupPreflightRoutes(app, express);
 
 // ── Dispatch API → server/routes/dispatch.js ──
 setupDispatchRoutes(app, express, {
+  submitScheduledInput(agentId, sessionId, turn) {
+    const runtime = getAgentRuntime(agentId, sessionId);
+    const binding = runtime?.stopBinding;
+    if (!binding || !isManagedRuntimeRunning(runtime)) throw new Error('Schedule target has no managed input binding');
+    const result = viewerWorker.submitUserTurn(binding.viewerId, { ...turn, sessionId });
+    if (!result.success || !result.id) throw new Error(result.error || 'Schedule input was not admitted');
+    return { binding, inputId: result.id };
+  },
+  readScheduledInput: manualStop.inputResult,
+  cancelScheduledInput: manualStop.cancelPendingInput,
   readWorkspaceState,
   writeWorkspaceState,
   readProjectIMWorkspaceConfig,
@@ -924,8 +947,16 @@ const adoptHeadIdentity = async (agentId, sessionId, { threadId, headGeneration 
   }
   // 等待窗口内 runtime 可能被替换（崩溃重启）：按最新引用投递，旧引用 IPC 已死
   const liveRuntime = getAgentRuntime(agentId, sessionId) ?? runtime;
+  const current = await threadControl.core.getThread(threadId);
+  if (current?.headSessionId !== sessionId || threadControl.core.headGeneration(current) !== headGeneration
+      || liveRuntime !== getAgentRuntime(agentId, sessionId) || !isManagedRuntimeRunning(liveRuntime)) {
+    return { ok: false, error: 'thread head changed before runtime adoption' };
+  }
+  const stopBinding = manualStop.bind(liveRuntime, liveRuntime.stopBinding?.runtimeInstanceId, { threadId, headGeneration });
+  liveRuntime.stopBinding = stopBinding;
   return requestRuntimeAck(liveRuntime, {
     type: 'adopt-thread-head',
+    stopBinding,
     threadId,
     headGeneration,
     sessionId,
@@ -949,12 +980,15 @@ const ownsDurableCoderExecution = (thread) => Boolean(coderJobLedger && (
 const coderJobHeadGate = {
   authorizeHeadCommit: (commit) => coderJobExecutor.authorizeHeadCommit(commit),
   sealRecipientHead: (commit) => coderJobDelivery.sealRecipientHead(commit),
+  fenceRetiringHead: manualStop.fenceRetiringHead,
   abandonHeadCommit: (commit) => coderJobExecutor.abandonHeadCommit(commit),
 };
 threadIntegration.setCoderJobHandoff(coderJobHeadGate, ownsDurableCoderExecution);
 
 const threadRestartResume = createThreadRestartResume({
   control: threadControl,
+  hasPendingInput: manualStop.commandJournal.hasPending,
+  suppressUnprovenResume: manualStop.suppressUnprovenResume,
   ensureHeadRuntime,
   submitUserTurn,
   ownsDurableExecution: ownsDurableCoderExecution,
@@ -963,6 +997,7 @@ const threadRestartResume = createThreadRestartResume({
 setupThreadRoutes(app, express, {
   control: threadControl,
   lifecycle: threadLifecycle,
+  resolveStopTarget: viewerId => inProcessViewerNotification(viewerId)?.stopTarget ?? null,
 
   // commands 端点的即时投递走 integration 的 consumer 消费面（退避 / 水位同源）
   tryDeliver: (threadId) => threadIntegration.tryDeliver(threadId),
@@ -1060,6 +1095,7 @@ setupThreadRoutes(app, express, {
 
 // ── ACP 支撑路由（coder 原子创建 + 精确中断 + list/resume，ticket 018）──
 setupAcpRoutes(app, express, {
+  cancelPrompt: manualStop.cancelPrompt,
   requireAgentLight,
   createPrebuiltSession,
   deletePrebuiltSession,
@@ -1499,8 +1535,17 @@ app.post('/api/agents/:agentId/input', (req, res, next) => {
 app.post('/api/agents/:agentId/user-turn', express.json(), async (req, res, next) => {
   try {
     const metadata = readOperationMetadata(req);
+    const key = req.body?.idempotencyKey ?? req.query?.idempotencyKey ?? req.headers['x-idempotency-key'];
+    const { sessionId } = req.body ?? {};
+    if (key !== undefined && (typeof key !== 'string' || !key.trim() || key.trim().length > 256)) {
+      return res.status(400).json(buildLocalFailureResponse({ status: 400, code: 'invalid_input', message: 'Invalid input idempotency key' }));
+    }
+    if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 256)) {
+      return res.status(400).json(buildLocalFailureResponse({ status: 400, code: 'invalid_input', message: 'Invalid target session' }));
+    }
     const result = await deliverUserInput({
       viewerAgentId: req.params.agentId,
+      sessionId,
       text: typeof req.body?.text === 'string' ? req.body.text : '',
       images: Array.isArray(req.body?.images) ? req.body.images : undefined,
       source: typeof req.body?.source === 'string' ? req.body.source : undefined,
@@ -1518,7 +1563,7 @@ app.post('/api/agents/:agentId/user-turn', express.json(), async (req, res, next
     res.json({ ...result, ...metadata, operationId: metadata.operationId || null });
   } catch (err) {
     const failure = buildLocalFailureResponse(err, readOperationMetadata(req));
-    res.status(err?.status || 502).json(failure);
+    res.status(err?.status || 502).json({ ...failure, ...(err?.inputId ? { inputId: err.inputId } : {}) });
   }
 });
 
@@ -1526,9 +1571,25 @@ app.get('/api/agents/:agentId/queued-inputs', (req, res, next) => {
   proxyToViewer(req, res).catch(next);
 });
 
-app.post('/api/agents/:agentId/interrupt', (req, res, next) => {
-  console.log(`[Server] POST /api/agents/${req.params.agentId}/interrupt → proxying to ViewerWorker`);
-  proxyToViewer(req, res).catch(next);
+app.post('/api/agents/:agentId/manual-stop', (req, res, next) => {
+  if (req.params.agentId.startsWith('remote:')) return proxyToViewer(req, res).catch(next);
+  return next();
+}, express.json({ limit: '16kb' }), (req, res, next) => {
+  const { operationId, target, query = false, turnOnly = false } = req.body ?? {};
+  if (typeof operationId !== 'string' || !operationId.trim() || operationId.length > 512
+      || typeof target?.turnId !== 'string' || !target.turnId.trim() || target.turnId.length > 512) {
+    return res.status(400).json({ ok: false, code: 'invalid_stop_request' });
+  }
+  try {
+    const viewerId = req.params.agentId;
+    const receipt = query ? manualStop.read(viewerId, operationId, target)
+      : manualStop.submit(viewerId, operationId, target, turnOnly === true ? 'turn-only' : 'manual');
+    if (!receipt) return res.status(404).json({ ok: false, code: 'stop_target_or_receipt_not_found' });
+    return res.json({ ok: true, receipt });
+  } catch (error) {
+    if (error.code === 'stop_operation_conflict') return res.status(409).json({ ok: false, code: error.code });
+    return next(error);
+  }
 });
 
 app.get('/api/agents/:agentId/running', (req, res, next) => {
@@ -1989,6 +2050,7 @@ async function shutdown(exitCode = 0) {
       }
 
       await viewerWorker.stop();
+      manualStop.close();
     });
   } catch (error) {
     console.error('[server] shutdown cleanup failed:', error);
@@ -2172,11 +2234,43 @@ async function main() {
     console.warn('[install-service] register featureMounts identities failed:', err.message);
   }
 
+  // Before cleanup or runtime startup, take over only legacy inputs that have
+  // both a durable conversation owner and evidence of remaining in the old queue.
+  let legacySessionOwners;
+  const legacyConsumedRefs = new Map();
+  await manualStop.importLegacyInputs({
+    async resolveOwner(sessionId, identity, sourceRef) {
+      legacySessionOwners ??= Promise.all(declaredAgents.map(async agent => [agent.id, await readSessionIndexShared(agent.id)]));
+      const matches = (await legacySessionOwners).flatMap(([agentId, index]) =>
+        index.sessions.filter(session => session.id === sessionId).map(session => ({ agentId, session })));
+      if (matches.length !== 1 || matches[0].session.archived) return null;
+      const { agentId } = matches[0];
+      const thread = await threadControl.core.findThreadBySession(agentId, sessionId);
+      if (thread && (thread.headSessionId !== sessionId || thread.status === 'closed' || thread.deleting)) return null;
+      if (identity && (!thread || identity.threadId !== thread.threadId || identity.commandId !== sourceRef
+          || identity.headGeneration !== threadControl.core.headGeneration(thread))) return null;
+      if (sourceRef) {
+        const key = JSON.stringify([agentId, sessionId]);
+        if (!legacyConsumedRefs.has(key)) {
+          const snapshot = await loadSessionSnapshot(agentId, sessionId);
+          legacyConsumedRefs.set(key, snapshot ? new Set(extractRetiredSnapshotConsumedRefs(snapshot, sessionId)) : null);
+        }
+        const refs = legacyConsumedRefs.get(key);
+        if (!refs || refs.has(sourceRef)) return null;
+      }
+      const command = identity && thread.commands.find(entry => entry.commandId === identity.commandId
+        && ['pending', 'delivered'].includes(entry.status));
+      if (identity && !command) return null;
+      return { agentId, sessionId, threadId: thread?.threadId, command };
+    },
+    warn: (file, reason) => console.warn('[manual-stop-migration]', file, reason),
+  });
+
   // One-time cleanup of stale empty sessions from previous runs.
   // Only runs at startup — never during normal operation.
   for (const agentId of WORKSPACE_SESSION_AGENT_IDS) {
     try {
-      await cleanupEmptySessions(agentId);
+      await cleanupEmptySessions(agentId, { preserveInput: sessionId => manualStop.hasPendingSessionInput(agentId, sessionId) });
     } catch (err) {
       console.warn(`[sessions] startup cleanup failed for ${agentId}:`, err.message);
     }
@@ -2210,6 +2304,7 @@ async function main() {
     }
   };
   const convergence = await runStartupConvergence();
+  await manualStop.reconcileStartupHeads(threadControl.core);
   if (convergence) {
     if (convergence.converged.length > 0) {
       console.log(`[thread-recovery] converged ${convergence.converged.length} interrupted succession(s):`, convergence.converged);
@@ -2217,21 +2312,6 @@ async function main() {
     if (convergence.skipped.length > 0) {
       console.warn(`[thread-recovery] ${convergence.skipped.length} thread(s) left unconverged:`, convergence.skipped);
     }
-  }
-
-  // C2 未完成事实恢复：pending 指令 → 拉起补投；看板 running 残留（干到
-  // 一半进程没了）→ 拉起 + kind='resume' 空消息续跑。挂在接续收敛之后：
-  // 先清交接挡板，再按收敛后的盘上事实判定。
-  try {
-    const report = await threadRestartResume.resumeInterruptedThreads();
-    if (report.resumed.length > 0) {
-      console.log(`[thread-recovery] resumed ${report.resumed.length} thread(s):`, report.resumed);
-    }
-    if (report.failed.length > 0) {
-      console.warn(`[thread-recovery] ${report.failed.length} thread(s) failed to resume:`, report.failed);
-    }
-  } catch (err) {
-    console.warn('[thread-recovery] startup resume scan failed:', err.message);
   }
 
   // 运行期幽灵挡板兜底：status='rotating' 但本进程无编排在办
@@ -2270,6 +2350,15 @@ async function main() {
     httpServer.once('error', onError);
     httpServer.once('listening', onListening);
   });
+  // Runtime registration and turn permits use the host HTTP listener. Run
+  // crash recovery only after it is reachable, even for a local child process.
+  try {
+    const report = await threadRestartResume.resumeInterruptedThreads();
+    if (report.resumed.length) console.log('[thread-recovery] resumed:', report.resumed);
+    if (report.failed.length) console.warn('[thread-recovery] failed to resume:', report.failed);
+  } catch (error) {
+    console.warn('[thread-recovery] startup resume scan failed:', error.message);
+  }
   serviceLifecycle.markReady();
   if (coderJobExecutor) {
     let scanning = false;
@@ -2291,6 +2380,7 @@ async function main() {
   log('server', `product ui: http://127.0.0.1:${APP_PORT}`);
   log('server', `viewer worker: ${VIEWER_ORIGIN}`);
   remoteClawContext = {
+    submitManualStop: manualStop.submit,
     getAgentsLight,
     getConnectedAgents,
     listPrebuiltSessions,
@@ -2300,6 +2390,11 @@ async function main() {
     waitForManagedRuntimeReady,
   };
   restartRemoteClawConnector();
+  setInterval(() => {
+    if (serviceLifecycle.getState() !== 'ready') return;
+    try { reconcileScheduledInputs(); }
+    catch (error) { console.warn('[dispatch] reconcile:', error.message); }
+  }, 500).unref();
   fireBootSchedules();
   // 投影后台预热：服务就绪（markReady）后再触发，避免首建/增量刷新与启动
   // 步骤共享事件循环拖慢就绪（真实数据上全量首建分钟级）。请求侧超时降级，

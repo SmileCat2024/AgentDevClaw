@@ -53,6 +53,8 @@ import { autoResize, newIdempotencyKey } from './input-actions.js';
 import { currentInputRequests } from './session-view-storage.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { poll } from './poll-coordinator-host.js';
+import { latestExecutionObservation } from './runtime-status.js';
+import { stopObservedTurn } from './manual-stop.js';
 
 const _rejectedRequests = new Set();
 // 已成功提交答案的请求。提交 POST 返回后，poll 管道中的陈旧快照仍可能
@@ -287,33 +289,16 @@ function toggleChoiceContext(requestId) {
 }
 
 async function rejectChoiceRequest(requestId) {
-  _rejectedRequests.add(requestId);
-  const card = document.querySelector(`.user-choice-card[data-request-id="${requestId}"]`);
-  if (card) card.classList.add('is-rejecting');
-  // 声明变更即恢复普通输入面：isChoiceInputConsumed 现在返回 true，
-  // hasChoiceRequest 为 false → 选择卡移除 → 普通输入面恢复（不等网络）。
-  // 桥接期：定义域 input-render。
-  window.notifyInputSurfaceChanged();
-  // Send interrupt in the background.
-  const targetRuntimeId = String(getChoiceState(requestId).runtimeId || currentRuntimeAgentId || '').trim();
-  if (!targetRuntimeId) {
-    console.error('[Choice] Cannot interrupt without an explicit runtime target');
-    delete choiceInputState[requestId];
-    poll();
-    return;
-  }
+  const runtimeId = getChoiceState(requestId).runtimeId;
+  if (!runtimeId || runtimeId !== currentRuntimeAgentId || !getChoiceRequestById(requestId)) return;
   try {
-    const response = await fetch(`/api/agents/${encodeURIComponent(targetRuntimeId)}/interrupt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-idempotency-key': newIdempotencyKey() },
-    });
-    if (!response.ok) {
-      console.error('[Choice] interrupt request failed:', response.status);
-    }
-  } catch (e) {
-    console.error('[Choice] interrupt request failed:', e);
+    await stopObservedTurn(runtimeId, latestExecutionObservation(runtimeId)?.stopTarget);
+    _rejectedRequests.add(requestId);
+    delete choiceInputState[requestId];
+    window.notifyInputSurfaceChanged();
+  } catch (error) {
+    window.ClawToast?.error?.(String(error?.message || error));
   }
-  delete choiceInputState[requestId];
   poll();
 }
 

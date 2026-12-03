@@ -32,6 +32,8 @@
  *   unmount()      卸载前调用，清理定时器与视图状态
  */
 
+import { stopObservedTurn } from '../../modules/manual-stop.js';
+
 const AUTO_REFRESH_INTERVAL = 5000;
 
 let host = null;
@@ -355,11 +357,7 @@ async function interrupt(threadId) {
   try {
     const thread = getThread(threadId);
     if (!thread?.headViewerAgentId) throw new Error(isZh() ? 'head 会话 runtime 未运行' : 'head runtime is not running');
-    const response = await fetch('/api/agents/' + encodeURIComponent(thread.headViewerAgentId) + '/interrupt', {
-      method: 'POST',
-      headers: { 'x-idempotency-key': host ? host.env.newIdempotencyKey() : '' },
-    });
-    if (!response.ok) throw new Error(isZh() ? `中断请求失败 (${response.status})` : `interrupt failed (${response.status})`);
+    await stopObservedTurn(thread.headViewerAgentId, thread.headStopTarget);
     await refresh();
   } catch (error) {
     toastError(error);

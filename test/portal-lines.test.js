@@ -36,16 +36,10 @@ function createAgentStub({ arbiterResult = 'ok', features = {} } = {}) {
   const enqueued = [];
   return {
     features: new Map(Object.entries(features)),
-    _callArbiter: {
-      enqueue(payload) {
-        enqueued.push(payload);
-        return { id: `entry-${enqueued.length}` };
-      },
-      async waitForCompletion() {
-        return arbiterResult === 'fail'
-          ? { status: 'failed', error: 'boom' }
-          : { status: 'completed', result: arbiterResult };
-      },
+    async submitPortalInput(payload) {
+      enqueued.push(payload);
+      return arbiterResult === 'cancelled' ? { status: 'cancelled' }
+        : { status: 'completed', response: arbiterResult };
     },
     enqueued,
   };
@@ -101,13 +95,14 @@ describe('入站分发：接线员线程走门户', () => {
     const portal = createPortalLines({ agent, serverOrigin: 'http://x', portalAgentId: 'qqbot' });
     const { calls, restore } = stubFetch(() => ({ ok: true, status: 200 }));
 
+    portal.setPortalInput(agent.submitPortalInput);
     await portal.connectLine(line('line1', 'qq', null));
-    const reply = await qq.agentRef.onCall('你好', undefined, undefined, { qqbot: { senderId: 'u1' } });
+    const reply = await qq.agentRef.onCall('你好', undefined, undefined, { qqbot: { senderId: 'u1', messageId: 'm-1' } });
 
     assert.equal(reply, '门户回复');
     assert.equal(agent.enqueued.length, 1);
     assert.equal(agent.enqueued[0].source, 'qq');
-    assert.equal(agent.enqueued[0].sourceRef, 'u1');
+    assert.equal(agent.enqueued[0].sourceRef, 'line1:m-1');
     assert.equal(calls.length, 0, '门户处理不产生 HTTP 投递');
     restore();
     portal.close();
@@ -119,6 +114,7 @@ describe('入站分发：接线员线程走门户', () => {
     const portal = createPortalLines({ agent, serverOrigin: 'http://x', portalAgentId: 'qqbot' });
     const { calls, restore } = stubFetch(() => ({ ok: true, status: 200 }));
 
+    portal.setPortalInput(agent.submitPortalInput);
     await portal.connectLine(line('line1', 'qq', { agentId: 'qqbot', threadId: 'th-operator' }));
     const reply = await qq.agentRef.onCall('你好', undefined, undefined, { qqbot: { senderId: 'u1' } });
 
@@ -129,10 +125,21 @@ describe('入站分发：接线员线程走门户', () => {
     portal.close();
   });
 
-  test('门户 CallArbiter 未就绪时回提示而不是吞掉消息', async () => {
+  test('宿主取消未消费的消息时，渠道收到取消而不是完成', async t => {
+    const qq = createFeatureStub();
+    const agent = createAgentStub({ arbiterResult: 'cancelled', features: { qqbot: qq } });
+    const portal = createPortalLines({ agent, serverOrigin: 'http://x', portalAgentId: 'qqbot' });
+    t.after(() => portal.close());
+    portal.setPortalInput(agent.submitPortalInput);
+    await portal.connectLine(line('line1', 'qq', null));
+    const reply = await qq.agentRef.onCall('等待处理的消息', undefined, undefined, { qqbot: { messageId: 'cancel-me' } });
+    assert.match(reply, /已取消/);
+    assert.equal(agent.enqueued.length, 1);
+  });
+
+  test('门户邮箱未就绪时回提示而不是吞掉消息', async () => {
     const qq = createFeatureStub();
     const agent = createAgentStub({ features: { qqbot: qq } });
-    agent._callArbiter = null;
     const portal = createPortalLines({ agent, serverOrigin: 'http://x', portalAgentId: 'qqbot' });
 
     await portal.connectLine(line('line1', 'qq', null));
@@ -245,6 +252,7 @@ describe('出站：轮次结果发回线路', () => {
       return { ok: true, status: 200, text: async () => '' };
     });
 
+    portal.setPortalInput(agent.submitPortalInput);
     await portal.connectLine(line('line1', 'qq', boundTarget));
     // 先入站一条消息，建立该线程的对端记录。接线员线程走门户 CallArbiter
     // （不产生 HTTP 投递），外部线程才投 Inbox——按目标区分前提。

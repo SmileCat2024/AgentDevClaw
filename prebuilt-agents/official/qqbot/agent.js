@@ -351,7 +351,6 @@ export class QQBotProgrammingHelperAgent extends BasicAgent {
   qqbotFeature;
   weixinBotFeature;
   imWorkspaceConfigPath;
-  _callArbiter = null;
   /** ADR-0042 决策 2：线路状态按线路记账，由 _portalLines 持有；
    *  单值 _activeIMChannel / _lastIMTarget 已退役（多线路并发会互相覆盖）。 */
   _portalLines = null;
@@ -454,8 +453,8 @@ export class QQBotProgrammingHelperAgent extends BasicAgent {
     }
   }
 
-  setCallArbiter(arbiter) {
-    this._callArbiter = arbiter;
+  setPortalInput(submit) {
+    this._portalLines?.setPortalInput(submit);
   }
 
   /** 当前门户线路运行时（懒建于首次启动，见 startPortalLines）。 */

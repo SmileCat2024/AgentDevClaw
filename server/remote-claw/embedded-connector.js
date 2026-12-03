@@ -9,7 +9,6 @@ import {
 import {
   getPrebuiltSessionFilePath,
 } from '../shared/session-access.js';
-import { viewerFetch } from '../shared/viewer-fetch.js';
 import { submitUserTurn } from '../shared/user-turn.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { getThreadIntegration, isThreadHostSession } from '../thread-control/thread-integration.js';
@@ -133,7 +132,9 @@ class EmbeddedRemoteClawConnector {
         transcriptSnapshot: true,
         queueInput: true,
         inputRequest: false,
-        interrupt: true,
+        // Relay clients do not yet receive the observed turn identity. Do not
+        // advertise session-only interruption or infer a target when it arrives.
+        interrupt: false,
         attachments: false,
         embedded: true,
       },
@@ -402,17 +403,16 @@ class EmbeddedRemoteClawConnector {
   }
 
   async executeInterrupt(command) {
-    const target = this.resolveCommandTarget(command);
-    if (!target.viewerAgentId) return { noOp: true };
-    const response = await viewerFetch(VIEWER_ORIGIN, `/api/agents/${encodeURIComponent(target.viewerAgentId)}/interrupt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: command.payload?.reason || 'remote-claw' }),
-    });
-    if (!response.ok) {
-      throw retryableError(`interrupt failed: HTTP ${response.status}`, true, 'local_runtime_not_ready');
+    const session = this.resolveCommandTarget(command);
+    const target = command.payload?.stopTarget;
+    if (!target?.viewerId || !target.turnId || target.sessionId !== session.localSessionId) {
+      throw retryableError('A stop requires the originally observed runtime and turn', false, 'manual_stop_target_required');
     }
-    return { interrupted: true, viewerAgentId: target.viewerAgentId };
+    const receipt = this.submitManualStop(target.viewerId, command.id, target);
+    if (!receipt || receipt.admission === 'unconfirmed') {
+      throw retryableError('Stop could not be confirmed for the original turn', true, 'manual_stop_unconfirmed');
+    }
+    return { receipt };
   }
 
   resolveCommandTarget(command) {

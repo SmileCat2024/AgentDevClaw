@@ -44,6 +44,8 @@ import { ClawToast } from './toast-notify.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { currentMessages } from './session-view-storage.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
+import { lastNotificationStatusPayload } from './p2-w2-2-runtime-status-owner.js';
+import { stopObservedTurn } from './manual-stop.js';
 import { isSessionViewTokenCurrent } from './session-view-commit-host.js';
 import { isInterruptSuppressed } from './call-interrupt-host.js';
 import {
@@ -137,11 +139,10 @@ async function _ensureRollbackLeaseAfterInterrupt(boundRuntimeId, viewToken) {
     // 桥接期：isRuntimeCalling 定义于 runtime-status（运行时状态域收敛时改 import）。
     if (window.isRuntimeCalling(runtimeId) && !isInterruptSuppressed(runtimeId)) {
       _notifyRollbackInterrupting();
-      // 桥接期：interruptAgent 定义于 persistent-input（输入面域收敛时改 import）。
-      const result = await window.interruptAgent();
-      if (result && result.ok === false && result.reason === 'request-failed') {
-        // 打断请求本身失败：轮次不会终止，等待必超时；interruptAgent 已
-        // toast 失败原因，这里直接放弃。
+      try {
+        await stopObservedTurn(runtimeId, lastNotificationStatusPayload?.stopTarget, { turnOnly: true });
+      } catch (error) {
+        _rollbackToast('error', String(error?.message || error));
         return null;
       }
     }

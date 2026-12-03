@@ -1183,7 +1183,7 @@ it('background wakeup restores the interrupt button while the persistent compose
   assert.equal(button.classList.contains('is-stop'), false, 'waiting may show send');
   ctx.run(`updateNotificationStatus({ callActive: true,
     state: { type: 'call.start', timestamp: 100, data: {} },
-    runtime: { callActive: true, callStartedAt: 100 } });`);
+    stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' }, runtime: { callActive: true, callStartedAt: 100 } });`);
   assert.equal(ctx.run('isRuntimeCalling(currentRuntimeAgentId)'), true);
   assert.equal(button.classList.contains('is-stop'), true, 'running must show interrupt');
   assert.equal(ctx.run("document.getElementById('input-persistent')"), textarea);
@@ -1195,7 +1195,7 @@ it('background wakeup restores the interrupt button while the persistent compose
     return new Promise(() => {}); // 请求在途：本用例只断言语义选择
   };
   button.onclick();
-  assert.deepEqual(endpoints, ['/api/agents/agent-1/interrupt'],
+  assert.deepEqual(endpoints, ['/api/agents/agent-1/manual-stop'],
     'empty running composer must interrupt, not submit');
 });
 
@@ -1209,7 +1209,7 @@ it('running composer uses user-turn, keeps rejected choice-conflict text, and ex
   ctx.window.ClawToast = { show: (value) => toasts.push(value) };
   ctx.window.ClawFW = { ...ctx.window.ClawFW, pushOptimisticUserEcho: (value) => echoes.push(value) };
   ctx.run(`applySessionViewPatch({ inputRequests: [{ requestId: 'choice-lease', mode: 'choices' }] });
-    updateNotificationStatus({ callActive: true, runtime: { callActive: true, callStartedAt: 100 } });`);
+    updateNotificationStatus({ callActive: true, stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' }, runtime: { callActive: true, callStartedAt: 100 } });`);
   // 选择卡已接管输入面；模拟竞态：user-turn 在接管前已发出。
   const textarea = ctx.run("document.getElementById('input-persistent')");
   textarea.value = 'draft during choice race';
@@ -1247,19 +1247,19 @@ it('request composer keeps interrupting sticky through a stale running frame unt
   // interruptAgent 是真实 ESM 实现（P4 输入面批次后不再切片重放）：按钮点击经
   // composer 端点属性调用同一实现，端点与粘性状态都按生产语义断言。
   ctx.run(`applySessionViewPatch({ inputRequests: [{ requestId: 'idle-lease' }] });
-    updateNotificationStatus({ callActive: true, runtime: { callActive: true, callStartedAt: 100 } });`);
+    updateNotificationStatus({ callActive: true, stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' }, runtime: { callActive: true, callStartedAt: 100 } });`);
   const request = deferred();
   const requests = [];
   ctx.fetch = (url) => { requests.push(url); return request.promise; };
   const button = ctx.state.container.querySelector('.persistent-action-btn');
   button.onclick();
-  assert.deepEqual(requests, ['/api/agents/agent-1/interrupt']);
+  assert.deepEqual(requests, ['/api/agents/agent-1/manual-stop']);
   assert.equal(button.classList.contains('is-interrupting'), true);
-  ctx.run(`updateNotificationStatus({ callActive: true, runtime: { callActive: true, callStartedAt: 100 } });`);
+  ctx.run(`updateNotificationStatus({ callActive: true, stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' }, runtime: { callActive: true, callStartedAt: 100 } });`);
   button.onclick();
   assert.equal(requests.length, 1, 'no duplicate interrupt or accidental text submission');
   assert.equal(button.classList.contains('is-interrupting'), true);
-  request.resolve({ ok: true, status: 200, json: async () => ({ success: true }) });
+  request.resolve({ ok: true, status: 200, json: async () => ({ ok: true, receipt: { admission: 'accepted' } }) });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(button.classList.contains('is-interrupting'), true, 'HTTP acceptance is not call termination');
   ctx.run(`updateNotificationStatus({ callActive: false, state: { type: 'call.finish', timestamp: 200,
@@ -1272,7 +1272,7 @@ it('a text lease arriving during a running call cannot reset the interrupt butto
   const ctx = createConvergenceSandbox();
   await loadWakeupButtonPaths(ctx);
   ctx.run(`renderInputRequests([]);
-    updateNotificationStatus({ callActive: true, runtime: { callActive: true, callStartedAt: 100 } });
+    updateNotificationStatus({ callActive: true, stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' }, runtime: { callActive: true, callStartedAt: 100 } });
     applySessionViewPatch({ inputRequests: [{ requestId: 'late-lease' }] });`);
   const button = ctx.state.container.querySelector('.persistent-action-btn');
   assert.equal(button.classList.contains('is-stop'), true);

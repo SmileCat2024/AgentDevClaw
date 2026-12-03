@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Agent } from '@agentdevjs/core';
 import { CallArbiter } from '../server/call-arbiter.js';
 import { openManualStopLedger } from '../server/manual-stop-ledger.js';
@@ -8,7 +11,8 @@ const scope = 'session:stop-turn-test';
 const target = turnId => ({ epoch: 1, turnId });
 
 function setup(t, hooks = {}) {
-  const ledger = openManualStopLedger(':memory:');
+  const directory = mkdtempSync(join(tmpdir(), 'claw-stop-turn-'));
+  const ledger = openManualStopLedger(directory);
   ledger.bind(scope, 0, { runtimeInstanceId: 'test-runtime', sessionId: 'test-session' });
   const calls = [];
   const agent = new Agent({ name: 'Stop turn test', llm: {
@@ -31,7 +35,10 @@ function setup(t, hooks = {}) {
   } });
   t.after(async () => {
     hooks.release?.();
-    try { await arbiter.close(); await agent.dispose(); } finally { ledger.close(); }
+    try { await arbiter.close(); await agent.dispose(); } finally {
+      ledger.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
   function dispatch(op) {
     const decision = arbiter.stopTurn({ operationId: op.operationId, turnId: op.target.turnId });

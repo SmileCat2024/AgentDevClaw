@@ -38,8 +38,7 @@ import { promises as fs } from 'fs';
 
 import { AGENT_USER_CONFIG_PATH, MODEL_PRESETS_PATH } from '../shared/constants.js';
 import { readJsonSafe } from '../shared/fs-helpers.js';
-import { VIEWER_ORIGIN } from '../shared/constants.js';
-import { viewerFetch } from '../shared/viewer-fetch.js';
+
 import {
   getAgentRuntime,
   listAgentRuntimes,
@@ -651,47 +650,15 @@ export function setupAcpRoutes(app, express, ctx) {
   app.post('/protoclaw/acp/coder/sessions/:clawSessionId/interrupt', express.json(), async (req, res) => {
     const clawSessionId = sanitizeSessionFragment(req.params.clawSessionId);
     try {
-      const viewerAgentId = resolveSessionViewerAgentId(ACP_AGENT_ID, clawSessionId);
-      if (!viewerAgentId) {
-        res.status(404).json({
-          ok: false,
-          code: 'runtime_not_found',
-          message: `No running coder runtime is bound to session ${clawSessionId}`,
-        });
-        return;
+      const { commandId, operationId } = req.body ?? {};
+      if (![commandId, operationId].every(value => typeof value === 'string' && value.trim() && value.length <= 512)) {
+        throw acpError(400, 'invalid_params', 'Cancellation requires commandId and operationId');
       }
-
-      // 现有 /api/agents/:id/interrupt 同链路：ViewerWorker interrupt 端点
-      // （服务端 handler 内固定下发 UDS { type: 'interrupt-agent',
-      // clearQueue: true }——同时取消 active call 与已排队 user-turn）。
-      let response;
-      try {
-        response = await viewerFetch(
-          VIEWER_ORIGIN,
-          `/api/agents/${encodeURIComponent(viewerAgentId)}/interrupt`,
-          { method: 'POST' },
-        );
-      } catch (error) {
-        res.status(502).json({
-          ok: false,
-          code: 'viewer_unreachable',
-          message: `Failed to reach ViewerWorker interrupt chain: ${String(error?.message || error)}`,
-        });
-        return;
-      }
-
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        res.status(502).json({
-          ok: false,
-          code: 'viewer_interrupt_failed',
-          message: `ViewerWorker interrupt returned ${response.status}`,
-          viewerBody: body,
-        });
-        return;
-      }
-
-      res.json({ ok: true, clawSessionId, viewerAgentId });
+      const thread = await threadIntegration.findThreadBySession(ACP_AGENT_ID, clawSessionId);
+      if (!thread) throw acpError(404, 'thread_not_found', 'The prompt thread could not be resolved');
+      const result = ctx.cancelPrompt(thread.threadId, commandId, operationId);
+      if (result.status === 'unknown') throw acpError(404, 'command_not_found', 'The prompt was not admitted');
+      res.json({ ok: true, clawSessionId, ...result });
     } catch (error) {
       res.status(Number(error?.statusCode) || 500).json({
         ok: false,

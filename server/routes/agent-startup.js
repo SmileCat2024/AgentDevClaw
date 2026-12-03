@@ -148,6 +148,7 @@ export function createAgentStartupFns(deps) {
     readViewerJson,
     exitCallbacks,
     onCoderJobDispatch,
+    manualStop,
   } = deps;
 
   async function waitForProcessExit(child, timeoutMs = PROCESS_EXIT_WAIT_MS) {
@@ -475,7 +476,13 @@ export function createAgentStartupFns(deps) {
                 const viewerAgentId = cleanSessionText(msg.viewerAgentId);
                 if (!viewerAgentId) return;
                 sharedRuntime.viewerAgentId = viewerAgentId;
-                existingShared.process.send({ ...msg, type: 'runtime-identity-accepted' });
+                try {
+                  if (manualStop) sharedRuntime.stopBinding = manualStop.bind(sharedRuntime, msg.runtimeInstanceId, threadHead);
+                  existingShared.process.send({ ...msg, type: 'runtime-identity-accepted', stopBinding: sharedRuntime.stopBinding });
+                } catch (error) {
+                  log(agent.id, `Could not bind shared runtime turn control: ${error.message}`, 'error');
+                  return;
+                }
                 if (identityQueried) {
                   // already-exists 对账响应：runtime 侧会话早已就绪，身份回填
                   // 即视为加入成功，不再等待 session-ready。
@@ -641,6 +648,7 @@ export function createAgentStartupFns(deps) {
       if (retired) {
         retired.persistenceConfirmed = persisted === true;
         retired.stopped = true;
+        manualStop?.retire(retired);
         releaseRuntimeState(retired.key);
         featureCommunicationStore.closeSession(retired.agentId, retired.selectedSessionId);
       }
@@ -652,8 +660,16 @@ export function createAgentStartupFns(deps) {
       // The child must publish its session ownership before registering with
       // ViewerWorker. Acknowledge only after the managed runtime record is
       // updated, making this the authoritative identity handoff boundary.
+      if (managedAgents.get(runtime.key) !== runtime || runtime.stopped || runtime.stopping) return;
       runtime.viewerAgentId = evt.viewerAgentId;
-      evt.accept();
+      try {
+        if (manualStop && resolvedSessionId) {
+          runtime.stopBinding = manualStop.bind(runtime, evt.runtimeInstanceId, threadHead);
+        }
+        evt.accept(runtime.stopBinding);
+      } catch (error) {
+        log(agent.id, `Could not bind runtime turn control: ${error.message}`, 'error');
+      }
     });
 
     child.on('output', ({ stream, text }) => {
@@ -690,6 +706,7 @@ export function createAgentStartupFns(deps) {
         rt.exitCode = code;
         rt.signalCode = signal || child.signalCode || null;
         rt.stopped = true;
+        manualStop?.retire(rt);
         releaseRuntimeState(rt.key);
         if (rt.selectedSessionId) featureCommunicationStore.closeSession(rt.agentId || agent.id, rt.selectedSessionId);
         if (deliberate && rt.selectedSessionId) {

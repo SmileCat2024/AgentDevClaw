@@ -28,7 +28,6 @@ import {
   // internal exports for testing
   loadDispatchSchedules,
   saveDispatchSchedules,
-  pushDispatchMessage,
   emitDispatchReadyEvent,
   cancelEventTrigger,
   fireDispatchNow,
@@ -95,6 +94,10 @@ function makeMockCtx(overrides = {}) {
       calls.startManagedAgent.push({ agent, sessionId, opts });
     },
     waitForManagedRuntimeReady: async () => true,
+    submitScheduledInput(agentId, sessionId, turn) {
+      (calls.scheduledInputs ??= []).push({ agentId, sessionId, turn });
+      return { inputId: turn.sourceRef };
+    },
     activatePrebuiltSession: async (agentId, sessionId) => {
       calls.activatePrebuiltSession = calls.activatePrebuiltSession || [];
       calls.activatePrebuiltSession.push({ agentId, sessionId });
@@ -252,54 +255,6 @@ describe('Dispatch module — schedule persistence', () => {
   });
 });
 
-describe('Dispatch module — message queue', () => {
-  beforeEach(() => dispatchSetup());
-  afterEach(() => dispatchTeardown());
-
-  it('pushDispatchMessage queues message when no poll pending', () => {
-    const runtimeKey = 'test-agent::__protoclaw-no-session__';
-    pushDispatchMessage(runtimeKey, 'hello', 'sched-1');
-    const queue = getDispatchState().dispatchQueue.get(runtimeKey);
-    assert.ok(queue);
-    assert.equal(queue.length, 1);
-    assert.equal(queue[0].text, 'hello');
-    assert.equal(queue[0].scheduleId, 'sched-1');
-  });
-
-  it('pushDispatchMessage appends to existing queue', () => {
-    const runtimeKey = 'test-agent::__protoclaw-no-session__';
-    pushDispatchMessage(runtimeKey, 'first');
-    pushDispatchMessage(runtimeKey, 'second');
-    const queue = getDispatchState().dispatchQueue.get(runtimeKey);
-    assert.equal(queue.length, 2);
-    assert.equal(queue[0].text, 'first');
-    assert.equal(queue[1].text, 'second');
-  });
-
-  it('pushDispatchMessage resolves immediately if poll is pending', () => {
-    const runtimeKey = 'poll-agent::sess-1';
-    let resolvedMsg = null;
-    getDispatchState().dispatchPendingPolls.set(runtimeKey, (msg) => {
-      resolvedMsg = msg;
-    });
-    pushDispatchMessage(runtimeKey, 'instant delivery', 'sched-x');
-    assert.ok(resolvedMsg);
-    assert.equal(resolvedMsg.text, 'instant delivery');
-    // poll should have been consumed
-    assert.ok(!getDispatchState().dispatchPendingPolls.has(runtimeKey));
-    // queue should NOT have the message (it was delivered directly)
-    assert.ok(!getDispatchState().dispatchQueue.has(runtimeKey));
-  });
-
-  it('pushDispatchMessage generates unique message ids', () => {
-    const runtimeKey = 'uniq-agent::__protoclaw-no-session__';
-    pushDispatchMessage(runtimeKey, 'a');
-    pushDispatchMessage(runtimeKey, 'b');
-    const queue = getDispatchState().dispatchQueue.get(runtimeKey);
-    assert.notEqual(queue[0].id, queue[1].id);
-  });
-});
-
 describe('Dispatch module — emitDispatchReadyEvent', () => {
   beforeEach(() => dispatchSetup());
   afterEach(() => dispatchTeardown());
@@ -353,7 +308,7 @@ describe('Dispatch module — emitDispatchReadyEvent', () => {
     assert.equal(s.status, 'pending');
   });
 
-  it('fires schedule with matching sessionId', () => {
+  it('fires schedule with matching sessionId', async () => {
     const s = makePendingSchedule({
       id: 'ready-5',
       targetAgentId: 'ph',
@@ -361,7 +316,7 @@ describe('Dispatch module — emitDispatchReadyEvent', () => {
       trigger: { type: 'on-ready' },
     });
     getDispatchState().dispatchSchedules.set(s.id, s);
-    emitDispatchReadyEvent('ph', 'sess-42');
+    await emitDispatchReadyEvent('ph', 'sess-42');
     assert.equal(s.status, 'fired');
   });
 
@@ -528,9 +483,8 @@ describe('Dispatch module — fireDispatchNow (send_message)', () => {
     assert.ok(s.firedAt);
     assert.ok(s.awaitingResponseSince);
     assert.ok(s.envelopeId, 'should create envelope');
-    // message should be queued for the resolved runtime key
-    const queue = getDispatchState().dispatchQueue.get('ph::sess-1');
-    assert.ok(queue?.some(m => m.scheduleId === s.id), 'message should be queued for ph::sess-1');
+    assert.deepEqual(ctx._calls.scheduledInputs.map(({ agentId, sessionId, turn }) => [agentId, sessionId, turn.text]),
+      [['ph', 'sess-1', 'hello dispatch']]);
   });
 
   it('send_message with targets array fires all targets', async () => {
@@ -611,7 +565,7 @@ describe('Dispatch module — restoreDispatchSchedulesOnBoot', () => {
     assert.ok(getDispatchState().dispatchTimers.has('boot-timer-1'));
   });
 
-  it('fires expired timer schedules immediately', () => {
+  it('fires expired timer schedules immediately', async () => {
     const s = makePendingSchedule({
       id: 'boot-expired-1',
       trigger: { type: 'timer' },
@@ -621,10 +575,9 @@ describe('Dispatch module — restoreDispatchSchedulesOnBoot', () => {
     });
     getDispatchState().dispatchSchedules.set(s.id, s);
 
-    restoreDispatchSchedulesOnBoot();
-
-    // fireDispatchNow is async, status should change from pending
-    assert.notEqual(s.status, 'pending');
+    await restoreDispatchSchedulesOnBoot();
+    assert.equal(s.status, 'fired');
+    assert.equal(s.admittedInputs.length, 1);
   });
 
   it('counts on-boot schedules without firing', () => {
@@ -760,40 +713,6 @@ describe('Dispatch module — route handlers', () => {
     assert.equal(state.dispatchRuntimeActivity.get(key).status, 'active');
   });
 
-  it('GET /dispatch/poll replaces an older waiter without removing the newer one', () => {
-    const handlers = mockApp._routes['GET /protoclaw/dispatch/poll'];
-    const handler = handlers[handlers.length - 1];
-    const firstReq = makeMockReq({ agentId: 'poll-agent', sessionId: 'sess-1', timeout: '25' });
-    const firstRes = makeMockRes();
-    const secondReq = makeMockReq({ agentId: 'poll-agent', sessionId: 'sess-1', timeout: '25' });
-    const secondRes = makeMockRes();
-
-    handler(firstReq, firstRes);
-    handler(secondReq, secondRes);
-
-    assert.equal(firstRes.statusCode, 204);
-    assert.equal(firstRes.ended, true);
-
-    const runtimeKey = 'poll-agent::sess-1';
-    pushDispatchMessage(runtimeKey, 'delivered to newest waiter');
-    assert.equal(secondRes.body.text, 'delivered to newest waiter');
-    assert.ok(!getDispatchState().dispatchPendingPolls.has(runtimeKey));
-  });
-
-  it('GET /dispatch/poll removes its waiter when the request closes', () => {
-    const handlers = mockApp._routes['GET /protoclaw/dispatch/poll'];
-    const handler = handlers[handlers.length - 1];
-    const req = makeMockReq({ agentId: 'poll-agent', sessionId: 'sess-1', timeout: '25' });
-    const res = makeMockRes();
-
-    handler(req, res);
-    req.emit('close');
-
-    assert.ok(!getDispatchState().dispatchPendingPolls.has('poll-agent::sess-1'));
-    assert.equal(res.body, null);
-    assert.equal(res.ended, false);
-  });
-
   it('POST /dispatch/agent_status returns 400 without agentId', () => {
     const handler = mockApp._routes['POST /protoclaw/dispatch/agent_status'];
     const mainHandler = handler[handler.length - 1];
@@ -802,87 +721,6 @@ describe('Dispatch module — route handlers', () => {
     assert.equal(res.statusCode, 400);
   });
 
-  it('POST /dispatch/respond completes a fired schedule', () => {
-    const s = makePendingSchedule({
-      id: 'route-respond-1',
-      status: 'fired',
-      targetAgentId: 'ph',
-      targetSessionId: 'sess-1',
-    });
-    getDispatchState().dispatchSchedules.set(s.id, s);
-
-    const handler = mockApp._routes['POST /protoclaw/dispatch/respond'];
-    const mainHandler = handler[handler.length - 1];
-    const res = makeMockRes();
-    mainHandler({
-      body: { scheduleId: 'route-respond-1', response: 'done' },
-    }, res);
-
-    assert.equal(s.status, 'completed');
-    assert.equal(s.result, 'done');
-    assert.equal(res.body.ok, true);
-  });
-
-  it('POST /dispatch/respond marks error as failed', () => {
-    const s = makePendingSchedule({
-      id: 'route-respond-err',
-      status: 'fired',
-    });
-    getDispatchState().dispatchSchedules.set(s.id, s);
-
-    const handler = mockApp._routes['POST /protoclaw/dispatch/respond'];
-    const mainHandler = handler[handler.length - 1];
-    const res = makeMockRes();
-    mainHandler({
-      body: { scheduleId: 'route-respond-err', error: 'something broke' },
-    }, res);
-
-    assert.equal(s.status, 'failed');
-    assert.equal(s.result, 'something broke');
-  });
-
-  it('POST /dispatch/respond handles repeating schedule', () => {
-    const s = makePendingSchedule({
-      id: 'route-repeat-1',
-      status: 'fired',
-      repeatInterval: 60,
-      loopFiredCount: 0,
-      loopMaxCount: 3,
-    });
-    getDispatchState().dispatchSchedules.set(s.id, s);
-
-    const handler = mockApp._routes['POST /protoclaw/dispatch/respond'];
-    const mainHandler = handler[handler.length - 1];
-    const res = makeMockRes();
-    mainHandler({
-      body: { scheduleId: 'route-repeat-1', response: 'ok' },
-    }, res);
-
-    // Should re-arm (not complete yet — loopFiredCount 1 < maxCount 3)
-    assert.equal(s.status, 'pending');
-    assert.equal(s.loopFiredCount, 1);
-  });
-
-  it('POST /dispatch/respond completes repeating at max count', () => {
-    const s = makePendingSchedule({
-      id: 'route-repeat-max',
-      status: 'fired',
-      repeatInterval: 60,
-      loopFiredCount: 2,
-      loopMaxCount: 3,
-    });
-    getDispatchState().dispatchSchedules.set(s.id, s);
-
-    const handler = mockApp._routes['POST /protoclaw/dispatch/respond'];
-    const mainHandler = handler[handler.length - 1];
-    const res = makeMockRes();
-    mainHandler({
-      body: { scheduleId: 'route-repeat-max', response: 'final' },
-    }, res);
-
-    assert.equal(s.status, 'completed');
-    assert.equal(s.loopFiredCount, 3);
-  });
 });
 
 describe('Dispatch module — fireSingleTarget', () => {

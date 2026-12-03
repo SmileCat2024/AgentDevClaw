@@ -1,6 +1,6 @@
 import { VIEWER_ORIGIN } from './constants.js';
 import { viewerAuthHeaders } from './viewer-fetch.js';
-import { RequestTargetError, resolveRuntimeTarget } from './request-target.js';
+import { parseRemoteNamespace, RequestTargetError, resolveRuntimeTarget } from './request-target.js';
 import { forwardBase } from './remote-forward.js';
 import { getProxyConnectionLookup, getProxyRemoteAuthSessions } from './proxy.js';
 import {
@@ -31,6 +31,7 @@ export class UserTurnDeliveryError extends LocalOperationError {
     traceId,
     cause,
     resultUnknown,
+    inputId,
   } = {}) {
     super(message, {
       code,
@@ -46,6 +47,7 @@ export class UserTurnDeliveryError extends LocalOperationError {
       transport: code === 'delivery_unavailable',
     });
     this.name = 'UserTurnDeliveryError';
+    this.inputId = inputId;
   }
 }
 
@@ -88,6 +90,13 @@ export async function submitUserTurn({
   let target;
   try {
     target = resolveRuntimeTarget({ agentId }, { viewerOrigin, findConnection });
+    const remoteSession = typeof sessionId === 'string' ? parseRemoteNamespace(sessionId) : null;
+    if (remoteSession) {
+      if (target.scope !== 'remote' || remoteSession.connectionId !== target.connectionId) {
+        throw new RequestTargetError('Target runtime and session must belong to the same host');
+      }
+      sessionId = remoteSession.agentId;
+    }
   } catch (error) {
     if (error instanceof RequestTargetError) {
       throw new UserTurnDeliveryError(error.message, {
@@ -182,11 +191,14 @@ export async function submitUserTurn({
     });
   }
   if (!response.ok) {
-    const code = result?.code || 'delivery_failed';
+    const code = ['command_cancelled', 'input_conflict'].includes(result?.legacyCode)
+      ? result.legacyCode : result?.code || 'delivery_failed';
     throw new UserTurnDeliveryError(result?.error || `User turn delivery failed: HTTP ${response.status}`, {
       code,
       status: response.status || 502,
-      retryable: result?.retryable ?? (code !== 'invalid_input' && code !== 'input_mode_conflict' && code !== 'command_cancelled'),
+      retryable: result?.retryable ?? !['invalid_input', 'input_mode_conflict', 'command_cancelled', 'input_conflict'].includes(code),
+      ...(code === 'command_cancelled' && typeof (result?.inputId ?? result?.id) === 'string'
+        ? { inputId: result.inputId ?? result.id } : {}),
       ...metadata,
     });
   }

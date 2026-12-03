@@ -48,7 +48,7 @@ export function issueManagedSpawnTicket({ agentId, sessionId, onRegister }) {
  * 通过则先移除（保证一次性，即使 onRegister 抛错也不可重放）再回调；
  * 不通过返回 null，由调用方决定拒绝语义。
  */
-export async function consumeManagedSpawnTicket({ ticket, agentId, sessionId, viewerAgentId }) {
+export async function consumeManagedSpawnTicket({ ticket, agentId, sessionId, viewerAgentId, runtimeInstanceId }) {
   if (!ticket) return null;
   const entry = pendingTickets.get(ticket);
   if (!entry) return null;
@@ -60,7 +60,7 @@ export async function consumeManagedSpawnTicket({ ticket, agentId, sessionId, vi
     return null;
   }
   pendingTickets.delete(ticket);
-  const result = await entry.onRegister(viewerAgentId);
+  const result = await entry.onRegister(viewerAgentId, runtimeInstanceId);
   return { ok: true, result };
 }
 

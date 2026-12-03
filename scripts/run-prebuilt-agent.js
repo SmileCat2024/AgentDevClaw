@@ -24,6 +24,7 @@ import { enqueueOrderedProjection } from './post-call-sync.js';
 import { mapEnvelopeToTurnEvent } from './turn-event-mapping.js';
 import { createTurnEventBus } from '../server/shared/turn-event-bus.js';
 import { CallArbiter } from '../server/call-arbiter.js';
+import { createRuntimeTurnControl } from './runtime-turn-control.js';
 import { createRuntimeIPC } from './runtime-im-bridge.js';
 import { createCoderJobExecution } from './coder-job-execution.js';
 import { createCoderJobFollowup } from './coder-job-followup.js';
@@ -301,9 +302,10 @@ const NEXT_TURN_ACTIONS = [
 const sessions = new Map();
 
 // ── Shared postJson utility ────────────────────────────────────
-async function postJson(pathname, payload) {
+async function postJson(pathname, payload, signal) {
   const response = await fetch(`${SERVER_ORIGIN}${pathname}`, {
     method: 'POST',
+    signal,
     headers: internalAuthHeaders({
       'content-type': 'application/json',
     }),
@@ -328,6 +330,7 @@ async function registerManagedRuntimeWithPlatform(viewerAgentId, identity) {
     viewerAgentId,
     agentId: identity.agentId,
     sessionId: identity.sessionId,
+    runtimeInstanceId,
     ticket: cleanValue(process.env.PROTOCLAW_RUNTIME_TICKET),
   };
   const deadline = Date.now() + RUNTIME_REGISTER_TIMEOUT_MS;
@@ -336,9 +339,9 @@ async function registerManagedRuntimeWithPlatform(viewerAgentId, identity) {
   while (true) {
     attempt += 1;
     try {
-      await postJson('/protoclaw/runtime/register', payload);
+      const reply = await postJson('/protoclaw/runtime/register', payload);
       console.log('[ProtoClaw Runtime] ✓ 平台注册完成（ticket 身份交接）');
-      return;
+      return reply.stopBinding;
     } catch (error) {
       const message = String(error?.message || error);
       if (/ticket/i.test(message)) {
@@ -458,22 +461,6 @@ class SessionLifecycle {
       ...action,
       data: { availableCallIndices, ...(lastActionError ? { lastActionError } : {}) },
     }));
-  }
-
-  async cancelThreadCommands(commands) {
-    if (!this.sessionId || !Array.isArray(commands)) return;
-    for (const identity of commands) {
-      if (!identity || typeof identity.commandId !== 'string' || typeof identity.threadId !== 'string'
-        || !Number.isInteger(identity.headGeneration)) continue;
-      try {
-        await postJson(`/protoclaw/threads/${encodeURIComponent(identity.threadId)}/commands/${encodeURIComponent(identity.commandId)}/cancel`, {
-          headGeneration: identity.headGeneration,
-          source: 'user_interrupt',
-        });
-      } catch (error) {
-        console.warn(`[ProtoClaw Runtime] durable command cancellation failed (${identity.commandId}):`, error?.message || error);
-      }
-    }
   }
 
   async reportThreadEvent(event) {
@@ -681,6 +668,7 @@ class SessionLifecycle {
     // 换头提交后调用本分支，Agent 采纳身份并向 Viewer 重注册，fencing
     // 对齐后线程指令才可投递。带 requestId 时回执（requestRuntimeAck 等待）。
     if (msg.type === 'adopt-thread-head') {
+      if (msg.stopBinding) this.stopBinding = msg.stopBinding;
       const adopted = await this.agent?.adoptThreadHeadIdentity?.({
         threadId: msg.threadId,
         headGeneration: msg.headGeneration,
@@ -788,8 +776,12 @@ class SessionLifecycle {
     if (this.agent) {
       // Settle calls and admitted host mutations before the final snapshot. Both
       // shared and isolated runtimes acknowledge only after this whole sequence.
-      if (this.callArbiter) await this.callArbiter.close();
-      else await this.agent.quiesce();
+      try {
+        if (this.callArbiter) await this.callArbiter.close();
+        else await this.agent.quiesce();
+      } finally {
+        this.turnControl?.close();
+      }
       await Promise.allSettled([...this._hostRequests]);
       await this._commsSaveChain;
       // restoreFailed（快照恢复失败）不执行最终保存：内存里只有残缺的恢复
@@ -1082,8 +1074,9 @@ SessionLifecycle.prototype.start = async function () {
       agentId: this.managedRuntimeIdentity.agentId,
       sessionId: this.managedRuntimeIdentity.sessionId,
       viewerAgentId: this.agent.agentId,
+      runtimeInstanceId,
     };
-    await new Promise((resolve, reject) => {
+    this.stopBinding = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         process.off('message', onMessage);
         reject(new Error('Managed runtime identity acknowledgement timed out'));
@@ -1095,7 +1088,7 @@ SessionLifecycle.prototype.start = async function () {
           || message.viewerAgentId !== this.agent.agentId) return;
         clearTimeout(timer);
         process.off('message', onMessage);
-        resolve();
+        resolve(message.stopBinding);
       };
       process.on('message', onMessage);
       process.send(identity, (error) => {
@@ -1109,7 +1102,13 @@ SessionLifecycle.prototype.start = async function () {
     // ADR-0037 M6：容器形态的身份交接经注册协议（本地为上方 IPC 握手）。
     // viewerAgentId 已由框架分配（Agent 构造时），注册 accepted 即等价
     // runtime-identity-accepted。
-    await registerManagedRuntimeWithPlatform(this.agent.agentId, this.managedRuntimeIdentity);
+    this.stopBinding = await registerManagedRuntimeWithPlatform(this.agent.agentId, this.managedRuntimeIdentity);
+  }
+  if (this.sessionId && this.managedRuntimeIdentity && !this.stopBinding) {
+    throw new Error('Managed runtime did not receive a host turn binding');
+  }
+  if (this.stopBinding) {
+    this.agent.setRuntimeInputIdentity({ ...this.agent.getRuntimeInputIdentity(), hostOwnedInput: true });
   }
   await this.agent.withViewer(this.agentName, VIEWER_PORT, false, {
     projectRoot: PROTOCLAW_ROOT,
@@ -1245,7 +1244,15 @@ SessionLifecycle.prototype.start = async function () {
   }
 
   // ── CallArbiter ──
-  this.callArbiter = new CallArbiter(this.agent, {
+  if (this.stopBinding) {
+    this.turnControl = createRuntimeTurnControl({
+      post: (pathname, payload, signal) => postJson(pathname, payload, signal ? AbortSignal.any([signal, AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000)),
+      getBinding: () => this.stopBinding,
+      getViewerId: () => this.agent.agentId,
+      getArbiter: () => this.callArbiter,
+    });
+  }
+  this.callArbiter = new CallArbiter(this.agent, { turnControl: this.turnControl,
     runInTurn: (envelope, run) => this.coderJobExecution ? this.coderJobExecution.runInTurn(envelope, run) : run(),
   });
   if (this.runtime.coderShellWakeup) {
@@ -1321,19 +1328,12 @@ SessionLifecycle.prototype.start = async function () {
     }
   });
 
-  // Per-agent interrupt handler
   const self = this;
-  DebugHub.getInstance().setInterruptHandler(this.agent?.agentId, async (_targetAgentId, clearQueue, cancelledCommands) => {
-    if (!self.callArbiter) return;
-    const result = self.callArbiter.interruptActive('cancelled by interrupt', { clearQueue, retainReminders: true });
-    self.coderJobExecution?.onUserInterrupt(result);
-    if (Array.isArray(cancelledCommands) && cancelledCommands.length > 0) {
-      await self.cancelThreadCommands(cancelledCommands);
-    }
-    if (result.active || result.cleared > 0 || cancelledCommands?.length > 0) {
-      console.log(`[ProtoClaw Runtime] interrupt marked active=${result.active}, cleared=${result.cleared}, cancelledCommands=${cancelledCommands?.length || 0}`);
-    }
-  });
+  if (!this.stopBinding) {
+    DebugHub.getInstance().setInterruptHandler(this.agent?.agentId, (_targetAgentId, clearQueue) => {
+      this.callArbiter.interruptActive('cancelled by interrupt', { clearQueue, retainReminders: true });
+    });
+  }
 
   // turn 号契约（完整定义见 turn-event-mapping.js 头注释）：0-based，
   // = Agent._callIndex。callStarted 由 CallArbiter._kick() 同步 emit、
@@ -1446,8 +1446,16 @@ SessionLifecycle.prototype.start = async function () {
     return barrier;
   });
 
-  if (typeof this.agent.setCallArbiter === 'function') {
-    this.agent.setCallArbiter(this.callArbiter);
+  if (this.turnControl && typeof this.agent.setPortalInput === 'function') {
+    this.agent.setPortalInput(async (turn) => {
+      const signal = AbortSignal.any([this.turnControl.signal, AbortSignal.timeout(300_000)]);
+      const posted = await postUserTurnToViewerMailbox({
+        agentId: this.agent.agentId, viewerPort: VIEWER_PORT, turn: { ...turn, sessionId: this.sessionId, startOnly: true },
+        fetchImpl: (url, init) => fetch(url, { ...init, signal }),
+      });
+      if (!posted.ok || !posted.id) throw new Error('门户输入未获宿主回执');
+      return this.turnControl.waitForInputResult(posted.id, signal);
+    });
   }
   // 应用订阅入口（ADR-0041 决策 3）：Agent 宿主可选实现 setTurnEventBus，
   // 装配层据此把总线转交给 Feature。不实现时总线只服务宿主自身的观测，
@@ -1484,10 +1492,7 @@ SessionLifecycle.prototype.start = async function () {
 
   try {
     const dispatchFeature = this.agent.features?.get?.('claw-dispatch');
-    if (dispatchFeature && typeof dispatchFeature.startDispatchLoop === 'function') {
-      await dispatchFeature.startDispatchLoop(this.agent, this.callArbiter);
-      console.log('[ProtoClaw Runtime] ✓ 已启动 ClawDispatch loop (via arbiter)');
-    }
+    await dispatchFeature?.startDispatchStatus?.();
   } catch (error) {
     console.error('[ProtoClaw Runtime] ClawDispatch 启动失败:', error);
   }
@@ -1508,6 +1513,7 @@ SessionLifecycle.prototype.start = async function () {
     callArbiter: this.callArbiter,
     isDisposed: () => this.disposed,
     viewerPort: VIEWER_PORT,
+    hostOwned: Boolean(this.stopBinding),
   });
   this.passiveMailboxLoop.run().catch(err => {
     console.error(`[ProtoClaw Runtime] 邮箱消费循环异常退出 (session=${this.sessionId}):`, err);
@@ -1607,6 +1613,14 @@ SessionLifecycle.prototype.runInputLoop = async function (userInput) {
     if (handled.kind === 'exit') {
       console.log(`[ProtoClaw Runtime] 收到退出指令 (session=${this.sessionId})，正在关闭该 session...`);
       break;
+    }
+
+    // A managed text turn must arrive through the host mailbox. The input
+    // lease remains here only for runtime actions; never re-enqueue a stale
+    // lease response as an untracked turn.
+    if (this.stopBinding) {
+      console.warn('[ProtoClaw Runtime] Ignored a text lease response for a managed session');
+      continue;
     }
 
     try {
@@ -1741,6 +1755,7 @@ process.on('message', async (msg) => {
         agentId: session.managedRuntimeIdentity.agentId,
         sessionId: targetId,
         viewerAgentId: session.agent.agentId ?? null,
+        runtimeInstanceId,
       });
     } else {
       process.send({ type: 'session-error', sessionId: targetId, error: 'session not found in shared process' });

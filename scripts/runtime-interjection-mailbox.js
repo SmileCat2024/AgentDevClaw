@@ -126,7 +126,7 @@ export async function postUserTurnToViewerMailbox({
       // 本循环在自身 lease 刚被消费、下一 lease 尚未武装的窗口内投递，
       // 期望 delivery='queued'。'input' 意味着有其他 lease 并发武装（防御
       // 分支）：消息已被租约承接，不丢，但时序修复不成立，如实上报。
-      return { ok: true, delivery: data.delivery };
+      return { ok: true, delivery: data.delivery, ...(data.id ? { id: data.id } : {}) };
     }
     return { ok: false, status: 'viewer_rejected', error: data };
   } catch (error) {

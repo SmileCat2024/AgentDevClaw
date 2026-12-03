@@ -8,7 +8,7 @@
  * Extracted from scripts/run-prebuilt-agent.js to enable direct unit testing.
  */
 
-import { defineStateMachine, reduce } from '@agentdevjs/core';
+import { DebugHub, defineStateMachine, reduce } from '@agentdevjs/core';
 
 import { CONTINUATION_BUDGET } from './shared/constants.js';
 import { viewerFetch } from './shared/viewer-fetch.js';
@@ -285,7 +285,9 @@ export class CallArbiter {
     if (decision === 'accepted') {
       this.interruptActive('cancelled by interrupt', { clearQueue: false, cause: 'user' });
       signal.abort(new Error('cancelled by interrupt'));
-      this._agent.interrupt?.('user');
+      if (this._agent.interrupt?.('user')) {
+        DebugHub.getInstance().cancelInputRequests(this._agent.agentId, 'The bound turn was stopped');
+      }
     }
     return decision;
   }
@@ -327,7 +329,7 @@ export class CallArbiter {
    * or post-completion queue checks (e.g., maxTurns reached, call errored).
    */
   async _drainViewerQueuedInputs() {
-    if (this._closing || !this._agent?.agentId) return;
+    if (this._closing || this._turnControl || !this._agent?.agentId) return;
     const viewerPort = process.env.AGENTDEV_VIEWER_PORT || '2026';
     const viewerUrl = `http://127.0.0.1:${viewerPort}`;
     let count = 0;
@@ -550,9 +552,9 @@ export class CallArbiter {
       const turnMetadata = envelope._segmentCount === 1 ? envelope.metadata : undefined;
       const isResume = envelope._resume === true || (envelope._segmentCount === 1 && envelope.kind === 'resume');
       const turnOptions = {
+        ...(envelope.consumeQueuedInputs === false ? { consumeQueuedInputs: false } : {}),
         ...(envelope._segmentCount === 1 && envelope.kind === 'reminder' ? { kind: 'reminder' } : {}),
         ...(envelope._segmentCount === 1 && envelope.source ? { source: envelope.source } : {}),
-        ...(envelope.consumeQueuedInputs === false ? { consumeQueuedInputs: false } : {}),
         ...(envelope._segmentCount === 1 && envelope.sourceRef ? { sourceRef: envelope.sourceRef } : {}),
         ...(envelope._segmentCount === 1 && envelope.inputReceipt ? { inputReceipt: envelope.inputReceipt } : {}),
         ...(envelope._segmentCount === 1 && envelope.acknowledgeInputReceipt
