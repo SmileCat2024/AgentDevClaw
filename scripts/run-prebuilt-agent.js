@@ -1426,7 +1426,7 @@ SessionLifecycle.prototype.start = async function () {
 
     enqueueOrderedProjection(self, '_postCallSyncChain', async () => {
       await self.reportSessionItemsForTurn(messages);
-      await self.reportThreadEvent(turnEvent);
+      await self.reportThreadEvent({ ...turnEvent, turnId: envelope.id });
       for (const event of usageEvents) {
         if (reportedUsageEventIds.has(event.eventId)) continue;
         reportedUsageEventIds.add(event.eventId);

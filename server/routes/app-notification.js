@@ -20,11 +20,8 @@
  * 否则随帧下发（帧 modes 字段）——server 不感知页面焦点，前端呈现器按
  * 当下焦点态选键呈现（off 不弹 / auto 轻提示 / persistent 常驻）。
  *
- * 去重拆层：server 做事件级（同一事实只发一帧，键对齐 desktop-notify 既有
- * 完成判定的事实键：finish = agentId + finish 事件时间戳，input = agentId +
- * requestId）；前端做呈现级（既有 dedup 逻辑保留）。在线投递语义：SSE 只投
- * 在线连接（环形缓冲 + Last-Event-ID 重放照既有事件），不落全局通知历史、
- * 不做离线补投（ADR-0030 可达边界）。
+ * 完成通知在 server 与设备端均按轮次去重（ADR-0065），choice 按 requestId。
+ * SSE 使用环形缓冲支持 Last-Event-ID 重放，不落全局通知历史、不做离线补投。
  */
 
 import { resolveRequestAuth } from '../auth.js';
@@ -45,8 +42,7 @@ export const APP_NOTIFICATION_TYPES = Object.freeze({
 });
 
 // 事件级去重表（`${type}:${dedupeKey}`）。容量照 bell seen 集合先例：
-// 溢出整体清空——完成事实键带时间戳天然演进，清空至多造成极早期事实重判
-// 一次，不值得为此维护 LRU。
+// 有界在线去重，不是通知历史或持久交付账本。
 const _deliveredFactKeys = new Set();
 const DEDUP_MAX_KEYS = 500;
 
@@ -149,6 +145,7 @@ export async function deliverAppNotification({
   threadId = null,
   requestId = null,
   finishTs = null,
+  turnKey = null,
   outcomeStatus = null,
   outcomeReason = null,
   errorMessage = null,
@@ -160,8 +157,9 @@ export async function deliverAppNotification({
   const normalizedAgentId = String(agentId || '').trim();
   const normalizedRuntimeAgentId = String(runtimeAgentId || '').trim();
   if (!normalizedAgentId || !APP_NOTIFICATION_TYPES[type]) return false;
-  if (dedupeKey != null && dedupeKey !== '') {
-    const key = `${type}:${dedupeKey}`;
+  const factKey = type === 'finish' ? (turnKey ?? dedupeKey) : dedupeKey;
+  if (factKey != null && factKey !== '') {
+    const key = `${type}:${factKey}`;
     if (_deliveredFactKeys.has(key)) return false;
     if (_deliveredFactKeys.size >= DEDUP_MAX_KEYS) _deliveredFactKeys.clear();
     _deliveredFactKeys.add(key);
@@ -183,6 +181,7 @@ export async function deliverAppNotification({
     ...(threadId ? { threadId: String(threadId) } : {}),
     ...(requestId ? { requestId: String(requestId) } : {}),
     ...(finishTs ? { finishTs } : {}),
+    ...(type === 'finish' && turnKey ? { turnKey } : {}),
     ...(outcomeStatus ? { outcomeStatus: String(outcomeStatus) } : {}),
     ...(outcomeReason ? { outcomeReason: String(outcomeReason) } : {}),
     ...(errorMessage ? { errorMessage: String(errorMessage).slice(0, 500) } : {}),
@@ -331,7 +330,9 @@ export async function observeCallStatusSnapshot(kind, agentId, snapshot, opts = 
         type: 'finish',
         finishTs,
         ...(outcome || {}),
-        dedupeKey: `${targetAgentId}:${snapshot.executionTurnKey ?? finishTs}`,
+        turnKey: snapshot.executionTurnKey ? `execution:${snapshot.executionTurnKey}` : null,
+        // Legacy runtimes do not emit execution-finished. Preserve their existing dedup scope.
+        dedupeKey: `legacy:${agentId}:${finishTs}`,
         ...opts,
       });
       return;
@@ -360,20 +361,11 @@ export async function observeCallStatusSnapshot(kind, agentId, snapshot, opts = 
  * cancelled 不是完成新闻（用户/宿主自己打断的），跳过；suspended（等后台
  * 任务唤醒的挂起轮次，ADR-0019）同理跳过——判定经 isFinishNews，与快照
  * 路径同源（见 isFinishNews 头注）；completed 与 failed 照 finish 语义
- * 投递。dedupe 键绑定轮次事实（agentId + threadId +
- * 状态 + 轮次号），同一轮次只投一次；权限判定与三层判定链同源
- * （notifications.finish）。fact 形状见 thread-routes.js onTurnTerminalFact
- * 注释。自捕获错误：感知失败只留痕，绝不打断上报链。
+ * 投递。轮次键使用执行实例和整轮 ID，避免回滚后复用历史轮号造成误去重。
+ * 旧上报缺少整轮 ID 时，兼容使用会话内的历史轮号，不跨会话合并。
  *
- * 呈现素材补齐（fact 只有工作空间粒度 agentId + 框架 sessionId，而快照
- * 路径的帧带 runtimeAgentId 会话粒度定位）：前端呈现器的焦点判定 / 会话
- * 条目查找 / messages 预览 / 点击导航全部按 runtimeAgentId 设计，丢失它
- * 会把「哪个会话完成」抹平成「哪个工作空间完成」（deliverAppNotification
- * 头注同一教训）。opts.resolveRuntimeAgentId / resolveSessionTitle 由
- * server.js 装配注入（进程内注册表 + 共享会话索引，零跨进程 IO）；解析
- * 失败或未注入不阻塞投递——帧仍带 title/body/threadId，前端走帧内素材
- * 兜底。finishTs 在投递时打点：同一帧重放值相同（前端事件级去重挡住）、
- * 不同轮次值不同（连续完成的两轮各自成帧，不被 30s 窗口吞掉）。
+ * 运行实例和会话标题由宿主补齐，供设备端焦点判定和导航。查不到时仍可用
+ * threadId 和帧内摘要呈现。感知失败只留痕，不打断上报链。
  */
 export async function observeThreadTurnFact(fact, opts = {}) {
   try {
@@ -384,8 +376,12 @@ export async function observeThreadTurnFact(fact, opts = {}) {
     // 挂起不是完成（ADR-0019）：等后台任务唤醒的轮次，完成事实由终局
     // 轮次承载。判定经 isFinishNews——与快照路径同源（见其头注）。
     if (!isFinishNews({ status: fact.status, suspended: fact.suspended === true })) return;
-    const turnKey = Number.isInteger(fact.turn) ? String(fact.turn) : 'none';
     const sessionId = String(fact?.sessionId || '').trim();
+    const turnKey = fact.runtimeInstanceId && fact.turnId
+      ? `execution:${fact.runtimeInstanceId}:${fact.turnId}`
+      : sessionId && Number.isInteger(fact.turn)
+        ? `legacy-thread:${JSON.stringify([agentId, threadId, sessionId, fact.turn])}`
+        : null;
     let runtimeAgentId = null;
     let sessionTitle = null;
     if (sessionId) {
@@ -409,7 +405,7 @@ export async function observeThreadTurnFact(fact, opts = {}) {
         : {}),
       outcomeStatus: fact.status === 'failed' ? 'failed' : 'completed',
       ...(fact?.error?.message ? { errorMessage: String(fact.error.message) } : {}),
-      dedupeKey: `${agentId}:${threadId}:${fact.status}:${turnKey}`,
+      turnKey,
       ...opts,
     });
   } catch (error) {

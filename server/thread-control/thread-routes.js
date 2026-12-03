@@ -51,7 +51,7 @@ const TURN_TERMINAL_FACT_STATUS = Object.freeze({
  *   publishThreadEvent，无订阅者时 no-op）
  * @param {Function} [options.onTurnTerminalFact] 轮次终态事实订阅钩子（ADR-0042
  *   决策 4）：async (fact) => void，fact 携带 {threadId, agentId, sessionId,
- *   runtimeInstanceId, status: completed|failed|cancelled, turn, source?,
+ *   runtimeInstanceId, status: completed|failed|cancelled, turn, turnId?, source?,
  *   sourceRef?, resultText?, error?, usage?, suspended?, pendingWakeups?}。
  *   SSE 事实帧（thread.turn-*）由本模块直接发布；领域订阅方（OS 通知、IM
  *   relay）经此钩子接入，同步调用（订阅方自管理异步与错误），不传则无订阅方。
@@ -259,6 +259,7 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
         runtimeInstanceId: typeof runtimeInstanceId === 'string' && runtimeInstanceId ? runtimeInstanceId : null,
         status,
         turn: Number.isInteger(event?.turn) ? event.turn : null,
+        ...(typeof event?.turnId === 'string' && event.turnId ? { turnId: event.turnId } : {}),
         ...(typeof event?.source === 'string' && event.source ? { source: event.source } : {}),
         ...(typeof event?.sourceRef === 'string' && event.sourceRef ? { sourceRef: event.sourceRef } : {}),
         ...(typeof event?.resultText === 'string' && event.resultText ? { resultText: event.resultText } : {}),

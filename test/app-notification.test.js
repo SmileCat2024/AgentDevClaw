@@ -464,6 +464,22 @@ describe('observeCallStatusSnapshot', () => {
     assert.equal(frame.data.outcomeStatus, 'completed');
   });
 
+  it('publishes distinct execution turn keys even when terminal timestamps match', async () => {
+    const agentId = 'observe-turn-key';
+    const opts = { requireAgent, settingsPath: path.join(DATA_DIR, 'turn-key-settings.json') };
+    const snapshot = finishSnapshot(1710000000777);
+    await observeCallStatusSnapshot('notification', agentId, { ...snapshot, executionTurnKey: 'worker-a:turn-a' }, opts);
+    await observeCallStatusSnapshot('notification', agentId, { ...snapshot, executionTurnKey: 'worker-a:turn-a' }, opts);
+    await observeCallStatusSnapshot('notification', agentId, {
+      ...snapshot, executionTurnKey: 'worker-a:turn-b',
+      event: { ...snapshot.event, data: { status: 'failed', reason: 'error' } },
+    }, opts);
+    const second = await waitAppNotificationFrame((f) => f.data.agentId === agentId && f.data.outcomeStatus === 'failed');
+    assert.ok(second, 'the second terminal event was published');
+    const frames = parseFrames(sse.streamText).filter((f) => f.event === 'app-notification' && f.data.agentId === agentId);
+    assert.deepEqual(frames.map((f) => f.data.turnKey), ['execution:worker-a:turn-a', 'execution:worker-a:turn-b']);
+  });
+
   it('publishes failed outcome and error details without changing the notification type', async () => {
     const agentId = 'observe-failed';
     const snapshot = {
@@ -753,7 +769,22 @@ describe('observeThreadTurnFact', () => {
     assert.equal(frames().length, before);
   });
 
-  it('dedupes per turn fact: same thread+turn+status delivers once', async () => {
+  it('uses execution identity rather than a reused history position for thread finishes', async () => {
+    const fact = {
+      threadId: 'wt-reused-turn', agentId: 'tt-reused-turn', sessionId: 's1',
+      runtimeInstanceId: 'worker-a', status: 'completed', turn: 2, turnId: 'envelope-a', resultText: 'first result',
+    };
+    const opts = { requireAgent, settingsPath: path.join(DATA_DIR, 'thread-turn-key-settings.json') };
+    await observeThreadTurnFact(fact, opts);
+    await observeThreadTurnFact(fact, opts);
+    await observeThreadTurnFact({ ...fact, turnId: 'envelope-b', resultText: 'second result' }, opts);
+    const second = await waitAppNotificationFrame((f) => f.data.agentId === fact.agentId && f.data.body === 'second result');
+    assert.ok(second, 'a new execution at the old history position was not lost');
+    const frames = parseFrames(sse.streamText).filter((f) => f.event === 'app-notification' && f.data.agentId === fact.agentId);
+    assert.deepEqual(frames.map((f) => f.data.turnKey), ['execution:worker-a:envelope-a', 'execution:worker-a:envelope-b']);
+  });
+
+  it('dedupes legacy thread facts for the same session and history position', async () => {
     const fact = {
       threadId: 'wt-d', agentId: 'tt-dedupe', sessionId: 's1', status: 'completed', turn: 9,
     };

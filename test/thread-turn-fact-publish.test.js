@@ -81,7 +81,7 @@ describe('thread turn fact publish (POST /protoclaw/thread_events)', () => {
       agentId: AGENT,
       sessionId: 'tf-s1',
       runtimeInstanceId: 'rt-1',
-      event: { type: 'turn.completed', turn: 3, source: 'qq', sourceRef: 'msg-42', resultText: '修复完成' },
+      event: { type: 'turn.completed', turn: 3, turnId: 'env-turn-3', source: 'qq', sourceRef: 'msg-42', resultText: '修复完成' },
     });
 
     assert.equal(res.statusCode, 200);
@@ -102,6 +102,8 @@ describe('thread turn fact publish (POST /protoclaw/thread_events)', () => {
     assert.equal(facts[0].status, 'completed');
     assert.equal(facts[0].resultText, '修复完成');
     assert.equal(facts[0].sessionId, 'tf-s1');
+    assert.equal(facts[0].runtimeInstanceId, 'rt-1');
+    assert.equal(facts[0].turnId, 'env-turn-3');
   });
 
   it('failed turn publishes turn-failed frame with structured error', async () => {

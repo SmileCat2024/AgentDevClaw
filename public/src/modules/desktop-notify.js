@@ -11,18 +11,17 @@
  *      runtimeAgentId）。persistent 常驻挂起（requireInteraction / 壳内
  *      Reminder toast）；auto 轻提示自动收进通知中心。旧帧缺失 modes 时
  *      兜底 auto）；
- *   2. 呈现级去重（finish/input 事件幂等 + 30s 并发窗口；reminder 等
- *      主动投递帧同帧只弹一次——server 逐条投无事件级键，重放防护在前端）；
- *   3. 通知文案组装（fetch 最后回复做正文预览、markdown 剥离截断）；
+ *   2. 呈现级去重（finish 按轮次；input 按 requestId；reminder 等主动投递帧
+ *      由设备端防重放）；
+ *   3. 通知文案组装（从帧取正文预览、剥离 markdown 并截断）；
  *   4. Tauri/Web 通知权限处理与 toast 点击导航。
  *
  * 帧语义（server 侧已保证）：type=finish 的完成事实已排除挂起（ADR-0019）
  * 与接续移交（cancelled + interruptedBy=context_rotation，轮次由 successor
- * 的 finish 通知承载完成事实）且按 agentId+finishTs 事件级去重。finish 帧
- * 有两条来源：runtime 状态快照（带会话粒度 runtimeAgentId）与线程轮次
- * 事实（ADR-0042，线程宿主走此路径；帧带 threadId + title + body 交付
- * 文本，server 补 runtimeAgentId / finishTs；呈现器以条目/消息接口为主、
- * 帧内素材兜底）。type=input 的 choice 请求按
+ * 的 finish 通知承载完成事实）。两条来源（执行结局事件、线程轮次事实）
+ * 都由 server 下发 turnKey，同轮去重不依赖开始状态（ADR-0065）。线程帧还
+ * 可携带 threadId、title 和本轮交付文本，供导航与通知呈现。
+ * type=input 的 choice 请求按
  * agentId+requestId 去重；type=reminder 等主动投递类透传 APP 文案，server
  * 逐条投不做事件级去重（每次 POST 都是新事实）。
  * SSE 断连重连的 Last-Event-ID 重放会再次投递同帧，由本模块呈现级去重
@@ -44,17 +43,11 @@
  *   desktop/main.rs on_activated 经 webview eval 调用）
  */
 
-/* ── Dedup: 呈现级去重（ADR-0030 拆层的前端半边）──
- * Map 存储 normId → { at, finishTs }（at=标记写入时刻，finishTs=帧携带的
- * 完成事件时间戳，0=payload 未携带）。事件级幂等：同一 finish 帧（重放 /
- * 多路径并发）finishTs 相同只弹一次；30s 时间窗口保留为并发防护与无
- * 时间戳 payload 的 fallback。新一轮 call.start 清空旧记录
- * （_markAgentCallStartedForNotify，所有开始入口汇聚）。
- */
+// Retain enough presented keys to cover the server's 512-frame SSE replay buffer.
 const _notifiedFinishMap = new Map();
 
 /* ── Input request 通知去重 ──
- * 与 finish 同构：normId → { requestId, ts }。同一 requestId 30s 内不重复
+ * normId → { requestId, ts }。同一 requestId 30s 内不重复
  * 弹（重放防护）；新 requestId（新一轮 choice）替换旧条目照常弹。
  */
 const _notifiedInputRequestMap = new Map();
@@ -131,15 +124,10 @@ function _truncateForNotification(text, maxLen = 120) {
   return plain;
 }
 
-/* ── call 开始标记：新一轮 call 清除 finish 呈现状态 ──
- * 「刚刚完成」蓝灯熄灭 + dedup 记录清空：所有开始入口（SSE / 轮询 /
- * 输入 / 语音 / 切换预热）都汇聚到此处。完成后由 app-notification 帧
- * 重新走呈现流程。
- */
+/* ── call 开始标记：新一轮熄灭「刚刚完成」蓝灯，不重置通知记录 ── */
 function _markAgentCallStartedForNotify(runtimeId) {
   const normId = normalizeAgentIdentity(runtimeId);
   if (!normId) return;
-  _notifiedFinishMap.delete(normId);
   _recentlyFinishedRuntimes.delete(normId);
 }
 
@@ -173,8 +161,8 @@ function _findAgentByRuntimeId(normId) {
 }
 
 /* ── 完成通知呈现（type=finish）─────────────────────────────────────────
- * server 已判定 notifications.finish 权限、排除挂起、按 finishTs 事件级
- * 去重；此处只做设备端呈现判定与文案组装。
+ * server 已判定 notifications.finish 权限、排除挂起并按轮次去重；
+ * 此处判定设备是否呈现、拦截重放并组装文案。
  */
 async function _presentAgentFinishedNotification(payload) {
   if (typeof Notification === 'undefined') return;
@@ -191,14 +179,16 @@ async function _presentAgentFinishedNotification(payload) {
   const presentation = _resolveFramePresentation(payload, _isObservedConversation(normId));
   if (!presentation.fire) return;
 
-  // dedup（双层）：finishTs 事件幂等 + 30s 时间窗口。标记必须在任何 await
-  // 之前同步写入：重放与并发进入都靠它挡住（Tauri 通知插件忽略 tag，
-  // 重复构造会弹独立 toast）。
-  const now = Date.now();
-  const lastNotified = _notifiedFinishMap.get(normId);
-  if (lastNotified && finishTs > 0 && lastNotified.finishTs === finishTs) return;
-  if (lastNotified && (now - lastNotified.at) < 30000) return;
-  _notifiedFinishMap.set(normId, { at: now, finishTs });
+  // New frames identify the exact turn. Only legacy frames can use a timestamp
+  // to recognize replay; never suppress a conversation for a time window.
+  const turnKey = typeof payload.turnKey === 'string' && payload.turnKey
+    ? payload.turnKey
+    : finishTs > 0 ? `legacy:${JSON.stringify([normId, payload.threadId ?? null, finishTs])}` : null;
+  if (turnKey) {
+    if (_notifiedFinishMap.has(turnKey)) return;
+    _notifiedFinishMap.set(turnKey, true);
+    if (_notifiedFinishMap.size > 512) _notifiedFinishMap.delete(_notifiedFinishMap.keys().next().value);
+  }
 
   const agent = _findAgentByRuntimeId(normId);
   const agentName = (agent?.name || agent?.id || normId).trim();
@@ -245,7 +235,7 @@ async function _presentAgentFinishedNotification(payload) {
   };
   _showPersistentNotification(
     isZh ? `${agentName} ${titleSuffix}` : `${agentName} ${titleSuffix}`,
-    { body, tag: 'claw-agent-finished-' + normId, requireInteraction: presentation.persistent },
+    { body, ...(turnKey ? { tag: 'claw-agent-finished-' + turnKey } : {}), requireInteraction: presentation.persistent },
     navigateFromNotification,
     { runtimeId: normId, agentId: agent?.id, ...(threadId ? { threadId } : {}) }
   );
