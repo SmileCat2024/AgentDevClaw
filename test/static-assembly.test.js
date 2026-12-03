@@ -49,6 +49,23 @@ describe('静态装配清单：真实装配与清单一致', () => {
     assert.ok(agent.pendingFeatureMounts instanceof Map);
   });
 
+  it('仅 Coder 装配后台 Shell 收尾门禁', async () => {
+    for (const [AgentClass, enabled] of [[mainModule.default, false], [coderModule.default, true]]) {
+      const agent = agentOf(AgentClass);
+      const shell = agent.features.get('shell');
+      try {
+        const tools = await shell.getAsyncTools({ agentId: agent.agentId,
+          featureConfig: { bashPath: process.execPath, powershellEnabled: false },
+        });
+        const description = tools.find(tool => tool.name === 'bash_bg').description;
+        assert.equal(description.includes('待命也不等于完成'), enabled);
+      } finally {
+        shell.getBgRegistry()?.dispose();
+        await shell.onDestroy();
+      }
+    }
+  });
+
   it('装配取舍：coder 不挂调度桥与交互 feature，两身份保有基础读写', () => {
     const mainNames = new Set(mainModule.staticFeatureManifest.map((entry) => entry.name));
     const coderNames = new Set(coderModule.staticFeatureManifest.map((entry) => entry.name));

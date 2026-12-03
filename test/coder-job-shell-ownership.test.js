@@ -30,9 +30,14 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
     command, workdir: dir, access: shell.getBackgroundAccess(), intervalMs: 60_000, quietAfterMs: 30_000,
   });
   const modelInputs = [];
+  const standby = taskId => ({ content: 'waiting for Shell',
+    toolCalls: [{ id: `standby-${taskId}`, name: 'bg_tune', arguments: { taskId, then: 'standby' } }],
+  });
   const replies = [
     () => { register(foreign, 'foreign command'); return 'prior ordinary reply'; },
-    () => { register(owned, 'owned command'); return 'job waiting for Shell'; },
+    () => standby('bg-1'),
+    () => { register(owned, 'owned command'); return 'premature job reply'; },
+    () => standby('bg-2'),
     async () => { busy.resolve(); await release.promise; return 'ordinary reply'; },
     () => 'ordinary Shell reply',
     () => {
@@ -42,7 +47,8 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
   ];
   const agent = new Agent({ llm: { chat: async messages => {
     modelInputs.push(messages.at(-1).content);
-    return { content: await replies.shift()() };
+    const reply = await replies.shift()();
+    return typeof reply === 'string' ? { content: reply } : reply;
   } } });
   agent.setRuntimeInputIdentity(identity);
   const arbiter = new CallArbiter(agent, {
@@ -56,7 +62,7 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
   const execution = createCoderJobExecution({ agent, arbiter, registerReport: report => host.registerReport(runtime, report) });
   let lastEffect;
   arbiter.on('callFinished', turn => (lastEffect = execution.onCallFinished(turn)));
-  shell = new ShellFeature({ workspaceDir: dir, sessionId: identity.sessionId,
+  shell = new ShellFeature({ workspaceDir: dir, sessionId: identity.sessionId, requireBackgroundDisposition: true,
     scopedWakeup: { getWorkScope: execution.getWorkScope, deliver(event) {
       execution.deliverWakeup(event);
       scopeNotice.resolve(event);
@@ -79,7 +85,9 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
       recipientThreadId: 'origin', requestKey: 'key', instruction: 'do job' });
     await host.tick(thread.threadId);
     const initial = await arbiter.waitForCompletion(execution.inspect().meta.activeExecutionId);
-    assert.equal(initial.result, 'job waiting for Shell');
+    assert.equal(initial.result, 'waiting for Shell');
+    assert.match(modelInputs[1], /仍在运行：bg-1。/);
+    assert.match(modelInputs[3], /仍在运行：bg-2。/);
     assert.equal(ledger.get(jobId).result, null);
     const ordinary = runTurn('later ordinary turn');
     await busy.promise;
@@ -106,10 +114,10 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
     await host.tick(thread.threadId);
     assert.deepEqual(ledger.get(jobId).result, { outcome: 'completed', report: 'real job result' });
     assert.deepEqual(ledger.pendingAcceptance('origin').map(job => job.result.report), ['real job result']);
-    assert.match(modelInputs[3], /foreign command/);
-    assert.doesNotMatch(modelInputs[3], /owned command/);
-    assert.match(modelInputs[4], /owned command/);
-    assert.doesNotMatch(modelInputs[4], /foreign command/);
+    assert.match(modelInputs[5], /foreign command/);
+    assert.doesNotMatch(modelInputs[5], /owned command/);
+    assert.match(modelInputs[6], /owned command/);
+    assert.doesNotMatch(modelInputs[6], /foreign command/);
     assert.equal(ordinaryMail[0]?.text, 'ordinary input during owned wakeup');
   } finally {
     release.resolve();
