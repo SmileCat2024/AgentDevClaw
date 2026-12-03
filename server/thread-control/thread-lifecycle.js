@@ -8,10 +8,10 @@
  * T004 归档 = 取消性生命周期操作（ADR-001 §6 / work-thread-design §2.2）：
  *   archive requested
  *     → 写归档标记（routes / input-gateway 拒绝新 send）
- *     → seal 事务（同一 store 事务，无投递窗口）：
+ *     → 宿主输入账本封存并取消尚未确认消费的线程指令
+ *     → seal 线程记录（投影账本结果；未入账的旧 pending 同时取消）：
  *         hold 置位（阻塞 deliver / 自动补投）
- *         取消全部 pending command（保留取消原因与时间；已开始的
- *         in_flight / delivered 不动，允许自然完成）
+ *         已确认消费的指令和没有消费证据的旧 delivered 不做取消
  *         收敛 pendingSuccession 挡板（与 compact/rotation 并发的冲突
  *         响应：归档后 relay 不得继续提交消费旧 Inbox，提交点的
  *         thread_archived 预检是第二道门）
@@ -25,6 +25,7 @@
  * 不启动 runtime。
  */
 
+import { randomUUID } from 'node:crypto';
 import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
 import { withSessionOperations } from '../shared/session-operation.js';
 
@@ -56,7 +57,8 @@ export function createThreadLifecycleService({
   onArchive = null,
   publishThreadEvent = publishThreadEventDefault,
 } = {}) {
-  const { core, board, archive } = control || {};
+  const { core, board, archive, commandJournal } = control || {};
+  const transitions = new Map();
   if (!core || !board || !archive) {
     throw new Error('createThreadLifecycleService requires thread control');
   }
@@ -70,29 +72,58 @@ export function createThreadLifecycleService({
     return core.findThreadBySession(normalizedAgentId, normalizedSessionId);
   }
 
-  async function archiveThread(threadId, { reason = 'user_archive' } = {}) {
-    const normalizedThreadId = cleanId(threadId);
-    const thread = await core.getThread(normalizedThreadId);
-    if (!thread) throw lifecycleError('Thread not found', 'thread_not_found', 404);
-    if (thread.status === 'closed') {
-      throw lifecycleError('Thread is closed', 'thread_closed');
-    }
+  // A second lifecycle operation must not remove the mark or reopen the
+  // mailbox while archive is still retiring runtimes and writing cleanup.
+  async function transition(threadId, run) {
+    const id = cleanId(threadId);
+    const next = (transitions.get(id) || Promise.resolve()).catch(() => {}).then(() => run(id));
+    transitions.set(id, next);
+    try { return await next; }
+    finally { if (transitions.get(id) === next) transitions.delete(id); }
+  }
 
-    // seal 事务：hold / 取消 / 挡板收敛在同一次 store 落盘中完成，
-    // 消除「setHold 之后、cancel 之前」的投递窗口；遍历的是事务内的
-    // 最新 draft，覆盖归档期间并发 append 的 pending（快照循环做不到）。
+  function reconcileCancelled(draft) {
+    if (!commandJournal) return;
+    const cancelled = (draft.commands || []).filter(command => command.status === 'cancelled');
+    const consumed = new Set(commandJournal.reconcileCancelled(draft.threadId, cancelled));
+    for (const command of cancelled) {
+      if (!consumed.has(command.commandId)) continue;
+      command.status = 'delivered';
+      command.lastReason = null;
+    }
+  }
+
+  function archiveThread(threadId, { reason = 'user_archive' } = {}) {
+    return transition(threadId, id => runArchive(id, reason));
+  }
+
+  async function runArchive(normalizedThreadId, reason) {
+    // Mark the archive intent under the same lock as Inbox and Coder job
+    // admission. A crash after the mark is recovered using the same decision.
+    // SQLite orders the cut against in-flight receipt confirmation; the
+    // WorkThread write only projects that ruling and handles legacy rows.
     let commandsCancelled = 0;
     let handoffConverged = false;
     const inflightCommandIds = [];
     let archiveEntry;
+    const thread = await core.getThread(normalizedThreadId);
+    if (!thread) throw lifecycleError('Thread not found', 'thread_not_found', 404);
     const { record: sealed } = await core.store.update(normalizedThreadId, async (draft) => {
       // Keep the mark-before-hold crash semantics, but order both against
       // Coder job admission, which checks eligibility under this same lock.
-      const now = Date.now();
+      if (draft.status === 'closed') throw lifecycleError('Thread is closed', 'thread_closed');
+      if (draft.deleting) throw lifecycleError('Thread is being deleted', 'thread_deleting');
+      const prior = (await archive.list())[normalizedThreadId];
+      const decision = prior?.decision ?? { id: randomUUID(), reason, at: Date.now() };
+      const { at: now } = decision;
+      reason = decision.reason;
       archiveEntry = await archive.archive(normalizedThreadId, {
-        cleanup: { status: 'running', startedAt: now, failures: [] },
+        decision, cleanup: { status: 'running', startedAt: now, reason, failures: [] },
       });
+      const cancellations = new Map(commandJournal?.sealArchive(normalizedThreadId, decision)
+        .map(command => [command.commandId, command]));
       onArchive?.(draft);
+      const previousSeal = draft.lifecycleEvents?.findLast(event => event.archiveId === decision.id);
       draft.hold = true;
       if (draft.pendingSuccession) {
         draft.pendingSuccession = null;
@@ -106,27 +137,48 @@ export function createThreadLifecycleService({
           reason: 'archived',
         });
       }
+      commandsCancelled = cancellations.size;
       for (const command of draft.commands || []) {
-        if (command.status === 'pending') {
-          // T004：尚未开始的 Inbox command 取消，保留取消原因与时间
-          // （UI 与审计解释：为何取消、何时取消）。
+        const id = command.commandId;
+        const cancellation = cancellations.get(id);
+        cancellations.delete(id);
+        const state = cancellation ? 'cancelled' : commandJournal?.state(normalizedThreadId, id);
+        if (state === 'consumed') {
+          // Delivery writeback can lag behind a committed consumption receipt.
+          command.status = 'delivered';
+          inflightCommandIds.push(id);
+        } else if (cancellation) {
+          command.status = 'cancelled';
+          command.lastReason = cancellation.lastReason;
+          command.updatedAt = cancellation.updatedAt;
+        } else if (state === 'cancelled') {
+          if (command.status !== 'cancelled') {
+            command.status = 'cancelled';
+            command.lastReason = 'cancelled_by_interrupt';
+            command.updatedAt = now;
+          }
+        } else if (!state && command.status === 'pending') {
           command.status = 'cancelled';
           command.lastReason = reason;
           command.updatedAt = now;
           commandsCancelled += 1;
         } else if (command.status === 'in_flight' || command.status === 'delivered') {
-          // T004：已开始的 Runtime call 不取消——允许自然完成，
-          // 完成后 hold 保证不再消费下一条（完成回调不触发投递）。
-          inflightCommandIds.push(command.commandId);
+          // A legacy delivery without a journal receipt is not evidence of
+          // non-consumption. Preserve it (and any unresolved record).
+          inflightCommandIds.push(id);
         }
       }
-      pushLifecycleEvent(draft, {
-        type: 'archived',
-        status: draft.status,
-        at: now,
-        reason,
-        commandsCancelled,
-      });
+      // The ledger can have admitted a command just before a WorkThread write
+      // was lost. Include that cancellation even if there was no projection.
+      draft.commands.push(...cancellations.values());
+      if (previousSeal) {
+        commandsCancelled = previousSeal.commandsCancelled;
+        handoffConverged ||= previousSeal.handoffConverged === true;
+      } else {
+        pushLifecycleEvent(draft, {
+          type: 'archived', archiveId: decision.id, status: draft.status, at: now, reason, commandsCancelled, handoffConverged,
+        });
+      }
       return draft;
     });
 
@@ -193,23 +245,63 @@ export function createThreadLifecycleService({
     });
   }
 
-  async function unarchiveThread(threadId) {
-    const normalizedThreadId = cleanId(threadId);
+  function unarchiveThread(threadId) {
+    return transition(threadId, runUnarchive);
+  }
+
+  async function runUnarchive(normalizedThreadId) {
     const thread = await core.getThread(normalizedThreadId);
     if (!thread) throw lifecycleError('Thread not found', 'thread_not_found', 404);
-    await archive.unarchive(normalizedThreadId);
-    await core.setHold(normalizedThreadId, false).catch(() => {});
+    const entry = (await archive.list())[normalizedThreadId];
+    if (thread.status !== 'closed' && entry?.cleanup?.status === 'running') {
+      await runArchive(normalizedThreadId, entry.cleanup.reason);
+    }
+    await core.store.update(normalizedThreadId, draft => {
+      if (draft.status !== 'closed') {
+        reconcileCancelled(draft);
+        draft.hold = false;
+      }
+      return draft;
+    });
     // 重开看板：closeBoard 把看板置为 closed 终态，框架 board 没有
     // reopen 转换（closed 无出边）；恢复可调度资格需要看板回到 idle，
     // 经 setStatus 显式播种（仅改看板域，不反写锚点状态）。看板不存在
-    // 时不创建（避免副作用）。不启动 runtime、不触碰 commands
-    // （cancelled 永不复活）。
+    // 时不创建（避免副作用）。取消归档不启动 runtime；对账也不重新排入旧指令。
     const boardState = await board.getState(normalizedThreadId).catch(() => null);
     if (boardState?.status === 'closed' && typeof board.setStatus === 'function') {
       await board.setStatus(normalizedThreadId, 'idle').catch(() => {});
     }
+    // If interrupted after removing the mark, startup releases the orphan
+    // fence. Until then no new input can enter the archived mailbox.
+    await archive.unarchive(normalizedThreadId);
+    commandJournal?.releaseArchive(normalizedThreadId);
     return { threadId: normalizedThreadId, archivedAt: null, runtimeStarted: false };
   }
 
-  return { findThreadBySession, archiveThread, unarchiveThread };
+  async function reconcileArchivesOnStartup() {
+    if (!commandJournal) return;
+    const entries = await archive.list();
+    const pending = new Set(commandJournal.threadsWithPendingCommands());
+    for (const threadId of commandJournal.archivedThreads()) {
+      if (!entries[threadId]) commandJournal.releaseArchive(threadId);
+    }
+    for (const [threadId, entry] of Object.entries(entries)) {
+      if (entry.cleanup?.status !== 'running' && (entry.decision || !pending.has(threadId))) continue;
+      const thread = await core.getThread(threadId);
+      if (thread && thread.status !== 'closed' && !thread.deleting) {
+        await archiveThread(threadId, { reason: entry.cleanup?.reason });
+      }
+    }
+    // A pre-fix server could already have unarchived the thread. Cancel only
+    // exact IDs still recorded as cancelled there, never the whole queue.
+    for (const threadId of pending) {
+      if (entries[threadId]) continue;
+      const thread = await core.getThread(threadId);
+      if (thread?.commands?.some(command => command.status === 'cancelled')) {
+        await core.store.update(threadId, draft => { reconcileCancelled(draft); return draft; });
+      }
+    }
+  }
+
+  return { findThreadBySession, archiveThread, unarchiveThread, reconcileArchivesOnStartup };
 }

@@ -80,6 +80,7 @@ export class ThreadArchiveIndex {
       const initialArchivedAt = Number(options.archivedAt);
       const existing = entries[threadId]
         || { archivedAt: Number.isFinite(initialArchivedAt) && initialArchivedAt > 0 ? initialArchivedAt : Date.now() };
+      if (options.decision !== undefined) existing.decision = options.decision;
       if (options.cleanup !== undefined) existing.cleanup = options.cleanup;
       entries[threadId] = existing;
       await this._write(entries);

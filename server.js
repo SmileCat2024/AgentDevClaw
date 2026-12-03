@@ -2234,6 +2234,10 @@ async function main() {
     console.warn('[install-service] register featureMounts identities failed:', err.message);
   }
 
+  // Finish interrupted archive decisions and repair cancelled Inbox mirrors
+  // before any startup path can offer inputs to a replacement runtime.
+  await threadLifecycle.reconcileArchivesOnStartup();
+
   // Before cleanup or runtime startup, take over only legacy inputs that have
   // both a durable conversation owner and evidence of remaining in the old queue.
   let legacySessionOwners;
@@ -2246,7 +2250,8 @@ async function main() {
       if (matches.length !== 1 || matches[0].session.archived) return null;
       const { agentId } = matches[0];
       const thread = await threadControl.core.findThreadBySession(agentId, sessionId);
-      if (thread && (thread.headSessionId !== sessionId || thread.status === 'closed' || thread.deleting)) return null;
+      if (thread && (thread.headSessionId !== sessionId || thread.status === 'closed' || thread.deleting
+          || await threadControl.archive.isArchived(thread.threadId))) return null;
       if (identity && (!thread || identity.threadId !== thread.threadId || identity.commandId !== sourceRef
           || identity.headGeneration !== threadControl.core.headGeneration(thread))) return null;
       if (sourceRef) {

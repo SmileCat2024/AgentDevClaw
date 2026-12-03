@@ -1,5 +1,6 @@
 // Run explicitly: node --test test/coder-runtime-stop-probe.mjs
 // CODER_JOB_PROBE_DURABLE=1 exercises the isolated ledger executor as well.
+// CODER_JOB_PROBE_UNFINISHED_REPLY=archive checks archive and restore across a host restart.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -31,6 +32,7 @@ const ownershipProbe = process.env.CODER_JOB_PROBE_DURABLE === 'shell-ownership'
 const dispatchProbe = process.env.CODER_JOB_PROBE_DISPATCH === '1';
 const containerProbe = process.env.CODER_JOB_PROBE_DISPATCH === 'container';
 const scheduledStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'scheduled-stop';
+const archiveProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'archive';
 const upgradeStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'upgrade-stop';
 const browserStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'browser-stop';
 const remoteStopProbe = process.env.CODER_JOB_PROBE_UNFINISHED_REPLY === 'remote-stop';
@@ -40,7 +42,7 @@ const backgroundRotation = process.env.CODER_JOB_PROBE_ROTATION === 'background'
 const rotationProbe = backgroundRotation || process.env.CODER_JOB_PROBE_ROTATION === '1';
 const suspendedInterruptProbe = process.env.CODER_JOB_PROBE_DURABLE === 'interrupt-suspended';
 const durable = dispatchProbe || unfinishedReplyProbe || rotationProbe || suspendedInterruptProbe || process.env.CODER_JOB_PROBE_DURABLE === '1';
-test(scheduledStopProbe ? 'scheduled input before stop is cancelled and later input reaches the model' : ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeup' : containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'manual stop does not target a suspended Coder job without an active turn' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
+test(archiveProbe ? 'archive cancels queued Coder input; unarchive after restart delivers only fresh input' : scheduledStopProbe ? 'scheduled input before stop is cancelled and later input reaches the model' : ownershipProbe ? 'real Coder publishes the reply from its owned Shell wakeup' : containerProbe ? 'public coder_shell still dispatches and delivers replies for container Coder' : rotationProbe ? 'real context rotation resumes the same Coder job on the committed successor' : unfinishedReplyProbe ? 'an unfinished Coder reply publishes an interruption, not a completion' : dispatchProbe ? 'public coder_shell delivers to the originating PH thread without watch' : suspendedInterruptProbe ? 'manual stop does not target a suspended Coder job without an active turn' : durable ? 'a stopped Coder with live Bash work sends an interruption notice without retrying'
   : 'retiring one real Coder session does not stop its Bash work in a shared runtime', { timeout: 45_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'claw-coder-stop-'));
   const data = join(root, 'claw');
@@ -68,10 +70,13 @@ test(scheduledStopProbe ? 'scheduled input before stop is cancelled and later in
       // after an interrupted turn. Observe the last marker in that message.
       const lastMessage = body.messages?.at(-1);
       const lastContent = lastMessage?.content;
-      if (scheduledStopProbe) {
-        const markers = JSON.stringify(body.messages).match(/schedule-stop-(?:hold|cancel|survive)/g) ?? [];
+      if (scheduledStopProbe || archiveProbe) {
+        const markers = JSON.stringify(body.messages).match(/(?:schedule-stop|archive-probe)-(?:hold|cancel|survive)/g) ?? [];
         scheduledModelInputs.push(...markers);
-        if (markers.includes('schedule-stop-hold') && !markers.includes('schedule-stop-survive')) await releaseScheduledTurn.promise;
+        if (markers.includes('schedule-stop-hold') && !markers.includes('schedule-stop-survive')
+          || markers.includes('archive-probe-hold') && !markers.includes('archive-probe-survive')) {
+          await releaseScheduledTurn.promise;
+        }
       }
       if ((dispatchProbe || containerProbe) && lastMessage?.role === 'tool' && typeof lastContent === 'string') toolReplies.push(lastContent);
       const deliveredJob = typeof lastContent === 'string'
@@ -218,6 +223,28 @@ test(scheduledStopProbe ? 'scheduled input before stop is cancelled and later in
       return;
     }
     const worker = await create();
+    if (archiveProbe) {
+      const threadPath = `/protoclaw/threads/${worker.threadId}`;
+      const send = text => request(`${threadPath}/commands`, { text, idempotencyKey: text });
+      const findCommand = async text => (await request(threadPath)).thread.commands.find(command => command.text === text);
+      await send('archive-probe-hold');
+      await until(() => scheduledModelInputs.includes('archive-probe-hold'), 'original turn reaches model');
+      await send('archive-probe-cancel');
+      await until(async () => (await findCommand('archive-probe-cancel'))?.status === 'delivered', 'second command is offered while model is still busy');
+      const archived = await request(`${threadPath}/archive`, {});
+      assert.equal(archived.cleanup.status, 'complete');
+      assert.equal(archived.cleanup.commandsCancelled, 1);
+      assert.equal((await findCommand('archive-probe-cancel')).status, 'cancelled');
+      releaseScheduledTurn.resolve();
+      await stopIsolate();
+      await startIsolate();
+      assert.equal((await findCommand('archive-probe-cancel')).status, 'cancelled');
+      assert.equal((await request(`${threadPath}/unarchive`, {})).runtimeStarted, false);
+      await send('archive-probe-survive');
+      await until(() => scheduledModelInputs.includes('archive-probe-survive'), 'new command reaches model after unarchive');
+      assert.equal(scheduledModelInputs.includes('archive-probe-cancel'), false, 'cancelled command never reaches the model');
+      return;
+    }
     if (containerProbe) {
       const parent = await request('/protoclaw/prebuilt_sessions', { agentId: 'programming-helper', openDirectory: cwd });
       await request('/protoclaw/start_agent', { agentId: 'programming-helper', sessionId: parent.session.id });

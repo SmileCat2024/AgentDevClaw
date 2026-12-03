@@ -5,7 +5,8 @@ import { join } from 'node:path';
 const schema = `
   CREATE TABLE IF NOT EXISTS stop_domains (
     scope TEXT PRIMARY KEY, seq INTEGER NOT NULL DEFAULT 0,
-    epoch INTEGER NOT NULL DEFAULT 0, active_turn TEXT, sealed INTEGER NOT NULL DEFAULT 0
+    epoch INTEGER NOT NULL DEFAULT 0, active_turn TEXT, sealed INTEGER NOT NULL DEFAULT 0,
+    archive_id TEXT
   );
   CREATE TABLE IF NOT EXISTS stop_bindings (
     scope TEXT NOT NULL, epoch INTEGER NOT NULL, binding TEXT NOT NULL,
@@ -24,6 +25,7 @@ const schema = `
     state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'consumed', 'cancelled')),
     lease TEXT, lease_turn TEXT, lease_epoch INTEGER, lease_until INTEGER, cancelled_by TEXT,
     admitted_at INTEGER NOT NULL, requires_offer INTEGER NOT NULL DEFAULT 0, offered_epoch INTEGER,
+    archive_cancellation TEXT,
     PRIMARY KEY (scope, id), UNIQUE (scope, seq)
   );
   CREATE TABLE IF NOT EXISTS stop_input_imports (legacy_id TEXT PRIMARY KEY);
@@ -82,7 +84,7 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
     const columns = new Set(db.prepare('PRAGMA table_info(stop_inputs)').all().map(row => row.name));
     for (const [name, type] of Object.entries({
       lease_epoch: 'INTEGER', admitted_at: 'INTEGER NOT NULL DEFAULT 0',
-      requires_offer: 'INTEGER NOT NULL DEFAULT 0', offered_epoch: 'INTEGER',
+      requires_offer: 'INTEGER NOT NULL DEFAULT 0', offered_epoch: 'INTEGER', archive_cancellation: 'TEXT',
     })) {
       if (!columns.has(name)) db.exec(`ALTER TABLE stop_inputs ADD COLUMN ${name} ${type}`);
     }
@@ -91,6 +93,7 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
     ) WHERE lease_turn IS NOT NULL`);
     const domainColumns = new Set(db.prepare('PRAGMA table_info(stop_domains)').all().map(row => row.name));
     if (!domainColumns.has('sealed')) db.exec('ALTER TABLE stop_domains ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0');
+    if (!domainColumns.has('archive_id')) db.exec('ALTER TABLE stop_domains ADD COLUMN archive_id TEXT');
     const operationColumns = new Set(db.prepare('PRAGMA table_info(stop_operations)').all().map(row => row.name));
     if (!operationColumns.has('mode')) db.exec("ALTER TABLE stop_operations ADD COLUMN mode TEXT NOT NULL DEFAULT 'manual'");
     db.exec('COMMIT');
@@ -129,6 +132,8 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
     if (!owner || !owner.binding || owner.epoch !== epoch || owner.active_turn !== turnId) return null;
     return turn(scope, turnId);
   }
+  const inputPayload = row => ({ ...publicInput(row), timestamp: row.admitted_at, payload: JSON.parse(row.payload),
+    ...(row.archive_cancellation ? { archiveCancellation: JSON.parse(row.archive_cancellation) } : {}) });
   function readInput(scope, inputId) {
     const row = input(requireId(scope), inputId);
     return row ? publicInput(row) : null;
@@ -236,6 +241,9 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
           if (!legacyId && (existing.payload !== encoded || existing.policy !== policy || Boolean(existing.requires_offer) !== requiresOffer)) fail('input_conflict');
           return { ...publicInput(existing), duplicate: true, timestamp: existing.admitted_at };
         }
+        if (row.archive_id) {
+          throw Object.assign(new Error('Thread is archived'), { code: 'thread_archived', status: 409 });
+        }
         const seq = row.seq + 1;
         const timestamp = now();
         run('UPDATE stop_domains SET seq = ? WHERE scope = ?', seq, scope);
@@ -246,7 +254,7 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
     },
     readInputPayload(scope, inputId) {
       const row = input(requireId(scope), inputId);
-      return row ? { ...publicInput(row), timestamp: row.admitted_at, payload: JSON.parse(row.payload) } : null;
+      return row ? inputPayload(row) : null;
     },
     // A Thread Inbox offer can only make an already-admitted input visible to
     // the current binding. It cannot revive a cancelled or consumed input.
@@ -257,11 +265,56 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
         const row = input(scope, inputId);
         if (!row || !row.requires_offer) return 'unknown-input';
         if (row.state !== 'pending') return row.state;
+        if (owner.archive_id) return 'stale-binding';
         run('UPDATE stop_inputs SET offered_epoch = ? WHERE scope = ? AND id = ?', epoch, scope, inputId);
         return 'offered';
       });
     },
     readInput,
+
+    // The archive intent is owned by Thread Lifecycle. Its fence is independent
+    // of a runtime binding and survives retirement/rebind. Only Inbox inputs
+    // (requires_offer) are cancelled; direct mailbox traffic is not an Inbox.
+    sealThreadArchive(scope, decision) {
+      const { id, reason, at } = decision;
+      requireId(id);
+      return tx(() => {
+        const owner = createDomain(scope);
+        if (owner.archive_id !== null && owner.archive_id !== id) fail('archive_conflict');
+        run('UPDATE stop_domains SET archive_id = ? WHERE scope = ?', id, scope);
+        const cancellation = JSON.stringify({ id, reason, at });
+        run(`UPDATE stop_inputs SET state = 'cancelled', archive_cancellation = ?
+          WHERE scope = ? AND requires_offer = 1 AND state = 'pending'`, cancellation, scope);
+        return all(`SELECT * FROM stop_inputs WHERE scope = ? AND archive_cancellation = ? ORDER BY seq`, scope, cancellation)
+          .map(inputPayload);
+      });
+    },
+    listThreadArchives() {
+      return all('SELECT scope FROM stop_domains WHERE archive_id IS NOT NULL').map(row => row.scope);
+    },
+    releaseThreadArchive(scope) {
+      return tx(() => run('UPDATE stop_domains SET archive_id = NULL WHERE scope = ? AND archive_id IS NOT NULL',
+        requireId(scope)).changes === 1);
+    },
+    listPendingThreadCommandScopes() {
+      return all("SELECT DISTINCT scope FROM stop_inputs WHERE state = 'pending' AND requires_offer = 1").map(row => row.scope);
+    },
+    reconcileCancelledThreadCommands(scope, commands) {
+      if (!commands.length) return [];
+      return tx(() => {
+        const consumed = [];
+        for (const { commandId, lastReason, updatedAt } of commands) {
+          const row = input(scope, commandId);
+          if (!row?.requires_offer) continue;
+          if (row.state === 'consumed') consumed.push(commandId);
+          else if (row.state === 'pending') {
+            run("UPDATE stop_inputs SET state = 'cancelled', archive_cancellation = ? WHERE scope = ? AND id = ?",
+              JSON.stringify({ reason: lastReason, at: updatedAt }), scope, commandId);
+          }
+        }
+        return consumed;
+      });
+    },
     cancelPendingInput(scope, inputId) {
       return tx(() => run("UPDATE stop_inputs SET state = 'cancelled' WHERE scope = ? AND id = ? AND state = 'pending'",
         requireId(scope), requireId(inputId)).changes === 1);
@@ -284,7 +337,7 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
     },
     listOfferedInputs(scope, epoch) {
       const owner = domain(scope);
-      if (!owner?.binding || owner.epoch !== epoch) return [];
+      if (!owner?.binding || owner.epoch !== epoch || owner.archive_id) return [];
       return all(`SELECT * FROM stop_inputs WHERE scope = ? AND state = 'pending'
         AND (requires_offer = 0 OR offered_epoch = ?) ORDER BY seq`, scope, epoch)
         .map(row => ({ ...publicInput(row), timestamp: row.admitted_at, payload: JSON.parse(row.payload) }));
@@ -304,6 +357,7 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
         const row = domain(scope);
         if (!row?.binding || row.epoch !== target.epoch || row.sealed) return 'stale-binding';
         const previous = turn(scope, target.turnId);
+        if (row.archive_id && !previous) return 'stale-binding';
         if (previous) {
           if (previous.epoch !== target.epoch || row.active_turn !== target.turnId) return 'inactive-turn';
           if (previous.first_stop !== null) return 'stopping';
@@ -346,7 +400,7 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
       return tx(() => {
         const owner = domain(scope);
         const active = currentTurn(scope, target);
-        if (owner?.sealed || (!active && !(idle && owner?.binding && owner.epoch === target.epoch
+        if (owner?.sealed || owner?.archive_id || (!active && !(idle && owner?.binding && owner.epoch === target.epoch
           && owner.active_turn === null && !turn(scope, target.turnId)))) return { result: 'inactive-turn' };
         if (active?.first_stop != null) return { result: 'stopping' };
         const first = get("SELECT * FROM stop_inputs WHERE scope = ? AND state = 'pending' ORDER BY seq LIMIT 1", scope);
@@ -383,7 +437,8 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
             ? 'already-consumed' : 'stale-lease';
         }
         const active = currentTurn(scope, target);
-        if (!active || domain(scope).sealed) return 'inactive-turn';
+        const owner = domain(scope);
+        if (!active || owner.sealed || owner.archive_id) return 'inactive-turn';
         if (active.first_stop !== null) return 'stopping';
         if (row.lease !== leaseId || row.lease_turn !== target.turnId || row.lease_epoch !== target.epoch
           || !(row.lease_until > now())) return 'stale-lease';
@@ -406,7 +461,7 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
         let admission = 'unconfirmed';
         if (observed?.epoch === target.epoch && observed.outcome !== null) admission = 'ended';
         else if (owner && owner.epoch > target.epoch) admission = 'retired';
-        else if (!owner?.sealed && currentTurn(scope, target)) admission = 'accepted';
+        else if (!owner?.sealed && !owner?.archive_id && currentTurn(scope, target)) admission = 'accepted';
         const cutoff = admission === 'accepted' && mode === 'manual' ? owner.seq : null;
         if (!prior) {
           run('INSERT INTO stop_operations(scope, id, turn, epoch, admission, cutoff, mode) VALUES (?, ?, ?, ?, ?, ?, ?)',

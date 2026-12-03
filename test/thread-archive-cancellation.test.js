@@ -28,7 +28,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { WorkThreadRuntimeBridge } from '@agentdevjs/core';
-import { createThreadControl } from '../server/thread-control/thread-controller.js';
+import { createThreadControl, bridgeParamsToSubmitTurnArgs } from '../server/thread-control/thread-controller.js';
+import { openManualStopLedger } from '../server/manual-stop-ledger.js';
+import { createManualStopInputAuthority } from '../server/manual-stop-input-authority.js';
 import { createThreadIntegration } from '../server/thread-control/thread-integration.js';
 import { createThreadLifecycleService } from '../server/thread-control/thread-lifecycle.js';
 import { createThreadSuccessionService } from '../server/thread-control/thread-succession.js';
@@ -233,6 +235,162 @@ describe('T004: pending 取消与恢复不复活', () => {
     const old = record.commands.find((c) => c.text === 'old');
     assert.equal(old.status, ThreadCommandStatus.CANCELLED);
   });
+});
+
+// ─── 宿主账本：归档前的指令不能卡住恢复后的新输入 ────────────────────
+
+async function makeManagedArchive(t, { dir = null, threadId = null, stopSession } = {}) {
+  dir ??= await fs.mkdtemp(path.join(base, 'managed-'));
+  const ledger = openManualStopLedger(dir);
+  let closed = false;
+  const close = () => { if (!closed) { ledger.close(); closed = true; } };
+  t.after(close);
+  const authority = createManualStopInputAuthority(ledger);
+  let mailbox;
+  const control = createThreadControl({ rootDir: path.join(dir, 'threads'), commandJournal: authority.commandJournal,
+    bridge: new WorkThreadRuntimeBridge({ enabled: true, resolveRuntimeViewerId: () => 'viewer-s1',
+      submitTurn: async params => {
+        const args = bridgeParamsToSubmitTurnArgs(params);
+        return mailbox.submit(args);
+      },
+    }),
+  });
+  const { core } = control;
+  threadId ??= (await startThread(control)).threadId;
+  const scope = `thread:${threadId}`;
+  const bind = runtimeInstanceId => {
+    const binding = { runtimeInstanceId, sessionId: 's1', headGeneration: 1 };
+    const { epoch } = ledger.bind(scope, ledger.readBinding(scope)?.epoch ?? 0, binding);
+    mailbox = authority.forBinding(scope, epoch, binding, { threadId }).mailbox;
+    return { mailbox, epoch, runtimeInstanceId };
+  };
+  const append = async (text, kind) => (await core.appendCommand({ threadId, text, kind, source: 'ui', idempotencyKey: text })).command;
+  return { dir, close, core, control, ledger, threadId, scope, bind, append,
+    lifecycle: createThreadLifecycleService({ control, stopSession }) };
+}
+
+it('M6-UNARCH: old cancelled command cannot block the restored thread mailbox', async t => {
+  const { core, lifecycle, threadId, bind, append } = await makeManagedArchive(t);
+  await append('old work');
+  assert.equal((await lifecycle.archiveThread(threadId)).cleanup.commandsCancelled, 1);
+  await lifecycle.unarchiveThread(threadId);
+
+  const { mailbox, runtimeInstanceId } = bind('replacement-runtime');
+  const fresh = await append('fresh after restore');
+  assert.equal((await core.deliverPendingCommands(threadId)).delivered, 1);
+  assert.equal(mailbox.claim({ runtimeInstanceId, turnId: 'fresh-turn', idle: true })?.id, fresh.commandId,
+    'the first runtime claim after restore must return the new command');
+});
+
+it('M6-IF: archive cancels an unconfirmed lease but preserves a confirmed command and direct reminders', async t => {
+  const { core, control, ledger, scope, threadId, bind, append, lifecycle } = await makeManagedArchive(t);
+  const { mailbox, runtimeInstanceId, epoch } = bind('original-runtime');
+  const turnId = 'active-turn';
+  const target = { epoch, turnId };
+  const claim = () => mailbox.claim({ runtimeInstanceId, turnId });
+  const first = await append('confirmed');
+  await core.deliverPendingCommands(threadId);
+  assert.equal(ledger.permitSegment(scope, target, 1), 'permitted');
+  const consumed = claim();
+  assert.equal(consumed?.id, first.commandId);
+  assert.equal(mailbox.confirm(consumed.inputLease), true);
+  const second = await append('offered but not confirmed');
+  await core.deliverPendingCommands(threadId);
+  const leased = claim();
+  assert.equal(leased?.id, second.commandId);
+  const direct = mailbox.submit({ kind: 'reminder', text: 'direct reminder' });
+  assert.equal(direct.delivery, 'queued');
+
+  const app = makeMockApp();
+  setupThreadRoutes(app, { json: () => () => {} }, { control, lifecycle });
+  const response = await callRoute(app, 'POST', '/protoclaw/threads/:threadId/archive', { params: { threadId } });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.cleanup.commandsCancelled, 1);
+  assert.deepEqual(response.body.cleanup.inflightDrain.commandIds, [first.commandId]);
+  assert.equal(mailbox.confirm(leased.inputLease), false);
+  assert.equal(mailbox.confirm(consumed.inputLease), true, 'historical confirmation is still readable');
+  assert.equal(claim(), null);
+  await assert.rejects(append('arrived after seal'), { code: 'thread_archived' });
+  const byId = commandsById(await core.getThread(threadId));
+  assert.equal(byId[second.commandId].status, 'cancelled');
+  assert.equal(byId[first.commandId].status, 'delivered');
+
+  await lifecycle.unarchiveThread(threadId);
+  const next = bind('replacement-runtime');
+  assert.equal(next.mailbox.claim({ runtimeInstanceId: next.runtimeInstanceId, turnId: 'next-turn', idle: true })?.id, direct.id);
+});
+
+it('M6-RECOVER: startup repairs the old split state by command ID, without cancelling newer work', async t => {
+  const old = await makeManagedArchive(t);
+  const original = old.bind('old-runtime');
+  const consumed = await old.append('consumption had already been confirmed');
+  await old.core.deliverPendingCommands(old.threadId);
+  const turnId = 'original-turn';
+  assert.equal(old.ledger.permitSegment(old.scope, { epoch: original.epoch, turnId }, 1), 'permitted');
+  const claim = original.mailbox.claim({ runtimeInstanceId: original.runtimeInstanceId, turnId });
+  assert.equal(claim?.id, consumed.commandId);
+  assert.equal(original.mailbox.confirm(claim.inputLease), true);
+  const first = await old.append('cancelled by the previous server');
+  const fresh = await old.append('accepted after unarchive');
+  // Disk state left by the previous implementation after archive + unarchive.
+  // Delivery writeback can lag the consume receipt, so a false cancellation
+  // of a consumed command is possible too.
+  await old.core.store.update(old.threadId, draft => {
+    for (const command of draft.commands.filter(entry => [first.commandId, consumed.commandId].includes(entry.commandId))) {
+      command.status = 'cancelled';
+      command.lastReason = 'user_archive';
+    }
+    return draft;
+  });
+  old.close();
+  const env = await makeManagedArchive(t, old);
+  await env.lifecycle.reconcileArchivesOnStartup();
+  const record = commandsById(await env.core.getThread(env.threadId));
+  assert.equal(record[consumed.commandId].status, 'delivered');
+  assert.equal(record[first.commandId].status, 'cancelled');
+  const { mailbox, runtimeInstanceId } = env.bind('restored-runtime');
+  assert.equal((await env.core.deliverPendingCommands(env.threadId)).delivered, 1);
+  assert.equal(mailbox.claim({ runtimeInstanceId, turnId: 'next-turn', idle: true })?.id, fresh.commandId);
+});
+
+for (const stage of ['before ledger seal', 'after ledger seal']) {
+  it(`M6-RECOVER: restart completes archive interrupted ${stage}`, async t => {
+    const old = await makeManagedArchive(t);
+    const command = await old.append('queued before archive');
+    const decision = { id: 'interrupted-archive', reason: 'user_archive', at: Date.now() };
+    await old.control.archive.archive(old.threadId, { decision, cleanup: { status: 'running' } });
+    if (stage === 'after ledger seal') old.ledger.sealThreadArchive(old.scope, decision);
+    old.close();
+
+    const env = await makeManagedArchive(t, old);
+    await env.lifecycle.reconcileArchivesOnStartup();
+    const entry = (await env.control.archive.list())[env.threadId];
+    assert.equal(entry.cleanup.status, 'complete');
+    assert.equal(entry.cleanup.commandsCancelled, 1);
+    assert.equal(commandsById(await env.core.getThread(env.threadId))[command.commandId].status, 'cancelled');
+    await env.lifecycle.unarchiveThread(env.threadId);
+    const { mailbox, runtimeInstanceId } = env.bind('restored-runtime');
+    const fresh = await env.append('fresh');
+    await env.core.deliverPendingCommands(env.threadId);
+    assert.equal(mailbox.claim({ runtimeInstanceId, turnId: 'next-turn', idle: true })?.id, fresh.commandId);
+  });
+}
+
+it('M6-RECOVER: restart finishes unarchive if the mark was removed before reopening the mailbox', async t => {
+  const old = await makeManagedArchive(t);
+  await old.append('cancelled at archive');
+  await old.lifecycle.archiveThread(old.threadId);
+  // The thread and archive index committed unarchive before the process died.
+  await old.core.setHold(old.threadId, false);
+  await old.control.archive.unarchive(old.threadId);
+  old.close();
+
+  const env = await makeManagedArchive(t, old);
+  await env.lifecycle.reconcileArchivesOnStartup();
+  const { mailbox, runtimeInstanceId } = env.bind('restored-runtime');
+  const fresh = await env.append('first command since unarchive');
+  assert.equal((await env.core.deliverPendingCommands(env.threadId)).delivered, 1);
+  assert.equal(mailbox.claim({ runtimeInstanceId, turnId: 'next-turn', idle: true })?.id, fresh.commandId);
 });
 
 // ─── 3. 运行中调用收尾（inflight drain）───────────────────────────

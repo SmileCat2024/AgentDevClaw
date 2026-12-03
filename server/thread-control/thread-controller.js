@@ -119,7 +119,7 @@ export function createThreadControl({
       }),
   });
   const board = new WorkThreadBoard({ core, rootDir });
-  return { core, board, store, archive, resolveSessionViewerId };
+  return { core, board, store, archive, commandJournal, resolveSessionViewerId };
 }
 
 // ── 默认单例（server.js 装配）────────────────────────────────────

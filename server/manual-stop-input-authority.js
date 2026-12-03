@@ -71,13 +71,29 @@ export function createManualStopInputAuthority(ledger) {
     isCancelled(threadId, inputId) {
       return ledger.readInput(threadScope(threadId), inputId)?.state === 'cancelled';
     },
+    sealArchive(threadId, decision) {
+      return ledger.sealThreadArchive(threadScope(threadId), decision).map(commandProjection);
+    },
+    releaseArchive(threadId) {
+      ledger.releaseThreadArchive(threadScope(threadId));
+    },
+    archivedThreads() {
+      return ledger.listThreadArchives().map(scope => scope.slice('thread:'.length));
+    },
+    threadsWithPendingCommands() {
+      return ledger.listPendingThreadCommandScopes().map(scope => scope.slice('thread:'.length));
+    },
+    reconcileCancelled(threadId, commands) {
+      return ledger.reconcileCancelledThreadCommands(threadScope(threadId), commands);
+    },
   };
 
   function commandProjection(row) {
-      return { ...row.payload.command, commandId: row.inputId, status: row.state === 'cancelled' ? 'cancelled'
-        : row.state === 'consumed' ? 'delivered' : 'pending',
-      attempts: 0, envelopeId: null, lastReason: row.state === 'cancelled' ? 'cancelled_by_interrupt' : null,
-      createdAt: row.timestamp, updatedAt: row.timestamp, deliveredAt: null };
+    return { ...row.payload.command, commandId: row.inputId, status: row.state === 'cancelled' ? 'cancelled'
+      : row.state === 'consumed' ? 'delivered' : 'pending',
+    attempts: 0, envelopeId: null, lastReason: row.state === 'cancelled'
+      ? row.archiveCancellation?.reason ?? 'cancelled_by_interrupt' : null,
+    createdAt: row.timestamp, updatedAt: row.archiveCancellation?.at ?? row.timestamp, deliveredAt: null };
   }
 
   function forBinding(scope, epoch, binding, { threadId = null } = {}) {
@@ -131,12 +147,13 @@ export function createManualStopInputAuthority(ledger) {
           } catch (error) {
             if (error.code === 'input_conflict') return reject(
               sessionSubmissionId ? 'input_conflict' : 'invalid_input', 'Input identity is already in use', false);
+            if (error.code === 'thread_archived') return reject('thread_archived', 'Thread is archived', false);
             throw error;
           }
           if (threadId === null) return projectSubmission(scope, outcome);
           ({ state, duplicate } = outcome);
         }
-        if (state === 'cancelled') return { ...reject('command_cancelled', 'Input was cancelled by a committed stop', false), id: inputId };
+        if (state === 'cancelled') return { ...reject('command_cancelled', 'Input was cancelled by the host', false), id: inputId };
         if (state === 'consumed') return { success: true, delivery: 'consumed', id: inputId, duplicate: true };
         return { success: true, delivery: 'queued', id: inputId, queueLength: mailbox.list().length, ...(duplicate ? { duplicate } : {}) };
       },

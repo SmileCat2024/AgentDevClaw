@@ -97,14 +97,19 @@
 | M5-IDEM | 同幂等键 | no-op 返回既有指令 | 框架 424/513 |
 | M5-KIND | 未知 kind | ✗ 400（封闭词表，无静默降级） | 框架 460 |
 
-### 3.6 E6 archive（Claw seal 事务；顺序：归档标记先落 → seal 单笔 → runtime 停止 best-effort → 事件）
+### 3.6 E6 archive / unarchive
+
+归档在 WorkThread 写锁内先记下归档意图，入口开始拒收。对接入宿主输入账本的线程，SQLite 在同一笔事务中封存新输入和新轮次的准入，并取消尚未确认消费的 Inbox 指令。领取或投递不等于消费；确认和归档谁先提交，谁决定指令去留。已开始的轮次仍可收尾。归档不是手动停止：其他来源的邮箱输入不会被这次取消，未结清工单结果与待核对事项也不被清除。
+
+线程记录随后投影账本判定，同时置 `hold`、清交接挡板并记录归档事件。尚未入账的旧 `pending` 一并取消；旧 `delivered` 没有可靠消费证据时保留，不倒推是否执行。运行时停止按既有清理协议执行。宿主启动或取消归档前补完未完成的归档；取消归档先恢复线程与看板，再去掉归档标记、解除账本封存。启动时只按明确的旧取消记录修复已经取消归档的线程，不按时间猜测该取消哪些输入。
 
 | 格 | 前置 | 预期 | 覆盖 |
 |---|---|---|---|
-| M6-OK | open, 无挡板 | 标记先落（期间新 send 拒）→ seal：hold=T + pending 指令批量 cancelled + archived 事件 | Claw lifecycle「seals atomically」 |
+| M6-OK | open, 无挡板 | 标记先落（期间新 send 拒）→ 账本封存并裁决取消 → 线程记录 `hold=T` + 投影取消结果 + archived 事件 | Claw lifecycle「seals atomically」；`thread-archive-cancellation` |
 | **M6-R-F** | **rotating, 挡板存在** | seal 内：挡板清 + status→open + `handoff_aborted` 事件（stage=archived）；pending 照常取消 | Claw lifecycle（converge in one write） |
 | **M6-RF-F** | **rotation_failed, 挡板存在** | 挡板清 + **status 保持 rotation_failed**（与 M4-RF-S 懒清理同语义）；事件照落 | Claw `thread-state-matrix` G3 |
-| M6-IF | delivered 指令（包含 runtime 执行中） | **不取消**（已下沉 runtime 的调用自然完成，hold 保证不再消费下一条） | Claw lifecycle |
+| M6-IF | 已投递或已领取的指令 | 已确认消费的不取消；已领取未确认的取消并拒绝迟到确认；其他来源的直接邮箱输入保留 | `thread-archive-cancellation` |
+| M6-RECOVER | 归档落盘中断，或旧线程记录与账本不一致 | 重启补完同一笔归档；已取消归档的线程只按指令 ID 对账，不影响后来受理的指令 | `thread-archive-cancellation` |
 | M6-C | closed | ✗ `thread_closed`（Claw 层拒绝归档终态） | lifecycle 75 |
 | M6-PARTIAL | runtime 停止失败 | cleanup `partial` + failures 落账（不回滚归档） | Claw lifecycle「partial cleanup」 |
 | M6-UNARCH | unarchive | setHold(false) 恢复可调度；cancelled 指令**不复活**；不自动拉 runtime | Claw lifecycle「unarchive restores」 |
