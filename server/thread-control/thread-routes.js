@@ -26,6 +26,20 @@ import { commitThreadHead } from './thread-integration.js';
 import { abortPendingSuccession } from './thread-succession.js';
 import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
 
+/**
+ * 是否可以自己拼好 JSON 正文交给 res.send（跳过 res.json 的二次序列化）。
+ *
+ * 拼接只在「序列化行为完全默认」时等价：express 的 json spaces / replacer /
+ * escape 任一被设置，res.json 的输出就与 JSON.stringify 不同。响应对象缺少
+ * send / type（测试桩）时同样回退，保持既有桩可驱动。
+ */
+function _canSendSerializedJson(res) {
+  if (typeof res?.send !== 'function' || typeof res?.type !== 'function') return false;
+  const app = res.app;
+  if (!app || typeof app.get !== 'function') return false;
+  return !app.get('json spaces') && !app.get('json replacer') && !app.get('json escape');
+}
+
 /** 轮次终态事件 type → 事实状态（ADR-0042 决策 4；仅终态，item.* 与 turn.started 不发布）。 */
 const TURN_TERMINAL_FACT_STATUS = Object.freeze({
   'turn.completed': 'completed',
@@ -99,9 +113,17 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
     },
   };
 
-  /** 为线程附带合成生命状态（归档标记 + 看板状态 + 锚点指令拼装）。 */
-  const _attachLifeState = async (thread, archiveEntries) => {
-    const boardState = await board.getState(thread.threadId).catch(() => null);
+  /**
+   * 为线程附带合成生命状态（归档标记 + 看板状态 + 锚点指令拼装）。
+   *
+   * 批量路径（列表端点）经 `opts.boardState` / `opts.headViewerAgentId` 传入
+   * 预取结果，避免逐线程重复 I/O 与全表扫描；两参数缺席时按单线程路径自取
+   * （详情端点用）。
+   */
+  const _attachLifeState = async (thread, archiveEntries, opts = {}) => {
+    const boardState = Object.prototype.hasOwnProperty.call(opts, 'boardState')
+      ? opts.boardState
+      : await board.getState(thread.threadId).catch(() => null);
     const dispatch = thread.workspaceId === 'coder' ? coderCommandCounts?.(thread.threadId) : null;
     const life = synthesizeThreadLifeState({
       thread,
@@ -113,9 +135,11 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
     // head 会话）：watch 侧 stalled 判定的直接死亡证据。事件停滞只说明
     // 无新 turn/item 事件，长工具调用（跑实验 / 构建，可达小时级）期间
     // 同样停滞——进程不在才是孤儿执行的直接事实。
-    const headRuntimeRunning = typeof control.resolveSessionViewerId === 'function'
-      ? control.resolveSessionViewerId(thread.agentId, thread.headSessionId) !== null
-      : undefined;
+    const headRuntimeRunning = Object.prototype.hasOwnProperty.call(opts, 'headViewerAgentId')
+      ? (typeof control.resolveSessionViewerId === 'function' ? opts.headViewerAgentId !== null : undefined)
+      : (typeof control.resolveSessionViewerId === 'function'
+        ? control.resolveSessionViewerId(thread.agentId, thread.headSessionId) !== null
+        : undefined);
     // 交接挡板开始时间（前端顶栏「接力中」指示器 / 输入路由守卫 / 侧栏
     // 交接占位共用，5min 陈旧线与框架 stale TTL 同口径；无挡板为 0）。
     // listThreads 返回 index 摘要（不含 pendingSuccession）——只有
@@ -316,14 +340,31 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
       // 请求按线程数重复读索引（PH 线程化后 1400+ 线程 ≈ 3000 次 mkdir+stat），
       // 是列表端点秒级延迟的主要组成。
       const headFields = await _resolveHeadFieldsBulk(threads);
+      // 批量预取（逐线程成本 → 每请求一次）：
+      //  - 看板读态：没有看板文件的线程占多数（惰性创建），逐线程 getState 会
+      //    各自发起一次 stat；经 board.getStates 先读一次目录跳过它们。
+      //  - 运行时查找：每线程要问两次，经请求级索引把每次全表扫描降为两次
+      //    Map 查找（逐线程全表扫描是本端点最大的单项开销）。
+      // 两者都在缺少对应能力时回退逐线程路径，语义不变。
+      const boardStates = typeof board.getStates === 'function'
+        ? await board.getStates(threads.map((thread) => thread.threadId)).catch(() => null)
+        : null;
+      const runtimeLookup = typeof control.createRuntimeLookup === 'function'
+        ? control.createRuntimeLookup()
+        : null;
+      const resolveViewerId = runtimeLookup
+        || (typeof control.resolveSessionViewerId === 'function'
+          ? control.resolveSessionViewerId.bind(control)
+          : null);
       const withLife = await Promise.all(
         threads.map(async (thread) => {
-          const withState = await _attachLifeState(thread, archiveEntries);
-          // head 会话的 viewer runtime id：前端「中断此线程」的路由目标
-          //（runtime 未运行时为 null，中断入口据此置灰）。
-          const headViewerAgentId = typeof control.resolveSessionViewerId === 'function'
-            ? control.resolveSessionViewerId(withState.agentId, withState.headSessionId)
+          const headViewerAgentId = resolveViewerId
+            ? resolveViewerId(thread.agentId, thread.headSessionId)
             : null;
+          const withState = await _attachLifeState(thread, archiveEntries, {
+            ...(boardStates ? { boardState: boardStates.get(thread.threadId) ?? null } : {}),
+            headViewerAgentId,
+          });
           // head 会话的项目目录（PH 项目卡片的 coder tab 按此归属线程）与
           // head 会话标题（会话索引事实：侧栏线程条目跟随换代，如「(精简)A」，
           // 不停在创建时的线程标题）。解析缺席为 null，前端回退线程标题。
@@ -343,9 +384,20 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
       // runtime 上下线变），故以聚合结果的内容哈希为门：调用方带相同
       // sinceContentHash 即返回 unchanged 短路，跳过 ~100KB 传输与前端重建
       // （先例：session.js 的 sinceRevision 短路）。内容驱动，无失效风险。
-      const contentHash = createHash('sha1').update(JSON.stringify(withLife)).digest('hex');
+      const threadsJson = JSON.stringify(withLife);
+      const contentHash = createHash('sha1').update(threadsJson).digest('hex');
       if (typeof req.query.sinceContentHash === 'string' && req.query.sinceContentHash === contentHash) {
         return res.json({ ok: true, unchanged: true, contentHash });
+      }
+      // 哈希已经需要整份序列化结果，响应直接复用它，省掉 res.json 的第二次
+      // 序列化（约 15ms / 1.9MB）。拼接结果与
+      // JSON.stringify({ ok: true, threads, contentHash }) 逐字节相同（键序固定）；
+      // 仅在 express JSON 设置保持默认、且 res.send 可用时走这条路，否则回退
+      // res.json——任何序列化定制都会让拼接与框架行为分叉。
+      if (_canSendSerializedJson(res)) {
+        return res.type('json').send(
+          `{"ok":true,"threads":${threadsJson},"contentHash":${JSON.stringify(contentHash)}}`,
+        );
       }
       res.json({ ok: true, threads: withLife, contentHash });
     } catch (err) {

@@ -30,7 +30,7 @@ import { ThreadStore } from './thread-store.js';
 import { ThreadArchiveIndex } from './thread-archive.js';
 import { THREADS_ROOT } from '../shared/constants.js';
 import { submitUserTurn } from '../shared/user-turn.js';
-import { listAgentRuntimes, isManagedRuntimeRunning } from '../shared/agent-access.js';
+import { listAgentRuntimes, isManagedRuntimeRunning, managedAgents } from '../shared/agent-access.js';
 import { sanitizeSessionFragment } from '../shared/string-helpers.js';
 
 /**
@@ -104,6 +104,39 @@ export function createThreadControl({
     );
     return runtime?.viewerAgentId ?? null;
   };
+  /**
+   * 注册表快照 → 按 (agentId, sessionId) 分桶的查询函数。
+   *
+   * 列表端点对每个线程问两次「这个 head 会话有没有运行中的运行时」，而
+   * resolveSessionViewerId 每次调用都 `Array.from(managedAgents.values())`
+   * 复制全表再线性过滤——线程数 × 2 次全表扫描是主线程上的纯同步开销
+   * （实测 2008 线程 / 21 条注册表占接口 250–337ms，且随注册表规模线性
+   * 增长）。这里改成每请求扫一遍建索引，查询退化为两次 Map 查找。
+   *
+   * 等价性：分桶条件（agent、session）与原谓词相同，桶内保持注册表插入
+   * 顺序；「是否运行中」仍在查询时刻判定（isManagedRuntimeRunning），所以
+   * 建索引之后才退出的运行时两边都返回未运行。唯一差异窗口是请求进行中
+   * 注册表被增删——新结果延后到下一次刷新，而这个接口的每个字段本来就有
+   * 一个刷新间隔的陈旧上界（ADR-0032 轮询 + 事件强制刷新）。
+   */
+  const createRuntimeLookup = () => {
+    const byAgent = new Map();
+    for (const runtime of managedAgents.values()) {
+      const agent = sanitizeSessionFragment(runtime.agentId || runtime.id);
+      let bySession = byAgent.get(agent);
+      if (!bySession) byAgent.set(agent, (bySession = new Map()));
+      const session = sanitizeSessionFragment(runtime.selectedSessionId);
+      let bucket = bySession.get(session);
+      if (!bucket) bySession.set(session, (bucket = []));
+      bucket.push(runtime);
+    }
+    return (agentId, sessionId) => {
+      const bucket = byAgent.get(sanitizeSessionFragment(agentId))
+        ?.get(sanitizeSessionFragment(sessionId));
+      return bucket?.find(isManagedRuntimeRunning)?.viewerAgentId ?? null;
+    };
+  };
+
   const core = new WorkThread({
     store,
     commandJournal,
@@ -119,7 +152,7 @@ export function createThreadControl({
       }),
   });
   const board = new WorkThreadBoard({ core, rootDir });
-  return { core, board, store, archive, commandJournal, resolveSessionViewerId };
+  return { core, board, store, archive, commandJournal, resolveSessionViewerId, createRuntimeLookup };
 }
 
 // ── 默认单例（server.js 装配）────────────────────────────────────
