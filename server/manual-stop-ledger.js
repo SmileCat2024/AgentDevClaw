@@ -400,6 +400,18 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
         run('UPDATE stop_turns SET outcome = ? WHERE scope = ? AND id = ?', encoded, scope, target.turnId);
         run('UPDATE stop_domains SET active_turn = NULL WHERE scope = ? AND epoch = ? AND active_turn = ?',
           scope, target.epoch, target.turnId);
+        // A turn may refuse its own input before consuming it (ADR-0066 decision 4:
+        // a reminder whose owner turn was revoked must not wake anyone). The
+        // runtime claims such a reminder under the probe turn and enqueues it
+        // under the same id, so lease_turn identifies it here. Settling the row
+        // as cancelled is what keeps it from being claimed again: the lease
+        // points at a now-existing turn, so claimInput's stale-lease guard no
+        // longer protects it and every poll would restart the same refusal.
+        // The lease columns stay untouched, matching the stop-cutover UPDATE.
+        if (outcome.status === 'cancelled' && outcome.interruptedBy === 'owner_revoked') {
+          run("UPDATE stop_inputs SET state = 'cancelled', cancelled_by = 'owner_revoked' WHERE scope = ? AND lease_turn = ? AND lease_epoch = ? AND state = 'pending'",
+            scope, target.turnId, target.epoch);
+        }
         return 'finished';
       });
     },

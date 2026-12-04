@@ -225,3 +225,50 @@ for (const cut of ['before', 'after']) {
     assert.deepEqual(recovered.pendingStops(scope), [{ operationId: 'op', target: original }]);
   });
 }
+
+// ADR-0066 决策 4：归属轮继续权已撤销的提醒不得唤醒。运行时用探测轮号认领
+// 这条提醒、并以同一轮号入队仲裁器；仲裁器拒绝后收口这一轮。账本必须同时
+// 结清这条输入，否则它的租约指向一个已存在的轮，claimInput 的失租守卫不再
+// 生效，每个轮询周期都会重新认领并再写一行 stop_turns。
+test('a reminder refused for its revoked owner turn is settled as cancelled, not re-claimed', t => {
+  const { db } = fixture(t);
+  // The previous turn settled before the reminder was claimed, so the mailbox
+  // is idle and may reserve it under a probe turn.
+  assert.equal(db.finishTurn(scope, original, finished), 'finished');
+  admit(db, 'reminder', 'retain');
+  const probe = { epoch: 1, turnId: 'probe-turn' };
+  const claim = db.claimInput(scope, probe, 'reminder', { idle: true });
+  assert.equal(claim.result, 'claimed');
+  assert.equal(db.permitSegment(scope, probe, 1), 'permitted');
+  assert.equal(db.finishTurn(scope, probe, { status: 'cancelled', interruptedBy: 'owner_revoked' }), 'finished');
+
+  const row = db.readInput(scope, 'reminder');
+  assert.equal(row.state, 'cancelled');
+  assert.equal(row.cancelledBy, 'owner_revoked');
+  assert.deepEqual(db.inputResult(scope, 'reminder'), { status: 'cancelled' });
+  // A fresh idle probe turn finds the input settled instead of claiming it again.
+  assert.equal(db.claimInput(scope, { epoch: 1, turnId: 'later-probe' }, 'reminder', { idle: true }).result, 'cancelled');
+  assert.deepEqual(db.pendingInputs(scope), []);
+});
+
+test('only a refusal of the turn that owns a pending input settles it', t => {
+  const { db } = fixture(t);
+  admit(db, 'used');
+  consume(db, original, 'used');
+  admit(db, 'leased-pending');
+  assert.equal(db.claimInput(scope, original, 'leased-pending').result, 'claimed');
+
+  // An ordinary user stop is not a refusal of this turn's own input.
+  assert.equal(db.finishTurn(scope, original, { status: 'cancelled', interruptedBy: 'user' }), 'finished');
+  assert.equal(db.readInput(scope, 'used').state, 'consumed');
+  assert.equal(db.readInput(scope, 'leased-pending').state, 'pending');
+
+  admit(db, 'never-leased');
+  assert.equal(db.permitSegment(scope, next, 1), 'permitted');
+  // A refusal of another turn leaves a lease owned by turn-1 and an unleased
+  // pending input untouched.
+  assert.equal(db.finishTurn(scope, next, { status: 'cancelled', interruptedBy: 'owner_revoked' }), 'finished');
+  assert.equal(db.readInput(scope, 'used').state, 'consumed');
+  assert.equal(db.readInput(scope, 'leased-pending').state, 'pending');
+  assert.equal(db.readInput(scope, 'never-leased').state, 'pending');
+});

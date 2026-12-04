@@ -164,9 +164,12 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
     },
 
     async onCallFinished(envelope) {
+      // Drop the ownership record before any early return: a reminder refused
+      // for its revoked owner turn can settle after its job already ended, and
+      // the guards below would otherwise never remove the entry.
+      ownedTurns.delete(envelope.id);
       const grant = active;
       if (!grant || closed || !grant.turns.delete(envelope.id) || grant.finishing) return;
-      ownedTurns.delete(envelope.id);
       if (grant.canceling) {
         if (!grant.turns.size && !hasLiveBackground(grant.executionId)) conclude(grant, 'canceled');
         return;

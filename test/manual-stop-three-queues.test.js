@@ -154,4 +154,62 @@ test('one stop cut covers Thread Inbox and Viewer leases; the next input reaches
   } finally {
     reopened.close();
   }
+
+  // ── ADR-0066 决策 4 的端到端复现 ──────────────────────────────────────
+  // 归属轮继续权已撤销的提醒不得唤醒 agent。托管路径下邮箱用探测轮号 X 认领它、
+  // 以 X 作信封 id 入队仲裁器，仲裁器在准入处拒绝并以 interruptedBy
+  // 'owner_revoked' 收口 X。若账本不把这行输入结清，其租约便指向一个已存在的
+  // 轮，claimInput 的失租守卫不再命中，同一条提醒会被每个轮询周期反复认领、
+  // 反复拒绝，并在队列头部挡住后续普通消息。
+  const idle = async () => {
+    for (let attempt = 0; attempt < 300 && arbiter.getStatus().status !== 'idle'; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(arbiter.getStatus().status, 'idle');
+  };
+  const settle = async () => { passive.poke(); await idle(); await new Promise(resolve => setTimeout(resolve, 250)); await idle(); };
+
+  // The previous turn must have released the authority before a synthetic one
+  // can be revoked (a hosted turn holds it exclusively).
+  await idle();
+  const revokedTurnId = 'revoked-owner-turn';
+  assert.ok(agent.revokeExecutionTurn(revokedTurnId, 'user'));
+  assert.equal(agent.isExecutionTurnRevoked(revokedTurnId), true);
+  // Settle that synthetic turn so it no longer holds the authority.
+  await agent.finishExecutionTurn(revokedTurnId, { status: 'cancelled', reason: 'interrupted',
+    steps: 0, startedAt: Date.now(), finishedAt: Date.now(), response: '', interruptedBy: 'user' });
+
+  // submitUserTurn does not forward reminder-only fields, so post the payload.
+  const reminderId = 'reminder-refused-owner';
+  const reminderPost = await post('user-turn', { text: '[后台任务 bg-7 已完成]', source: 'shell',
+    sourceRef: reminderId, kind: 'reminder', retainOnInterrupt: true, ownerTurnIds: [revokedTurnId] });
+  assert.equal(reminderPost.status, 200, 'the reminder is accepted into the mailbox');
+  const reminderReceipt = await reminderPost.json();
+  assert.equal(reminderReceipt.success, true);
+  const reminderInputId = reminderReceipt.id;
+  await settle();
+
+  const refused = ledger.readInput(scope, reminderInputId);
+  assert.equal(refused?.state, 'cancelled', 'the refused reminder must not stay pending');
+  assert.equal(refused?.cancelledBy, 'owner_revoked');
+  assert.deepEqual(ledger.inputResult(scope, reminderInputId), { status: 'cancelled' });
+
+  // A fresh idle claim does not return the settled reminder.
+  const reclaimed = await post('command-input/claim', { runtimeInstanceId, turnId: 'probe-after-refusal', idle: true });
+  if (reclaimed.status === 200) {
+    const body = await reclaimed.json();
+    assert.notEqual(body.input?.id, reminderInputId, 'a settled reminder must not be claimable again');
+  } else {
+    assert.equal(reclaimed.status, 204);
+  }
+
+  // The queue is not blocked: an ordinary user message still reaches the model.
+  const before = requests.length;
+  const ordinaryPost = await post('user-turn', { text: 'ordinary message after refusal', source: 'web' });
+  assert.equal(ordinaryPost.status, 200);
+  passive.poke();
+  for (let attempt = 0; attempt < 300 && requests.length === before; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(requests.at(-1)?.at(-1), 'ordinary message after refusal');
 });
