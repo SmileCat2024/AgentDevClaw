@@ -248,17 +248,24 @@ function handleInputRequestsEvent(frame) {
   }
 }
 
+// 队列快照对线程临时消息行的裁决交给渲染器（它是临时行的唯一持有方）：
+// 等待中的命令让位给排队气泡，已被运行时领取的命令仍在处理中。带上运行时 ID：
+// 渲染器按运行时保存最近一次队列观察，事件与轮询两条路径写同一份记录。
+export function reconcileThreadEchoesWithQueue(items, runtimeId) {
+  window.ClawFW?.reconcileOptimisticThreadQueue?.(items, runtimeId);
+}
+
 function handleQueuedInputsEvent(frame) {
   const runtimeId = String(frame?.agentId || '').trim();
   if (!runtimeId) return;
   const items = Array.isArray(frame?.data) ? frame.data : [];
+  reconcileThreadEchoesWithQueue(items, runtimeId);
   const snapshot = { runtimeId, items, at: Date.now() };
   _lastQueuedSnapshots.set(runtimeId, snapshot);
   // 非焦点快照也确认乐观锚点，避免离开期间已消费、切回后气泡复活。
   const texts = reconcileQueuedTexts(items, Date.now(), runtimeId);
   if (!isSameRuntime(runtimeId, currentRuntimeAgentId)) return;
-  applyQueuedInputsTexts(runtimeId, texts,
-    items.filter((item) => isUserQueuedItem(item) && !isClaimedQueuedItem(item)).length);
+  applyQueuedInputsTexts(runtimeId, texts, items.filter(isQueuedItemPendingDisplay).length);
 }
 
 function handleMessagesEvent(frame) {
@@ -340,6 +347,19 @@ function isClaimedQueuedItem(item) {
   return !!item?.inputLease;
 }
 
+// 正由临时消息行呈现的线程命令同样不进气泡：空闲时发送的线程命令先入
+// Viewer 队列再被领取，这段等待由临时行代表；同一输入再画成气泡，领取稍慢
+// 时就会「消息行 → 气泡 → 消息行」。渲染器按命令 ID 应答，不按正文匹配。
+function isRepresentedByThreadEcho(item) {
+  const commandId = item?.commandIdentity?.commandId;
+  return !!commandId && window.ClawFW?.threadEchoRepresentsCommand?.(commandId) === true;
+}
+
+// 进排队气泡与待发送计数的队列项：用户输入、未被领取、且没有正由临时消息行呈现。
+export function isQueuedItemPendingDisplay(item) {
+  return isUserQueuedItem(item) && !isClaimedQueuedItem(item) && !isRepresentedByThreadEcho(item);
+}
+
 export function reconcileQueuedTexts(items, nowMs = Date.now(), runtimeId = currentRuntimeAgentId) {
   const scopedRuntimeId = String(runtimeId || '').trim();
   const snapshotIds = new Set();
@@ -351,7 +371,7 @@ export function reconcileQueuedTexts(items, nowMs = Date.now(), runtimeId = curr
       _observedQueuedIds.set(item.id, scopedRuntimeId);
       if (_observedQueuedIds.size > 1000) _observedQueuedIds.delete(_observedQueuedIds.keys().next().value);
     }
-    if (isClaimedQueuedItem(item)) continue; // 执行中：可确认锚点，不渲染
+    if (!isQueuedItemPendingDisplay(item)) continue; // 执行中 / 临时行已呈现：可确认锚点，不渲染
     const t = typeof item?.text === 'string' ? item.text.trim() : '';
     if (t) snapshotTexts.push(t);
     else if (Array.isArray(item?.images) && item.images.length > 0) snapshotTexts.push('🖼');
@@ -567,6 +587,7 @@ window.ClawFW.SseClient = {
   isSseActive,
   noteQueuedOptimistic,
   getLastQueuedSnapshot,
+  reconcileThreadEchoesWithQueue,
   reconcileQueuedTexts,
   subscribeThreadEvents,
 };

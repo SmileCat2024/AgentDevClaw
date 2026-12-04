@@ -52,7 +52,7 @@ import { currentInputRequests } from './session-view-storage.js';
 import { isSessionViewTokenCurrent } from './session-view-commit-host.js';
 import { getThreadPendingTexts } from './thread-store-domain.js';
 import { updateInputModelSwitcher, updateThinkingEffortSwitcher } from './input-model-switcher.js';
-import { isSseActive, getLastQueuedSnapshot, reconcileQueuedTexts } from './sse-client.js';
+import { isSseActive, getLastQueuedSnapshot, reconcileQueuedTexts, reconcileThreadEchoesWithQueue, isQueuedItemPendingDisplay } from './sse-client.js';
 import {
   queuedTexts,
   lastQueueBubbleSignature,
@@ -182,11 +182,15 @@ export async function _syncPersistentInputUi(runtimeId = currentRuntimeAgentId) 
     if (isSseActive()) {
       const cached = getLastQueuedSnapshot(expectedRuntimeId);
       if (cached && Array.isArray(cached.items)) {
+        // 与事件路径同一裁决：这帧快照到达时裁决过一次，这里按运行时此刻的
+        // 状态再裁决一次——等待中的命令是否让位，取决于运行时现在是否在执行。
+        reconcileThreadEchoesWithQueue(cached.items, expectedRuntimeId);
         const texts = reconcileQueuedTexts(cached.items, Date.now(), expectedRuntimeId) || [];
         // 待发送气泡/计数只认用户输入且未被领取：reminder（机器通报）同队
-        // 存放但不展示，已 claim（inputLease）的项正在执行、不算排队
+        // 存放但不展示，已 claim（inputLease）的项正在执行、不算排队；正由临时
+        // 消息行呈现的线程命令也不再画成气泡
         applyQueuedInputsTexts(expectedRuntimeId, texts,
-          cached.items.filter((item) => item?.kind !== 'reminder' && !item?.inputLease).length);
+          cached.items.filter(isQueuedItemPendingDisplay).length);
         return;
       }
     }
@@ -198,9 +202,13 @@ export async function _syncPersistentInputUi(runtimeId = currentRuntimeAgentId) 
     // 请求期间 SSE 已带来更新的观察，HTTP 快照不再拥有队列写入权。
     if (getLastQueuedSnapshot(expectedRuntimeId) !== snapshotBeforeFetch) return;
     const queue = Array.isArray(data) ? data : (Array.isArray(data.inputs) ? data.inputs : []);
+    // 与 SSE 事件路径同一裁决：运行时在执行则等待中的线程命令由排队气泡呈现，
+    // 运行时空闲则由临时行继续代表；已领取的仍在处理
+    reconcileThreadEchoesWithQueue(queue, expectedRuntimeId);
     // 同上：reminder（机器通报）不进待发送气泡与待发送计数；已 claim
-    // （inputLease）的项正在执行、不算排队（与 SSE 路径同一投影语义）
-    const userQueue = queue.filter((item) => item?.kind !== 'reminder' && !item?.inputLease);
+    // （inputLease）的项正在执行、不算排队；正由临时消息行呈现的线程命令
+    // 不重复画成气泡（与 SSE 路径同一投影语义）
+    const userQueue = queue.filter(isQueuedItemPendingDisplay);
     const viewerQueueTexts = userQueue
       .map((item) => {
         const t = typeof item?.text === 'string' ? item.text.trim() : '';

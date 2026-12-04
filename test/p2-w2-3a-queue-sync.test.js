@@ -388,8 +388,10 @@ test('迁出后不新增可选调用守卫：classic 直调保持无守卫，已
   assert.doesNotMatch(source, /window\.getThreadPendingTexts/);
   assert.doesNotMatch(source, /typeof getThreadPendingTexts/);
 
-  // 已 ESM 的传输层与输入面更新器：direct import，不经 window / ClawFW 命名空间
-  assert.match(source, /import \{ isSseActive, getLastQueuedSnapshot, reconcileQueuedTexts \} from '\.\/sse-client\.js';/);
+  // 已 ESM 的传输层与输入面更新器：direct import，不经 window / ClawFW 命名空间。
+  // reconcileThreadEchoesWithQueue（队列快照对线程临时行的裁决）与
+  // isQueuedItemPendingDisplay（与事件路径同一个「进排队气泡」判定）同属传输层。
+  assert.match(source, /import \{ isSseActive, getLastQueuedSnapshot, reconcileQueuedTexts, reconcileThreadEchoesWithQueue, isQueuedItemPendingDisplay \} from '\.\/sse-client\.js';/);
   assert.match(source, /import \{ updateInputModelSwitcher, updateThinkingEffortSwitcher \} from '\.\/input-model-switcher\.js';/);
   assert.doesNotMatch(source, /window\.ClawFW\?\.SseClient/);
   assert.doesNotMatch(source, /window\.updateInputModelSwitcher/);

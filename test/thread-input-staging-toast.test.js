@@ -97,10 +97,12 @@ function describeLogs(entries) {
  *   首屏后段能力，用例不消费其渲染结果；
  * - `fetch`：本文件只走线程输入分支，任何请求都是意外。
  */
-async function submitQueuedInputWith(deliveryAttempt) {
+async function submitQueuedInputWith(deliveryAttempt, { holdReceipt = false, calling = false } = {}) {
   const textarea = { value: '继续吧', dataset: { sessionKey: 'key-1' }, style: {}, scrollHeight: 40 };
   const toasts = [];
   const submitCalls = [];
+  const optimisticEchoes = [];
+  const heldReceipt = Promise.withResolvers();
   const logs = captureConsoleLogs();
   try {
     await withP2EsmCase({
@@ -112,12 +114,22 @@ async function submitQueuedInputWith(deliveryAttempt) {
         currentInputRequests: [],
         getActiveThreadInputTarget: () => ({ threadId: 'th-1', agentId: 'programming-helper' }),
         submitThreadInput: async (threadId, payload) => {
-          submitCalls.push({ threadId, payload });
+          submitCalls.push({ threadId, payload, echoVisibleAtSubmit: optimisticEchoes.length === 1 });
+          if (holdReceipt) return heldReceipt.promise;
           return { ok: true, delivery: 'thread_queued', threadId, commandId: 'cmd-1', deliveryAttempt };
         },
         SessionReference: { peek: () => [], consume: () => [{ agentId: 'programming-helper', sessionId: 's-1' }] },
         ClawToast: { show: (value) => toasts.push(value) },
-        ClawFW: { actions: { registerMany() {} }, requestImmediatePoll() {} },
+        ClawFW: {
+          actions: { registerMany() {} }, requestImmediatePoll() {},
+          pushOptimisticUserEcho: (value) => {
+            const echo = { ...value, commandId: null, cancelled: false };
+            optimisticEchoes.push(echo);
+            const cancel = () => { echo.cancelled = true; };
+            cancel.bindCommandId = (commandId) => { echo.commandId = commandId; };
+            return cancel;
+          },
+        },
         _requestNotifyPermission() {},
         // 会话视图 token：真实判定按 token 字段比较（空身份 token 以 runtimeId 为准）
         captureSessionViewToken: () => ({ runtimeId: 'runtime-1', identity: null, switchEpoch: 0, generation: undefined }),
@@ -140,7 +152,7 @@ async function submitQueuedInputWith(deliveryAttempt) {
         createP2BootstrapDomHost: () => ({}),
         createPollCoordinatorHost: () => ({}),
         _clearRecapForNewMessage() {},
-        isRuntimeCalling: () => false,
+        isRuntimeCalling: () => calling,
         isInterruptSuppressed: () => false,
         renderAgentList() {},
         beginFollowLatestEntryWindow() {},
@@ -166,30 +178,56 @@ async function submitQueuedInputWith(deliveryAttempt) {
       // toast-notify 在模块求值期把自己挂上 window.ClawToast（夹具桩会被覆盖）：
       // 本用例只断言提示内容，按记录器落位。
       c.window.ClawToast = { show: (value) => toasts.push(value), update() {} };
-      await persistent.submitQueuedInput();
+      const submit = persistent.submitQueuedInput();
+      if (holdReceipt) {
+        await new Promise(resolve => setImmediate(resolve));
+        heldReceipt.resolve({ ok: true, delivery: 'thread_queued', threadId: 'th-1', commandId: 'cmd-1', deliveryAttempt });
+      }
+      await submit;
     });
   } finally {
     logs.restore();
   }
-  return { textarea, toasts, submitCalls, logs: logs.entries };
+  return { textarea, toasts, submitCalls, optimisticEchoes, logs: logs.entries };
 }
 
 test('当场送达的线程输入不弹常驻提示', async () => {
-  const { toasts, submitCalls, logs } = await submitQueuedInputWith({ attempted: 1, delivered: 1 });
+  const { toasts, submitCalls, optimisticEchoes, logs } = await submitQueuedInputWith(
+    { attempted: 1, delivered: 1 }, { holdReceipt: true });
 
   assert.equal(submitCalls.length, 1, 'thread input should be submitted exactly once');
   assert.equal(submitCalls[0].threadId, 'th-1');
+  assert.equal(submitCalls[0].echoVisibleAtSubmit, true, 'the row is projected before waiting for the thread submission response');
+  assert.equal(optimisticEchoes.length, 1, 'the submitted user message is projected immediately');
+  assert.equal(submitCalls[0].payload.text, optimisticEchoes[0].text, 'the visible text is exactly the submitted text');
+  assert.deepEqual(optimisticEchoes[0].images, [], 'the submitted attachment list is passed through unchanged');
+  assert.equal(optimisticEchoes[0].commandId, 'cmd-1', 'the temporary row is bound to the server command identity');
+  assert.equal(optimisticEchoes[0].cancelled, false, 'a delivered command remains until its authoritative receipt arrives');
+  assert.deepEqual(toasts, [], 'a delivered input must not raise a staging toast');
+  assert.deepEqual(logs, [], `unexpected console output: ${describeLogs(logs)}`);
+});
+
+test('运行时执行中发送的线程输入不产生临时消息回显', async () => {
+  // 该输入要排在当前轮次之后，由既有排队气泡呈现；把它画成已发送的消息会让
+  // 同一条输入以两种形态出现，并让用户误以为它已被处理。
+  const { toasts, submitCalls, optimisticEchoes, logs } = await submitQueuedInputWith(
+    { attempted: 1, delivered: 1 }, { calling: true });
+
+  assert.equal(submitCalls.length, 1, 'the input is still submitted through the thread endpoint');
+  assert.equal(optimisticEchoes.length, 0, 'an input waiting behind the running call is not echoed as a sent message');
   assert.deepEqual(toasts, [], 'a delivered input must not raise a staging toast');
   assert.deepEqual(logs, [], `unexpected console output: ${describeLogs(logs)}`);
 });
 
 test('未送达的线程输入提示已暂存，且不当作失败', async () => {
-  const { toasts, logs } = await submitQueuedInputWith({
+  const { toasts, optimisticEchoes, logs } = await submitQueuedInputWith({
     attempted: 0,
     delivered: 0,
     reason: 'runtime_not_accepting',
   });
 
+  assert.equal(optimisticEchoes.length, 1, 'the draft is projected immediately while its acceptance is being resolved');
+  assert.equal(optimisticEchoes[0].cancelled, true, 'a staged command yields presentation to the existing staged-input UI');
   assert.equal(toasts.length, 1, 'a staged input should be announced once');
   assert.equal(toasts[0].status, 'info', 'staging is informational, not an error');
   assert.match(toasts[0].title, /已暂存/);
@@ -197,8 +235,9 @@ test('未送达的线程输入提示已暂存，且不当作失败', async () =>
 });
 
 test('响应缺少 deliveryAttempt 时按未送达处理，不静默丢弃提示', async () => {
-  const { toasts, logs } = await submitQueuedInputWith(undefined);
+  const { toasts, optimisticEchoes, logs } = await submitQueuedInputWith(undefined);
 
+  assert.equal(optimisticEchoes[0].cancelled, true, 'an unknown delivery result must not leave an unconfirmed temporary row');
   assert.equal(toasts.length, 1, 'an absent delivery fact must not be read as delivered');
   assert.match(toasts[0].title, /已暂存/);
   assert.deepEqual(logs, [], `unexpected console output: ${describeLogs(logs)}`);

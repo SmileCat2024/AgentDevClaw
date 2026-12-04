@@ -746,6 +746,7 @@ export async function submitQueuedInput() {
   let accepted = false;
   let posted = false;
   let rejection;
+  let cancelOptimisticEcho = null;
   const sendId = newIdempotencyKey();
   _submitInFlight = true;
   try {
@@ -782,9 +783,29 @@ export async function submitQueuedInput() {
 
     posted = true;
     if (activeConversation?.threadId && typeof window.submitThreadInput === 'function') {
+      // 临时回显的前提是「输入会被运行时立即消费」：存在可接收的运行时，且它当前
+      // 没有在执行。执行中发送的输入排在当前轮次之后，由既有排队气泡呈现；线程
+      // 等待表面（尚无运行时）发送的输入进入线程收件箱暂存。这两种情形不走回显，
+      // 呈现与回显引入前完全一致。回显只提前呈现，不改变任何输入的去向。
+      const consumedImmediately = !!targetRuntimeId && !window.isRuntimeCalling(targetRuntimeId);
+      if (consumedImmediately) {
+        cancelOptimisticEcho = window.ClawFW?.pushOptimisticUserEcho?.({ text, images, matchImages: images,
+          sessionReferences: draft.sessionRefs, topicReferences: draft.topicRefs, fromIndex: echoFromIndex,
+          requireCommandIdentity: true, runtimeId: targetRuntimeId }) || null;
+      }
       const result = await window.submitThreadInput(activeConversation.threadId, { ...payload, images });
       accepted = true;
-      if (!stillCurrent()) return;
+      if (!stillCurrent()) {
+        cancelOptimisticEcho?.();
+        cancelOptimisticEcho = null;
+        return;
+      }
+      cancelOptimisticEcho?.bindCommandId?.(result?.commandId);
+      if (result?.commandId && cancelOptimisticEcho && !cancelOptimisticEcho.bindCommandId) {
+        // A partially installed UI host must not leave an untracked temporary row.
+        cancelOptimisticEcho();
+        cancelOptimisticEcho = null;
+      }
       // 桥接期：定义于 recap-hint（recap-hint 域桥键，离开摘要域收敛时改 import）
       window._clearRecapForNewMessage();
       window.refreshThreads?.(true);
@@ -798,11 +819,14 @@ export async function submitQueuedInput() {
       // 因此：送达 = 安静成功（不弹常驻提示）；未送达 = 提示「已暂存」。
       // 正常对话的成功发送不弹 toast。
       const delivered = Number(result?.deliveryAttempt?.delivered) > 0;
+      if (!delivered || typeof result?.commandId !== 'string' || !result.commandId) {
+        cancelOptimisticEcho?.();
+        cancelOptimisticEcho = null;
+      }
       if (delivered) {
-        // 与直投成功路径同构：清打断抑制、标记 call 已开始（发送按钮转停止）、
-        // 跟随最新。线程域投递经 bridge 转 viewer user-turn，无法区分 viewer
-        // 直投与忙时排队，故不做乐观回显（避免与排队气泡重复），消息由
-        // 立即轮询 / SSE 回流。
+        // 已送达的线程命令保留 DOM 临时回显，等权威 transcript 按 commandId 收敛；
+        // 仍在 Inbox / Viewer 队列中的命令由既有队列投影接管。以下运行状态与
+        // 跟随逻辑沿用既有线程发送行为。
         // Thread delivery may have used a different head than the one at
         // click time. Only the legacy path infers a Runtime from the request.
         if (!threadVisit && targetRuntimeId) {
@@ -934,9 +958,12 @@ export async function submitQueuedInput() {
     rejection = e;
   } finally {
     try {
-      if (!accepted) recoverSubmission(draft, targetCacheKey, targetImageKey, sendId, rejection,
-        posted && (!Number.isInteger(rejection?.status) || rejection.status >= 500
-          || (rejection.status >= 200 && rejection.status < 300)));
+      if (!accepted) {
+        cancelOptimisticEcho?.();
+        recoverSubmission(draft, targetCacheKey, targetImageKey, sendId, rejection,
+          posted && (!Number.isInteger(rejection?.status) || rejection.status >= 500
+            || (rejection.status >= 200 && rejection.status < 300)));
+      }
     } finally {
       _submitInFlight = false;
       _syncPersistentActionButton();

@@ -199,6 +199,7 @@ function createMiniElement(tagName, doc) {
       while (node.parentNode) node = node.parentNode;
       return doc ? node === doc.body : false;
     },
+    get firstElementChild() { return this.children[0] || null; },
     focus() { if (doc) doc.activeElement = this; },
     blur() { if (doc && doc.activeElement === this) doc.activeElement = doc.body; },
     setSelectionRange(start, end) {
@@ -404,6 +405,12 @@ function createCaseApi(c, state, sse, net, inputActions, choiceInput) {
       const source = latestSseSource();
       assert.ok(source, 'sse-client 已建连（queued-inputs 帧需要真实连接）');
       source.emit('queued-inputs', { agentId, data });
+    },
+    /** 真实 SSE 入口：任意帧（shutdown 等连接生命周期帧）。 */
+    emitSse: (name, data = {}) => {
+      const source = latestSseSource();
+      assert.ok(source, 'sse-client 已建连（帧需要真实连接）');
+      source.emit(name, data);
     },
     /** 真实 import 一个仓库内 ESM 模块（本用例图内同一实例）。 */
     loadModule: (rel) => c.load(rel),
@@ -653,11 +660,14 @@ function createConvergenceSandbox(options = {}) {
  * 用例**故意**制造的失败响应，生产侧如实记录，且用例已断言其本地恢复语义：
  *   - `[Choice] interrupt request failed`：拒绝用例让 fetch 抛错，断言本地立即
  *     恢复输入面（不等网络）；
- *   - `排队输入提交失败`：409 operation_rejected 用例，断言草稿保留 + 明确提示。
+ *   - `排队输入提交失败`：409 operation_rejected 用例，断言草稿保留 + 明确提示；
+ *   - `临时消息行呈现失败`：用例故意让 Markdown 渲染抛错，断言提交请求照常发出、
+ *     没有「提交失败」输出（临时行画不出来不能挡住发送）。
  */
 const NOISE_ALLOWED = [
   /^error: \[Choice\] interrupt request failed: reject must restore input before any network$/,
   /^error: 排队输入提交失败: A non-text interactive input request must be completed before submitting a new user turn$/,
+  /^error: 临时消息行呈现失败，按原有方式继续发送: marked\.Parser is not a constructor$/,
 ];
 
 /**
@@ -1420,12 +1430,565 @@ it('image-only echoes require the same attachment and survive long message burst
   ctx.run('currentMessages = [];');
   ctx.chatRenderer.pushOptimisticUserEcho({ text: ' ', images: [{ path: 'new.png' }], fromIndex: 0 });
   ctx.chatRenderer.reconcileOptimisticUserEchoes([{ role: 'user', content: ' ', images: [{ path: 'old.png' }] }]);
-  assert.equal(chat.children.length, 1);
+  // An empty transcript makes this the first user message, so its time separator is pre-rendered too.
+  assert.equal(sentLookingUserRows(chat), 1);
   ctx.chatRenderer.reconcileOptimisticUserEchoes([
     { role: 'user', content: ' ', images: [{ path: 'new.png' }] },
     ...Array.from({ length: 20 }, () => ({ role: 'assistant', content: 'activity' })),
   ]);
   assert.equal(chat.children.length, 0, 'confirmation is not lost beyond a fixed tail window');
+});
+
+it('thread echo is reconciled only by its command receipt identity', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run('currentMessages = [];');
+  const cancel = ctx.chatRenderer.pushOptimisticUserEcho({
+    text: 'repeat', images: [{ path: '/images/a.png', mediaType: 'image/png' }],
+    sessionReferences: [{ agentId: 'a', sessionId: 's' }], topicReferences: [{ topicId: 't' }],
+    fromIndex: 0, requireCommandIdentity: true,
+  });
+  const echoRow = chat.children.find(node => node.className === 'message-row user');
+  assert.equal(echoRow.className, 'message-row user', 'temporary row uses the ordinary user-row classes only');
+  assert.doesNotMatch(echoRow.innerHTML, /data-args=|chat\.rollbackEdit/,
+    'a temporary row must not expose actions indexed against the authoritative transcript');
+  assert.match(echoRow.innerHTML, /a\.png/, 'the complete image attachment is rendered immediately');
+  assert.match(echoRow.innerHTML, /session|topic/i, 'existing reference content is retained');
+  ctx.chatRenderer.reconcileOptimisticUserEchoes([{ role: 'user', content: 'repeat', images: [{ path: '/images/a.png' }] }]);
+  assert.equal(sentLookingUserRows(chat), 1, 'matching body and image without command identity is not authoritative confirmation');
+  cancel.bindCommandId('cmd-42');
+  ctx.chatRenderer.reconcileOptimisticUserEchoes([{ role: 'user', content: 'repeat', images: [{ path: '/images/a.png' }], inputReceipt: { commandId: 'cmd-other' } }]);
+  assert.equal(sentLookingUserRows(chat), 1, 'another command receipt cannot consume this echo');
+  ctx.chatRenderer.reconcileOptimisticUserEchoes([{ role: 'user', content: 'hook rewritten text', inputReceipt: { commandId: 'cmd-42' } }]);
+  assert.equal(chat.children.length, 0, 'authoritative receipt reconciles even when a hook changes text');
+});
+
+it('the temporary row carries the same meta row as the user row it will become', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run('currentMessages = [];');
+  ctx.chatRenderer.pushOptimisticUserEcho({ text: 'parity', fromIndex: 0 });
+  // What an authoritative user row shows there: the role badge plus the action buttons of a user message.
+  const authoritative = ctx.run("document.createElement('div')");
+  authoritative.innerHTML = '<div class="message-meta"><div class="role-badge">user</div>'
+    + ctx.chatRenderer.getMessageActionButtonsHtml({ role: 'user' }, 0) + '</div>';
+  const describe = (node) => ({ tag: node.tagName, className: node.className,
+    attrs: ['title', 'data-action'].map((name) => node.getAttribute(name)) });
+  // The one difference the transcript allows: a temporary row has no position, so its buttons carry no index argument.
+  const withoutIndex = (node) => { node.removeAttribute('data-args'); return describe(node); };
+  const echoRow = chat.children.find(node => node.className === 'message-row user');
+  assert.deepEqual(echoRow.querySelector('.message-meta').children.map(describe),
+    authoritative.firstElementChild.children.map(withoutIndex),
+    'when the authoritative row replaces the temporary one, nothing may appear, disappear or shift');
+});
+
+it('the copy icon on a temporary row copies that row, while an authoritative row still copies by its position', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'an earlier message' }];`);
+  const copied = [];
+  const navigatorObject = globalThis.navigator;
+  const hadClipboard = Object.getOwnPropertyDescriptor(navigatorObject, 'clipboard');
+  Object.defineProperty(navigatorObject, 'clipboard',
+    { configurable: true, value: { writeText: async (value) => { copied.push(value); } } });
+  ctx.window.isSecureContext = true;
+  // A click reaches the handler through the document-level dispatcher, which is what reads the button's data-args.
+  const click = (el) => {
+    ctx.window.ClawFW.actions.dispatch({ type: 'click', target: el, preventDefault() {} });
+    return new Promise((resolve) => setImmediate(resolve));
+  };
+  try {
+    ctx.chatRenderer.pushOptimisticUserEcho({ text: 'pending text', fromIndex: 1 });
+    const echoRow = chat.children.find(node => node.className === 'message-row user');
+    await click(echoRow.querySelector('.is-icon-copy'));
+    assert.deepEqual(copied, ['pending text'], 'the temporary row copies its own text, not a transcript message');
+
+    // The same icon as rendered inside an authoritative row addresses the message at its position.
+    const authoritative = ctx.run("document.createElement('div')");
+    authoritative.innerHTML = ctx.chatRenderer.getMessageActionButtonsHtml({ role: 'user' }, 0);
+    await click(authoritative.firstElementChild);
+    assert.deepEqual(copied, ['pending text', 'an earlier message'],
+      'an authoritative row keeps copying the message at its position');
+  } finally {
+    if (hadClipboard) Object.defineProperty(navigatorObject, 'clipboard', hadClipboard);
+    else delete navigatorObject.clipboard;
+  }
+});
+
+it('a temporary row pre-renders the time separator the real row will bring, and removes it with the row', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  // The separator rule (message-timeline.js): a user message more than five minutes after the previous one
+  // gets a separator; the echo pre-render adds a thirty-second safety margin.
+  const tenMinutesAgo = Date.now() - 10 * 60 * 1000;
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier', _ts: ${tenMinutesAgo} },
+    { role: 'assistant', content: 'done' }];`);
+  const cancel = ctx.chatRenderer.pushOptimisticUserEcho({ text: 'after a long pause', fromIndex: 2 });
+  assert.deepEqual(Array.from(chat.children).map(node => node.className),
+    ['time-separator time-separator--echo', 'message-row user'],
+    'the separator is there from the first moment, so the real row does not push the message down later');
+  cancel();
+  assert.equal(chat.children.length, 0, 'the pre-rendered separator leaves together with the temporary row');
+
+  const oneMinuteAgo = Date.now() - 60 * 1000;
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier', _ts: ${oneMinuteAgo} },
+    { role: 'assistant', content: 'done' }];`);
+  ctx.chatRenderer.pushOptimisticUserEcho({ text: 'right after', fromIndex: 2 });
+  assert.deepEqual(Array.from(chat.children).map(node => node.className), ['message-row user'],
+    'no separator is invented when the real row will not have one');
+});
+
+it('thread echo cancellation and DOM teardown remove only the temporary row', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run('currentMessages = [{ role: \'user\', content: \'authoritative\' }];');
+  const cancel = ctx.chatRenderer.pushOptimisticUserEcho({ text: 'temporary', requireCommandIdentity: true, fromIndex: 1 });
+  assert.equal(ctx.run('currentMessages.length'), 1, 'the transcript remains the sole message authority');
+  assert.equal(chat.children.length, 1);
+  cancel.markQueued();
+  assert.equal(chat.children.length, 0, 'staging hands presentation to the existing queue projection');
+  const remove = ctx.chatRenderer.pushOptimisticUserEcho({ text: 'cancel me', requireCommandIdentity: true, fromIndex: 1 });
+  remove();
+  assert.equal(chat.children.length, 0, 'failed or cancelled submissions remove the echo');
+  ctx.chatRenderer.pushOptimisticUserEcho({ text: 'switch away', requireCommandIdentity: true, fromIndex: 1 });
+  ctx.run(`window.getChatScrollContextKey = () => 'thread:other';`);
+  ctx.chatRenderer.render([]);
+  assert.equal(chat.children.filter(row => row.className === 'message-row user').length, 0,
+    'switching the chat context removes the stale temporary row');
+});
+
+/** 聊天区里以正式用户消息样式呈现的临时行数（权威行不在此列：本组用例不渲染 transcript）。 */
+function sentLookingUserRows(chat) {
+  return Array.from(chat.children).filter(row => row.className === 'message-row user').length;
+}
+
+const queuedCommand = (text, commandId) => ({
+  id: `q-${commandId}`, kind: 'user', text,
+  commandIdentity: { commandId, threadId: 'th-1', headGeneration: 1 },
+});
+
+/** 线程发送驱动：真实提交入口 + 真实回显渲染器；返回回执的控制句柄。 */
+async function sendThreadInput(ctx, text, { calling = false } = {}) {
+  ctx.run('renderInputRequests([])');
+  assert.equal(ctx.window.ClawFW.pushOptimisticUserEcho, ctx.chatRenderer.pushOptimisticUserEcho,
+    'fixture must wire the submission to the real echo renderer');
+  ctx.run(`window.isRuntimeCalling = () => ${calling};
+    window.getActiveThreadInputTarget = () => ({ threadId: 'th-1' });`);
+  const receipt = Promise.withResolvers();
+  ctx.window.submitThreadInput = () => receipt.promise;
+  ctx.run(`document.getElementById('input-persistent').value = ${JSON.stringify(text)}`);
+  const submit = ctx.run('submitQueuedInput()');
+  await new Promise(resolve => setImmediate(resolve));
+  return {
+    submit,
+    async deliver(commandId = 'cmd-1') {
+      receipt.resolve({ ok: true, delivery: 'thread_queued', threadId: 'th-1', commandId,
+        deliveryAttempt: { attempted: 1, delivered: 1 } });
+      await submit;
+    },
+  };
+}
+
+it('a temporary row that fails to render never stops the submission', async () => {
+  // 线程路径在提交请求之前渲染临时行。渲染若把异常抛进提交链，提交链会按
+  // 「已发出但结果未知」收尾：草稿不还原、提示未确认送达，而请求其实没有发出。
+  // 临时行只是提前呈现，画不出来时必须照回显引入前的方式把消息发出去。
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  const toasts = [];
+  ctx.window.ClawToast = { show: (value) => toasts.push(value) };
+  // Markdown 渲染在真实路径上失败，与 marked 替身不完整的沙箱是同一种失败形态。
+  // markdown-utils 在求值期取得 marked 对象（const marked = window.marked），
+  // 所以破坏的是这个对象本身；它由本用例的沙箱逐例新建，不影响其它用例。
+  ctx.window.marked.Parser = undefined;
+  ctx.run('renderInputRequests([])');
+  ctx.run(`window.isRuntimeCalling = () => false;
+    window.getActiveThreadInputTarget = () => ({ threadId: 'th-1' })`);
+  const receipt = Promise.withResolvers();
+  const submitted = [];
+  ctx.window.submitThreadInput = (threadId, payload) => {
+    submitted.push({ threadId, payload });
+    return receipt.promise;
+  };
+  ctx.run(`document.getElementById('input-persistent').value = '**加粗**'`);
+  const submit = ctx.run('submitQueuedInput()');
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.deepEqual(submitted.map(call => [call.threadId, call.payload.text]), [['th-1', '**加粗**']],
+    'a presentation failure must not keep the message from being submitted');
+  assert.equal(sentLookingUserRows(chat), 0, 'no half-built temporary row is left in the chat');
+  assert.deepEqual(toasts, [], 'the send is not reported as failed or unconfirmed');
+
+  receipt.resolve({ ok: true, delivery: 'thread_queued', threadId: 'th-1', commandId: 'cmd-1',
+    deliveryAttempt: { attempted: 1, delivered: 1 } });
+  await submit;
+  assert.equal(ctx.run(`document.getElementById('input-persistent').value`), '',
+    'a delivered message leaves the composer exactly as an ordinary send does');
+});
+
+/**
+ * 真实队列投影模块，并按生产方式接上桥接入口：模块把 `_syncPersistentInputUi`
+ * 登记在 KernelState 的 input-queue 域，运行时落到 `window._syncPersistentInputUi`
+ * （persistent-input / runtime-status / app-main 都经这个名字调用）。渲染器让队列
+ * 投影重画时走的也是这个名字。
+ */
+async function loadQueueProjection(ctx) {
+  const queue = await ctx.loadModule('public/src/modules/p2-w2-3a-queue-projection.js');
+  ctx.window._syncPersistentInputUi = queue._syncPersistentInputUi;
+  return queue;
+}
+
+it('thread input sent while the runtime is calling stays in the queue bubble and is never painted as sent', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'working' }];`);
+  const send = await sendThreadInput(ctx, 'while busy', { calling: true });
+  assert.equal(sentLookingUserRows(chat), 0,
+    'an input that must wait behind the running call is not a sent message');
+  await send.deliver();
+  assert.equal(sentLookingUserRows(chat), 0, 'a delivered-to-the-queue receipt is not a consumption receipt');
+  ctx.emitQueued([queuedCommand('while busy', 'cmd-1')]);
+  assert.equal(sentLookingUserRows(chat), 0);
+  assert.deepEqual(queueBubbleTexts(ctx), ['while busy'], 'the waiting input is presented by the existing queue bubble');
+});
+
+it('an idle-time echo keeps representing the command while the idle runtime has not claimed it yet', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'claim still in flight');
+  assert.equal(sentLookingUserRows(chat), 1, 'an idle runtime consumes the input immediately, so the message is shown at once');
+  await send.deliver();
+  // A thread command always enters the Viewer queue before the runtime claims it, so the claim is a moment later.
+  ctx.emitQueued([queuedCommand('claim still in flight', 'cmd-1')]);
+  assert.equal(sentLookingUserRows(chat), 1,
+    'while the runtime is idle, waiting only means the claim is in flight: the row stays');
+  assert.deepEqual(queueBubbleTexts(ctx), [], 'the same input is not also presented as a queue bubble');
+});
+
+it('an idle-time echo yields to the queue bubble once the runtime is calling while the command waits', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'raced with a new call');
+  await send.deliver();
+  // The frontend believed the runtime was idle; the runtime now shows as calling, so this input waits behind the call.
+  ctx.run('window.isRuntimeCalling = () => true');
+  ctx.emitQueued([queuedCommand('raced with a new call', 'cmd-1')]);
+  assert.equal(sentLookingUserRows(chat), 0, 'the temporary row must not duplicate the queued input');
+  assert.deepEqual(queueBubbleTexts(ctx), ['raced with a new call']);
+});
+
+it('the queue-polling fallback yields the temporary row the same way as the event path', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'raced, event late');
+  await send.deliver();
+  // SSE is connected but no queue frame has arrived: the polling cycle fetches the queue.
+  const queue = await loadQueueProjection(ctx);
+  ctx.run('window.isRuntimeCalling = () => true');
+  ctx.fetch = async () => ({ ok: true, json: async () => [queuedCommand('raced, event late', 'cmd-1')] });
+  await queue._syncPersistentInputUi('agent-1');
+  assert.deepEqual(queueBubbleTexts(ctx), ['raced, event late']);
+  assert.equal(sentLookingUserRows(chat), 0, 'a queued command must not be shown twice');
+});
+
+it('the queue-polling fallback keeps the idle-time row and withholds its bubble while the runtime is idle', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'claim late, no frame');
+  await send.deliver();
+  const queue = await loadQueueProjection(ctx);
+  ctx.fetch = async () => ({ ok: true, json: async () => [queuedCommand('claim late, no frame', 'cmd-1')] });
+  await queue._syncPersistentInputUi('agent-1');
+  assert.equal(sentLookingUserRows(chat), 1);
+  assert.deepEqual(queueBubbleTexts(ctx), []);
+});
+
+it('a status change alone re-judges the row: the cached queue snapshot yields it once the runtime is calling', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'calling starts before the next frame');
+  await send.deliver();
+  // The last queue frame shows the command waiting; no further frame arrives.
+  ctx.emitQueued([queuedCommand('calling starts before the next frame', 'cmd-1')]);
+  assert.equal(sentLookingUserRows(chat), 1);
+  const queue = await loadQueueProjection(ctx);
+  ctx.fetch = async () => { throw new Error('the event channel is up: the cached snapshot is used and nothing is fetched'); };
+  ctx.run('window.isRuntimeCalling = () => true');
+  await queue._syncPersistentInputUi('agent-1');
+  assert.equal(sentLookingUserRows(chat), 0, 'no new queue frame is needed for the row to yield');
+  assert.deepEqual(queueBubbleTexts(ctx), ['calling starts before the next frame']);
+});
+
+/**
+ * 线程临时行的有界生命周期。前置事实（框架 agent.ts 的 executeCall 与
+ * viewer-worker 的命令队列）：运行时持久确认输入后，命令即离开 Viewer 队列；
+ * 用户消息要等 onAdmitted 上报与全部 CallStart 钩子跑完才推送。这一轮若在推送
+ * 之前结束（准入期间停止、钩子抛错、准入被拒），命令不会再成为消息，而前端
+ * 收不到任何说明这一情况的事件。
+ */
+const threadEchoGrace = (ctx) => ctx.chatRenderer.THREAD_ECHO_GRACE_MS;
+
+/**
+ * 可主动推进的计时器。p2-esm-case 把自己的记账计时器装在沙箱与 globalThis 上
+ * （包装真实宿主计时器），node:test 的 mock.timers 打不到那一层；按该设施的既有
+ * 做法，用例在触发前把 setTimeout 换成记录器，到期判断由用例推进，不等待真实时间。
+ * 装两处：ESM 模块经 globalThis 解析裸标识符，classic 沙箱经 window。
+ */
+function manualClock(ctx) {
+  const pending = new Map();
+  let now = 0;
+  let nextId = 1;
+  const set = (callback, delay) => {
+    const id = nextId++;
+    pending.set(id, { callback, at: now + (Number(delay) || 0) });
+    return id;
+  };
+  const clear = (id) => { pending.delete(id); };
+  const saved = {
+    globalSet: globalThis.setTimeout, globalClear: globalThis.clearTimeout,
+    sandboxSet: ctx.window.setTimeout, sandboxClear: ctx.window.clearTimeout,
+  };
+  return {
+    install() {
+      globalThis.setTimeout = set;
+      globalThis.clearTimeout = clear;
+      ctx.window.setTimeout = set;
+      ctx.window.clearTimeout = clear;
+    },
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...pending]
+          .filter(([, timer]) => timer.at <= end)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        now = due[1].at;
+        pending.delete(due[0]);
+        due[1].callback();
+      }
+      now = end;
+    },
+    restore() {
+      globalThis.setTimeout = saved.globalSet;
+      globalThis.clearTimeout = saved.globalClear;
+      ctx.window.setTimeout = saved.sandboxSet;
+      ctx.window.clearTimeout = saved.sandboxClear;
+    },
+  };
+}
+
+it('a thread command that was confirmed but never became a message does not stay on screen as one', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'stopped during admission');
+  const clock = manualClock(ctx);
+  clock.install();
+  try {
+    await send.deliver();
+    // 运行时确认了输入（命令离开队列），随后这一轮在推送用户消息之前结束。
+    ctx.emitQueued([]);
+    assert.equal(sentLookingUserRows(chat), 1,
+      'between durable confirmation and push the message is legitimately not visible yet');
+    clock.advance(threadEchoGrace(ctx) - 1);
+    assert.equal(sentLookingUserRows(chat), 1, 'the grace period covers the whole invisible window');
+    clock.advance(1);
+    assert.equal(sentLookingUserRows(chat), 0,
+      'a command that will never become a message must not remain on screen as one');
+    assert.deepEqual(queueBubbleTexts(ctx), [], 'a dead command is not a waiting input either');
+    assert.equal(ctx.run('currentMessages.length'), 2,
+      'removing the row leaves the authoritative transcript untouched');
+  } finally {
+    clock.restore();
+  }
+});
+
+it('a thread command the runtime still holds keeps its row until it leaves the queue for good', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'deferred by admission');
+  const clock = manualClock(ctx);
+  clock.install();
+  try {
+    await send.deliver();
+    // 运行时已领取这条命令，但准入尚未通过（例如等待用户决定）；期间没有新的队列事件。
+    const claimed = { ...queuedCommand('deferred by admission', 'cmd-1'), inputLease: { leaseId: 'lease-1' } };
+    ctx.emitQueued([claimed]);
+    clock.advance(threadEchoGrace(ctx) * 2);
+    assert.equal(sentLookingUserRows(chat), 1,
+      'while the latest queue observation still shows the runtime holding the command, the row stays');
+    // 命令最终离开队列，却没有产生消息：这一轮已经结束。
+    ctx.emitQueued([]);
+    clock.advance(threadEchoGrace(ctx) - 1);
+    assert.equal(sentLookingUserRows(chat), 1);
+    clock.advance(1);
+    assert.equal(sentLookingUserRows(chat), 0,
+      'once the command is gone from the queue for good, the row follows');
+  } finally {
+    clock.restore();
+  }
+});
+
+it('the authoritative message takes the place of the temporary row inside the grace period', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'answered in the normal path');
+  const clock = manualClock(ctx);
+  clock.install();
+  try {
+    await send.deliver();
+    ctx.emitQueued([]);
+    assert.equal(sentLookingUserRows(chat), 1);
+    ctx.run(`currentMessages = [...currentMessages, { role: 'user', content: 'answered in the normal path',
+      inputReceipt: { commandId: 'cmd-1' } }];`);
+    ctx.chatRenderer.reconcileOptimisticUserEchoes(ctx.run('currentMessages'));
+    assert.equal(sentLookingUserRows(chat), 0,
+      'the authoritative message replaces the temporary row instead of standing next to it');
+    clock.advance(threadEchoGrace(ctx));
+    assert.equal(sentLookingUserRows(chat), 0, 'an already replaced row is never revisited');
+  } finally {
+    clock.restore();
+  }
+});
+
+it('the direct-delivery echo is not subject to the thread grace period', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run('currentMessages = [];');
+  const clock = manualClock(ctx);
+  clock.install();
+  try {
+    ctx.chatRenderer.pushOptimisticUserEcho({ text: 'direct', fromIndex: 0 });
+    clock.advance(threadEchoGrace(ctx) * 3);
+    assert.equal(sentLookingUserRows(chat), 1,
+      'only a thread echo carries a command identity that can expire');
+  } finally {
+    clock.restore();
+  }
+});
+
+it('a thread command the polling queue sync keeps reporting as claimed keeps its row across polls', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'claimed for a long admission');
+  const clock = manualClock(ctx);
+  clock.install();
+  try {
+    await send.deliver();
+    // SSE 已连接但没有队列帧到达：队列状态只来自轮询。
+    const queue = await ctx.loadModule('public/src/modules/p2-w2-3a-queue-projection.js');
+    const claimed = { ...queuedCommand('claimed for a long admission', 'cmd-1'), inputLease: { leaseId: 'lease-1' } };
+    ctx.fetch = async () => ({ ok: true, json: async () => [claimed] });
+    await queue._syncPersistentInputUi('agent-1');
+    clock.advance(threadEchoGrace(ctx) - 1);
+    await queue._syncPersistentInputUi('agent-1');
+    clock.advance(threadEchoGrace(ctx) - 1);
+    assert.equal(sentLookingUserRows(chat), 1,
+      'every poll that still reports the runtime holding the command keeps the row');
+    ctx.fetch = async () => ({ ok: true, json: async () => [] });
+    await queue._syncPersistentInputUi('agent-1');
+    clock.advance(threadEchoGrace(ctx));
+    assert.equal(sentLookingUserRows(chat), 0,
+      'once no poll reports the command any more and no message arrived, the row goes');
+  } finally {
+    clock.restore();
+  }
+});
+
+it('after the event channel shuts down, a newer polling observation replaces the last event frame', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'claimed before the channel dropped');
+  const clock = manualClock(ctx);
+  clock.install();
+  try {
+    await send.deliver();
+    // 最后一次事件帧显示命令已被运行时领取；随后事件通道关闭（如服务重启），
+    // 队列状态只来自轮询。
+    const claimed = { ...queuedCommand('claimed before the channel dropped', 'cmd-1'), inputLease: { leaseId: 'lease-1' } };
+    ctx.emitQueued([claimed]);
+    ctx.emitSse('shutdown');
+    assert.equal(ctx.sse.isSseActive(), false,
+      'premise: the event channel is down, so polling is the only queue source');
+    // 队列帧触发的输入面同步是浮动异步工作：等它落地再起本轮轮询，避免撞上
+    // 并发守卫（守卫本身不是本用例的断言对象）。
+    await new Promise((resolve) => setImmediate(resolve));
+    const queue = await ctx.loadModule('public/src/modules/p2-w2-3a-queue-projection.js');
+    // 轮询看到命令已不在队列里：这一轮已经结束，而且没有产生消息。
+    let queuePolls = 0;
+    ctx.fetch = async (url) => {
+      if (String(url).includes('/queued-inputs')) queuePolls += 1;
+      return { ok: true, json: async () => [] };
+    };
+    await queue._syncPersistentInputUi('agent-1');
+    assert.equal(queuePolls, 1, 'premise: the polling cycle did fetch the queue');
+    clock.advance(threadEchoGrace(ctx));
+    assert.equal(sentLookingUserRows(chat), 0,
+      'a stale event frame must not keep a dead command on screen once polling has moved on');
+  } finally {
+    clock.restore();
+  }
+});
+
+it('a queue observation that arrived before the receipt is applied once the receipt names the command', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'raced, receipt late');
+  // The queue frame arrives before the HTTP receipt: the frame cannot know which temporary row the command belongs to.
+  ctx.emitQueued([queuedCommand('raced, receipt late', 'cmd-1')]);
+  assert.deepEqual(queueBubbleTexts(ctx), ['raced, receipt late']);
+  await loadQueueProjection(ctx);
+  await send.deliver();
+  assert.equal(sentLookingUserRows(chat), 1, 'the runtime is idle, so the row keeps representing the command');
+  assert.deepEqual(queueBubbleTexts(ctx), [],
+    'once the receipt names the command, the bubble it suppressed is withdrawn');
+});
+
+it('a queue observation that arrived before the receipt yields the row once the receipt names the command while calling', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'raced, receipt late, calling');
+  ctx.emitQueued([queuedCommand('raced, receipt late, calling', 'cmd-1')]);
+  ctx.run('window.isRuntimeCalling = () => true');
+  await send.deliver();
+  assert.equal(sentLookingUserRows(chat), 0,
+    'once the receipt names the command, the temporary row yields to the queue bubble');
+  assert.deepEqual(queueBubbleTexts(ctx), ['raced, receipt late, calling'], 'the queue bubble is unaffected');
+});
+
+it('when a waiting command never becomes a message, its row goes and its queue bubble comes back', async () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const send = await sendThreadInput(ctx, 'waiting, then abandoned');
+  const clock = manualClock(ctx);
+  clock.install();
+  try {
+    await send.deliver();
+    // The queue keeps reporting the command as waiting; its bubble is withheld because the row represents it.
+    ctx.emitQueued([queuedCommand('waiting, then abandoned', 'cmd-1')]);
+    assert.equal(sentLookingUserRows(chat), 1);
+    assert.deepEqual(queueBubbleTexts(ctx), []);
+    await loadQueueProjection(ctx);
+    clock.advance(threadEchoGrace(ctx));
+    assert.equal(sentLookingUserRows(chat), 0,
+      'a command that will never become a message must not remain on screen as one');
+    assert.deepEqual(queueBubbleTexts(ctx), ['waiting, then abandoned'],
+      'the command is still waiting in the queue: its bubble is no longer suppressed');
+  } finally {
+    clock.restore();
+  }
 });
 
 it('real message preceding the POST receipt does not leave a duplicate echo', () => {

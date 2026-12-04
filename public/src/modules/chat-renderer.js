@@ -63,9 +63,7 @@ import {
   clearProcessDistance, runLandingCollapseScan, setProcessWindowingDisabled,
 } from './lazy-tool-content.js';
 import { revealMeasuredChatRow } from './chat-row-visibility.js';
-import {
-  prependTimeSeparatorHtml, formatChatTimestamp, resolveEchoTimeSeparator, renderTimeSeparatorHtml,
-} from './message-timeline.js';
+import { prependTimeSeparatorHtml, formatChatTimestamp, resolveEchoTimeSeparator, renderTimeSeparatorHtml } from './message-timeline.js';
 import { resolveToolProgressForCall } from './tool-progress.js';
 import { requestRollbackEdit } from './rollback-dialog-runtime.js';
 import { ClawToast } from './toast-notify.js';
@@ -86,6 +84,7 @@ import {
 
 // 等价重建 app-core 的 DOM 引用（见头注 R3：元素从不替换）。
 const container = document.getElementById('chat-container');
+let _optimisticEchoContextKey = '';
 
 /**
  * Data-driven welcome page decision: when process is hidden and neither user
@@ -135,8 +134,14 @@ function renderChatEmptyState() {
 // 注意：复制按钮只带 .message-icon-action，不带 .message-action——
 // syncRollbackActionButtons（input-helpers.js）用 .message-action 定位
 // 编辑按钮，复制按钮混入该类会被误改动作指向。
+// 同一个按钮本体的两种寻址：正式行带 transcript 下标（data-args），乐观回显的
+// 临时行没有权威下标、不带参数——点击时由 chat.copyMessage 按行归属取临时行正文。
+function messageCopyActionHtml(argsAttribute) {
+  return `<button type="button" class="message-icon-action is-icon-copy" title="复制" data-action="chat.copyMessage"${argsAttribute}></button>`;
+}
+
 function getMessageCopyActionHtml(index) {
-  return `<button type="button" class="message-icon-action is-icon-copy" title="复制" data-action="chat.copyMessage" data-args="[${index}]"></button>`;
+  return messageCopyActionHtml(` data-args="[${index}]"`);
 }
 
 function getMessageRollbackEditActionHtml(index) {
@@ -583,7 +588,7 @@ function appendNewMessages(newMessages, startIndex) {
   // 部也看不到系统消息。optimistic echo 覆盖层不算历史行（全量重建重写
   // container 后由 reconcile 的 isConnected 清理兜底）。
   const hasHistoryRows = Array.from(container.querySelectorAll('.message-row'))
-    .some(row => !row.classList.contains('optimistic-user-echo'));
+    .some(row => !_optimisticEchoRows.has(row));
   if (startIndex > 0 && !hasHistoryRows) {
     render(currentMessages);
     return;
@@ -706,32 +711,178 @@ function appendNewMessages(newMessages, startIndex) {
   // 列表，否则「append 后回退到旧指纹」时 render() 的去重会误判"DOM 已是该
   // 状态"而跳过重建，回退后 UI 停留在幽灵消息（只有硬刷新才恢复）。
   setLastRenderedChatSig(buildChatRenderSignature(currentMessages));
+  reconcileOptimisticUserEchoes(currentMessages);
 }
 
-// ── Optimistic user echo（空闲直投路径的本地回显）─────────────────
-// delivery:'input' 提交成功后，真实消息要经 agent 消费、push 回 viewer、
-// 再等下一轮 poll 才上屏（实测 ~0.1–0.5s）。这里在提交瞬间先在 transcript
-// 末尾插入一条 DOM 覆盖层气泡：不进 currentMessages（避开 probe/seq 对账
-// 状态机），消息 commit 时从发送时捕获的下标起按正文和附件对账移除；全量重建（render / 会话
-// 切换 / 404 清理）会重写 container，覆盖层随 DOM 消失，由 reconcile 的
-// isConnected 清理兜底。排队路径（queued）已有排队气泡，不走回显。
-let _optimisticEchoes = []; // { text, images, fromIndex, el }
+// ── Optimistic user echo（仅 DOM 临时投影，不进入权威 transcript）────
+// 临时行是它即将被替换成的那条正式 user 行的提前呈现：结构逐项对齐（徽标与
+// 复制图标、Markdown 正文、图片缩略图、引用 chips、时间分隔线），不进入
+// currentMessages 或消息版本对账。普通直投按正文与附件匹配；线程发送必须等
+// commandId 与权威 inputReceipt 对上，防止相同正文的旧消息或其它输入确认这条
+// 临时行。全量重建 / 会话切换由 isConnected 清理，失败或暂存由发送方显式取消。
+let _optimisticEchoes = []; // { text, images, matchImages, fromIndex, el }
+const _optimisticEchoRows = new WeakSet();
 
-function pushOptimisticUserEcho({ text, images, sessionReferences, topicReferences, fromIndex = currentMessages.length } = {}) {
-  if (typeof window.isChatSurfaceActive !== 'function' || !window.isChatSurfaceActive() || !container) return;
+// 线程临时行的有界生命周期（仅 requireCommandIdentity 的临时行，自命令 ID 绑定起）。
+//
+// 临时行代表「一条即将成为用户消息的线程命令」。命令是否还能成为消息，以
+// Viewer 队列为事实源：
+//   - 命令在队列里等待（未被领取）且运行时在执行 → 排在当前轮次之后，由既有
+//     排队气泡呈现，临时行让位；
+//   - 命令在队列里等待且运行时空闲 → 领取在途（线程命令一律先入 Viewer 队列
+//     再被领取），临时行继续代表这条命令，它的排队气泡由队列投影按命令 ID
+//     压住（threadEchoRepresentsCommand）。否则领取稍慢时，同一条输入会先成
+//     消息行、再变气泡、又变回消息行；
+//   - 命令被运行时领取（inputLease）→ 准入进行中，临时行保留；
+//   - 命令离开队列 → 已被运行时持久确认，用户消息要等 onAdmitted 上报与
+//     CallStart 钩子跑完才推送。这一段里命令「不在队列、不在消息里」是合法的。
+// 宽限期过后消息仍未到达，说明这一轮在推送之前就已结束（准入期间停止、钩子
+// 抛错、准入被拒），命令不会再成为消息：临时行必须移除，不能冒充已发生的对话。
+// 宽限期只覆盖这段不可见窗口（典型 <1s，尾部数秒）；正常路径下消息到达即由
+// 对账替换，超时不触发。直投回显沿用引入前的行为，不在此规则内。
+const THREAD_ECHO_GRACE_MS = 8000;
+
+function isBoundThreadEcho(echo) {
+  return echo.requireCommandIdentity && typeof echo.commandId === 'string' && echo.commandId.length > 0;
+}
+
+/**
+ * 最近一次队列观察（按运行时）。SSE 事件与 HTTP 轮询两条队列同步路径共同
+ * 写入，「命令是否仍被运行时持有」以此为准。不能只读 SSE 事件缓存：事件通道
+ * 断开后缓存停在最后一帧，轮询拿到的新快照必须能取代它，否则已作废的命令
+ * 会被一帧陈旧的「已领取」永久续期。
+ */
+const _threadQueueObservations = new Map(); // runtimeId -> items
+
+function threadQueueEntry(echo, items) {
+  if (!Array.isArray(items)) return null;
+  return items.find(item => item?.commandIdentity?.commandId === echo.commandId) || null;
+}
+
+/** 最近一次队列观察是否仍把这条命令记为「已被运行时领取」。 */
+function isThreadEchoHeld(echo) {
+  return !!threadQueueEntry(echo, _threadQueueObservations.get(echo.runtimeId))?.inputLease;
+}
+
+/** 这个元素所属的临时行（正式消息行的元素返回 null）。 */
+function findOptimisticEchoForElement(el) {
+  const row = el?.closest?.('.message-row');
+  if (!row || !_optimisticEchoRows.has(row)) return null;
+  return _optimisticEchoes.find(echo => echo.el === row) || null;
+}
+
+/** 前端此刻是否认为这个运行时在执行（与发送时判断回显前提同一个来源）。 */
+function isRuntimeBelievedCalling(runtimeId) {
+  return !!runtimeId && typeof window.isRuntimeCalling === 'function' && !!window.isRuntimeCalling(runtimeId);
+}
+
+/** 让输入面的队列投影按最新快照重画（事件通道在线时读缓存，零请求）。 */
+function requestQueueProjection(runtimeId) {
+  if (typeof window._syncPersistentInputUi !== 'function') return;
+  // 既有同步路径自吞瞬时错误；这次重画只是提前，下一轮同步会再推导一遍。
+  Promise.resolve(window._syncPersistentInputUi(runtimeId)).catch(() => {});
+}
+
+/**
+ * 裁决一条已绑定的线程临时行。snapshot 是这条命令所在运行时的一份队列快照：
+ *   - 快照里已没有这条命令 → 已被运行时持久确认，等权威消息替换；
+ *   - 被运行时领取（inputLease）→ 准入进行中，续期；
+ *   - 等待领取且运行时在执行 → 让位给排队气泡；
+ *   - 等待领取且运行时空闲 → 领取在途，临时行继续代表这条命令并压住它的气泡。
+ * inQueuePass：裁决发生在队列同步过程内，同一轮同步紧接着就会重画气泡，
+ * 此时移除临时行不必再触发一次队列投影。
+ */
+function judgeThreadEcho(echo, snapshot, inQueuePass = false) {
+  const entry = threadQueueEntry(echo, snapshot);
+  if (!entry) {
+    echo.holdsQueueBubble = false;
+    return;
+  }
+  if (entry.inputLease) {
+    echo.holdsQueueBubble = false;
+    refreshThreadEchoGrace(echo);
+    return;
+  }
+  if (isRuntimeBelievedCalling(echo.runtimeId)) {
+    removeOptimisticEcho(echo, { inQueuePass });
+    return;
+  }
+  echo.holdsQueueBubble = true;
+}
+
+/** 临时行的唯一移除路径：DOM（含预渲染的分隔线）、登记与宽限计时一并清理。 */
+function removeOptimisticEcho(echo, { inQueuePass = false } = {}) {
+  clearTimeout(echo.orphanTimer);
+  echo.orphanTimer = null;
+  if (echo.sepEl?.isConnected) echo.sepEl.remove();
+  echo.sepEl = null;
+  if (echo.el?.isConnected) echo.el.remove();
+  echo.el = null;
+  _optimisticEchoes = _optimisticEchoes.filter(item => item !== echo && item.el);
+  if (_optimisticEchoes.length === 0) _optimisticEchoContextKey = '';
+  // 这条命令的排队气泡一直被临时行压着：临时行不是在队列同步过程内移除的
+  // 时候，让队列投影按最新快照重画——命令若仍在等待，气泡随即回来。
+  if (echo.holdsQueueBubble && !inQueuePass) requestQueueProjection(echo.runtimeId);
+}
+
+function refreshThreadEchoGrace(echo) {
+  clearTimeout(echo.orphanTimer);
+  echo.orphanTimer = setTimeout(() => expireThreadEcho(echo), THREAD_ECHO_GRACE_MS);
+}
+
+function expireThreadEcho(echo) {
+  echo.orphanTimer = null;
+  if (!_optimisticEchoes.includes(echo)) return;
+  reconcileOptimisticUserEchoes(currentMessages);
+  if (!_optimisticEchoes.includes(echo)) return;
+  // 仍被运行时持有（如准入被拒后延迟、等待用户决定）：这条命令还没终结。
+  if (isThreadEchoHeld(echo)) refreshThreadEchoGrace(echo);
+  else removeOptimisticEcho(echo);
+}
+
+/**
+ * 临时行只是提前呈现，呈现失败不得进入调用方的提交链路：线程路径在提交请求
+ * 之前调用本函数，异常若向外抛，提交链会把这次发送按「已发出但结果未知」收尾
+ * （草稿不还原、引用不归还，而请求并未发出）。失败时清掉半成品、把聊天区恢复
+ * 到调用前的样子并记录，返回 null——调用方的行为与回显引入前一致。
+ */
+function pushOptimisticUserEcho(options) {
+  // 半成品登记：挂载过程任何一步抛错时，据此清掉已进 DOM 的节点。
+  const pending = {};
+  try {
+    const echo = mountOptimisticUserEcho(options, pending);
+    return echo ? echo.cancel : null;
+  } catch (e) {
+    if (pending.echo) removeOptimisticEcho(pending.echo);
+    // 空会话占位在插入行之前被移除：行没画出来时放回原位。
+    if (pending.emptyState && !pending.emptyState.isConnected) {
+      pending.emptyParent.insertBefore(pending.emptyState, pending.emptyNextSibling);
+    }
+    console.error('临时消息行呈现失败，按原有方式继续发送:', e);
+    return null;
+  }
+}
+
+function mountOptimisticUserEcho({ text, images, matchImages = images, sessionReferences, topicReferences, fromIndex = currentMessages.length, requireCommandIdentity = false, runtimeId } = {}, pending) {
+  if (typeof window.isChatSurfaceActive !== 'function' || !window.isChatSurfaceActive() || !container) return null;
   const echoText = (typeof text === 'string' && text.length > 0) ? text : ' ';
+  const safeImages = Array.isArray(images) ? images : [];
+  const safeMatchImages = Array.isArray(matchImages) ? matchImages : safeImages;
   const row = document.createElement('div');
-  row.className = 'message-row user optimistic-user-echo';
+  row.className = 'message-row user';
+  _optimisticEchoRows.add(row);
+  // meta 行与正式 user 行同一形态：徽标 + 默认可见的复制图标。「编辑此轮」不画：
+  // 它按 transcript 下标回退，临时行没有权威下标（运行时执行中的正式行也没有）。
   row.innerHTML =
-    '<div class="message-meta"><div class="role-badge">user</div></div>'
-    + '<div class="message-content markdown-body">' + renderMarkdown(echoText) + '</div>'
-    + renderUserImages(images)
+    '<div class="message-meta"><div class="role-badge">user</div>' + messageCopyActionHtml('') + '</div>'
+    + '<div class="message-content markdown-body">' + renderMarkdown(echoText, { fileLinks: true }) + '</div>'
+    + renderUserImages(safeImages)
     + renderSessionReferenceChips(sessionReferences)
     + renderTopicReferenceChips(topicReferences);
-  // 时间分隔线预渲染（message-timeline.js）：回显气泡上屏的同时出线，
-  // 消除"消息先出现、分隔线随真实消息回流才插入把内容往下搓一下"的滞后
-  // 跳动。本地时钟近似 + 保守余量（resolveEchoTimeSeparator），真实行的
-  // 分隔线落地后由 reconcile 随回显气泡一并移除预渲染元素。
+  // 时间分隔线预渲染（message-timeline.js）：回显气泡上屏的同时出线，消除
+  // "消息先出现、分隔线随真实消息回流才插入把内容往下搓一下"的滞后跳动。
+  // 本地时钟近似 + 保守余量（resolveEchoTimeSeparator）；真实行的分隔线落地后，
+  // 预渲染元素随回显气泡一并移除。
   let separatorEl = null;
   const echoTs = resolveEchoTimeSeparator(currentMessages, Date.now());
   if (echoTs !== null) {
@@ -739,17 +890,43 @@ function pushOptimisticUserEcho({ text, images, sessionReferences, topicReferenc
     holder.innerHTML = renderTimeSeparatorHtml(echoTs, 'time-separator--echo');
     separatorEl = holder.firstElementChild;
   }
+  const echo = { text: echoText, images: safeImages, matchImages: safeMatchImages, fromIndex, el: row, sepEl: separatorEl,
+    requireCommandIdentity, commandId: null, runtimeId: typeof runtimeId === 'string' ? runtimeId : '',
+    holdsQueueBubble: false, cancel: null };
+  // 先登记后插入：插入之后的任何一步抛错，pushOptimisticUserEcho 都能据此清掉半成品。
+  pending.echo = echo;
   runWithSuppressedChatViewportObservers(() => {
     const emptyState = container.querySelector('.empty-state');
-    if (emptyState) emptyState.remove();
+    if (emptyState) {
+      pending.emptyState = emptyState;
+      pending.emptyParent = emptyState.parentNode;
+      pending.emptyNextSibling = emptyState.nextSibling;
+      emptyState.remove();
+    }
     if (separatorEl) container.appendChild(separatorEl);
     container.appendChild(row);
     enhanceMathInElement(row);
     enhanceMarkdownTables(row);
   });
-  _optimisticEchoes.push({ text: echoText, images: images || [], fromIndex, el: row, sepEl: separatorEl });
-  // 真实消息可能先于 POST 回执抵达，不等下次消息变更就消除重复回显。
-  reconcileOptimisticUserEchoes(currentMessages);
+  _optimisticEchoes.push(echo);
+  _optimisticEchoContextKey = getChatScrollContextKey() || '';
+  const cancel = () => removeOptimisticEcho(echo);
+  cancel.bindCommandId = commandId => {
+    echo.commandId = typeof commandId === 'string' && commandId ? commandId : null;
+    if (!echo.commandId) {
+      cancel();
+      return;
+    }
+    // 自此处起临时行进入有界生命周期；回执返回前已到达的队列观察按同一规则裁决。
+    refreshThreadEchoGrace(echo);
+    judgeThreadEcho(echo, _threadQueueObservations.get(echo.runtimeId));
+    // 回执返回前到达的队列帧还不知道这条命令归谁，可能已经把它画成气泡。
+    if (_optimisticEchoes.includes(echo) && echo.holdsQueueBubble) requestQueueProjection(echo.runtimeId);
+    reconcileOptimisticUserEchoes(currentMessages);
+  };
+  cancel.markQueued = () => removeOptimisticEcho(echo);
+  echo.cancel = cancel;
+  if (!requireCommandIdentity || echo.commandId) reconcileOptimisticUserEchoes(currentMessages);
   updateFollowLatestButton();
   notifyChatViewportMutation({
     reason: 'append',
@@ -759,34 +936,71 @@ function pushOptimisticUserEcho({ text, images, sessionReferences, topicReferenc
     preferSmooth: false,
     forceSnap: false,
   });
+  return echo;
+}
+
+/**
+ * 队列快照对线程临时行的裁决（SSE 事件与 HTTP 轮询两条队列同步路径共用）：先把
+ * 这份快照记为该运行时最近一次的队列观察，再逐条裁决已绑定的临时行（规则见
+ * judgeThreadEcho）。调用方都在裁决之后才推导排队气泡，所以让位与压住在同一轮
+ * 同步里就位。未绑定命令 ID 的临时行由发送方管理，不在此裁决。
+ */
+function reconcileOptimisticThreadQueue(items, runtimeId) {
+  const incoming = Array.isArray(items) ? items : null;
+  if (!incoming) return;
+  if (typeof runtimeId === 'string' && runtimeId) {
+    _threadQueueObservations.set(runtimeId, incoming);
+  }
+  for (const echo of [..._optimisticEchoes]) {
+    if (!isBoundThreadEcho(echo)) continue;
+    // 线程 head 在点击与投递之间推进时，命令可能落在另一个运行时的队列里：
+    // 临时行跟随持有这条命令的运行时，之后按它最近一次的观察判断是否仍被持有。
+    if (runtimeId && echo.runtimeId !== runtimeId && threadQueueEntry(echo, incoming)) {
+      echo.runtimeId = runtimeId;
+    }
+    // 只用这条命令所在运行时的快照裁决；没有运行时 ID 时只认快照里找得到的命令。
+    const ownSnapshot = runtimeId ? echo.runtimeId === runtimeId : !!threadQueueEntry(echo, incoming);
+    if (ownSnapshot) judgeThreadEcho(echo, incoming, true);
+  }
+}
+
+/**
+ * 这条线程命令此刻是否由临时消息行呈现（按命令 ID 精确匹配）。队列投影据此
+ * 不把同一条命令再画成排队气泡；直投回显不绑定命令 ID，不在此列。
+ */
+function threadEchoRepresentsCommand(commandId) {
+  if (typeof commandId !== 'string' || !commandId) return false;
+  return _optimisticEchoes.some(echo => isBoundThreadEcho(echo) && echo.commandId === commandId);
 }
 
 function reconcileOptimisticUserEchoes(messages) {
   if (_optimisticEchoes.length === 0) return;
   // 全量重建后会话 DOM 已被重写，失效记录随 isConnected 清理
-  _optimisticEchoes = _optimisticEchoes.filter(e => e.el && e.el.isConnected);
+  for (const echo of [..._optimisticEchoes]) {
+    if (!echo.el || !echo.el.isConnected) removeOptimisticEcho(echo);
+  }
   if (_optimisticEchoes.length === 0) return;
   const transcript = Array.isArray(messages) ? messages : [];
   const consumed = new Set();
-  for (const echo of _optimisticEchoes) {
-    // 仅本次发送后出现的用户消息能确认回显；图片-only 也须按附件区分。
+  for (const echo of [..._optimisticEchoes]) {
     for (let i = echo.fromIndex; i < transcript.length; i++) {
       if (consumed.has(i)) continue;
-      const m = transcript[i];
-      const imagePaths = (images) => (images || []).map(image => image.path || image.url || '');
-      if (m && m.role === 'user' && m.content === echo.text
-        && JSON.stringify(imagePaths(m.images)) === JSON.stringify(imagePaths(echo.images))) {
+      const message = transcript[i];
+      const matches = echo.requireCommandIdentity
+        ? !!echo.commandId && message?.role === 'user'
+          && (message.inputReceipt?.commandId === echo.commandId || message.source === 'thread' && message.sourceRef === echo.commandId)
+        : (() => {
+            const imagePaths = images => (images || []).map(image => image.path || image.url || '');
+            return message?.role === 'user' && message.content === echo.text
+              && JSON.stringify(imagePaths(message.images)) === JSON.stringify(imagePaths(echo.matchImages));
+          })();
+      if (matches) {
         consumed.add(i);
-        // 预渲染分隔线与回显气泡同生命周期：真实行自带分隔线，先移除
-        // 预渲染元素再移除气泡，避免残留第二条分隔线
-        if (echo.sepEl && echo.sepEl.isConnected) echo.sepEl.remove();
-        echo.el.remove();
-        echo.el = null;
+        removeOptimisticEcho(echo);
         break;
       }
     }
   }
-  _optimisticEchoes = _optimisticEchoes.filter(e => e.el);
   // 会话标注：增量追加后重放高亮（无标注时零成本；rAF 去抖）
   if (window.ClawAnnotations) window.ClawAnnotations.scheduleReplay();
 }
@@ -1154,6 +1368,15 @@ function restoreUserCollapseState(root) {
 
 function render(messages, { followNewBaseline = false } = {}) {
   const contentRoot = document.getElementById('chat-container');
+  const contextKey = getChatScrollContextKey() || '';
+  if (_optimisticEchoes.length && contextKey !== _optimisticEchoContextKey) {
+    for (const echo of [..._optimisticEchoes]) removeOptimisticEcho(echo);
+    _optimisticEchoContextKey = contextKey;
+  }
+  // A full render can arrive through message-sync or polling without using the
+  // incremental append path. Reconcile against the authoritative transcript
+  // before its render-signature fast path so the temporary row cannot linger.
+  reconcileOptimisticUserEchoes(messages);
   if (contentRoot && contentRoot.dataset.fileLinksBound !== 'true') {
     contentRoot.dataset.fileLinksBound = 'true';
     contentRoot.addEventListener('click', (event) => {
@@ -1179,6 +1402,11 @@ function render(messages, { followNewBaseline = false } = {}) {
   if (messages.length === 0 || shouldShowChatWelcome(messages)) {
     setLastRenderedChatSig('');
     renderChatEmptyState();
+    for (const echo of _optimisticEchoes) {
+      if (echo.sepEl && !echo.sepEl.isConnected) container.appendChild(echo.sepEl);
+      if (echo.el && !echo.el.isConnected) container.appendChild(echo.el);
+    }
+    reconcileOptimisticUserEchoes(messages);
     updateFollowLatestButton();
     return;
   }
@@ -1195,6 +1423,8 @@ function render(messages, { followNewBaseline = false } = {}) {
     return;
   }
   setLastRenderedChatSig(_sig);
+  const pendingEchoNodes = _optimisticEchoes.filter(echo => echo.el?.isConnected)
+    .flatMap(echo => [echo.sepEl, echo.el].filter(Boolean));
 
   // 连续错误聚合投影（渲染层）：组内非首消息由组首行统一渲染。
   const errorGroupPlan = computeAssistantErrorGroups(messages).plan;
@@ -1359,6 +1589,10 @@ function render(messages, { followNewBaseline = false } = {}) {
   const legacyScrollTop = consumePendingChatScrollRestore() ?? container.scrollTop;
   runWithSuppressedChatViewportObservers(() => {
     container.innerHTML = html;
+    for (const node of pendingEchoNodes) {
+      if (node.isConnected) continue;
+      container.appendChild(node);
+    }
     if (container.dataset && chatContextKey) {
       container.dataset.chatRenderContext = chatContextKey;
     }
@@ -1544,11 +1778,12 @@ const toggleReasoning = function(id) {
 
 // 复制一条消息的原始文本（复制模式对齐 chat-context-bar.js 的会话 ID 复制）
 // 已收敛为模块级（全仓无其他消费面；复制动作经 chat.copyMessage 触发）
-const copyMessageContent = async function(index, btn) {
+const copyMessageContent = async function(index, btn, pendingText = '') {
   const msg = currentMessages[index];
-  let text = msg ? String(msg.content || '') : '';
+  // 临时行没有 transcript 下标：复制它自己呈现的正文
+  let text = msg ? String(msg.content || '') : pendingText;
   if (!text) return;
-  if (msg.role === 'tool') {
+  if (msg && msg.role === 'tool') {
     // 工具原始输出通常是单行 JSON 信封，解析成功则美化缩进后复制，失败保持原文
     try {
       text = JSON.stringify(JSON.parse(text), null, 2);
@@ -1692,7 +1927,10 @@ function openImageZoom(src) {
 // ── 分发器动作（原模板内联事件收编，命名空间 chat.*）──────────────
 window.ClawFW.actions.registerMany({
   // 复制消息原文（copyMessageContent 已收敛为模块级）
-  'chat.copyMessage': (el, event, index) => copyMessageContent(index, el),
+  'chat.copyMessage': (el, event, index) => {
+    const echo = findOptimisticEchoForElement(el);
+    return copyMessageContent(echo ? -1 : index, el, echo ? echo.text : '');
+  },
   // 编辑此轮（requestRollbackEdit 由 rollback-dialog-runtime 命名导入）
   'chat.rollbackEdit': (el, event, index) => requestRollbackEdit(index),
   // 红框「重新配置凭证」直达设置（openSettings 定义域：model-settings.js）
@@ -1720,6 +1958,8 @@ window.ClawFW = window.ClawFW || {};
 Object.assign(window.ClawFW, {
   pushOptimisticUserEcho,
   reconcileOptimisticUserEchoes,
+  reconcileOptimisticThreadQueue,
+  threadEchoRepresentsCommand,
 });
 
 export {
@@ -1746,6 +1986,8 @@ export {
   appendNewMessages,
   pushOptimisticUserEcho,
   reconcileOptimisticUserEchoes,
+  THREAD_ECHO_GRACE_MS,
+  reconcileOptimisticThreadQueue,
   syncMessageImages,
   updateLastMessage,
   getCollapseThresholdForRow,

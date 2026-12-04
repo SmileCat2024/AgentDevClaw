@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { Renderer } from 'marked';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import {
   prepareThreadClassicSandbox,
@@ -180,6 +181,16 @@ describe('thread direct delivery restores consumed pills on failure (classic sub
         label: submitRejects ? 'thread-command:fail' : 'thread-command:success',
         globals: {
           document: createDocumentStub({ 'input-persistent': textarea }),
+          // 线程提交在发送请求之前渲染临时消息行，走与正式用户消息同一套
+          // Markdown 渲染（真实 chat-renderer）：vendor 面替身与加载真实渲染器
+          // 的用例同一形态，正文原样返回。
+          marked: {
+            Renderer,
+            Parser: class { parse(tokens) { return tokens.map((token) => token.raw || '').join(''); } },
+            lexer: (markdown) => [{ raw: String(markdown ?? '') }],
+            parse: (markdown) => String(markdown ?? ''),
+            setOptions() {},
+          },
           ClawFW: { requestImmediatePoll() {} },
           _requestNotifyPermission() {},
           _sessionInputCache: {},
