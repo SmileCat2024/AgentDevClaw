@@ -987,6 +987,8 @@ const RH_LIFECYCLE_HINTS = {
   AgentDestroy: ['Agent 销毁阶段：agent 生命周期收尾，释放外部资源、停止后台任务', 'Agent destroy: closing stage for releasing resources and stopping background tasks'],
   CallStart: ['Call 开始前：每次用户请求开始时触发，可准备或改写本次调用上下文', 'Before call start: fires on every user request; can prepare or rewrite the call context'],
   CallFinish: ['Call 结束后：一次调用完成后触发，适合记录与清理', 'After call finish: fires when a call completes; suited for logging and cleanup'],
+  TurnInterrupted: ['整轮接手：本轮继续权被撤销时触发一次。只保证同步部分先于中止信号完成，返回的 promise 不被等待；用于停止产生新效果（唤醒、新任务）。', "Turn interrupted: fires once when this turn's permission to continue is revoked. Only the synchronous part is guaranteed to finish before the abort signal; the returned promise is not awaited. Use it to stop producing new effects (wakeups, new tasks)."],
+  TurnSettled: ['整轮收口：整轮完全退卷后触发一次（在途工具已返回、各执行段 CallFinish 已跑、结局已算定）。在预算内被等待；用于终止归属本轮的进程、释放资源。', "Turn settled: fires once after the whole turn has unwound (in-flight tools returned, every segment's CallFinish run, outcome decided). Awaited within a budget. Use it to terminate processes owned by the turn and release resources."],
   StepStart: ['Step 开始前：模型每个推理步开始时触发', 'Before step start: fires at the beginning of each model reasoning step'],
   StepFinish: ['Step 结束决策点：每个推理步结束后触发，守卫可在此影响后续走向', 'Step finish decision point: guards may influence what happens next'],
   ToolUse: ['工具执行前决策点：工具调用前触发，守卫可否决或改写调用', 'Before tool execution: guards may veto or rewrite tool calls'],

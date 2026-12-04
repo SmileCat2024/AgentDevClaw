@@ -129,3 +129,107 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// 轮次继续权撤销的第一阶段验收场景（ADR-0066）：无人值守执行开启
+// bindBackgroundTasksToTurn 后，用户停止工单的执行轮 → 归属该轮的后台任务
+// 在收口时被终止，它迟到的提醒在准入前被拒绝，工单以中断收场；归属会话的
+// 任务跨轮存活。
+test('stopping a job turn kills the background work it owns and blocks its late reminder', { timeout: 4000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-job-turn-ownership-'));
+  const ledger = openCoderJobLedger(dir);
+  const identity = { threadId: 'coder', sessionId: 'coder-session', headGeneration: 1 };
+  const thread = { threadId: identity.threadId, workspaceId: 'coder', status: 'open', headSessionId: identity.sessionId };
+  // Fake children: the registry only needs an event surface here, but the
+  // settle path kills owned tasks, so a no-op kill keeps the OS path quiet.
+  const fakeChild = () => Object.assign(new EventEmitter(), { pid: undefined, kill() {} });
+  const owned = fakeChild();
+  const sessionOwned = fakeChild();
+  const modelInputs = [];
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const runtime = {};
+  let shell;
+  const replies = [
+    () => 'prior ordinary reply',
+    async () => {
+      shell.getBgRegistry().register(owned, { command: 'owned command', workdir: dir,
+        access: shell.getBackgroundAccess(), intervalMs: 60_000, quietAfterMs: 30_000 });
+      entered.resolve();
+      await release.promise;
+      return 'job reply that never gets published';
+    },
+  ];
+  const agent = new Agent({ llm: { chat: async messages => {
+    modelInputs.push(messages.at(-1).content);
+    const reply = await replies.shift()();
+    return { content: reply };
+  } } });
+  agent.setRuntimeInputIdentity(identity);
+  const arbiter = new CallArbiter(agent, {
+    runInTurn: (envelope, run) => execution.runInTurn(envelope, run),
+    turnControl: { permitSegment: async () => 'permitted', finishTurn: async () => 'finished' },
+  });
+  const host = createCoderJobExecutor({ ledger, getRuntime: () => runtime,
+    core: { getThread: async () => thread, headGeneration: () => 1, store: { update: async (_id, fn) => fn(thread) } },
+    archive: { isArchived: async () => false }, request: async (_runtime, msg) => execution[msg.operation](msg) });
+  const execution = createCoderJobExecution({ agent, arbiter, registerReport: report => host.registerReport(runtime, report) });
+  arbiter.on('callFinished', turn => execution.onCallFinished(turn));
+  shell = new ShellFeature({ workspaceDir: dir, sessionId: identity.sessionId, bindBackgroundTasksToTurn: true });
+  agent.use(shell);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (String(url).endsWith('/dequeue-input')) return Response.json({ input: null });
+    return new Response(null, { status: 204 });
+  });
+  // These fake children carry no real PID. Report a POSIX platform for the
+  // duration of the test so the settlement's kill path stays inert instead of
+  // spawning taskkill against an undefined PID.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' });
+  try {
+    await arbiter.waitForCompletion(arbiter.enqueue({ source: 'test', text: 'prior ordinary turn' }).id);
+    // Session-owned work: registered while no turn holds the authority.
+    assert.equal(agent.getExecutionTurnId(), null);
+    shell.getBgRegistry().register(sessionOwned, { command: 'session command', workdir: dir,
+      access: shell.getBackgroundAccess(), intervalMs: 60_000, quietAfterMs: 30_000 });
+    const sessionTaskId = shell.getBgRegistry().list().at(-1).id;
+
+    const { jobId } = ledger.submit({ targetThreadId: thread.threadId,
+      recipientThreadId: 'origin', requestKey: 'key', instruction: 'do job' });
+    await host.tick(thread.threadId);
+    const executionId = execution.inspect().meta.activeExecutionId;
+    await entered.promise;
+    const ownedTaskId = shell.getBgRegistry().list().find(task => task.command === 'owned command').id;
+    assert.equal(agent.getExecutionTurnId(), executionId, 'the job turn owns the work it started');
+
+    assert.equal(arbiter.stopTurn({ operationId: 'stop-job', turnId: executionId }), 'accepted');
+    // The stub model does not observe the abort signal; release it so the call
+    // unwinds and the turn can settle.
+    release.resolve();
+    const finished = await arbiter.waitForCompletion(executionId);
+    assert.equal(finished.status, 'cancelled');
+    assert.equal(shell.getBgRegistry().get(ownedTaskId).status, 'killed',
+      'the task owned by the stopped turn is terminated when the turn settles');
+    assert.equal(shell.getBgRegistry().get(sessionTaskId).status, 'running',
+      'work owned by the session survives the turn it did not belong to');
+    assert.equal(execution.inspect().meta.fact.kind, 'uncertain', 'the job ends interrupted, not completed');
+    assert.equal(ledger.get(jobId).result, null);
+
+    // A reminder from the killed work arriving late is rejected before admission.
+    const callsBefore = modelInputs.length;
+    const late = arbiter.enqueue({ source: 'shell', kind: 'reminder', text: 'owned command exited',
+      ownerTurnIds: [executionId] });
+    const lateDone = await arbiter.waitForCompletion(late.id);
+    assert.equal(lateDone.status, 'cancelled');
+    assert.equal(lateDone.interruptedBy, 'owner_revoked');
+    assert.equal(modelInputs.length, callsBefore, 'the late reminder never opens a new turn');
+  } finally {
+    release.resolve();
+    owned.emit('close', 0);
+    sessionOwned.emit('close', 0);
+    Object.defineProperty(process, 'platform', platform);
+    await arbiter.close('test complete');
+    await shell.onDestroy();
+    ledger.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

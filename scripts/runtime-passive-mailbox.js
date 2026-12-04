@@ -193,6 +193,10 @@ export function createPassiveMailboxLoop(ctx) {
       }
 
       const receipt = input.inputLease;
+      // 归属轮次（ADR-0066）：仅提醒使用；非字符串剔除，空数组不携带。
+      const ownerTurnIds = input.kind === 'reminder' && Array.isArray(input.ownerTurnIds)
+        ? input.ownerTurnIds.filter((turnId) => typeof turnId === 'string')
+        : [];
 
       const entry = ctx.callArbiter.enqueue({
         ...(receipt?.hostTurn ? { id: receipt.hostTurn.turnId } : {}),
@@ -202,7 +206,9 @@ export function createPassiveMailboxLoop(ctx) {
         ...(receipt ? { inputReceipt: receipt, acknowledgeInputReceipt: (identity) => acknowledgeInput(agentId, identity) } : {}),
         text: input.text,
         ...(input.kind === 'reminder' ? { kind: 'reminder',
-          ...(input.retainOnInterrupt === true ? { retainOnInterrupt: true } : {}) } : {}),
+          ...(input.retainOnInterrupt === true ? { retainOnInterrupt: true } : {}),
+          // 归属轮次（ADR-0066）：任一轮继续权已撤销时，提醒在准入前被拒绝。
+          ...(ownerTurnIds.length > 0 ? { ownerTurnIds } : {}) } : {}),
         ...(Array.isArray(input.images) && input.images.length > 0 ? { images: input.images } : {}),
         ...(Array.isArray(input.capabilityActivations) && input.capabilityActivations.length > 0
           ? { capabilityActivations: input.capabilityActivations.filter((a) => typeof a === 'string') }

@@ -11,6 +11,7 @@
 import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { DebugHub } from '@agentdevjs/core';
 import { CallArbiter } from '../server/call-arbiter.js';
 
 it('releases the next envelope without waiting for callFinished effects', async () => {
@@ -1568,5 +1569,182 @@ describe('CallArbiter delivered text (envelope.result)', () => {
     const finished = await arbiter.waitForCompletion(entry.id);
 
     assert.equal(finished.result, '', '空交付是空串，消费端据空串判无结果');
+  });
+});
+
+// ── 轮次继续权撤销（ADR-0066）──
+//
+// 仲裁器是宿主侧的唯一撤销入口：stopTurn 与每条打断路径都经
+// interruptActive → agent.revokeExecutionTurn。整轮结局在 _kick 的 finally
+// 里 await agent.finishExecutionTurn，且必须先于 callFinished 监听器完成
+// ——监听器会落盘与投影这一轮，归属本轮的后台工作也依赖收口先发生。
+
+function createRevocationAgent({ onCall: customOnCall, ...rest } = {}) {
+  const log = { revoked: [], begun: [], finished: [], events: [] };
+  const agent = {
+    async onCall(text) {
+      log.events.push(`onCall:${text}`);
+      if (customOnCall) return customOnCall(text);
+      return `done:${text}`;
+    },
+    beginExecutionTurn(turnId) {
+      log.events.push(`begin:${turnId}`);
+      log.begun.push(turnId);
+    },
+    async finishExecutionTurn(turnId, outcome) {
+      log.events.push(`finish:${turnId}`);
+      log.finished.push({ turnId, outcome });
+      await rest.finishDelay?.();
+    },
+    revokeExecutionTurn(turnId, cause) {
+      // Mirrors the framework: only the first revocation of a turn is recorded,
+      // later calls return null (the reason stays the first one reported).
+      log.events.push(`revoke:${turnId}`);
+      if (log.revoked.some(entry => entry.turnId === turnId)) return null;
+      log.revoked.push({ turnId, cause });
+      return { turnId, cause, revokedAt: Date.now(), callActive: rest.callActive === true };
+    },
+    isExecutionTurnRevoked() { return false; },
+    ...rest,
+  };
+  return { agent, log };
+}
+
+describe('CallArbiter turn revocation (ADR-0066)', () => {
+  it('settles the turn exactly once before callFinished listeners run', async () => {
+    const order = [];
+    const { agent, log } = createRevocationAgent({
+      finishDelay: async () => { order.push('finish-hook'); },
+    });
+    const arbiter = new CallArbiter(agent);
+    arbiter.on('callFinished', () => { order.push('callFinished'); });
+    const entry = arbiter.enqueue({ id: 'turn-1', source: 'test', text: 'hello' });
+    await arbiter.waitForCompletion(entry.id);
+
+    assert.deepEqual(log.begun, ['turn-1'], 'the hosted turn begins under its envelope id');
+    assert.equal(log.finished.length, 1, 'finishExecutionTurn runs exactly once');
+    assert.equal(log.finished[0].turnId, 'turn-1');
+    assert.equal(log.finished[0].outcome.status, 'completed');
+    assert.deepEqual(order, ['finish-hook', 'callFinished'],
+      'the enclosing turn must settle before its completion listeners persist or project it');
+  });
+
+  it('revokes the turn when a targeted stop is accepted, without a direct agent.interrupt call', async () => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const { agent, log } = createRevocationAgent({
+      async onCall() { entered.resolve(); return release.promise; },
+      callActive: true,
+      finishDelay: async () => {},
+    });
+    let interruptCalls = 0;
+    agent.interrupt = () => { interruptCalls++; return true; };
+    const arbiter = new CallArbiter(agent, {
+      turnControl: { permitSegment: async () => 'permitted', finishTurn: async () => 'finished' },
+    });
+    const entry = arbiter.enqueue({ id: 'turn-stop', source: 'test', text: 'long task' });
+    const done = arbiter.waitForCompletion(entry.id);
+    await entered.promise;
+
+    assert.equal(arbiter.stopTurn({ operationId: 'op-1', turnId: entry.id }), 'accepted');
+    assert.deepEqual(log.revoked, [{ turnId: 'turn-stop', cause: 'user' }],
+      'the bound turn is revoked exactly once with the user cause');
+    assert.equal(interruptCalls, 0, 'the arbiter must not call agent.interrupt directly');
+
+    release.resolve('');
+    const finished = await done;
+    assert.equal(finished.status, 'cancelled');
+    assert.equal(log.finished.length, 1, 'a cancelled turn still settles exactly once');
+  });
+
+  it('keeps the revocation record so callActive decides input-request cancellation', async t => {
+    const cancelCalls = [];
+    t.mock.method(DebugHub.getInstance(), 'cancelInputRequests', (agentId, reason) => cancelCalls.push({ agentId, reason }));
+    for (const callActive of [true, false]) {
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const { agent } = createRevocationAgent({
+        async onCall() { entered.resolve(); return release.promise; },
+        callActive,
+        finishDelay: async () => {},
+      });
+      agent.interrupt = () => assert.fail('stopTurn must not delegate to agent.interrupt');
+      const arbiter = new CallArbiter(agent, {
+        turnControl: { permitSegment: async () => 'permitted', finishTurn: async () => 'finished' },
+      });
+      const entry = arbiter.enqueue({ id: `turn-call-${callActive}`, source: 'test', text: 'long task' });
+      const done = arbiter.waitForCompletion(entry.id);
+      await entered.promise;
+      assert.equal(arbiter.stopTurn({ operationId: `op-${callActive}`, turnId: entry.id }), 'accepted');
+      release.resolve('');
+      await done;
+    }
+    assert.deepEqual(cancelCalls.map(call => call.reason), ['The bound turn was stopped'],
+      'only a revocation taken while an execution segment was running cancels input requests');
+  });
+
+  it('settles a turn stopped before its segment was admitted', async () => {
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const { agent, log } = createRevocationAgent({ finishDelay: async () => {} });
+    const arbiter = new CallArbiter(agent, {
+      turnControl: {
+        async permitSegment() { entered.resolve(); await resume.promise; return 'stopping'; },
+        finishTurn: async () => 'finished',
+      },
+    });
+    const entry = arbiter.enqueue({ id: 'turn-pre', source: 'test', text: 'never runs' });
+    const done = arbiter.waitForCompletion(entry.id);
+    await entered.promise;
+    assert.equal(arbiter.stopTurn({ operationId: 'op-pre', turnId: entry.id }), 'accepted');
+    resume.resolve();
+
+    const finished = await done;
+    assert.equal(finished.status, 'cancelled');
+    assert.equal(log.finished.length, 1, 'a pre-segment stop still settles the turn');
+    assert.equal(log.finished[0].turnId, 'turn-pre');
+    assert.equal(log.finished[0].outcome.status, 'cancelled');
+    assert.equal(log.begun.length, 0, 'the segment never started');
+  });
+
+  it('cancels a reminder whose owner turn was revoked before admission', async () => {
+    let modelCalls = 0;
+    const { agent } = createRevocationAgent({
+      async onCall() { modelCalls++; return 'should not run'; },
+      isExecutionTurnRevoked: turnId => turnId === 'dead-turn',
+      finishDelay: async () => {},
+    });
+    const arbiter = new CallArbiter(agent, {
+      turnControl: { permitSegment: async () => 'permitted', finishTurn: async () => 'finished' },
+    });
+    const entry = arbiter.enqueue({
+      id: 'reminder-1', source: 'shell', kind: 'reminder', text: 'background done',
+      ownerTurnIds: ['dead-turn'],
+    });
+    const finished = await arbiter.waitForCompletion(entry.id);
+
+    assert.equal(finished.status, 'cancelled');
+    assert.equal(finished.interruptedBy, 'owner_revoked');
+    assert.equal(modelCalls, 0, 'an orphaned reminder must never reach the model');
+  });
+
+  it('cancels an orphaned reminder at the loop head without host turn control', async () => {
+    let modelCalls = 0;
+    const { agent, log } = createRevocationAgent({
+      async onCall() { modelCalls++; return 'should not run'; },
+      isExecutionTurnRevoked: turnId => turnId === 'dead-turn',
+    });
+    const arbiter = new CallArbiter(agent);
+    const entry = arbiter.enqueue({
+      id: 'reminder-2', source: 'shell', kind: 'reminder', text: 'background done',
+      ownerTurnIds: ['dead-turn'],
+    });
+    const finished = await arbiter.waitForCompletion(entry.id);
+
+    assert.equal(finished.status, 'cancelled');
+    assert.equal(finished.interruptedBy, 'owner_revoked');
+    assert.equal(modelCalls, 0);
+    assert.equal(log.finished.length, 1, 'the rejected reminder still settles its turn');
+    assert.equal(log.finished[0].outcome.status, 'cancelled');
   });
 });

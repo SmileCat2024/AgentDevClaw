@@ -41,6 +41,8 @@ const FULL_HOOK_LIFECYCLE_ORDER = [
   'AgentDestroy',
   'CallStart',
   'CallFinish',
+  'TurnInterrupted',
+  'TurnSettled',
   'StepStart',
   'StepFinish',
   'ToolUse',

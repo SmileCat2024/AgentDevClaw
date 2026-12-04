@@ -82,6 +82,22 @@ test('portal input waits for its own turn; a stop settles it without admitting i
   } finally { host.close(); }
 });
 
+test('a reminder keeps its owner turn ids through the host mailbox submit and claim round trip', async t => {
+  const root = await fixture(t);
+  const host = createManualStopService(root);
+  try {
+    const binding = host.bind(runtime('owners'), 'owners-instance');
+    const box = host.mailbox(binding.viewerId, identity(binding));
+    const turn = { text: '[后台任务 bg-1 已完成]', source: 'shell', kind: 'reminder',
+      retainOnInterrupt: true, ownerTurnIds: ['turn-1', 'turn-2'] };
+    assert.equal(box.submit(turn).delivery, 'queued');
+    const claimed = box.claim({ runtimeInstanceId: binding.runtimeInstanceId, turnId: 'next-turn', idle: true });
+    assert.equal(claimed.kind, 'reminder');
+    assert.deepEqual(claimed.ownerTurnIds, ['turn-1', 'turn-2'],
+      'owner turn ids survive the mailbox round trip so the host can reject the reminder before admission');
+  } finally { host.close(); }
+});
+
 test('a persisted head fence rejects old permits and survives restart without retargeting a stop', async t => {
   const root = await fixture(t);
   const first = createManualStopService(root);

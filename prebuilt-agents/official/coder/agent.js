@@ -232,6 +232,9 @@ export const staticFeatureManifest = [
       workspaceDir,
       scopedWakeup: config.runtime?.coderShellWakeup,
       requireBackgroundDisposition: true,
+      // 无人值守执行：后台任务归属启动它的那一轮，轮次继续权被撤销后
+      // 不再唤醒 agent，收口时终止（ADR-0066）。
+      bindBackgroundTasksToTurn: true,
     }),
   },
   {

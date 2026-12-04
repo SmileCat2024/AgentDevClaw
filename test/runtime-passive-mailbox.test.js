@@ -171,6 +171,41 @@ describe('createPassiveMailboxLoop', () => {
     await running;
   });
 
+  it('forwards the owner turn ids of a mailbox reminder to the arbiter envelope', async () => {
+    const arbiter = createMockArbiter();
+    const harness = createHarness({
+      arbiter,
+      fetchImpl: async () => jsonResponse({
+        input: { text: '[后台任务 bg-1 已完成]', kind: 'reminder', source: 'shell',
+          ownerTurnIds: ['turn-1', 42] },
+      }),
+    });
+    const running = harness.loop.run();
+
+    assert.ok(await until(() => arbiter.calls.enqueued.length === 1));
+    assert.deepEqual(arbiter.calls.enqueued[0].ownerTurnIds, ['turn-1'],
+      'owner turn ids travel with the reminder; non-strings are dropped');
+
+    harness.dispose();
+    await running;
+  });
+
+  it('does not attach owner turn ids to an ordinary user input', async () => {
+    const arbiter = createMockArbiter();
+    const harness = createHarness({
+      arbiter,
+      fetchImpl: async () => jsonResponse({ input: { text: 'hello', ownerTurnIds: ['turn-1'] } }),
+    });
+    const running = harness.loop.run();
+
+    assert.ok(await until(() => arbiter.calls.enqueued.length === 1));
+    assert.equal('ownerTurnIds' in arbiter.calls.enqueued[0], false,
+      'turn ownership only applies to reminders');
+
+    harness.dispose();
+    await running;
+  });
+
   it('does not dequeue while the arbiter is busy', async () => {
     const arbiter = createMockArbiter({ status: 'running' });
     const fetchCalls = [];

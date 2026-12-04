@@ -54,7 +54,7 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       const scope = turnScope.getStore();
       return !closed && scope?.open && scope.grant === active ? active?.executionId : undefined;
     },
-    deliverWakeup({ eventId, workScope, text, workIds }) {
+    deliverWakeup({ eventId, workScope, text, workIds, ownerTurnIds }) {
       const grant = active;
       if (closed || !grant || grant.executionId !== workScope || grant.finishing || grant.pausedForRotation) {
         throw new Error('Shell wakeup does not belong to a current Coder execution');
@@ -65,6 +65,8 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       // Dedicated arbiter entry, never a busy-time interjection in Viewer.
       enqueueOwned(grant, { id: randomUUID(), source: 'shell', sourceRef: eventId,
         text, kind: 'reminder', retainOnInterrupt: true,
+        // 归属轮次（ADR-0066）：该轮继续权已撤销时，提醒在准入前被拒绝。
+        ...(Array.isArray(ownerTurnIds) && ownerTurnIds.length > 0 ? { ownerTurnIds } : {}),
         ...(workIds?.length ? { metadata: { shell: { taskId: workIds.at(-1), taskIds: workIds } } } : {}) });
     },
     canRotate() {
@@ -148,7 +150,9 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
         grant.canceling = true;
         // Interrupt an owned turn only. Queued owned turns will fail admission.
         if (grant.turns.has(arbiter.getStatus().activeEnvelopeId)) {
-          arbiter.interruptActive('coder job cancellation requested', { clearQueue: false });
+          arbiter.interruptActive('coder job cancellation requested', { clearQueue: false, cause: 'coder-job-cancel' });
+          // The turn authority is already revoked; this keeps the observable
+          // contract CallOutcome.interruptedBy === 'coder-job-cancel'.
           agent.interrupt('coder-job-cancel');
         }
       }

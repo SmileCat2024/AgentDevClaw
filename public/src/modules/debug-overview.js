@@ -315,6 +315,24 @@ const lifecycleDocs = {
       'It behaves more like an end-of-call summary than a flow-control decision point.',
     ].join('\n') },
   },
+  TurnInterrupted: {
+    title: { zh: '整轮接手', en: 'Turn interrupted' },
+    body: { zh: [
+      '整轮接手：本轮继续权被撤销时触发一次。只保证同步部分先于中止信号完成，返回的 promise 不被等待；用于停止产生新效果（唤醒、新任务）。',
+    ].join('\n'),
+    en: [
+      "Turn interrupted: fires once when this turn's permission to continue is revoked. Only the synchronous part is guaranteed to finish before the abort signal; the returned promise is not awaited. Use it to stop producing new effects (wakeups, new tasks).",
+    ].join('\n') },
+  },
+  TurnSettled: {
+    title: { zh: '整轮收口', en: 'Turn settled' },
+    body: { zh: [
+      '整轮收口：整轮完全退卷后触发一次（在途工具已返回、各执行段 CallFinish 已跑、结局已算定）。在预算内被等待；用于终止归属本轮的进程、释放资源。',
+    ].join('\n'),
+    en: [
+      "Turn settled: fires once after the whole turn has unwound (in-flight tools returned, every segment's CallFinish run, outcome decided). Awaited within a budget. Use it to terminate processes owned by the turn and release resources.",
+    ].join('\n') },
+  },
   StepStart: {
     title: { zh: 'Step 开始前', en: 'Before step start' },
     body: { zh: [

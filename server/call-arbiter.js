@@ -121,6 +121,10 @@ export class CallArbiter {
   enqueue(envelope) {
     if (this._closing) throw Object.assign(new Error('Session is closing'), { code: 'session_closing' });
     const hasImages = Array.isArray(envelope.images) && envelope.images.length > 0;
+    // 归属轮次（ADR-0066）：仅提醒使用；非字符串剔除，空数组不携带。
+    const ownerTurnIds = Array.isArray(envelope.ownerTurnIds)
+      ? envelope.ownerTurnIds.filter((turnId) => typeof turnId === 'string')
+      : [];
 
     const entry = {
       id: envelope.id || `arbiter-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -133,6 +137,8 @@ export class CallArbiter {
       text: envelope.text,
       ...(envelope.kind === 'reminder' ? { kind: 'reminder',
         ...(envelope.retainOnInterrupt === true ? { retainOnInterrupt: true } : {}) } : {}),
+      // 归属轮次（ADR-0066）：任一轮继续权已撤销时，提醒在准入前被拒绝。
+      ...(ownerTurnIds.length > 0 ? { ownerTurnIds } : {}),
       ...(envelope.kind === 'resume' ? { kind: 'resume' } : {}),
       ...(envelope.deferOnDenied === false ? { deferOnDenied: false } : {}),
       ...(envelope.consumeQueuedInputs === false ? { consumeQueuedInputs: false } : {}),
@@ -259,11 +265,17 @@ export class CallArbiter {
    * the _runEnvelope loop, which drains the queue via _drainInterrupts() at
    * its checkpoint positions). clearQueued() keeps its synchronous sweep
    * semantics. Returns { active, cleared } synchronously as before.
+   *
+   * ADR-0066: this is the single place that revokes the turn's continuation
+   * authority, so every interrupt path triggers the hand-over through the
+   * framework primitive (idempotent per turn). A hosted turn matches by
+   * envelope id; unmanaged calls match the currently active call per A2.
    */
   interruptActive(reason = 'cancelled by interrupt', { clearQueue = true, retainReminders = false, cause } = {}) {
     const envelope = this._activeEnvelope;
     if (envelope) {
       this._interruptEvents.push({ target: envelope, reason, cause });
+      this._agent.revokeExecutionTurn?.(envelope.id, cause ?? null);
     }
     const cleared = clearQueue ? this.clearQueued(reason, { retainReminders }) : 0;
     return { active: Boolean(envelope), cleared };
@@ -283,9 +295,13 @@ export class CallArbiter {
     const decision = signal.signal.aborted ? 'joined' : 'accepted';
     this._stopDecisions.set(operationId, { turnId, decision });
     if (decision === 'accepted') {
+      // ADR-0066: revoke first and keep the record; callActive decides whether
+      // input requests must be cancelled. The abort signal itself is raised by
+      // the framework primitive, so no direct agent.interrupt() call remains.
+      const revocation = this._agent.revokeExecutionTurn?.(target.id, 'user') ?? null;
       this.interruptActive('cancelled by interrupt', { clearQueue: false, cause: 'user' });
       signal.abort(new Error('cancelled by interrupt'));
-      if (this._agent.interrupt?.('user')) {
+      if (revocation?.callActive) {
         DebugHub.getInstance().cancelInputRequests(this._agent.agentId, 'The bound turn was stopped');
       }
     }
@@ -356,7 +372,8 @@ export class CallArbiter {
             : {}),
           text: data.input.text,
           ...(data.input.kind === 'reminder' ? { kind: 'reminder',
-            ...(data.input.retainOnInterrupt ? { retainOnInterrupt: true } : {}) } : {}),
+            ...(data.input.retainOnInterrupt ? { retainOnInterrupt: true } : {}),
+            ...(Array.isArray(data.input.ownerTurnIds) ? { ownerTurnIds: data.input.ownerTurnIds } : {}) } : {}),
           ...(Array.isArray(data.input.images) && data.input.images.length > 0
             ? { images: data.input.images }
             : {}),
@@ -418,6 +435,11 @@ export class CallArbiter {
       if (decision !== 'permitted' && decision !== 'already-permitted') {
         throw new Error(`Host denied turn segment: ${decision}`);
       }
+      // ADR-0066: the permit was requested, so the outcome is reported truthfully
+      // through flushTurnOutcome; the catch path below drains it as a cancellation.
+      if (this._rejectOrphanedReminder(envelope)) {
+        throw new Error('Reminder owner turn was revoked');
+      }
     } : undefined;
     const onAdmitted = async () => {
       stopSignal?.signal.throwIfAborted();
@@ -471,31 +493,35 @@ export class CallArbiter {
         console.log(`[CallArbiter] finished ${envelope.id} (status=${envelope.status}, segments=${envelope._segmentCount || 0}, remaining=${this._queue.length})`);
         await started;
         // The enclosing turn settles here, not when an individual framework segment returns.
-        if (executionStartedAt !== undefined || permitRequested) {
-          const prior = envelope.outcome;
-          const status = envelope.status === 'cancelled' || envelope.status === 'failed'
-            ? envelope.status
-            : prior?.status === 'continued' && prior.reason === 'suspended' ? 'continued' : 'completed';
-          const outcome = {
-            ...prior,
-            status,
-            reason: status === prior?.status ? prior.reason
-              : status === 'cancelled' ? 'interrupted' : status === 'failed' ? 'error' : 'completed',
-            steps: prior?.steps ?? 0,
-            startedAt: executionStartedAt ?? envelope.createdAt,
-            finishedAt: Date.now(),
-            response: envelope.result ?? '',
-            ...(envelope.interruptedBy ? { interruptedBy: envelope.interruptedBy } : {}),
-          };
-          if (permitRequested) {
-            this._unreportedTurn = { turnId: envelope.id, outcome };
-            try { await this.flushTurnOutcome(); } catch (error) {
-              // Keep the exact same evidence for reconnect or the next admission.
-              console.warn(`[CallArbiter] turn outcome awaiting host confirmation (${envelope.id}):`, error);
-            }
+        // ADR-0066: every envelope settles its turn, including one that never started
+        // executing (pre-segment stop / rejected reminder).
+        // Without prior evidence (never executed, never permitted) this yields
+        // { steps: 0, startedAt: envelope.createdAt, response: '' }.
+        const prior = envelope.outcome;
+        const status = envelope.status === 'cancelled' || envelope.status === 'failed'
+          ? envelope.status
+          : prior?.status === 'continued' && prior.reason === 'suspended' ? 'continued' : 'completed';
+        const outcome = {
+          ...prior,
+          status,
+          reason: status === prior?.status ? prior.reason
+            : status === 'cancelled' ? 'interrupted' : status === 'failed' ? 'error' : 'completed',
+          steps: prior?.steps ?? 0,
+          startedAt: executionStartedAt ?? envelope.createdAt,
+          finishedAt: Date.now(),
+          response: envelope.result ?? '',
+          ...(envelope.interruptedBy ? { interruptedBy: envelope.interruptedBy } : {}),
+        };
+        if (permitRequested) {
+          this._unreportedTurn = { turnId: envelope.id, outcome };
+          try { await this.flushTurnOutcome(); } catch (error) {
+            // Keep the exact same evidence for reconnect or the next admission.
+            console.warn(`[CallArbiter] turn outcome awaiting host confirmation (${envelope.id}):`, error);
           }
-          if (executionStartedAt !== undefined) this._agent.finishExecutionTurn?.(envelope.id, outcome);
         }
+        // Settle before callFinished listeners: they persist and project the turn,
+        // and owned background work must observe the settled authority first.
+        await this._agent.finishExecutionTurn?.(envelope.id, outcome);
         // Completion listeners perform persistence and projection side effects.
         // Their promises must not hold the execution gate: a slow external
         // effect must not keep the runtime non-idle and block mailbox wakeups.
@@ -520,6 +546,25 @@ export class CallArbiter {
   }
 
   /**
+   * Reject a reminder whose owner turn was already revoked (ADR-0066 decision 4).
+   * Pushes an interrupt event for the envelope so the caller's usual drain path
+   * closes it as a cancellation. Returns true when the reminder must not run.
+   */
+  _rejectOrphanedReminder(envelope) {
+    if (envelope.kind !== 'reminder' || !Array.isArray(envelope.ownerTurnIds)) return false;
+    const revoked = envelope.ownerTurnIds.some((turnId) =>
+      typeof turnId === 'string' && this._agent.isExecutionTurnRevoked?.(turnId));
+    if (!revoked) return false;
+    console.log(`[CallArbiter] rejected reminder ${envelope.id}: owner turn revoked`);
+    this._interruptEvents.push({
+      target: envelope,
+      reason: 'reminder owner turn revoked',
+      cause: 'owner_revoked',
+    });
+    return true;
+  }
+
+  /**
    * Execute a logical envelope, which may consist of multiple sequential
    * onCall segments connected by checkpoint/rollback continuation requests.
    *
@@ -533,6 +578,10 @@ export class CallArbiter {
   async _runEnvelope(envelope, admission) {
     const { onAdmitted, beforeInputConfirmation, startSignal } = admission;
     let input = envelope.text;
+
+    // No host turn control: there is no admission callback, so reject here and
+    // let the loop head drain it into a cancellation.
+    if (!this._turnControl) this._rejectOrphanedReminder(envelope);
 
     while (true) {
       if (this._drainInterrupts(envelope)) return;

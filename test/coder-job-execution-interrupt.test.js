@@ -86,3 +86,46 @@ for (const interrupted of [true, false]) {
     assert.deepEqual(reports.map(report => report.report), interrupted ? [] : ['complete report']);
   });
 }
+
+test('cancellation reports its cause and keeps the wakeup owner turn ids on the reminder envelope', async () => {
+  const identity = { threadId: 'coder', sessionId: 's', headGeneration: 1 };
+  const turns = [];
+  const interrupts = [];
+  let status = { status: 'idle' };
+  const execution = createCoderJobExecution({
+    agent: { getRuntimeInputIdentity: () => identity, interrupt: cause => interrupts.push(cause) },
+    arbiter: {
+      getStatus: () => status,
+      enqueue: turn => turns.push(turn),
+      interruptActive: (reason, options) => interrupts.push({ reason, ...options }),
+    },
+    registerReport: async () => assert.fail('a cancelled job publishes no completion report'),
+  });
+  assert.equal(execution.start({ ...identity, runtimeIdentity: execution.inspect().meta.runtimeIdentity,
+    executionId: 'execution', jobId: 'job', instruction: 'work' }).ok, true);
+
+  status = { status: 'running', activeEnvelopeId: 'execution' };
+  execution.deliverWakeup({ eventId: 'shell-event', workScope: 'execution', text: 'Shell exited',
+    workIds: ['owned-bg'], ownerTurnIds: ['execution'] });
+  assert.deepEqual(turns.at(-1).ownerTurnIds, ['execution'],
+    'the reminder carries the turn that owns the background work');
+
+  assert.equal(execution.cancel({ runtimeIdentity: execution.inspect().meta.runtimeIdentity,
+    executionId: 'execution', jobId: 'job' }).ok, true);
+  assert.deepEqual(interrupts[0], { reason: 'coder job cancellation requested', clearQueue: false,
+    cause: 'coder-job-cancel' }, 'the cancellation cause is reported to the arbiter');
+  assert.deepEqual(interrupts[1], 'coder-job-cancel',
+    'the direct agent.interrupt is retained so the observable contract keeps interruptedBy');
+});
+
+test('a wakeup without owner turn ids carries none', async () => {
+  const identity = { threadId: 'coder', sessionId: 's', headGeneration: 1 };
+  const turns = [];
+  const execution = createCoderJobExecution({ agent: { getRuntimeInputIdentity: () => identity },
+    arbiter: { getStatus: () => ({ status: 'idle' }), enqueue: turn => turns.push(turn) },
+    registerReport: async () => {} });
+  assert.equal(execution.start({ ...identity, runtimeIdentity: execution.inspect().meta.runtimeIdentity,
+    executionId: 'execution', jobId: 'job', instruction: 'work' }).ok, true);
+  execution.deliverWakeup({ eventId: 'shell-event', workScope: 'execution', text: 'Shell exited', workIds: ['bg-1'] });
+  assert.equal('ownerTurnIds' in turns.at(-1), false, 'session-owned work carries no turn ownership');
+});
