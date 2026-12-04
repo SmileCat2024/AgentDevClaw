@@ -29,6 +29,7 @@
 
 - [ADR 索引](adr/README.md) — 架构决策记录：分组索引、领域定位与状态（编号递增；改动相关领域前先读对应篇，各篇正文为唯一权威）
 - [对话运行状态与停止语义](adr/0065-runtime-status-and-interrupt-semantics.md)（Accepted）— 状态条以执行端快照为准（已实施）；托管会话手动停止绑定整轮、统一裁决取消
+- [轮次继续权的撤销与生命周期契约](adr/0066-turn-authority-revocation-lifecycle.md)（Proposed）— 一轮一个继续权与接手 / 收口两个整轮级生命周期位置；撤销沿归属传播，工具终止声明与钩子预算为配套契约
 - [模型选择 Feature 化](adr/0034-feature-owned-model-selection.md)（Accepted，已实施）— 选择意图与运行模型分层；选择为链级当前状态（接续/分支继承源当前值、回滚不撤销）、恢复失败回退全局默认、远程降级不可操作、凭证刷新经 feature-comms 请求面收编（决策 6a），以及框架生命周期改造约束；[文件级实施方案](plans/2026-10-28-model-selection-feature-implementation.md)
 - [后台接入与领域 Shell 分层](adr/0031-background-work-and-domain-shell.md) — 通用后台接入、Bash 与领域命令解释器；Coder 工单派发和交付已改用 [ADR-0063](adr/0063-coder-durable-job-delivery.md)
 - [外部插件包与工作空间装配模型](adr/0045-external-plugin-package-and-workspace-assembly.md)（Accepted，P1–P3 已实施）— Plugin/feature 两层、单 tgz 三面（工具/UI/数据）、仓库导入与工作空间装配分离、呈现配置权威、三态处置（装配/禁用/卸载）；agentero 已出仓至 `D:\code\adv-plugin`；[实施计划 P1–P4](plans/2026-11-08-external-plugin-package-ui-binding.md)

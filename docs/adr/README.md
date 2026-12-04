@@ -37,6 +37,7 @@
 - [0029 模型调用超时治理](0029-model-call-timeout-governance.md) — 首段 / chunk idle / transform 预算三段治理与逃生门
 - [0037 Runtime 执行环境统一](0037-runtime-execution-environment-unification.md) — 平台-runtime 分离，本地/容器/远程同一架构，执行后端 seam（Proposed，主体已实施、收口中）
 - [0065 对话运行状态与停止语义](0065-runtime-status-and-interrupt-semantics.md) — 执行端持有状态、版本化同步（已实施）；托管会话手动停止绑定整轮、统一裁决取消
+- [0066 轮次继续权的撤销与 Feature 生命周期契约](0066-turn-authority-revocation-lifecycle.md) — 一轮一个继续权、单向撤销；接手 / 收口两个整轮级生命周期位置；归属声明、工具终止声明与钩子预算三条配套契约（Proposed）
 
 ## Feature 体系与装配
 
