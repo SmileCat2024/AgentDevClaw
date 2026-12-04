@@ -13,7 +13,9 @@ import { openCoderJobLedger } from '../server/coder-job-ledger.js';
 
 // Real Agent, Shell registration/aggregation, Arbiter, executor and SQLite.
 // Only OS exit, the model, IPC and the ordinary Viewer queue are controlled.
-test('a mixed Shell batch during a busy ordinary turn delivers only the owned reply to the ledger', { timeout: 2000 }, async (t) => {
+// The cap matches the test below: this case takes ~0.3s alone, but the full
+// suite runs every file in parallel and inflates wall clock several times over.
+test('a mixed Shell batch during a busy ordinary turn delivers only the owned reply to the ledger', { timeout: 4000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-job-shell-ownership-'));
   const ledger = openCoderJobLedger(dir);
   const identity = { threadId: 'coder', sessionId: 'coder-session', headGeneration: 1 };
