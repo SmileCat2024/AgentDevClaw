@@ -1,7 +1,7 @@
 # ADR-0054: 静态装配清单化——装配全面清单驱动
 
 日期：2026-11-20
-状态：Accepted（main / coder 先行实施，其余 agent 增量迁移）
+状态：Accepted（main / coder 先行实施，其余 agent 增量迁移；2026-12-04 追加决策 7：`create(ctx)` 里 `merged` 的使用边界）
 关联：[ADR-0052](0052-plugin-model-and-mental-model.md)（内置能力与官方可选插件的对象模型）、
 [ADR-0046](0046-plugin-management-product-system.md)（$mount 装配声明与默认装配源）、
 [ADR-0028](0028-credential-recovery-and-layering-criteria.md)（框架/应用分层判据）
@@ -88,6 +88,31 @@ fail-fast 语义不变。
 - **框架下沉暂缓**：清单 helper 属应用层可达成的能力，按 ADR-0028 判据
   （宿主/装配层够得着不是下沉信号）留在 Claw；若未来框架将清单消费纳入
   Agent 基类，`staticFeatureManifest` 导出形态即为迁移面。
+
+### 7. 修订（2026-12-04）：`create(ctx)` 里 `merged` 的使用边界
+
+修复计划：[2026-12-04-context-guard-config-binding](../plans/2026-12-04-context-guard-config-binding.md)。
+
+决策 2 说工厂内聚「逐条目的配置编织」，这句话需要一个边界：**用户可配字段不经工厂手写取键**。工厂手写 `merged['<feature>']` 会制造第二份「哪些键属于哪个 feature」的知识，配置面与服务端任何一处键名变化都不会被察觉，失效是静默的（事故形态：装配读 `merged['context-guard']`，配置面用 `contextGuard`，用户配置从不生效）。
+
+现行分工：
+
+- **用户可配字段**：框架初始化 feature 时按运行时名从 `config.features` 取出同名配置，放进 `ctx.featureConfig`（`AgentDev/packages/core/src/core/agent.ts` 的 `initSingleFeature`），feature 在 `onInitiate(ctx)` 里读。工厂不读、不展开、不转发这类字段。
+- **工厂只传装配事实**：会话身份、路径、焊死的能力开关、宿主注入的种子（如编程小助手 / agent-studio 的 `config.contextGuard` 阈值种子——它是启动预设的窗口期快照，不是用户配置）。
+
+因此 `merged` 在条目工厂里的合法用途只有一类：**只存在于装配层、feature 自身没有对应配置声明的装配事实**（如会话身份三元组、工作目录、焊死的能力开关、宿主注入的阈值种子）。**凡 feature 在 manifest 里声明了配置项，工厂不再展开同名配置**——那是按名送达之外的第二份取键知识，键名一旦分叉就静默失效。
+
+**待清理的同类遗留**：编程小助手工厂当前仍对三个声明了配置项的 feature 展开 `merged` 同名配置，运行行为上只是冗余（三者的键名恰好与运行时名一致，`onInitiate` 里读到的 `ctx.featureConfig` 与构造参数同值），机制上与守卫原问题同类：
+
+| 位置 | 展开 | feature 自身已按名读配置 |
+|---|---|---|
+| `prebuilt-agents/official/programming-helper/agent.js` 的 `skill` 条目 | `merged.skill` → 构造参数 | `SkillFeature.onInitiate` 读 `ctx.featureConfig`（`scanAgentdevDir` / `scanClaudeDir` / `extraDirs`） |
+| 同文件 `force-continuation` 条目 | `merged['force-continuation']` → 构造参数 | `ForceContinuation.onInitiate` 读 `ctx.featureConfig`（`parseConfig` 合并） |
+| 同文件 `stylized-output` 条目 | `merged['stylized-output']` → 构造参数 | `StylizedOutput.onInitiate` 读 `ctx.featureConfig`（`defaultStyle` / `maxSignatureBlocks` / `signatureTolerance`） |
+
+这三处不在本次修复范围（本次只处理守卫），代码不改、运行行为不变；清理时按守卫的形态处理即可——工厂只留装配事实，用户配置交给 `ctx.featureConfig`。
+
+守卫生效形态见 [ADR-0040 决策 8](0040-context-guard-tri-state-auto-rotation.md)。附带的形态约束（同属 ADR-0040 决策 8）：`getFeatureManifest()` 必须是静态声明，不随构造参数变形——否则配置面（无参构造）拿到的声明会因装配能力缺项。
 
 ## 后果
 

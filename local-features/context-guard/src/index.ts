@@ -36,18 +36,13 @@ export type ContextGuardMode = 'off' | 'interrupt' | 'rotate';
 /** 自动接续策略（与 coder 的 contextRotationStrategy 同一枚举）。 */
 export type ContextRotationStrategy = 'adaptive' | 'trim' | 'summary';
 
+/**
+ * 装配事实（构造参数）。用户可配的 mode / strategy 不从这里进来：框架初始化
+ * feature 时按其运行时名从 config.features 取出同名配置放进 ctx.featureConfig，
+ * feature 在 onInitiate 读它（ADR-0040 决策 8）。attachSummary /
+ * attachRecentUserInput 是会话级开关，只经控制面与快照流转。
+ */
 export interface ContextGuardConfig {
-  /**
-   * 布尔旧值兼容（配置层遗留 enabled）：false → off；true / 缺省且无 mode
-   * 按装配能力取缺省档（allowRotation → rotate，否则 interrupt）。
-   */
-  enabled?: boolean;
-  mode?: ContextGuardMode;
-  strategy?: ContextRotationStrategy;
-  /** 精简优先（trim）：裁剪结果末尾追加一份摘要（走组合变换，需一次摘要调用）。 */
-  attachSummary?: boolean;
-  /** 摘要优先（summary）：以 system reminder 块附上用户最近的输入原文（不改进接续产物骨架）。 */
-  attachRecentUserInput?: boolean;
   /** 装配能力门控：线程宿主工作空间传 true 才开放 rotate 态（agent-studio 等纯会话工作空间不传）。 */
   allowRotation?: boolean;
   contextLength?: number | null;
@@ -189,9 +184,10 @@ function normalizeGuardStrategy(value: unknown): ContextRotationStrategy | null 
  * mode 是用户选择（badge 循环点击 + 会话控制面板策略行）：触发不改变它；
  * 手动切换即复位本轮尽职状态（闩锁 / 拦截 / 待上报），新模式从下一次过界
  * 观测重新开始。allowRotation 是装配能力（线程宿主工作空间才传 true），
- * 非线程工作空间不提供 rotate 选项。新对话的缺省档随装配能力：线程宿主
- * 默认 rotate（自动接续），其余默认 interrupt；会话内切换经快照随会话
- * 持久化，配置层显式 mode 优先于缺省档。
+ * 非线程工作空间不提供 rotate 选项、运行时钳制为 interrupt。新对话的初值：
+ * 构造期缺省档随装配能力（线程宿主 rotate，其余 interrupt），随后用户配置
+ * 经框架按名绑定在 onInitiate 送达并覆盖初值；会话内切换经快照随会话持久
+ * 化，快照是会话级选择，优先于配置。
  *
  * {mode, strategy} 经 declareContinuity 随会话快照持久化、随 trim / rotate
  * 接续与 branch 注入流转（同 model-selection 模式）；触发事实 / 闩锁 /
@@ -240,17 +236,13 @@ export class ContextGuardFeatureInner implements AgentFeature {
   constructor(config: ContextGuardConfig = {}) {
     this.core = new ContextGuardCore(config.contextLength, config.compressRatio);
     this.allowRotation = config.allowRotation === true;
-    const configuredMode = normalizeGuardMode(config.mode);
-    // 缺省档按装配能力自适应：线程宿主（allowRotation，新对话无快照无配置时）
-    // 默认自动接续（ADR-0040 修订），非线程宿主保持自动打断——与 rotate 钳制
-    // 语义同向，配置层显式 mode 始终优先于缺省。
-    const fallbackMode: ContextGuardMode = this.allowRotation ? 'rotate' : 'interrupt';
-    this.mode = configuredMode === 'rotate' && !this.allowRotation
-      ? 'interrupt'
-      : (configuredMode ?? (config.enabled === false ? 'off' : fallbackMode));
-    this.strategy = normalizeGuardStrategy(config.strategy) ?? 'adaptive';
-    this.attachSummary = config.attachSummary === true;
-    this.attachRecentUserInput = config.attachRecentUserInput === true;
+    // 缺省档按装配能力自适应：线程宿主（allowRotation）默认自动接续（ADR-0040
+    // 修订），非线程宿主保持自动打断。用户配置不在这里，由 onInitiate 的
+    // ctx.featureConfig 覆盖（按名绑定，ADR-0040 决策 8）。
+    this.mode = this.allowRotation ? 'rotate' : 'interrupt';
+    this.strategy = 'adaptive';
+    this.attachSummary = false;
+    this.attachRecentUserInput = false;
     this.agentId = typeof config.agentId === 'string' ? config.agentId.trim() : '';
     this.sessionId = typeof config.sessionId === 'string' ? config.sessionId.trim() : '';
     this.serverOrigin = typeof config.serverOrigin === 'string'
@@ -267,17 +259,12 @@ export class ContextGuardFeatureInner implements AgentFeature {
     return [];
   }
 
+  /**
+   * 静态声明（ADR-0040 决策 8）：内容不随构造参数变化。装配能力只约束运行时
+   * 行为——未开放 rotate 的实例在构造 / onInitiate / setMode / restoreState
+   * 钳制为 interrupt，声明文案已说明。
+   */
   getFeatureManifest(): FeatureManifestDefinition {
-    const modeOptions = this.allowRotation
-      ? [
-        { label: '关闭', value: 'off' },
-        { label: '自动打断', value: 'interrupt' },
-        { label: '自动接续', value: 'rotate' },
-      ]
-      : [
-        { label: '关闭', value: 'off' },
-        { label: '自动打断', value: 'interrupt' },
-      ];
     return {
       schemaVersion: 1,
       settings: {
@@ -286,37 +273,54 @@ export class ContextGuardFeatureInner implements AgentFeature {
             type: 'select',
             title: '接近上限时',
             description: '关闭：不监控也不打断；自动打断：接近上限时打断当前轮，等你输入后继续；自动接续：自动整理当前会话并延续到新会话，无需确认。默认为自动接续；装配未开放接续能力时按自动打断处理。',
-            default: this.allowRotation ? 'rotate' : 'interrupt',
-            options: modeOptions,
+            default: 'rotate',
+            options: [
+              { label: '关闭', value: 'off' },
+              { label: '自动打断', value: 'interrupt' },
+              { label: '自动接续', value: 'rotate' },
+            ],
           },
-          ...(this.allowRotation
-            ? {
-              strategy: {
-                type: 'select',
-                title: '接续策略',
-                description: '自动接续时如何整理上下文：自适应按需在精简与摘要之间选择；精简优先只裁剪旧内容，不额外调用模型；摘要优先压成一份摘要。可在会话内切换，下一次接续生效。',
-                default: 'adaptive',
-                options: [
-                  { label: '自适应', value: 'adaptive' },
-                  { label: '精简优先', value: 'trim' },
-                  { label: '摘要优先', value: 'summary' },
-                ],
-                showWhen: { property: 'mode', values: ['rotate'] },
-              },
-            }
-            : {}),
+          strategy: {
+            type: 'select',
+            title: '接续策略',
+            description: '自动接续时如何整理上下文：自适应按需在精简与摘要之间选择；精简优先只裁剪旧内容，不额外调用模型；摘要优先压成一份摘要。可在会话内切换，下一次接续生效。',
+            default: 'adaptive',
+            options: [
+              { label: '自适应', value: 'adaptive' },
+              { label: '精简优先', value: 'trim' },
+              { label: '摘要优先', value: 'summary' },
+            ],
+            showWhen: { property: 'mode', values: ['rotate'] },
+          },
         },
         sections: [{
           id: 'guard',
           title: '上下文接续',
-          properties: this.allowRotation ? ['mode', 'strategy'] : ['mode'],
+          properties: ['mode', 'strategy'],
         }],
       },
     };
   }
 
+  /**
+   * 用户配置经框架按名绑定送达（ctx.featureConfig = config.features['context-guard']）。
+   * 配置是初值来源：合法的 mode / strategy 覆盖构造期缺省档；rotate 在装配未
+   * 开放时钳制为 interrupt（与 setMode / restoreState 同一规则）；非法或缺省
+   * 字段保持初值。快照是会话级选择，由 declareContinuity 包装器在本方法之后
+   * 重放，优先于配置。
+   */
   async onInitiate(ctx: FeatureInitContext): Promise<void> {
     this.logger = ctx.logger;
+    const config = ctx.featureConfig;
+    if (config && typeof config === 'object' && !Array.isArray(config)) {
+      const record = config as Record<string, unknown>;
+      const configuredMode = normalizeGuardMode(record.mode);
+      if (configuredMode) {
+        this.mode = configuredMode === 'rotate' && !this.allowRotation ? 'interrupt' : configuredMode;
+      }
+      const configuredStrategy = normalizeGuardStrategy(record.strategy);
+      if (configuredStrategy) this.strategy = configuredStrategy;
+    }
     this.logger?.info('Context guard initiated', {
       mode: this.mode,
       strategy: this.strategy,
@@ -342,7 +346,7 @@ export class ContextGuardFeatureInner implements AgentFeature {
   }
 
   /**
-   * 手动切换（badge 循环点击 / 配置面）：全停 ⇄ 保险丝 ⇄ 自动接续。切换即
+   * 手动切换（badge 循环点击 / 会话控制面板）：全停 ⇄ 保险丝 ⇄ 自动接续。切换即
    * 复位本轮尽职状态（闩锁 / 拦截 / 待上报）——新模式从下一次过界观测重新
    * 开始。rotate 在当前装配未开放时钳制为 interrupt（能力是装配事实）。
    */

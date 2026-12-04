@@ -10,40 +10,70 @@ import { execSync } from 'child_process';
 // 2026-11-30 下线，它绕开了 layer 写校验与通知。
 import { readGlobalLayer } from '../shared/feature-config-layers.js';
 
-const CONTEXT_GUARD_MANIFEST = {
-  settings: {
-    sections: [{
-      id: 'context-guard',
-      title: '上下文接续',
-      properties: ['mode', 'strategy'],
-    }],
-    properties: {
-      mode: {
-        type: 'select',
-        default: 'rotate',
-        title: '接近上限时',
-        options: [
-          { label: '关闭', value: 'off' },
-          { label: '自动打断', value: 'interrupt' },
-          { label: '自动接续', value: 'rotate' },
-        ],
-        description: '关闭：不监控也不打断；自动打断：接近上限时打断当前轮，等你输入后继续；自动接续：自动整理当前会话并延续到新会话，无需确认。默认为自动接续；装配未开放接续能力时按自动打断处理。',
-      },
-      strategy: {
-        type: 'select',
-        default: 'adaptive',
-        title: '接续策略',
-        options: [
-          { label: '自适应', value: 'adaptive' },
-          { label: '精简优先', value: 'trim' },
-          { label: '摘要优先', value: 'summary' },
-        ],
-        showWhen: { property: 'mode', values: ['rotate'] },
-        description: '自动接续时如何整理上下文：自适应按需在精简与摘要之间选择；精简优先只裁剪旧内容，不额外调用模型；摘要优先压成一份摘要。可在会话内切换，下一次接续生效。',
-      },
-    },
-  },
-};
+/**
+ * 导出是否是类。配置面按**实例形态**识别 feature（ADR-0040 决策 8 / ADR-0054
+ * 修订），不按类名——包装类（如 declareContinuity 产出的 ContinuityAware）
+ * 类名不以 Feature 结尾，按名过滤会把它们的自声明漏掉。
+ *
+ * 只认类语法或 `prototype` 自有属性不可写的构造函数；普通函数导出
+ * （createLogger / loadConfig / scanFilesAndSkills 等）一律不调用——带 new
+ * 调用即执行其函数体（2026-12-04 实测八个来源里有 160 个普通函数导出）。
+ */
+function isClassExport(value) {
+  if (typeof value !== 'function') return false;
+  if (String(value).trimStart().startsWith('class')) return true;
+  const descriptor = Object.getOwnPropertyDescriptor(value, 'prototype');
+  return descriptor ? descriptor.writable === false : false;
+}
+
+/**
+ * 从模块导出里挑出可构造的 feature 类（纯函数，无副作用）。
+ *
+ * 两道前置过滤，都是为了不构造无关的类：
+ * 1. 必须是类（`isClassExport`）——普通函数导出直接调用 `new` 会执行其函数体。
+ * 2. 自声明必须是**原型方法**：`typeof value.prototype?.getFeatureManifest === 'function'`。
+ *    框架把 `getFeatureManifest` 声明在原型上（`AgentDev/packages/core/src/core/feature.ts`），
+ *    `declareContinuity` 产出的包装类经原型继承同样满足。写成构造函数里的实例字段
+ *    （`this.getFeatureManifest = ...`）的类不会被识别——配置面按原型声明识别，
+ *    这是既定的形态约束，不为此放宽去构造每一个类。
+ *
+ * 依据（2026-12-04 实测）：八个来源合计 72 个类导出，加这道预筛后只构造 11 个
+ * feature 类、0 抛错，配置面条目不变；预筛前会构造 57 个类，其中 46 个与配置
+ * 无关（AgentPool、CapabilityRegistry、MCPClient 等）、15 个构造抛错。
+ */
+export function selectFeatureClasses(mod) {
+  const classes = [];
+  for (const value of Object.values(mod)) {
+    if (!isClassExport(value)) continue;
+    if (typeof value.prototype?.getFeatureManifest !== 'function') continue;
+    classes.push(value);
+  }
+  return classes;
+}
+
+/**
+ * 从一个模块的导出里收集 feature 自声明的配置 manifest（三类来源共用）。
+ *
+ * 规则：挑出可构造的 feature 类（见 `selectFeatureClasses`）→ 无参构造（抛错则
+ * 跳过）→ 实例 name 是非空字符串、`getFeatureManifest` 调用结果（抛错则跳过）
+ * 声明了至少一项配置。满足才纳入，键名用实例的运行名（= AgentFeature.name，
+ * 配置队列的顶层分桶键）。去重先到先得。
+ */
+function collectModuleFeatureManifests(mod, seen, features) {
+  for (const FeatureClass of selectFeatureClasses(mod)) {
+    try {
+      const instance = new FeatureClass();
+      const fname = typeof instance?.name === 'string' ? instance.name : '';
+      if (!fname || seen.has(fname)) continue;
+      const manifest = instance.getFeatureManifest();
+      const properties = manifest?.settings?.properties;
+      if (!properties || typeof properties !== 'object' || Array.isArray(properties)) continue;
+      if (Object.keys(properties).length === 0) continue;
+      seen.add(fname);
+      features.push({ featureName: fname, manifest });
+    } catch { /* 构造或声明失败：不构成配置面条目 */ }
+  }
+}
 
 /**
  * Detect whether a shell executable is available on this system.
@@ -226,29 +256,8 @@ export function setupSystemFeatureConfigRoutes(app) {
       ];
       for (const importPath of importPaths) {
         try {
-          const mod = await import(importPath);
-          const featureClasses = Object.entries(mod).filter(
-            ([, val]) => typeof val === 'function' && /Feature$/.test(val.name || '')
-          );
-          for (const [, FeatureClass] of featureClasses) {
-            try {
-              const instance = new FeatureClass();
-              const fname = instance.name || FeatureClass.name;
-              if (seen.has(fname)) continue;
-              if (typeof instance.getFeatureManifest === 'function') {
-                const manifest = instance.getFeatureManifest();
-                if (manifest?.settings?.properties) {
-                  seen.add(fname);
-                  features.push({ featureName: fname, manifest });
-                }
-              }
-            } catch {}
-          }
+          collectModuleFeatureManifests(await import(importPath), seen, features);
         } catch {}
-      }
-
-      if (!seen.has('contextGuard')) {
-        features.push({ featureName: 'contextGuard', manifest: CONTEXT_GUARD_MANIFEST });
       }
 
       // Claw 仓库 features/ 包（prebuilt agent 静态装配，不在上面的固定
@@ -259,41 +268,9 @@ export function setupSystemFeatureConfigRoutes(app) {
         '../../features/force-continuation/dist/index.js',
       ]) {
         try {
-          const mod = await import(manifestImport);
-          for (const FeatureClass of Object.values(mod)) {
-            if (typeof FeatureClass !== 'function') continue;
-            try {
-              const instance = new FeatureClass();
-              const fname = instance.name || FeatureClass.name;
-              if (seen.has(fname)) continue;
-              if (typeof instance.getFeatureManifest === 'function') {
-                const manifest = instance.getFeatureManifest();
-                if (manifest?.settings?.properties) {
-                  seen.add(fname);
-                  features.push({ featureName: fname, manifest });
-                }
-              }
-            } catch {}
-          }
+          collectModuleFeatureManifests(await import(manifestImport), seen, features);
         } catch {}
       }
-
-      // StepRotatingModel：类名不满足上面的 /Feature$/ 过滤，且属于 Claw 本地
-      // features/ 包（不在固定 importPaths 内），显式加载取其 manifest 单一权威。
-      // 已从编程小助手卸载（装配注释保留在 prebuilt-agents/official/
-      // programming-helper/agent.js），配置面同步屏蔽，代码保留待恢复。
-      // if (!seen.has('step-rotating-model')) {
-      //   try {
-      //     const mod = await import('../../features/step-rotating-model/dist/index.js');
-      //     const instance = new mod.StepRotatingModel();
-      //     const manifest = typeof instance.getFeatureManifest === 'function'
-      //       ? instance.getFeatureManifest()
-      //       : null;
-      //     if (manifest?.settings?.properties) {
-      //       features.push({ featureName: instance.name, manifest });
-      //     }
-      //   } catch {}
-      // }
 
       // 已装配项合并（$mount 装配的 feature，配置面与官方清单同一视图）：
       // 带 agentId 时合并该身份已装配 feature 的 settings manifest，并返回

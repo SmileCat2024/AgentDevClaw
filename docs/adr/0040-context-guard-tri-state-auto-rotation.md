@@ -1,7 +1,7 @@
 # ADR 0040: 编程小助手上下文守卫三态化与过界自动接续
 
 日期：2026-11-03
-状态：已接受（2026-11-04 修订：缺省档翻转为自动接续，见决策 1 末条）
+状态：已接受（2026-11-04 修订：缺省档翻转为自动接续，见决策 1 末条；2026-12-04 修订：配置声明静态化、用户配置改经框架按名绑定送达、配置面取自声明，见决策 8）
 
 ## 背景与问题
 
@@ -14,9 +14,9 @@ ADR-0032 决策 2 末条预留：「上下文阈值自动接续（coder 的 Cont
 ### 1. badge 三态：关闭 / 自动打断 / 自动接续
 
 - **循环点击**：关闭 → 自动打断 → 自动接续 → 关闭；控制载荷从布尔 `armed` 换为 `{mode, strategy}`；
-- **allowRotation 是装配能力声明**：编程小助手（线程宿主）装配传 `true`；agent-studio 不声明（会话非线程宿主，无接力事务可走）→ badge 两态循环、manifest 不含自动接续档与策略项、配置初值 `rotate` 被钳制为 `interrupt`；
+- **allowRotation 是装配能力声明**：编程小助手（线程宿主）装配传 `true`；agent-studio 不声明（会话非线程宿主，无接力事务可走）→ badge 两态循环、配置初值 `rotate` 被钳制为 `interrupt`。**（2026-12-04 修订：badge 与控制面仍按能力两态，manifest 恒为三态静态声明，不随装配能力裁剪——见决策 8。）**
 - interrupt 态保险丝语义保持：触发不翻转手动选择；触发后拦截机器唤醒直到人工输入，人工输入即视为批准继续，本次越界期间不再拦截；用量回落阈值下方后再次越界重新触发。
-- 缺省档（2026-11-04 修订）：新对话无快照、配置层未显式声明 mode 时的初值随装配能力取值——线程宿主（allowRotation: true，编程小助手）默认「自动接续」，非线程宿主默认「自动打断」。配置层显式 mode、旧布尔 `enabled`（false → 关闭）的优先级不变；会话内切换仍经快照随会话持久化。coder / memo 的 ContextRotationTriggerFeature 零配置零影响。
+- 缺省档（2026-11-04 修订）：新对话无快照、配置层未显式声明 mode 时的初值随装配能力取值——线程宿主（allowRotation: true，编程小助手）默认「自动接续」，非线程宿主默认「自动打断」；会话内切换仍经快照随会话持久化。coder / memo 的 ContextRotationTriggerFeature 零配置零影响。**（2026-12-04 修订：本条的「配置层显式 mode 优先级」改由决策 8 的按名绑定送达实现；旧布尔 `enabled` 兼容读取已被取代——存量值由一次性配置迁移处理，迁移后新代码不识别、不兼容。）**
 
 ### 2. rotate 态 = coder 同构的接力链路，coder/memo 零改动
 
@@ -39,13 +39,26 @@ thread-rotation 的策略解析变为：**事件载荷中的会话级策略（�
 - rotate 触发**零新增 toast**：接续过程由顶栏「上下文接力中…」既有线程提示承载；
 - interrupt trip 的打断 toast 保留（trip 记录携带触发时的 `mode` 快照，rotate trip 不弹）；
 - 会话控制面板最上方新增接续策略选择器（自适应 / 纯精简 / 纯摘要，与 coder 面板同标签），仅守卫可用且 allowRotation 的会话显示，写经 `context_guard_control {strategy}`，应答回填 badge 缓存；
-- 全局系统 feature 配置（system-feature-config 内联副本）同步三态声明，旧布尔值（`enabled: true/false`）兼容读取。
+- ~~全局系统 feature 配置（system-feature-config 内联副本）同步三态声明，旧布尔值（`enabled: true/false`）兼容读取。~~ **（2026-12-04 修订取代：内联副本与 `enabled` 兼容均已删除，配置面改取守卫自声明，见决策 8。）**
 
 ### 7. 会话面板的接续增强开关（2026-11-23 修订）
 
 策略三选一之外，纯精简与纯摘要各加一个会话级开关，面板只在选中对应策略时呈现：纯精简可选「附带摘要」（复用组合变换，等价于既有 appendSummary 路径）；纯摘要可选「附带最近用户输入」（摘要包写 `appendix`，runtime 经 `HandoffSeedFeature.appendix` 以 system reminder 注入，不改 seed 骨架、不计 seed 账目）。
 
 档位标签统一为「自适应 / 精简优先 / 摘要优先」（枚举值 `adaptive` / `trim` / `summary` 不变）。两个开关与 `{mode, strategy}` 同层：随 feature 快照持久化、随 `declareContinuity` 迁移，`context_guard_control` 与 `context_guard_event` 双向携带，手动恢复（`resumeRotation`）按请求携带值执行。`attachSummary` 只在 `strategy='trim'`、`attachRecentUserInput` 只在 `strategy='summary'` 下被消费，自适应档忽略两者。
+
+### 8. 配置声明与送达（2026-12-04 修订）
+
+修复计划：[2026-12-04-context-guard-config-binding](../plans/2026-12-04-context-guard-config-binding.md)。起因是一次真实失效：配置界面能选「接近上限时」与「接续策略」，实际行为恒为「自适应」。
+
+四条约定在本守卫上的落点：
+
+1. **配置键 = feature 运行时名**。配置队列顶层按 featureName 分桶，这个 featureName 就是 `AgentFeature.name`。守卫的键名是 `context-guard`；旧配置面内联清单里的 `contextGuard` 是 2026-07 诞生时的驼峰，2026-08-24 装配改读 `merged['context-guard']` 后两侧分叉，守卫从此回落缺省档。
+2. **用户可配字段只经框架按名绑定送达**。`mode` / `strategy` 不再经构造参数：框架 `initSingleFeature` 按运行时名从 `config.features` 取出同名配置放进 `ctx.featureConfig`，守卫在 `onInitiate` 里读它。构造参数（`ContextGuardConfig`）只保留装配事实：`allowRotation`、`contextLength`、`compressRatio`、`agentId`、`sessionId`、`serverOrigin`。`attachSummary` / `attachRecentUserInput` 是会话级开关，只经控制面与快照流转。
+3. **配置声明是静态声明**。`getFeatureManifest()` 恒为三态（`mode` + `strategy`），不再按 `allowRotation` 裁剪；装配能力只约束运行时行为（构造初值、`onInitiate` 配置应用、`setMode`、`restoreState` 四处把 `rotate` 钳制为 `interrupt`），并在声明文案里说明。这样通用配置面（无参构造）也能拿到完整的三态声明。
+4. **配置面只取 feature 自声明**。`/protoclaw/system_feature_manifests` 的条目来源按**实例形态**识别（类语法或 `prototype` 自有属性不可写 → 无参构造 → 实例 `name` + `getFeatureManifest().settings.properties`），不再按类名 `/Feature$/` 过滤——`declareContinuity` 包装后导出类是 `ContinuityAware`，按类名过滤认不出守卫，历史上因此维护了一份手抄副本。普通函数导出一律不调用（八个来源里有 160 个普通函数导出，带 `new` 即执行其函数体）。
+
+初始化时序保证：`ensureFeatureTools()` 幂等且 `onInitiate` 只执行一次；恢复路径与新会话路径都在运行时就绪前先执行它，所以面板能查到状态时初值已是配置值。恢复场景下 `declareContinuity` 包装器在 `onInitiate` 之后重放快照缓冲，快照值不会被配置初值覆盖（快照是会话级选择，优先于配置）。
 
 ## 影响
 

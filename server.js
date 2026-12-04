@@ -40,6 +40,7 @@ import { migrateLegacyAppConfig } from './server/app-config-migration.js';
 import { runStudioFeatureMigration } from './server/routes/studio-feature-migration.js';
 import { migrateLegacyCodexSlotName } from './server/codex-account-migration.js';
 import { runCoderIdentityRetirement } from './server/routes/coder-identity-retirement.js';
+import { runContextGuardConfigMigration } from './server/routes/context-guard-config-migration.js';
 import { runPhLegacyThreadMigration, runPhThreadArchiveBackfill } from './server/thread-control/ph-legacy-migration.js';
 import { ensureCoderFeaturePresets } from './server/routes/coder-feature-presets.js';
 
@@ -2125,6 +2126,20 @@ async function main() {
     if (result.created) log('server', `coder feature presets initialized: ${result.layerPath}`);
   } catch (err) {
     console.warn('[coder-presets] init failed:', err.message);
+  }
+
+  // 上下文守卫存量配置迁移（ADR-0040 决策 8，幂等）：层文件旧键 contextGuard
+  // 并入 context-guard、旧布尔 enabled 丢弃。失败只告警、下次启动重试。
+  try {
+    const result = await runContextGuardConfigMigration();
+    if (result.migrated > 0) {
+      log('server', `context-guard config migrated: ${result.migrated} file(s), backup ${result.backupDir}`);
+    }
+    for (const entry of result.files.filter((item) => item.action === 'skip')) {
+      log('server', `context-guard config not migrated (needs manual handling): ${entry.path} — ${entry.reason}`, 'warn');
+    }
+  } catch (err) {
+    log('server', `context-guard config migration failed: ${err.message}`, 'warn');
   }
 
   // Agent Studio「项目 → feature」模型迁移（ADR-0022，幂等）：注册表 + 会话

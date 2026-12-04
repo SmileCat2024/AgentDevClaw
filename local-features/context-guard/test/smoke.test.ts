@@ -19,6 +19,14 @@ function makeArbiter() {
   };
 }
 
+/**
+ * 框架按名绑定的最小复刻：initSingleFeature 把 config.features[name] 放进
+ * ctx.featureConfig 后调用 onInitiate。守卫只需 logger / featureConfig。
+ */
+async function initiate(feature: { onInitiate?: (ctx: any) => Promise<void> }, featureConfig?: unknown) {
+  await feature.onInitiate!({ logger: undefined, featureConfig });
+}
+
 describe('ContextGuardFeature (interactive shell)', () => {
   let originalFetch: any;
   let posted: Array<{ url: string, body: any }>;
@@ -134,15 +142,17 @@ describe('ContextGuardFeature (interactive shell)', () => {
 
   it('rotate mode: interrupt at step finish, report at call finish with session strategy; hold covers the window', async () => {
     const feature = new ContextGuardFeature({
-      mode: 'rotate',
       allowRotation: true,
-      strategy: 'summary',
       contextLength: 1000,
       compressRatio: 80,
       agentId: 'programming-helper',
       sessionId: 's1',
       serverOrigin: 'http://127.0.0.1:1420',
     });
+    // 用户配置经框架按名绑定送达（ctx.featureConfig）
+    await initiate(feature, { mode: 'rotate', strategy: 'summary' });
+    assert.equal(feature.getStatus().mode, 'rotate');
+    assert.equal(feature.getStatus().strategy, 'summary');
     const agent = makeAgent();
     const arbiter = makeArbiter();
     feature.setCallArbiter(arbiter);
@@ -177,7 +187,6 @@ describe('ContextGuardFeature (interactive shell)', () => {
 
   it('rotate mode: switching modes mid-flight clears the pending report', async () => {
     const feature = new ContextGuardFeature({
-      mode: 'rotate',
       allowRotation: true,
       contextLength: 1000,
       compressRatio: 80,
@@ -185,6 +194,7 @@ describe('ContextGuardFeature (interactive shell)', () => {
       sessionId: 's1',
       serverOrigin: 'http://127.0.0.1:1420',
     });
+    await initiate(feature, { mode: 'rotate' });
     const agent = makeAgent();
     feature.setCallArbiter(makeArbiter());
     feature.observeUsage({ inputTokens: 800 }, agent);
@@ -195,10 +205,63 @@ describe('ContextGuardFeature (interactive shell)', () => {
     assert.equal(posted.length, 0);
   });
 
-  it('rotate requires assembly capability: clamped at construction, rejected on control, clamped on restore', async () => {
-    const feature = new ContextGuardFeature({ mode: 'rotate', contextLength: 1000, compressRatio: 80 });
-    assert.equal(feature.getStatus().mode, 'interrupt');
+  it('onInitiate applies the user config delivered as ctx.featureConfig', async () => {
+    // 合法 mode / strategy 生效（覆盖构造期缺省档）
+    const configured = new ContextGuardFeature({ allowRotation: true });
+    await initiate(configured, { mode: 'interrupt', strategy: 'trim' });
+    assert.equal(configured.getStatus().mode, 'interrupt');
+    assert.equal(configured.getStatus().strategy, 'trim');
+
+    // 关闭态不触发（关闭行为经配置表达）
+    const off = new ContextGuardFeature({ allowRotation: true });
+    await initiate(off, { mode: 'off' });
+    assert.equal(off.getStatus().mode, 'off');
+    assert.equal(off.observeUsage({ inputTokens: 900 }, makeAgent()), false);
+
+    // 只给部分字段：其余保持初值
+    const partial = new ContextGuardFeature({ allowRotation: true });
+    await initiate(partial, { strategy: 'summary' });
+    assert.equal(partial.getStatus().mode, 'rotate');
+    assert.equal(partial.getStatus().strategy, 'summary');
+  });
+
+  it('onInitiate clamps rotate to interrupt when the assembly capability is closed', async () => {
+    const feature = new ContextGuardFeature();
+    await initiate(feature, { mode: 'rotate', strategy: 'summary' });
     assert.equal(feature.getStatus().allowRotation, false);
+    assert.equal(feature.getStatus().mode, 'interrupt');
+    // 策略本身与能力无关，按配置生效（只有接续档被钳制）
+    assert.equal(feature.getStatus().strategy, 'summary');
+  });
+
+  it('onInitiate ignores illegal values and missing / malformed featureConfig (initial values kept)', async () => {
+    const invalid = new ContextGuardFeature({ allowRotation: true });
+    await initiate(invalid, { mode: 'nonsense', strategy: 42 });
+    assert.equal(invalid.getStatus().mode, 'rotate');
+    assert.equal(invalid.getStatus().strategy, 'adaptive');
+
+    for (const featureConfig of [undefined, null, 'rotate', 7]) {
+      const feature = new ContextGuardFeature({ allowRotation: true });
+      await initiate(feature, featureConfig);
+      assert.equal(feature.getStatus().mode, 'rotate', `featureConfig=${String(featureConfig)}`);
+      assert.equal(feature.getStatus().strategy, 'adaptive', `featureConfig=${String(featureConfig)}`);
+    }
+  });
+
+  it('restored snapshot wins over the config initial value (wrapper replay path)', async () => {
+    const feature = new ContextGuardFeature({ allowRotation: true });
+    // 恢复先于初始化：declareContinuity 包装器在 onInitiate 后重放快照
+    await feature.restoreState({ schemaVersion: 1, mode: 'interrupt', strategy: 'trim' });
+    await initiate(feature, { mode: 'rotate', strategy: 'summary' });
+    assert.equal(feature.getStatus().mode, 'interrupt');
+    assert.equal(feature.getStatus().strategy, 'trim');
+  });
+
+  it('rotate requires assembly capability: rejected on control, clamped on restore', async () => {
+    const feature = new ContextGuardFeature({ contextLength: 1000, compressRatio: 80 });
+    const rotateConfig = new ContextGuardFeature({ contextLength: 1000, compressRatio: 80 });
+    await initiate(rotateConfig, { mode: 'rotate' });
+    assert.equal(rotateConfig.getStatus().mode, 'interrupt');
 
     const denied = await feature.onHostRequest('set', { mode: 'rotate' });
     assert.equal(denied.ok, false);
@@ -284,7 +347,6 @@ describe('ContextGuardFeature (interactive shell)', () => {
 
     // 事件载荷携带两个开关（服务端按当前策略取用）
     await feature.onHostRequest('set', { mode: 'rotate', attachRecentUserInput: true });
-    const agent = makeAgent();
     const featureForEvent = feature as any;
     featureForEvent.pendingReport = { crossing: { inputTokens: 900, thresholdTokens: 800 }, reason: 'threshold' };
     await feature.reportRotationOnCallFinish({});
@@ -293,17 +355,13 @@ describe('ContextGuardFeature (interactive shell)', () => {
     assert.equal(posted[0].body.attachRecentUserInput, true);
   });
 
-  it('legacy enabled boolean maps to modes; explicit mode wins; default follows assembly capability', () => {
-    assert.equal(new ContextGuardFeature({ enabled: false }).getStatus().mode, 'off');
-    assert.equal(new ContextGuardFeature({ enabled: true }).getStatus().mode, 'interrupt');
+  it('default tier follows assembly capability before any user config arrives', () => {
+    // 无快照、配置层未声明时的初值随装配能力（ADR-0040 修订）；用户配置
+    // 由 onInitiate 的 ctx.featureConfig 覆盖（见上一个 describe 用例）。
     assert.equal(new ContextGuardFeature({}).getStatus().mode, 'interrupt');
-    assert.equal(new ContextGuardFeature({ enabled: false, mode: 'interrupt' }).getStatus().mode, 'interrupt');
-    assert.equal(new ContextGuardFeature({ mode: 'rotate', allowRotation: true }).getStatus().mode, 'rotate');
-    // 缺省档随装配能力：线程宿主（allowRotation）新对话默认自动接续，
-    // 旧布尔 enabled: true 在线程宿主语境同样落到 rotate（开守卫即接续）
+    assert.equal(new ContextGuardFeature({}).getStatus().strategy, 'adaptive');
     assert.equal(new ContextGuardFeature({ allowRotation: true }).getStatus().mode, 'rotate');
-    assert.equal(new ContextGuardFeature({ allowRotation: true, enabled: true }).getStatus().mode, 'rotate');
-    assert.equal(new ContextGuardFeature({ allowRotation: true, enabled: false }).getStatus().mode, 'off');
+    assert.equal(new ContextGuardFeature({ allowRotation: true }).getStatus().strategy, 'adaptive');
   });
 
   it('resets a stale pending interrupt on the next CallStart', async () => {
@@ -314,13 +372,6 @@ describe('ContextGuardFeature (interactive shell)', () => {
     await feature.installUsageGuard({ agent });
     assert.equal(await feature.tripAtStepFinish({}), 'continue');
     assert.deepEqual(agent.calls, []);
-  });
-
-  it('enabled:false starts disarmed', () => {
-    const feature = new ContextGuardFeature({ enabled: false, contextLength: 1000, compressRatio: 80 });
-    const agent = makeAgent();
-    assert.equal(feature.getStatus().mode, 'off');
-    assert.equal(feature.observeUsage({ inputTokens: 900 }, agent), false);
   });
 
   it('recomputes the threshold when the model changes', async () => {
@@ -378,23 +429,21 @@ describe('ContextGuardFeature (interactive shell)', () => {
     assert.equal(feature.getStatus().trip?.inputTokens, 900);
   });
 
-  it('exposes the manifest for the runtime config panel (capability-aware select)', () => {
+  it('declares the manifest statically (independent of assembly capability)', () => {
     const plain = new ContextGuardFeature({}).getFeatureManifest();
-    const plainMode = plain.settings.properties.mode as {
+    const rotating = new ContextGuardFeature({ allowRotation: true }).getFeatureManifest();
+    // 静态声明：装配能力只约束运行时行为，不裁剪声明
+    assert.deepEqual(plain, rotating);
+    assert.deepEqual(Object.keys(plain.settings.properties), ['mode', 'strategy']);
+
+    const mode = plain.settings.properties.mode as {
       type: string; default: string; options: Array<{ value: string }>;
     };
-    assert.equal(plainMode.type, 'select');
-    assert.equal(plainMode.default, 'interrupt');
-    assert.deepEqual(plainMode.options.map((option) => option.value), ['off', 'interrupt']);
-    assert.equal(plain.settings.properties.strategy, undefined);
+    assert.equal(mode.type, 'select');
+    assert.equal(mode.default, 'rotate');
+    assert.deepEqual(mode.options.map((option) => option.value), ['off', 'interrupt', 'rotate']);
 
-    const rotating = new ContextGuardFeature({ allowRotation: true }).getFeatureManifest();
-    const rotatingMode = rotating.settings.properties.mode as {
-      default: string; options: Array<{ value: string }>;
-    };
-    assert.equal(rotatingMode.default, 'rotate');
-    assert.deepEqual(rotatingMode.options.map((option) => option.value), ['off', 'interrupt', 'rotate']);
-    const strategy = rotating.settings.properties.strategy as {
+    const strategy = plain.settings.properties.strategy as {
       type: string; default: string; options: Array<{ value: string }>;
       showWhen: { property: string; values: string[] };
     };
@@ -402,6 +451,10 @@ describe('ContextGuardFeature (interactive shell)', () => {
     assert.equal(strategy.default, 'adaptive');
     assert.deepEqual(strategy.options.map((option) => option.value), ['adaptive', 'trim', 'summary']);
     assert.deepEqual(strategy.showWhen, { property: 'mode', values: ['rotate'] });
+
+    // 未开放接续能力的实例行为仍被钳制（声明不再表达能力）
+    const clamped = new ContextGuardFeature({});
+    assert.equal(clamped.getStatus().mode, 'interrupt');
   });
 });
 

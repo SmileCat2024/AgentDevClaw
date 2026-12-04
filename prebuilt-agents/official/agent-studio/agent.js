@@ -55,13 +55,14 @@ export class AgentStudioAgent extends BasicAgent {
       ...(config.features?.['force-continuation'] && typeof config.features['force-continuation'] === 'object'
         ? config.features['force-continuation'] : {}),
     }));
-    // 过界守卫（两态：关闭 / 自动打断——agent-studio 会话非线程宿主，
-    // 装配不声明 allowRotation，自动接续档与策略项从 manifest 摘除）：
-    // manifest 决定会话启动初值，badge 循环点击实时切换；触发后拦截
-    // 机器唤醒直到人工输入（= 批准继续）。
+    // 过界守卫（badge 关闭 / 自动打断 / 自动接续；agent-studio 会话非线程
+    // 宿主，装配不声明 allowRotation，运行时把 rotate 钳制为 interrupt，
+    // manifest 恒为静态三态声明）：badge 循环点击实时切换；触发后拦截机器
+    // 唤醒直到人工输入（= 批准继续）。用户配置不在这里手写取键——super()
+    // 已把全局层合并进 features，框架按运行时名经 ctx.featureConfig 送达，
+    // 由 feature 在 onInitiate 读它（ADR-0040 决策 8）。config.contextGuard
+    // 是宿主注入的阈值种子。
     this.use(new ContextGuardFeature({
-      ...(systemFeatureConfig['context-guard'] && typeof systemFeatureConfig['context-guard'] === 'object'
-        ? systemFeatureConfig['context-guard'] : {}),
       ...(config.contextGuard && typeof config.contextGuard === 'object'
         ? config.contextGuard : {}),
     }));
