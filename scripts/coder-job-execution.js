@@ -69,10 +69,6 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
         ...(Array.isArray(ownerTurnIds) && ownerTurnIds.length > 0 ? { ownerTurnIds } : {}),
         ...(workIds?.length ? { metadata: { shell: { taskId: workIds.at(-1), taskIds: workIds } } } : {}) });
     },
-    canRotate() {
-      return !active || (!active.canceling && !active.finishing
-        && active.turns.size === (active.turns.has(arbiter.getStatus().activeEnvelopeId) ? 1 : 0));
-    },
     inspect({ runtimeIdentity: expectedIdentity, acknowledgedExecutionId } = {}) {
       if (expectedIdentity === runtimeIdentity && pendingFact?.executionId === acknowledgedExecutionId) pendingFact = null;
       const { threadId, headGeneration, sessionId } = agent.getRuntimeInputIdentity();

@@ -49,7 +49,6 @@ test('canceling the job while an ordinary turn is busy revokes a queued owned wa
     outcome: { pendingWakeups: [{ source: 'shell', id: 'task', workScope: 'execution' }] } });
   status = { status: 'running', activeEnvelopeId: 'ordinary' };
   execution.deliverWakeup({ eventId: 'shell-event', workScope: 'execution', text: 'Shell exited' });
-  assert.equal(execution.canRotate(), false, 'a queued owned wakeup is not a checkpoint');
   assert.equal(execution.cancel(grant).ok, true);
   const wake = turns.at(-1);
   await assert.rejects(execution.runInTurn(wake, () => assert.fail('revoked wakeup must not run')),

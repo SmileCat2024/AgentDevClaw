@@ -1271,9 +1271,6 @@ SessionLifecycle.prototype.start = async function () {
       persist: () => this.agent.saveSession(this.sessionId, sessionStore), hasLiveBackground,
       registerReport: (report) => this.coderJobDispatch.request('registerReport', report),
     });
-    this.agent.features?.get('context-rotation-trigger')?.setRotationEligibility?.(
-      () => this.coderJobExecution.canRotate() && !hasLiveBackground() && this.agent.collectPendingWakeups().length === 0,
-    );
     this.callArbiter.on('callFinished', (envelope) => this.coderJobExecution.onCallFinished(envelope));
   }
   if (this.sessionId && process.connected) {

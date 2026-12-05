@@ -696,12 +696,6 @@ export class ContextRotationTriggerFeature implements AgentFeature {
   private readonly serverOrigin: string;
   private readonly onTrip: ContextRotationTriggerConfig['onTrip'];
   private triggered = false;
-  private canRotate: (() => boolean) | undefined;
-
-  /** A hosted Coder may have background work that cannot move to a new session. */
-  setRotationEligibility(canRotate: () => boolean): void {
-    this.canRotate = canRotate;
-  }
 
   /** 过界已挂起、待 StepFinish（本轮已发出的工具结果落地后）触发的打断 */
   private pendingTripInterrupt = false;
@@ -784,7 +778,7 @@ export class ContextRotationTriggerFeature implements AgentFeature {
     // 排队消息立即退回；打断延后到 StepFinish（工具结果落地后），上报延后到
     // CallFinish（本轮完全结束）——服务端接力退役 runtime 时的 flush 读到的
     // 是完整上下文快照。
-    if (!this.canRotate) this.callArbiter?.interruptActive?.(reason, { cause: CONTEXT_ROTATION_INTERRUPT_CAUSE });
+    this.callArbiter?.interruptActive?.(reason, { cause: CONTEXT_ROTATION_INTERRUPT_CAUSE });
     this.pendingTripInterrupt = true;
     this.pendingReport = { crossing, reason };
     return true;
@@ -795,11 +789,8 @@ export class ContextRotationTriggerFeature implements AgentFeature {
    * 此刻本轮 step 已发出的工具调用均已执行完毕、结果已写入上下文。
    */
   async tripAtStepFinish(_ctx: any): Promise<Decision> {
-    if (!this.pendingTripInterrupt || this.canRotate?.() === false) return Decision.Continue;
+    if (!this.pendingTripInterrupt) return Decision.Continue;
     this.pendingTripInterrupt = false;
-    if (this.canRotate) {
-      this.callArbiter?.interruptActive?.(this.pendingReport?.reason, { cause: CONTEXT_ROTATION_INTERRUPT_CAUSE });
-    }
     this.logger?.info?.('Context rotation trigger: interrupting the call after tool results landed', {
       agentId: this.agentId || null,
       sessionId: this.sessionId || null,
@@ -819,7 +810,7 @@ export class ContextRotationTriggerFeature implements AgentFeature {
    */
   async reportRotationOnCallFinish(_ctx: any): Promise<void> {
     const pending = this.pendingReport;
-    if (!pending || (this.canRotate && this.pendingTripInterrupt)) return;
+    if (!pending) return;
     this.pendingReport = null;
     // 进程内承接（plain agent 宿主模式）：回调失败不吞掉 HTTP 上报。
     try {
