@@ -290,7 +290,7 @@ export class ContextGuardFeatureInner implements AgentFeature {
           strategy: {
             type: 'select',
             title: '接续策略',
-            description: '自动接续时如何整理上下文：自适应按需在精简加摘要与纯摘要之间选择；精简优先只裁剪旧内容，默认不额外调用模型；摘要优先压成一份摘要。可在会话内切换，下一次接续生效。',
+            description: '自动接续时如何整理上下文：自适应在精简和摘要之间自动选择，并保留一份摘要；精简优先只裁剪旧内容，默认不额外调用模型；摘要优先压成一份摘要。可在会话内切换，下一次接续生效。',
             default: 'adaptive',
             options: [
               { label: '自适应', value: 'adaptive' },
@@ -302,7 +302,7 @@ export class ContextGuardFeatureInner implements AgentFeature {
           attachSummary: {
             type: 'boolean',
             title: '精简优先附带摘要',
-            description: '仅接续策略为「精简优先」时生效：新对话默认在裁剪结果末尾追加一份摘要，接续后不必重读调查过程，每次接力多一次模型调用。这是新对话的初值，会话控制面板里可以单独切换。',
+            description: '仅接续策略为「精简优先」时生效：精简时附一份摘要，接续后不必重读调查过程，每次接续多一次模型调用。这是新对话的默认设置，会话控制面板里可以单独切换。',
             default: false,
             showWhen: { property: 'strategy', values: ['trim'] },
           },
