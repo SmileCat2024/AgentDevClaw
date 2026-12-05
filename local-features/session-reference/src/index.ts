@@ -46,7 +46,7 @@
  */
 
 import type { AgentFeature, Tool } from '@agentdevjs/core';
-import type { CallStartContext, Context } from '@agentdevjs/core';
+import type { CallStartContext, Context, JsonValue } from '@agentdevjs/core';
 import { CoreLifecycle, getPackageInfoFromSource } from '@agentdevjs/core';
 import type { HookDeclarations, PackageInfo } from '@agentdevjs/core';
 import { buildTrimmedSeedMessages, normalizeExportPolicy } from '@agentdevjs/core';
@@ -1030,7 +1030,18 @@ class SessionReferenceFeatureInner implements AgentFeature {
         threadGenerations: relations.generations || 0,
       };
     });
-    context.addSystemMessage(renderReferenceReminder(enriched), turn, this.name, 'reminder');
+    // tag 不是给模型看的注解，而是引用事实的结构化副本：前端正式 user 行按位置
+    // 归属（紧邻其前的系统行）读它来画引用药丸，不解析正文。形状契约：
+    // { kind: 'session-reference', references: VerifiedSessionReference[] }，
+    // 每项字段与正文渲染用的 enriched 完全一致。账本提醒（injectLedgerOnce）
+    // 仍是字符串 'reminder'——它是累计清单，不属于某一条消息。
+    // 改正文行形态须与 server/session-relations/projection.js 的 parseReferenceLine 兼容
+    // （首 token 即寻址身份的骨架不变）。
+    context.addSystemMessage(renderReferenceReminder(enriched), turn, this.name, {
+      kind: 'session-reference',
+      // 条目是纯 string / number / 数组的结构化数据；接口本身不带 JsonValue 的索引签名，故转一次。
+      references: enriched as unknown as JsonValue,
+    });
     for (const ref of verified) {
       if (ref.availability === 'missing') continue;
       this.recordLedger(ref, 'user-reference');

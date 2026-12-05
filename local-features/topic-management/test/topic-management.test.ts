@@ -199,7 +199,8 @@ describe('injectTopicReferences', () => {
         });
       }),
     });
-    const injected: Array<{ content: string; turn: number; source?: string; tag?: string }> = [];
+    // tag 形状已从字符串升级为结构化对象（前端正式行据此画药丸），mock 放宽为 unknown。
+    const injected: Array<{ content: string; turn: number; source?: string; tag?: unknown }> = [];
     const ctx: any = {
       metadata: {
         'topic-management': [
@@ -209,7 +210,7 @@ describe('injectTopicReferences', () => {
       },
       agent: { _callIndex: 3 },
       context: {
-        addSystemMessage(content: string, turn: number, source?: string, tag?: string) {
+        addSystemMessage(content: string, turn: number, source?: string, tag?: unknown) {
           injected.push({ content, turn, source, tag });
         },
       },
@@ -220,7 +221,17 @@ describe('injectTopicReferences', () => {
     assert.equal(injected.length, 1);
     assert.equal(injected[0].turn, 3);
     assert.equal(injected[0].source, 'topic-management');
-    assert.equal(injected[0].tag, 'reminder');
+    // 结构化 tag 只带药丸需要的四个字段（简介 / 文档 / 提交不进 tag）
+    const tag = injected[0].tag as any;
+    assert.equal(tag.kind, 'topic-reference');
+    assert.deepEqual(
+      tag.references.map((ref: any) => [ref.agentId, ref.topicId, ref.title, ref.availability]),
+      [
+        ['programming-helper', 'relation_a', '前端 ESM 绞杀者迁移', 'ok'],
+        ['programming-helper', 'relation_b', '', 'missing'],
+      ],
+    );
+    assert.deepEqual(Object.keys(tag.references[0]).sort(), ['agentId', 'availability', 'title', 'topicId']);
     // 服务端标注优先于拖拽快照标题；元信息（简介/参考文档/相关提交/对话数）随引用注入
     assert.match(injected[0].content, /relation_a「前端 ESM 绞杀者迁移」 — agentId: programming-helper（5 个对话）/);
     assert.match(injected[0].content, /简介: 现象 → 做法 → 结果锚点/);
@@ -271,9 +282,9 @@ describe('injectTopicReferences', () => {
       serverOrigin: 'http://server.test',
       fetchImpl: async () => response({ groups: [{ id: 'relation_a', title: '运行中追加', memberCount: 1 }] }),
     });
-    const injected: Array<{ content: string; turn: number; source?: string; tag?: string }> = [];
+    const injected: Array<{ content: string; turn: number; source?: string; tag?: unknown }> = [];
     const context: any = {
-      addSystemMessage(content: string, turn: number, source?: string, tag?: string) {
+      addSystemMessage(content: string, turn: number, source?: string, tag?: unknown) {
         injected.push({ content, turn, source, tag });
       },
     };
@@ -286,7 +297,12 @@ describe('injectTopicReferences', () => {
     assert.equal(injected.length, 1);
     assert.equal(injected[0].turn, 5);
     assert.equal(injected[0].source, 'topic-management');
-    assert.equal(injected[0].tag, 'reminder');
+    const tag = injected[0].tag as any;
+    assert.equal(tag.kind, 'topic-reference');
+    assert.deepEqual(
+      tag.references.map((ref: any) => [ref.agentId, ref.topicId, ref.title]),
+      [['programming-helper', 'relation_a', '运行中追加']],
+    );
     assert.match(injected[0].content, /relation_a「运行中追加」/);
   });
 

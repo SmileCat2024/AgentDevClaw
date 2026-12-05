@@ -183,7 +183,20 @@ export class TopicManagementFeature {
         availability: groups === null ? 'unknown' : group ? 'ok' : 'missing',
       };
     }));
-    context.addSystemMessage(renderTopicReferenceReminder(verified), turn, this.name, 'reminder');
+    // tag 不是给模型看的注解，而是引用事实的结构化副本：前端正式 user 行按位置
+    // 归属（紧邻其前的系统行）读它来画主题引用药丸，不解析正文。形状契约：
+    // { kind: 'topic-reference', references: [{ agentId, topicId, title, availability }] }。
+    // 简介 / 参考文档 / 相关提交体积大且药丸用不到，不进 tag（正文照旧携带）。
+    // 改正文行形态须与 server/session-relations/projection.js 的解析器兼容。
+    context.addSystemMessage(renderTopicReferenceReminder(verified), turn, this.name, {
+      kind: 'topic-reference',
+      references: verified.map(topic => ({
+        agentId: topic.agentId,
+        topicId: topic.topicId,
+        title: topic.title,
+        availability: topic.availability,
+      })),
+    });
   }
 
   /** 拉取某 agent 范围的全部主题簇；失败（网络 / 服务错误 / 形态异常）返回 null。 */

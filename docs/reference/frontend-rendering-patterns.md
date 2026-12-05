@@ -4,7 +4,7 @@
 > 每次遇到渲染层的新问题或提炼出新结论时，请更新对应章节，或在文末追加新章节。
 > 保持每个条目简短、有代码示例、有判断依据，便于后续 agent 直接复用。
 >
-> 最后更新：2026-12-01（首页易变字段就地更新 + 悬浮条挂载即定型，两类状态 / R1–R3 / searchSig 与 topicsSig、容器一致性守卫 / 缓存不变量见 §12k；工作空间表面挂载后恢复唯一入口与 DOM 派生态幂等同步见 §12j）
+> 最后更新：2026-12-05（正式 user 行的技能/会话/主题三类药丸的数据来源与位置归属规则见 §2a 末节；此前的 2026-12-01 条目：首页易变字段就地更新 + 悬浮条挂载即定型，两类状态 / R1–R3 / searchSig 与 topicsSig、容器一致性守卫 / 缓存不变量见 §12k；工作空间表面挂载后恢复唯一入口与 DOM 派生态幂等同步见 §12j）
 
 
 ---
@@ -143,6 +143,34 @@ if (_lastRenderedChatEmptyHtml === emptyHtml && container.querySelector('.empty-
 - **会话切换清理**（`render()` 开头的上下文键比对）：紧随其后的渲染会决定整个视图，中途补画上一个会话的欢迎页只是白写一次 `innerHTML`。
 
 临时行自身的呈现、权威性、收敛与有界生命周期见 [input-area-behavioral-contract.md §6.1 发送](../protocols/input-area-behavioral-contract.md)（线程路径的即时回显）。
+
+### 正式 user 行上的技能 / 会话 / 主题药丸（chips，2026-12-05）
+
+临时行上的药丸过去在正式行到达后消失：正式行不画药丸，而事实只以正文文本形态存在于运行时写入的系统消息里。现在正式行同样画药丸，数据来源改为**紧邻其前的系统消息 tag**，全程不解析任何消息正文。药丸有**三类**，行内顺序固定为**技能 → 会话引用 → 主题引用**（与写入顺序一致：能力激活先派发，随后才是 user-turn 元数据提醒）。
+
+**tag 契约**（写入方各自负责，前端只消费）：
+
+| 类别 | 写入方 | tag 形状 |
+|---|---|---|
+| 技能激活 | 框架 `skill` feature（`onCapabilityActivations`，`source: 'skill'`）——**Claw 不改写入端** | `{ kind: 'skill-activation', skill: string }` |
+| 会话引用 | `session-reference` 的 `verifyAndInjectReferences` | `{ kind: 'session-reference', references: VerifiedSessionReference[] }` |
+| 主题引用 | `topic-management` 的 `verifyAndInjectTopicReferences` | `{ kind: 'topic-reference', references: [{ agentId, topicId, title, availability }] }` |
+
+`Message.tag` 是框架对所有 role 通用的自由 JSON 值，框架不解释业务语义；编译层只按 `source` 与位置分流，不看 tag，因此改 tag 形状不影响模型看到的内容。两条消息通道都原样带 tag：存活会话走 Viewer 的 `/api/agents/:id/messages`，只读与历史走 Claw 的 `/protoclaw/session_record`（白名单含 tag）。
+
+**位置归属规则**（`chat-renderer.js` 的 `collectUserRowChips`）：从 user 行向前扫，遇到 role 不是 system 的行立即停止；识别三类系统行——`tag.kind === 'skill-activation'` 且 `source === 'skill'` 且 `tag.skill` 是非空字符串（每行一个技能药丸，标签取 `tag.skill`）、`tag.kind === 'session-reference'` 且 `tag.references` 是数组、`tag.kind === 'topic-reference'` 且 `tag.references` 是数组。其余系统行（字符串 tag 的账本提醒、时间感知等）跳过但不中断扫描。三类分开收集，渲染时按「技能 → 会话 → 主题」装配。
+
+**顺序：行内等于存储顺序，行间等于对话顺序**。一条提醒行的 `tag.references` 就是发送时的选择顺序，药丸必须照它排（用户看到的重排会与临时行不一致）。实现注意：向前扫描是倒序的，所以要按**行**入列、先反转行序再摊平——先摊平再对整个数组 `reverse()` 会把同一行内部的引用一起倒过来（历史缺陷：`references` 为 `[对话A, 对话B]` 的行渲染成 B、A）。
+
+**同一用户消息下按身份去重，保留对话顺序上的第一次出现**。成因：`rollback_to_call` 的截断点落在提醒行之后、用户消息之前，回退后旧提醒行留在记录里；用户编辑重发时若又挂同一个引用（或同一个技能），新旧两组提醒行都紧邻新用户消息，不去重会画出两个药丸。身份键与发送时的引用选择器一致——会话引用 `agentId` + `sessionId`、主题引用 `agentId` + `topicId`、技能用技能名；身份键字段缺失的畸形条目不参与去重、原样保留。选择器本身不允许重复添加，所以临时行不会有重复项，正式行去重后两边保持一致。标题不参与身份（两条标题相同但 id 不同的引用是两个对象）。
+
+**必须排除 `source: 'handoff-seed'`**：接续时 `handoff-seed` feature 会把上一代会话里标记为重要的技能重新写成 `source: 'handoff-seed'`、tag 同为 `{ kind: 'skill-activation', skill }` 的系统行，位置在新一代记录开头。它不是后面那条用户消息触发的，不能出药丸——判定必须同时看 `source`，不能只认 tag。
+
+**不用 turn 做关联键**：一轮开始与运行中排队插话两个入口都是先写能力激活与各功能的提醒系统消息、再写用户消息，但插话路径下提醒的 turn 与用户消息的 turn 可能不同。归属只能由位置决定。
+
+**与临时行的关系**：临时行（`mountOptimisticUserEcho`）与正式行共用同一批渲染函数（`renderSkillChips` / `renderSessionReferenceChips` / `renderTopicReferenceChips`）、同一顺序、同一位置（图片缩略图之后），输出标记（含 `is-echo` 类）保持原样，保证临时行被权威行替换时观感不跳变。临时行的技能名来自 `persistent-input.js` 捕获的 slash prompt（`skill.<名>` 去掉前缀），正式行来自框架写的 `tag.skill`——两边都是完整技能名（不是输入框 pill 上的 `/短名`），所以替换瞬间文字一致。渲染签名无需新增字段：药丸完全由消息列表派生，系统行的 content 已在签名里。
+
+**边界**：改动之前发出的旧消息没有对象 tag，因此没有药丸；裁剪式精简把提醒行裁掉而留下用户消息时同样没有药丸——不做正文文本解析兜底。模型经 `invoke_skill` 工具加载技能只产生工具结果、不写 `source: 'skill'` 系统行，因此不出药丸。账本提醒（`[会话引用账本]`，tag 仍是字符串 `'reminder'`）是累计清单、不属于某一条消息，永不画成药丸。改 tag 形状必须同步前端这套消费方，改引用提醒正文行形态还须与 [server/session-relations/projection.js](../../server/session-relations/projection.js) 的 `parseReferenceLine` 兼容。
 
 ### 转场边界：增量追加的前提是容器已有历史行（2026-10-20）
 

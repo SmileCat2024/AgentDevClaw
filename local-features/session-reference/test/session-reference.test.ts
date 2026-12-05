@@ -253,7 +253,8 @@ describe('injectSessionReferences', () => {
     }) as any;
     try {
       const feature = new SessionReferenceFeature({ serverOrigin: 'http://server.test' });
-      const injected: Array<{ content: string; turn: number; source?: string; tag?: string }> = [];
+      // tag 形状已从字符串升级为结构化对象（前端正式行据此画药丸），mock 放宽为 unknown。
+      const injected: Array<{ content: string; turn: number; source?: string; tag?: unknown }> = [];
       const ctx: any = {
         metadata: {
           'session-reference': [
@@ -263,7 +264,7 @@ describe('injectSessionReferences', () => {
         },
         agent: { _callIndex: 3 },
         context: {
-          addSystemMessage(content: string, turn: number, source?: string, tag?: string) {
+          addSystemMessage(content: string, turn: number, source?: string, tag?: unknown) {
             injected.push({ content, turn, source, tag });
           },
         },
@@ -274,7 +275,17 @@ describe('injectSessionReferences', () => {
       assert.equal(injected.length, 1);
       assert.equal(injected[0].turn, 3);
       assert.equal(injected[0].source, 'session-reference');
-      assert.equal(injected[0].tag, 'reminder');
+      // 结构化 tag：kind 标识引用类型，references 逐项保留身份字段
+      const tag = injected[0].tag as any;
+      assert.equal(tag.kind, 'session-reference');
+      assert.ok(Array.isArray(tag.references));
+      assert.deepEqual(
+        tag.references.map((ref: any) => [ref.agentId, ref.sessionId, ref.title]),
+        [
+          ['programming-helper', 's-1', '修复登录超时'],
+          ['agent-studio', 's-2', ''],
+        ],
+      );
       assert.match(injected[0].content, /s-1「修复登录超时」 — agentId: programming-helper（身份: main）/);
       assert.match(injected[0].content, /s-2 — agentId: agent-studio（身份: main）/);
       // 每个引用验证一次存在性
@@ -334,9 +345,9 @@ describe('injectSessionReferences', () => {
     globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ messages: [] }) })) as any;
     try {
       const feature = new SessionReferenceFeature({ serverOrigin: 'http://server.test' });
-      const injected: Array<{ content: string; turn: number; source?: string; tag?: string }> = [];
+      const injected: Array<{ content: string; turn: number; source?: string; tag?: unknown }> = [];
       const context: any = {
-        addSystemMessage(content: string, turn: number, source?: string, tag?: string) {
+        addSystemMessage(content: string, turn: number, source?: string, tag?: unknown) {
           injected.push({ content, turn, source, tag });
         },
       };
@@ -349,7 +360,12 @@ describe('injectSessionReferences', () => {
       assert.equal(injected.length, 1);
       assert.equal(injected[0].turn, 5);
       assert.equal(injected[0].source, 'session-reference');
-      assert.equal(injected[0].tag, 'reminder');
+      const tag = injected[0].tag as any;
+      assert.equal(tag.kind, 'session-reference');
+      assert.deepEqual(
+        tag.references.map((ref: any) => [ref.agentId, ref.sessionId, ref.title]),
+        [['programming-helper', 's-1', '运行中追加']],
+      );
       assert.match(injected[0].content, /s-1「运行中追加」/);
     } finally {
       globalThis.fetch = realFetch;

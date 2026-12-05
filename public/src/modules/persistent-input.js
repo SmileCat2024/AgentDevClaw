@@ -663,6 +663,29 @@ function hasSendableDraft(textarea) {
   return !!(textarea && (textarea.value.trim() || hasAttachments(_imageBucketKey())));
 }
 
+/**
+ * 本次发送会激活的技能名（临时行技能药丸的数据来源）。
+ *
+ * 技能类 prompt 命令的 ref 形如 `skill.<技能名>`（capability 注册时按
+ * `skill.` 前缀声明，见框架 skill feature 的 getCapabilities）。这里取的是
+ * ref 去掉前缀后的**完整技能名**，不是输入框 pill 上的 /短名：正式行药丸读
+ * 的是框架写入的 `tag.skill`（同样是完整技能名），两边用同一个名字才能保证
+ * 临时行被权威行替换时文字不变。
+ *
+ * 去重并按首次出现顺序保留，与框架侧按 Set 逐条注入、每条一个系统行的顺序
+ * 一致。其他前缀（feature 的 invoke/prompt 命令）不产生技能药丸。
+ */
+function _skillActivationsFromPrompts(prompts) {
+  const names = [];
+  for (const cmd of Array.isArray(prompts) ? prompts : []) {
+    const ref = typeof cmd?.ref === 'string' && cmd.ref ? cmd.ref : cmd?.name;
+    if (typeof ref !== 'string' || !ref.startsWith('skill.')) continue;
+    const name = ref.slice('skill.'.length);
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
 function recoverSubmission(draft, cacheKey, attachmentKey, sendId, error, outcomeUnknown) {
   let restoredOnce = false;
   const restoreIfEmpty = () => {
@@ -770,6 +793,8 @@ export async function submitQueuedInput() {
     const { text, capabilityActivations } = draft.prompts.length
       ? slash.preparePrompts(draft.prompts, draft.value.trim())
       : { text: draft.value.trim(), capabilityActivations: [] };
+    // 临时行技能药丸与激活字段同一来源（draft.prompts 在首个 await 前已捕获）
+    const skillActivations = _skillActivationsFromPrompts(draft.prompts);
     const metadata = {
       ...(draft.sessionRefs.length ? { 'session-reference': draft.sessionRefs } : {}),
       ...(draft.topicRefs.length ? { [TOPIC_REF_METADATA_KEY]: draft.topicRefs } : {}),
@@ -790,8 +815,8 @@ export async function submitQueuedInput() {
       const consumedImmediately = !!targetRuntimeId && !window.isRuntimeCalling(targetRuntimeId);
       if (consumedImmediately) {
         cancelOptimisticEcho = window.ClawFW?.pushOptimisticUserEcho?.({ text, images, matchImages: images,
-          sessionReferences: draft.sessionRefs, topicReferences: draft.topicRefs, fromIndex: echoFromIndex,
-          requireCommandIdentity: true, runtimeId: targetRuntimeId }) || null;
+          skillActivations, sessionReferences: draft.sessionRefs, topicReferences: draft.topicRefs,
+          fromIndex: echoFromIndex, requireCommandIdentity: true, runtimeId: targetRuntimeId }) || null;
       }
       const result = await window.submitThreadInput(activeConversation.threadId, { ...payload, images });
       accepted = true;
@@ -924,12 +949,12 @@ export async function submitQueuedInput() {
       } else if (targetRuntimeId && delivery.delivery !== 'consumed') {
         // 空闲直投（lease / 即时消费）：乐观回显先上屏，真实消息经
         // poll 回流后由对账无缝替换；排队路径走上方气泡，不回显。
-        // 引用 chips 只随乐观气泡呈现（服务端消息不持久化引用字段，
-        // 引用的持久化产物是随后出现的 session-reference / topic-management
-        // reminder）
+        // 技能 / 会话 / 主题三类 chips 随乐观气泡呈现，与正式行同一批渲染
+        // 函数、同一顺序；正式行的数据来源是随后写入的提醒系统消息 tag。
         if (stillOwnsView) {
-          window.ClawFW?.pushOptimisticUserEcho?.({ text, images, sessionReferences: draft.sessionRefs,
-            topicReferences: draft.topicRefs, fromIndex: echoFromIndex });
+          window.ClawFW?.pushOptimisticUserEcho?.({ text, images, skillActivations,
+            sessionReferences: draft.sessionRefs, topicReferences: draft.topicRefs,
+            fromIndex: echoFromIndex });
         }
         clearInterruptSuppression(targetRuntimeId);
         window._markAgentCallStartedForNotify(targetRuntimeId); // 桥接期：desktop-notify

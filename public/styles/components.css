@@ -12485,6 +12485,21 @@ body[data-theme="light"] .session-ref-chip.topic-ref-chip {
   --ref-pill-bg: rgba(5, 150, 105, 0.10);
   --ref-pill-text: #059669;
 }
+
+/* 技能激活 pill：几何同上，配色取 accent 系（淡紫）——与输入框上方的
+   .slash-prompt-pill（技能 pill 本体）同色，同时与会话引用（蓝）、主题
+   引用（青绿）区分。token 本身在 base.css 双主题成对定义，但浅色覆盖
+   必须带同样的 body[data-theme] 前缀：`body[data-theme="light"] .session-ref-chip`
+   （0,2,1）会压过本规则（0,2,0），少了这条伴生规则浅色下会退回蓝底
+   （design-system §6.2 / §7.8） */
+.session-ref-chip.skill-ref-chip {
+  --ref-pill-bg: var(--accent-bg, rgba(166, 166, 231, 0.15));
+  --ref-pill-text: var(--accent-text, #a6a8e7);
+}
+body[data-theme="light"] .session-ref-chip.skill-ref-chip {
+  --ref-pill-bg: var(--accent-bg, rgba(105, 100, 141, 0.10));
+  --ref-pill-text: var(--accent-text, #69648d);
+}
 .session-ref-chip svg { color: inherit; flex-shrink: 0; opacity: 0.8; }
 .session-ref-chip-label {
   overflow: hidden;
@@ -12525,7 +12540,9 @@ body[data-theme="light"] .session-ref-chip.topic-ref-chip {
   outline-offset: -2px;
 }
 
-/* 乐观气泡上的引用 chips（无 × 按钮，右侧 padding 与左侧对称） */
+/* 引用 chips（无 × 按钮，右侧 padding 与左侧对称）：临时行与正式 user 行共用
+   同一批渲染函数（技能 / 会话引用 / 主题引用），正式行的数据来源是紧邻其前的
+   系统消息 tag（见 chat-renderer.js 的 collectUserRowChips）。 */
 .message-session-refs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .session-ref-chip.is-echo { padding-right: 11px; }
 

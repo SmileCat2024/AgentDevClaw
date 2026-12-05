@@ -409,13 +409,15 @@ function renderMessage(msg, index) {
         </div>
       `;
     }
+    // chips 紧贴在图片缩略图之后、与它同一行拼接：没有引用时不引入任何多余
+    // 空白或容器，行 HTML 与本改动前逐字节一致。
     return `
       <div class="message-row ${role}">
         <div class="message-meta">
           ${metaHtml}
         </div>
         ${contentHtml}
-        ${renderUserImages(msg.images)}
+        ${renderUserImages(msg.images)}${renderUserRowChips(currentMessages, index)}
       </div>
     `;
   } else if (role === 'assistant') {
@@ -946,7 +948,7 @@ function pushOptimisticUserEcho(options) {
   }
 }
 
-function mountOptimisticUserEcho({ text, images, matchImages = images, sessionReferences, topicReferences, fromIndex = currentMessages.length, requireCommandIdentity = false, runtimeId } = {}, pending) {
+function mountOptimisticUserEcho({ text, images, matchImages = images, skillActivations, sessionReferences, topicReferences, fromIndex = currentMessages.length, requireCommandIdentity = false, runtimeId } = {}, pending) {
   if (typeof window.isChatSurfaceActive !== 'function' || !window.isChatSurfaceActive() || !container) return null;
   const echoText = (typeof text === 'string' && text.length > 0) ? text : ' ';
   const safeImages = Array.isArray(images) ? images : [];
@@ -960,6 +962,8 @@ function mountOptimisticUserEcho({ text, images, matchImages = images, sessionRe
     '<div class="message-meta"><div class="role-badge">user</div>' + messageCopyActionHtml('') + '</div>'
     + '<div class="message-content markdown-body">' + renderMarkdown(echoText, { fileLinks: true }) + '</div>'
     + renderUserImages(safeImages)
+    // 顺序与正式行一致：技能 → 会话引用 → 主题引用。
+    + renderSkillChips(skillActivations)
     + renderSessionReferenceChips(sessionReferences)
     + renderTopicReferenceChips(topicReferences);
   // 时间分隔线预渲染（message-timeline.js）：回显气泡上屏的同时出线，消除
@@ -1653,7 +1657,7 @@ function render(messages, { followNewBaseline = false } = {}) {
           ${metaHtml}
         </div>
         ${contentHtml}
-        ${renderUserImages(msg.images)}
+        ${renderUserImages(msg.images)}${role === 'user' ? renderUserRowChips(messages, index) : ''}
       </div>
     `;
   }).map(function (rowHtml, index) {
@@ -1944,9 +1948,134 @@ function renderUserImages(images) {
 }
 
 /**
- * 乐观气泡上的引用 chips（与图片缩略图并列）。引用只在发送瞬间随
- * user-turn metadata 流动，服务端消息不持久化引用字段——chips 不参与
- * 全量重渲染（重渲染后由 session-reference reminder 呈现引用事实）。
+ * 一条 user 消息所属的 chips 数据（技能激活 / 会话引用 / 主题引用分开收集）。
+ *
+ * 三类事实都只存在于运行时写进对话记录的连续系统行里，写入端各自把结构化数据
+ * 放进该行的 tag，正文另有一份给人或模型阅读的文本；这里只读 tag 与 source，
+ * 不读取、不解析任何消息正文：
+ *   - 技能激活：source 'skill' + tag { kind: 'skill-activation', skill }（框架已有，
+ *     Claw 不改写入端）；source 'handoff-seed' 的行带同样 tag，但那是接续时重载的
+ *     历史技能，不属于后面那条用户消息，必须排除；
+ *   - 会话引用：tag { kind: 'session-reference', references }；
+ *   - 主题引用：tag { kind: 'topic-reference', references }。
+ *
+ * 归属靠位置而非 turn：写入路径（CallStart 与运行中排队插话两个入口）都是先写
+ * 技能激活与各功能的提醒消息、再写用户消息；插话路径下提醒与用户消息的 turn
+ * 可以不同，因此不能用 turn 做关联键。
+ *
+ * 向前扫到角色不是 system 的行立即停止——越过一条对话消息就不再属于本行；
+ * 其余系统行（字符串 tag 的账本提醒、时间感知等）跳过、不中断，它们可能夹在
+ * 这些事实行与用户消息之间。
+ *
+ * 顺序 = 行内取 tag.references 的存储顺序（即发送时的顺序），行与行之间取对话
+ * 顺序。扫描是倒序的，所以按**行**入列、收尾反转行序再摊平；先摊平再整体
+ * reverse 会把同一行内部的引用也倒过来。
+ *
+ * 去重：同一条用户消息下按身份只保留对话顺序上的第一次出现。回退（rollback_to_call）
+ * 的截断点落在提醒行之后、用户消息之前，旧提醒行会留在记录里；用户重新发送时若
+ * 又挂了同一个引用，同一用户消息前就会出现两组提醒行，不去重会画出两个药丸。
+ * 身份键与会话引用选择器一致（会话 agentId+sessionId、主题 agentId+topicId、
+ * 技能用技能名）；身份键所需字段缺失的畸形条目不参与去重、原样保留。
+ */
+function collectUserRowChips(messages, index) {
+  const result = { skillActivations: [], sessionReferences: [], topicReferences: [] };
+  if (!Array.isArray(messages) || !Number.isInteger(index)) return result;
+  // 倒序扫描按行收集：每行的引用作为一个整体入列，行内数组保持存储顺序。
+  const rows = [];
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!msg || msg.role !== 'system') break;
+    const tag = msg.tag;
+    if (!tag || typeof tag !== 'object' || Array.isArray(tag)) continue;
+    if (tag.kind === 'skill-activation') {
+      // 接续截面重放的技能（handoff-seed）标签形状相同但不是本条消息触发的。
+      const skill = typeof tag.skill === 'string' ? tag.skill.trim() : '';
+      if (msg.source === 'skill' && skill) rows.push({ skills: [skill], session: [], topic: [] });
+      continue;
+    }
+    if (!Array.isArray(tag.references)) continue;
+    // tag 是从会话快照读回的 JSON，单个条目仍可能不是对象；药丸渲染按字段取用，
+    // 非对象条目在这里滤掉，避免一行坏数据把整次渲染抛断。
+    const refs = tag.references.filter(item => item && typeof item === 'object');
+    if (refs.length === 0) continue;
+    if (tag.kind === 'session-reference') rows.push({ skills: [], session: refs, topic: [] });
+    else if (tag.kind === 'topic-reference') rows.push({ skills: [], session: [], topic: refs });
+  }
+  rows.reverse(); // 行序回到对话顺序；行内数组原样不动
+
+  const seen = { skills: new Set(), session: new Set(), topic: new Set() };
+  for (const row of rows) {
+    for (const skill of row.skills) {
+      if (seen.skills.has(skill)) continue;
+      seen.skills.add(skill);
+      result.skillActivations.push(skill);
+    }
+    for (const ref of row.session) {
+      const key = sessionReferenceIdentity(ref);
+      if (key && seen.session.has(key)) continue;
+      if (key) seen.session.add(key);
+      result.sessionReferences.push(ref);
+    }
+    for (const ref of row.topic) {
+      const key = topicReferenceIdentity(ref);
+      if (key && seen.topic.has(key)) continue;
+      if (key) seen.topic.add(key);
+      result.topicReferences.push(ref);
+    }
+  }
+  return result;
+}
+
+/**
+ * 会话引用的身份键（与会话引用选择器的去重键同源：`agentId/sessionId`）。
+ * 任一字段缺失返回空串——畸形条目因此不参与去重。
+ */
+function sessionReferenceIdentity(ref) {
+  const agentId = typeof ref.agentId === 'string' ? ref.agentId.trim() : '';
+  const sessionId = typeof ref.sessionId === 'string' ? ref.sessionId.trim() : '';
+  return agentId && sessionId ? agentId + '/' + sessionId : '';
+}
+
+/** 主题引用的身份键（`agentId/topicId`，与主题引用选择器的去重键同源）。 */
+function topicReferenceIdentity(ref) {
+  const agentId = typeof ref.agentId === 'string' ? ref.agentId.trim() : '';
+  const topicId = typeof ref.topicId === 'string' ? ref.topicId.trim() : '';
+  return agentId && topicId ? agentId + '/' + topicId : '';
+}
+
+/**
+ * 正式 user 行的 chips（与临时行共用同一批渲染函数与同一顺序：技能 → 会话 →
+ * 主题，位置都在图片缩略图之后），保证临时行被权威行替换时观感不跳变。
+ */
+function renderUserRowChips(messages, index) {
+  const { skillActivations, sessionReferences, topicReferences } = collectUserRowChips(messages, index);
+  return renderSkillChips(skillActivations)
+    + renderSessionReferenceChips(sessionReferences)
+    + renderTopicReferenceChips(topicReferences);
+}
+
+/**
+ * 技能激活 chips（与引用 chips 并列，排在它们之前），临时行与正式 user 行共用。
+ * 标签写成 /技能名，与输入框上方技能 pill（.slash-prompt-pill）的写法一致；
+ * 配色走 .skill-ref-chip 变体（accent 淡紫，与会话引用的蓝、主题引用的青绿
+ * 区分）。正式行的名字来自框架写入的 tag.skill，临时行来自 slash prompt 的
+ * ref（`skill.<名>` 去掉前缀）——两边都是完整技能名，不是 pill 上的 /短名，
+ * 所以替换瞬间文字不变。数据来源见 collectUserRowChips。
+ */
+function renderSkillChips(skills) {
+  if (!Array.isArray(skills) || skills.length === 0) return '';
+  const chips = skills.map(function(name) {
+    return '<div class="session-ref-chip skill-ref-chip is-echo" title="' + escapeHtml('skill · ' + name) + '">'
+      + '<span class="session-ref-chip-label">' + escapeHtml('/' + name) + '</span>'
+      + '</div>';
+  }).join('');
+  return '<div class="message-session-refs">' + chips + '</div>';
+}
+
+/**
+ * 引用 chips（与图片缩略图并列），临时行与正式 user 行共用。会话 / 主题两组
+ * 数据来源见 collectUserRowChips：正式行读紧邻其前的提醒行 tag，临时行读发送
+ * 瞬间随 user-turn metadata 流动的引用列表。
  */
 function renderSessionReferenceChips(references) {
   if (!Array.isArray(references) || references.length === 0) return '';
@@ -1961,8 +2090,8 @@ function renderSessionReferenceChips(references) {
 }
 
 /**
- * 乐观气泡上的主题引用 chips（与会话引用 chips 并列；topic-management
- * feature 注入的主题 reminder 是引用的持久化呈现，这里同样是瞬时态）。
+ * 主题引用 chips（与会话引用 chips 并列），临时行与正式 user 行共用；数据
+ * 来源同 renderSessionReferenceChips。
  */
 function renderTopicReferenceChips(references) {
   if (!Array.isArray(references) || references.length === 0) return '';
