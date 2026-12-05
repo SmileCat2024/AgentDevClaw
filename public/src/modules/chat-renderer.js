@@ -99,6 +99,9 @@ let _optimisticEchoContextKey = '';
  * This replaces the old DOM-patch overlay mechanism (syncProcessHiddenEmptyState)
  * which was fragile: appendNewMessages deleted the overlay's inner .empty-state
  * but left the outer container, causing a blank shell.
+ *
+ * 本函数只回答「transcript 里没有对话消息」这一半事实；欢迎页实际要不要出现
+ * 还取决于有没有待确认临时行（见 isWelcomeTranscript 与 renderChatEmptyState）。
  */
 function shouldShowChatWelcome(messages) {
   return !chatSurface.showChatProcess
@@ -106,6 +109,28 @@ function shouldShowChatWelcome(messages) {
     && messages.length > 0
     && !messages.some(m => m.role === 'user')
     && !messages.some(m => m.role === 'assistant');
+}
+
+/**
+ * 会话自身是否处于欢迎态（不看临时行）：空 transcript，或隐藏过程下的纯
+ * system 前缀。
+ *
+ * 欢迎页的不变量是两半合起来的一条：**欢迎页显示，当且仅当会话处于欢迎态
+ * 且没有可见的待确认临时行**。本函数只回答前半（transcript 事实），后半由
+ * hasVisibleOptimisticUserEcho 回答，两条渲染入口各自取用：
+ *   - render 的欢迎分支 / appendNewMessages 的欢迎态转发：按本函数决定走欢迎态
+ *     分支（不渲染任何消息行）；分支内调用 renderChatEmptyState，由它判断欢迎页
+ *     要不要真正上屏；
+ *   - app-ui 的空会话分支：裸调 renderChatEmptyState，同一守卫生效。
+ * 判定计入临时行是本模块的职责，调用方不需要各自判断。
+ *
+ * 临时行是「用户已发送、权威 transcript 尚未确认」那条消息的提前呈现，挂载时
+ * 会移除容器里的 .empty-state。它可见期间欢迎页必须让位，否则欢迎页会插回
+ * 临时行上方并重放入场动画——这正是新对话首次发送后的闪回。
+ */
+function isWelcomeTranscript(messages) {
+  return Array.isArray(messages)
+    && (messages.length === 0 || shouldShowChatWelcome(messages));
 }
 
 // Cached empty-state render: skip the DOM rebuild when the empty-state HTML
@@ -116,6 +141,11 @@ function shouldShowChatWelcome(messages) {
 let _lastRenderedChatEmptyHtml = null;
 
 function renderChatEmptyState() {
+  // 不变量（见 isWelcomeTranscript 与 docs/reference/frontend-rendering-patterns §2a）：
+  // 欢迎页显示当且仅当会话处于欢迎态且没有可见的待确认临时行。临时行挂载时
+  // 已把 .empty-state 从容器里拿走，这里若重建，就会在临时行上方插回欢迎页并
+  // 重放入场动画。app-ui 的空会话分支直接裸调本函数，所以守卫必须落在这里。
+  if (hasVisibleOptimisticUserEcho()) return;
   const emptyHtml = window.getEmptyStateHtml();
   if (_lastRenderedChatEmptyHtml === emptyHtml && container.querySelector('.empty-state')) {
     return;
@@ -576,6 +606,8 @@ function toggleErrorGroup(gid) {
 function appendNewMessages(newMessages, startIndex) {
   // If the welcome page should be showing (process hidden + system-only
   // prefix), do a full render instead of appending rows that would all be hidden.
+  // 欢迎态转发同样适用不变量：临时行可见时全量渲染的欢迎分支不会重建欢迎页
+  // （见 renderChatEmptyState 的守卫），临时行保持在原处。
   if (shouldShowChatWelcome(currentMessages)) {
     render(currentMessages);
     return;
@@ -723,6 +755,40 @@ function appendNewMessages(newMessages, startIndex) {
 let _optimisticEchoes = []; // { text, images, matchImages, fromIndex, el }
 const _optimisticEchoRows = new WeakSet();
 
+/**
+ * 容器里此刻是否有可见的待确认临时行。欢迎页判定以它为准（见
+ * isWelcomeTranscript / renderChatEmptyState）：临时行可见期间欢迎页必须让位，
+ * 最后一条临时行被移除后立即恢复。
+ *
+ * 只认登记表 + DOM 连接状态，不认 DOM 类名：临时行与正式 user 行的类名完全
+ * 相同（message-row user），任何类名约定都无法区分二者。已从容器摘除但尚未
+ * 对账清理的残留登记也不算可见行。
+ */
+function hasVisibleOptimisticUserEcho() {
+  return _optimisticEchoes.some(echo => !!echo.el?.isConnected);
+}
+
+/**
+ * 最后一条临时行移除且会话仍是欢迎态时，把欢迎页放回容器。
+ *
+ * 临时行挂载时移走了 .empty-state，移除时容器只剩空壳——三条「会话仍为欢迎态」
+ * 的渲染入口（render 欢迎分支 / appendNewMessages 欢迎态转发 / app-ui 空会话
+ * 分支的裸调）不会为一次「没有消息变化」的移除自动重画。移除是唯一的驱动点：
+ * 在移除处判定，保证不变量「欢迎页显示 ⟺ 欢迎态且无可见临时行」双向成立。
+ *
+ * 只补叫 renderChatEmptyState（内容级去重；容器里已有 .empty-state 时零重建），
+ * 不碰消息行、不动签名——容器此刻没有任何历史行，签名本来就是空的。
+ */
+function restoreWelcomeAfterEchoRemoval(transcript = currentMessages) {
+  if (hasVisibleOptimisticUserEcho()) return;
+  // 与挂载前提对称：临时行只在聊天表面挂载，移除后的恢复也只在聊天表面进行。
+  // 切到工作空间首页时 #chat-container 正承载首页 DOM，此时补画欢迎页会把首页
+  // 冲掉；下次回到聊天表面由 renderCurrentMainView 正常决定视图。
+  if (typeof window.isChatSurfaceActive === 'function' && !window.isChatSurfaceActive()) return;
+  if (!isWelcomeTranscript(transcript)) return;
+  renderChatEmptyState();
+}
+
 // 线程临时行的有界生命周期（仅 requireCommandIdentity 的临时行，自命令 ID 绑定起）。
 //
 // 临时行代表「一条即将成为用户消息的线程命令」。命令是否还能成为消息，以
@@ -811,7 +877,7 @@ function judgeThreadEcho(echo, snapshot, inQueuePass = false) {
 }
 
 /** 临时行的唯一移除路径：DOM（含预渲染的分隔线）、登记与宽限计时一并清理。 */
-function removeOptimisticEcho(echo, { inQueuePass = false } = {}) {
+function removeOptimisticEcho(echo, { inQueuePass = false, restoreWelcome = true, transcript = null } = {}) {
   clearTimeout(echo.orphanTimer);
   echo.orphanTimer = null;
   if (echo.sepEl?.isConnected) echo.sepEl.remove();
@@ -823,6 +889,17 @@ function removeOptimisticEcho(echo, { inQueuePass = false } = {}) {
   // 这条命令的排队气泡一直被临时行压着：临时行不是在队列同步过程内移除的
   // 时候，让队列投影按最新快照重画——命令若仍在等待，气泡随即回来。
   if (echo.holdsQueueBubble && !inQueuePass) requestQueueProjection(echo.runtimeId);
+  // 移除是欢迎页恢复的唯一驱动点（见 restoreWelcomeAfterEchoRemoval）：四条
+  // 移除入口（发送失败/被拒、仅暂存、让位排队气泡、宽限期到期）都经过这里，
+  // 不必各自补恢复逻辑；非欢迎态会话里这里不做事。
+  // 另有三处显式 opt-out（restoreWelcome: false）见各调用点：挂载失败回滚（自己
+  // 把摘下的占位插回原位，这里再重建会留下两个 .empty-state）、reconcile 的
+  // isConnected 清理与会话切换清理（后面紧接一次决定整个视图的渲染）。
+  // transcript：欢迎态按「本次对账实际依据的消息列表」判定，不取全局
+  // currentMessages。对账入口是公开契约（含 app-main 桥接的 reconcile(messages)），
+  // 调用方传入的列表可以比全局新：首条权威消息撤掉临时行的同一刻，若按仍是
+  // 空的 currentMessages 判定，会把欢迎页补画出来。
+  if (restoreWelcome) restoreWelcomeAfterEchoRemoval(transcript || currentMessages);
 }
 
 function refreshThreadEchoGrace(echo) {
@@ -853,11 +930,17 @@ function pushOptimisticUserEcho(options) {
     const echo = mountOptimisticUserEcho(options, pending);
     return echo ? echo.cancel : null;
   } catch (e) {
-    if (pending.echo) removeOptimisticEcho(pending.echo);
+    // 回滚恢复欢迎页走「把挂载时摘下的占位插回原位」这一条路，不让移除路径
+    // 再重建欢迎页（那会在占位插回之后留下第二个 .empty-state）。
+    if (pending.echo) removeOptimisticEcho(pending.echo, { restoreWelcome: false });
     // 空会话占位在插入行之前被移除：行没画出来时放回原位。
     if (pending.emptyState && !pending.emptyState.isConnected) {
       pending.emptyParent.insertBefore(pending.emptyState, pending.emptyNextSibling);
     }
+    // 占位本来就不存在时（挂载前容器里没有欢迎页）欢迎态下补画一次；占位已
+    // 插回时 renderChatEmptyState 的内容级去重直接返回，两类路径都只留一个
+    // 欢迎页元素，也不留半成品节点。
+    restoreWelcomeAfterEchoRemoval();
     console.error('临时消息行呈现失败，按原有方式继续发送:', e);
     return null;
   }
@@ -975,9 +1058,10 @@ function threadEchoRepresentsCommand(commandId) {
 
 function reconcileOptimisticUserEchoes(messages) {
   if (_optimisticEchoes.length === 0) return;
-  // 全量重建后会话 DOM 已被重写，失效记录随 isConnected 清理
+  // 全量重建后会话 DOM 已被重写，失效记录随 isConnected 清理。这条路径不补画
+  // 欢迎页：容器刚被重建，视图由调用方的渲染决定（且有历史行时补画会盖掉正文）。
   for (const echo of [..._optimisticEchoes]) {
-    if (!echo.el || !echo.el.isConnected) removeOptimisticEcho(echo);
+    if (!echo.el || !echo.el.isConnected) removeOptimisticEcho(echo, { restoreWelcome: false });
   }
   if (_optimisticEchoes.length === 0) return;
   const transcript = Array.isArray(messages) ? messages : [];
@@ -996,7 +1080,7 @@ function reconcileOptimisticUserEchoes(messages) {
           })();
       if (matches) {
         consumed.add(i);
-        removeOptimisticEcho(echo);
+        removeOptimisticEcho(echo, { transcript });
         break;
       }
     }
@@ -1370,7 +1454,9 @@ function render(messages, { followNewBaseline = false } = {}) {
   const contentRoot = document.getElementById('chat-container');
   const contextKey = getChatScrollContextKey() || '';
   if (_optimisticEchoes.length && contextKey !== _optimisticEchoContextKey) {
-    for (const echo of [..._optimisticEchoes]) removeOptimisticEcho(echo);
+    // 会话切换清理：这里不做欢迎页恢复——紧随其后的渲染会决定整个视图，
+    // 中途补画旧会话的欢迎页只是白写一次 innerHTML。
+    for (const echo of [..._optimisticEchoes]) removeOptimisticEcho(echo, { restoreWelcome: false });
     _optimisticEchoContextKey = contextKey;
   }
   // A full render can arrive through message-sync or polling without using the
@@ -1399,13 +1485,13 @@ function render(messages, { followNewBaseline = false } = {}) {
     });
   }
   clearTruncatedHighlightData();
-  if (messages.length === 0 || shouldShowChatWelcome(messages)) {
+  if (isWelcomeTranscript(messages)) {
+    // 欢迎态分支不渲染任何消息行（隐藏过程下的 system 行本就不该出现）。
+    // 欢迎页本身只在没有可见临时行时上屏（不变量见 renderChatEmptyState）；
+    // 临时行可见时容器里就是临时行，既不重建欢迎页，也无需把它接回——它一直
+    // 连着。已断开连接的残留登记由上面的 reconcile 按 isConnected 清掉。
     setLastRenderedChatSig('');
     renderChatEmptyState();
-    for (const echo of _optimisticEchoes) {
-      if (echo.sepEl && !echo.sepEl.isConnected) container.appendChild(echo.sepEl);
-      if (echo.el && !echo.el.isConnected) container.appendChild(echo.el);
-    }
     reconcileOptimisticUserEchoes(messages);
     updateFollowLatestButton();
     return;

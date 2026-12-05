@@ -661,13 +661,15 @@ function createConvergenceSandbox(options = {}) {
  *   - `[Choice] interrupt request failed`：拒绝用例让 fetch 抛错，断言本地立即
  *     恢复输入面（不等网络）；
  *   - `排队输入提交失败`：409 operation_rejected 用例，断言草稿保留 + 明确提示；
- *   - `临时消息行呈现失败`：用例故意让 Markdown 渲染抛错，断言提交请求照常发出、
- *     没有「提交失败」输出（临时行画不出来不能挡住发送）。
+ *   - `临时消息行呈现失败`：用例故意让 Markdown 渲染抛错、或让挂载后的节点插入
+ *     抛错，断言提交请求照常发出、回滚后只有一个欢迎页（临时行画不出来不能挡住
+ *     发送，也不能把欢迎页画重）。
  */
 const NOISE_ALLOWED = [
   /^error: \[Choice\] interrupt request failed: reject must restore input before any network$/,
   /^error: 排队输入提交失败: A non-text interactive input request must be completed before submitting a new user turn$/,
   /^error: 临时消息行呈现失败，按原有方式继续发送: marked\.Parser is not a constructor$/,
+  /^error: 临时消息行呈现失败，按原有方式继续发送: mount failed after detaching the welcome page$/,
 ];
 
 /**
@@ -1551,16 +1553,170 @@ it('thread echo cancellation and DOM teardown remove only the temporary row', ()
   remove();
   assert.equal(chat.children.length, 0, 'failed or cancelled submissions remove the echo');
   ctx.chatRenderer.pushOptimisticUserEcho({ text: 'switch away', requireCommandIdentity: true, fromIndex: 1 });
-  ctx.run(`window.getChatScrollContextKey = () => 'thread:other';`);
+  // 会话切换 = 运行时上下文键变化（渲染器按 getChatScrollContextKey 判定）。
+  // 切到另一个运行时的空会话后重渲染：临时行属于上一个会话，必须撤掉。
+  ctx.currentRuntimeAgentId = 'agent-2';
+  ctx.run('currentMessages = [];');
   ctx.chatRenderer.render([]);
   assert.equal(chat.children.filter(row => row.className === 'message-row user').length, 0,
     'switching the chat context removes the stale temporary row');
+  // 不变量：临时行撤掉后会话处于欢迎态，欢迎页恢复且只有一个 .empty-state。
+  assert.equal(chat.querySelectorAll('.empty-state').length, 1,
+    'the welcome page comes back exactly once once the stale row is gone');
 });
 
 /** 聊天区里以正式用户消息样式呈现的临时行数（权威行不在此列：本组用例不渲染 transcript）。 */
 function sentLookingUserRows(chat) {
   return Array.from(chat.children).filter(row => row.className === 'message-row user').length;
 }
+
+// ── 欢迎页 × 临时行的不变量：显示 ⟺ 会话欢迎态 且 无可见临时行 ────────────────
+// 回归来源：线程发送路径挂载 DOM 临时行时摘掉 `.empty-state`，但欢迎页判定不
+// 知道有待确认临时行——之后任何一次「会话仍为欢迎态」的渲染都会把欢迎页重建
+// 回来并重放入场动画（新对话首次发送后闪回）。判定必须计入临时行，且最后一条
+// 临时行移除后欢迎页立即恢复，容器里始终只有一个 `.empty-state`。
+
+/** 欢迎页元素个数（唯一性断言面）。 */
+function welcomePages(chat) {
+  return chat.querySelectorAll('.empty-state').length;
+}
+
+/** 统计欢迎页 HTML 生成次数：渲染器只在真的要重建欢迎页时才取 HTML。 */
+function countWelcomeRebuilds(ctx) {
+  const original = ctx.window.getEmptyStateHtml;
+  const counter = { calls: 0 };
+  ctx.window.getEmptyStateHtml = () => { counter.calls += 1; return original(); };
+  return counter;
+}
+
+it('a visible temporary row keeps the welcome page out on every welcome-state render', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run('currentMessages = [];');
+  ctx.chatRenderer.render([]);
+  assert.equal(welcomePages(chat), 1, 'premise: an empty session shows the welcome page');
+  const rebuilds = countWelcomeRebuilds(ctx);
+
+  const cancel = ctx.chatRenderer.pushOptimisticUserEcho({ text: 'first input', fromIndex: 0 });
+  assert.equal(typeof cancel, 'function', 'premise: the temporary row is mounted');
+  assert.equal(welcomePages(chat), 0, 'mounting the temporary row takes the welcome page away');
+  assert.equal(sentLookingUserRows(chat), 1);
+
+  // 三条「会话仍为欢迎态」的渲染入口：render 的欢迎分支、appendNewMessages 的
+  // 欢迎态转发（经 render）、app-ui 空会话分支的裸调。
+  ctx.chatRenderer.render([]);
+  ctx.chatRenderer.render([]);
+  ctx.chatRenderer.renderChatEmptyState();
+  assert.equal(welcomePages(chat), 0,
+    'no welcome-state render may put the welcome page back while the row is visible');
+  assert.equal(rebuilds.calls, 0, 'the welcome page html is never even generated again');
+  assert.equal(sentLookingUserRows(chat), 1, 'the temporary row survives every welcome-state render');
+  assert.equal(ctx.run('currentMessages.length'), 0, 'the transcript remains untouched');
+
+  // 最后一条临时行移除且会话仍是欢迎态 → 欢迎页立即恢复，且只有一个。
+  cancel();
+  assert.equal(sentLookingUserRows(chat), 0);
+  assert.equal(welcomePages(chat), 1, 'welcome page restored exactly once');
+});
+
+it('each temporary-row removal brings the welcome page back exactly once', () => {
+  // 四类移除入口：发送失败/被拒（cancel）、仅暂存（markQueued）、让位给排队
+  // 气泡（队列裁决）、宽限期到期（expire）。任一入口都必须恢复欢迎页。
+  for (const entry of ['cancel', 'markQueued', 'queue-yield', 'grace-expiry']) {
+    const ctx = createConvergenceSandbox();
+    const chat = loadEchoPaths(ctx);
+    ctx.run('currentMessages = [];');
+    ctx.chatRenderer.render([]);
+    assert.equal(welcomePages(chat), 1, `premise(${entry}): welcome page is up`);
+
+    const cancel = ctx.chatRenderer.pushOptimisticUserEcho({
+      text: `settle via ${entry}`, fromIndex: 0, requireCommandIdentity: true, runtimeId: 'agent-1',
+    });
+    assert.equal(welcomePages(chat), 0, `premise(${entry}): mounting takes the welcome page away`);
+
+    if (entry === 'cancel') {
+      cancel();
+    } else if (entry === 'markQueued') {
+      cancel.markQueued();
+    } else if (entry === 'queue-yield') {
+      // 运行时在执行且命令仍在队列里等待：临时行让位给排队气泡。
+      cancel.bindCommandId('cmd-1');
+      ctx.run('window.isRuntimeCalling = () => true');
+      ctx.chatRenderer.reconcileOptimisticThreadQueue([queuedCommand(`settle via ${entry}`, 'cmd-1')], 'agent-1');
+    } else {
+      const clock = manualClock(ctx);
+      clock.install();
+      try {
+        cancel.bindCommandId('cmd-1');
+        ctx.emitQueued([]);
+        clock.advance(ctx.chatRenderer.THREAD_ECHO_GRACE_MS);
+      } finally {
+        clock.restore();
+      }
+    }
+
+    assert.equal(sentLookingUserRows(chat), 0, `${entry}: the temporary row is gone`);
+    assert.equal(welcomePages(chat), 1, `${entry}: the welcome page is restored exactly once`);
+  }
+});
+
+it('removing the last temporary row in a non-welcome session never shows the welcome page', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  // 已有对话消息的会话（本用例不断言正文行，只看欢迎页的缺席）：移除最后一条
+  // 临时行时不能因为「没有可见临时行了」就把欢迎页补画出来。
+  ctx.run(`currentMessages = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'done' }];`);
+  const rebuilds = countWelcomeRebuilds(ctx);
+  assert.equal(welcomePages(chat), 0, 'premise: no welcome page in the container');
+
+  const cancel = ctx.chatRenderer.pushOptimisticUserEcho({ text: 'next input', fromIndex: 2 });
+  assert.equal(sentLookingUserRows(chat), 1);
+  cancel();
+  assert.equal(sentLookingUserRows(chat), 0);
+  assert.equal(welcomePages(chat), 0, 'a real conversation must never fall back to the welcome page');
+  assert.equal(rebuilds.calls, 0, 'the welcome page html is never generated for a real conversation');
+});
+
+it('a temporary row that fails to mount leaves exactly one welcome page and no half-built row', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run('currentMessages = [];');
+  ctx.chatRenderer.render([]);
+  assert.equal(welcomePages(chat), 1, 'premise: welcome page is up');
+  // 挂载在「已摘掉欢迎页」之后失败（insertAdjacentHTML/markdown 之前的 append）：
+  // 回滚必须按「占位插回原位」这一条路恢复，不能既重建欢迎页又插回占位。
+  // 这条顺序正是要求 4 的约束——移除路径的欢迎页恢复不能跑在占位插回之前。
+  const originalAppend = chat.appendChild;
+  chat.appendChild = function appendThatFailsOnce(node) {
+    if (String(node.className || '').includes('message-row')) throw new Error('mount failed after detaching the welcome page');
+    return originalAppend.call(this, node);
+  };
+  try {
+    const cancel = ctx.chatRenderer.pushOptimisticUserEcho({ text: 'cannot mount', fromIndex: 0 });
+    assert.equal(cancel, null, 'a failed mount returns no cancel handle (the send continues as before)');
+    assert.equal(sentLookingUserRows(chat), 0, 'no half-built temporary row is left behind');
+    assert.equal(welcomePages(chat), 1, 'rollback must not duplicate the welcome page');
+    assert.equal(chat.children.filter(node => node.className.includes('time-separator')).length, 0,
+      'the pre-rendered separator is not left dangling');
+    assert.equal(ctx.run('currentMessages.length'), 0, 'the transcript remains untouched');
+  } finally {
+    chat.appendChild = originalAppend;
+  }
+});
+
+it('a temporary row that fails before detaching the welcome page keeps it exactly once', () => {
+  const ctx = createConvergenceSandbox();
+  const chat = loadEchoPaths(ctx);
+  ctx.run('currentMessages = [];');
+  ctx.chatRenderer.render([]);
+  assert.equal(welcomePages(chat), 1, 'premise: welcome page is up');
+  // Markdown 渲染在摘掉占位之前抛错：占位从未离开容器，回滚不得再补画一个。
+  ctx.window.marked.Parser = undefined;
+  const cancel = ctx.chatRenderer.pushOptimisticUserEcho({ text: '**加粗**', fromIndex: 0 });
+  assert.equal(cancel, null);
+  assert.equal(sentLookingUserRows(chat), 0, 'no half-built temporary row is left behind');
+  assert.equal(welcomePages(chat), 1, 'rollback must not duplicate the welcome page');
+});
 
 const queuedCommand = (text, commandId) => ({
   id: `q-${commandId}`, kind: 'user', text,

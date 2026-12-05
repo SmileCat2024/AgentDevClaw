@@ -8,9 +8,14 @@
  * 消息（数据层已回退，只有硬刷新才恢复）。
  *
  * 装载路线（P4 T2 批次）：chat-renderer 已迁 ESM，改真实 import
- * （withP2EsmCase + prepareClassicSandbox 提供 classic 宿主链）。夹具仍用最小
+ * （withP2EsmCase + prepareClassicSandbox 提供 classic 宿主链）。夹具用最小
  * 行容器，以 innerHTML 重建计数观察去重行为；消息列表经 session-view-storage
  * 的桥键写入（`window.currentMessages`，与生产同一 owner）。
+ *
+ * 夹具容器同时支撑乐观临时行的真实路径（`pushOptimisticUserEcho` 建节点、
+ * 摘掉 `.empty-state`、登记进渲染器）：临时行与正式 user 行共用同一套类名，
+ * 只能经渲染器的登记表识别，因此「临时行不算历史行」「临时行可见时欢迎页
+ * 不重建」这类用例必须走真实入口创建临时行，不能手造一行塞进容器。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +25,7 @@ import { APP_UI_DOMAIN, prepareClassicSandbox, prepareEsmModules } from './p2-cl
 
 const CHAT_RENDERER = 'public/src/modules/chat-renderer.js';
 
-// ── mini DOM：只支撑 render / appendNewMessages / updateLastMessage 路径 ──
+// ── mini DOM：只支撑 render / appendNewMessages / updateLastMessage / echo ──
 function makeRowEl() {
   return {
     className: 'message-row',
@@ -47,32 +52,67 @@ function makeRowEl() {
 function makeContainer() {
   return {
     _rows: [],
+    // 欢迎页元素（.empty-state）：渲染器会按内容级去重决定是否重建。
+    _emptyStates: [],
     rebuildCount: 0,
     listeners: {},
     set innerHTML(html) {
-      const chunks = String(html).split(/(?=<div class="message-row)/)
+      const text = String(html);
+      const chunks = text.split(/(?=<div class="message-row)/)
         .filter(chunk => chunk.startsWith('<div class="message-row'));
       this._rows = chunks.map(chunk => {
         const row = makeRowEl();
         row._msgId = /id="(msg-\d+)"/.exec(chunk)?.[1];
+        row.isConnected = true;
         return row;
       });
+      // 欢迎页 html 是 <div class="empty-state …">…</div>：按顶层元素登记，
+      // 使「容器里只有一个 .empty-state」可断言。标记为登记表成员的节点才能
+      // 报告 isConnected（渲染器据此判断欢迎页是否还在容器里）。
+      const owner = this;
+      this._emptyStates = /<div class="empty-state/.test(text) ? [{
+        isConnected: true,
+        remove() {
+          this.isConnected = false;
+          owner._emptyStates = owner._emptyStates.filter(item => item !== this);
+        },
+      }] : [];
       this.rebuildCount += 1;
     },
     get innerHTML() { return ''; },
     get lastElementChild() { return this._rows[this._rows.length - 1] || null; },
     querySelector(sel) {
+      if (sel === '.empty-state') return this._emptyStates[0] || null;
+      if (sel === '.empty-welcome, .chat-loading') return this._emptyStates[0] || null;
       if (sel === '.message-row') return this._rows[0] || null;
       const row = this._rows.find(row => '#' + row._msgId === sel);
       return row ? { closest: () => row } : null;
     },
     querySelectorAll(sel) {
       if (sel === '.message-row' || sel.endsWith('.message-row')) return [...this._rows];
+      if (sel === '.empty-state' || sel.endsWith('.empty-state')) return [...this._emptyStates];
       return [];
     },
     insertAdjacentHTML(_pos, html) {
       const count = (String(html).match(/<div class="message-row/g) || []).length;
-      for (let i = 0; i < count; i += 1) this._rows.push(makeRowEl());
+      for (let i = 0; i < count; i += 1) {
+        const row = makeRowEl();
+        row.isConnected = true;
+        this._rows.push(row);
+      }
+    },
+    appendChild(node) {
+      const owner = this;
+      const isRow = String(node.className || '').includes('message-row');
+      if (isRow) this._rows.push(node);
+      // 真实 DOM 语义：append 进容器的节点 isConnected 为真，remove() 后为假。
+      // 临时行是否「可见」正由这一对状态决定（渲染器不认类名）。
+      node.isConnected = true;
+      node.remove = function remove() {
+        this.isConnected = false;
+        if (isRow) owner._rows = owner._rows.filter(item => item !== this);
+      };
+      return node;
     },
     getElementsByTagName: () => [],
     // app-ui / chat-viewport 在装载期给容器注册 scroll / wheel 监听
@@ -87,7 +127,8 @@ function makeContainer() {
 
 function makeDocument(container) {
   const generic = () => ({
-    style: {}, dataset: {}, children: [], innerHTML: '', textContent: '', id: '',
+    style: {}, dataset: {}, children: [], innerHTML: '', textContent: '', id: '', className: '',
+    isConnected: true, parentNode: null, firstElementChild: null,
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     addEventListener() {}, removeEventListener() {}, appendChild() {},
     querySelector() { return null; }, querySelectorAll() { return []; },
@@ -210,22 +251,25 @@ test('optimistic echo bubble does not count as a history row at the welcome boun
     const prefix = [{ role: 'system', content: 'system prompt' }];
     setMessages(sandbox, prefix);
     renderer.render(prefix);
-    // 用户从欢迎页直接发首条消息：echo 覆盖层先占一行（.message-row.user.
-    // optimistic-user-echo），真实消息随后经 poll 抵达——echo 行不能让增量
-    // 路径误判"容器已有历史行"。
-    const echoRow = makeRowEl();
-    echoRow.className = 'message-row user optimistic-user-echo';
-    echoRow.classList = {
-      contains: (c) => String(echoRow.className).split(' ').includes(c),
-      add() {}, remove() {}, toggle() {},
-    };
-    container._rows.push(echoRow);
+    // 用户从欢迎页直接发首条消息：真实入口先挂一条临时行，权威消息随后经
+    // poll 抵达——临时行不能让增量路径误判「容器已有历史行」。临时行与正式
+    // user 行类名完全相同，判定只认渲染器的登记表。
+    const cancel = renderer.pushOptimisticUserEcho({ text: 'first input', fromIndex: prefix.length });
+    assert.equal(typeof cancel, 'function', 'premise: the temporary row is painted through the real echo entry');
+    const echoRow = container._rows[0];
+    assert.ok(echoRow, 'premise: the temporary row is the only row in the container');
+    assert.equal(container._emptyStates.length, 0, 'premise: mounting the row took the welcome page away');
     const all = [...prefix, { role: 'user', content: 'first input' }];
     setMessages(sandbox, all);
     renderer.appendNewMessages(all.slice(1), 1);
     surface.showChatProcess = true;
     renderer.render(sandbox.currentMessages);
-    assert.equal(container._rows.length, 2, 'echo-only container still upgrades to a full render');  });
+    assert.equal(container._rows.length, 2,
+      'echo-only container still upgrades to a full render materialising the system prefix');
+    assert.equal(container._emptyStates.length, 0, 'the echoed welcome page is not resurrected');
+    assert.equal(container._rows.includes(echoRow), false,
+      'the temporary row is replaced by the authoritative transcript rows');
+  });
 });
 
 const M = (i) => ({ role: 'user', content: `m${i}` });

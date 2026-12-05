@@ -118,11 +118,37 @@ if (_lastRenderedChatEmptyHtml === emptyHtml && container.querySelector('.empty-
 - spinner（chat-loading）→ 欢迎页的过渡因 HTML 不同也会正确重建
 - 任何"带 CSS 入场动画的静态内容"的渲染入口都应套用此模式：**动画重启次数 = DOM 重建次数**，去重必须在内容层做，不能只依赖消息签名
 
+### 不变量：欢迎页显示 ⟺ 会话处于欢迎态且无可见临时行（2026-12-04）
+
+欢迎页（`.empty-state`）的显示条件是一条双向不变量，不是「渲染时顺手判断一下」：
+
+> **欢迎页显示，当且仅当会话处于欢迎态（transcript 里没有 user / assistant 消息）且没有可见的待确认临时行。**
+
+两半事实分别由 chat-renderer.js 的 `isWelcomeTranscript(messages)`（transcript 事实）与 `hasVisibleOptimisticUserEcho()`（渲染器的临时行登记表 + `isConnected`）回答，判定落在**渲染层**，不在调用方：
+
+- `render()` 的欢迎态分支按 `isWelcomeTranscript(messages)` 选择分支，`appendNewMessages()` 的欢迎态转发按 `shouldShowChatWelcome(currentMessages)` 选择分支（非空列表下二者等价；都不渲染消息行），分支内调用 `renderChatEmptyState()`；
+- `renderChatEmptyState()` 自己先查 `hasVisibleOptimisticUserEcho()`，有可见临时行就直接返回——不写 `container.innerHTML`、不重放入场动画；app-ui.js 空会话分支对它的裸调因此同样受保护；
+- 最后一条临时行被移除时，`removeOptimisticEcho()` 调用 `restoreWelcomeAfterEchoRemoval()`：会话仍是欢迎态就把欢迎页放回（经 `renderChatEmptyState()` 的内容级去重，已有 `.empty-state` 时零重建）。
+
+**为什么必须计入临时行**：临时行是「用户已发送、权威 transcript 尚未确认」那条消息的提前呈现，挂载时会摘掉容器里的 `.empty-state`。只看 transcript 时它仍处于欢迎态，于是之后任何一次欢迎态渲染都会把欢迎页插回临时行上方并重放入场动画——新对话首次发送后短暂跳回欢迎页的闪回就是这样产生的（8280767c 引入 DOM 临时行时漏了这半条事实）。
+
+**判定只认登记表，不认 DOM 类名**：临时行与它将来要变成的正式 user 行类名完全相同（`message-row user`），不存在能区分二者的类名约定。因此「临时行不算历史行」「临时行可见时欢迎页不重建」这类判定一律以渲染器的登记表为准，测试也必须经 `pushOptimisticUserEcho` 真实入口创建临时行，不能手造一行塞进容器。
+
+**移除的四类入口**（全部经 `removeOptimisticEcho`，因此恢复逻辑只写一处）：发送失败或被拒（`persistent-input.js` 在 `finally` 里取消回显）、仅暂存未送达、让位给排队气泡（`markQueued` / `judgeThreadEcho`）、宽限期到期（`expireThreadEcho`）。移除时若会话已有对话消息（非欢迎态），不补画欢迎页。
+
+**三处例外（`restoreWelcome: false`）**，都会与恢复逻辑互相干扰，必须在调用点显式声明：
+
+- **挂载失败回滚**（`pushOptimisticUserEcho` 的 catch）：它自己把挂载时摘下的占位插回原位，若移除路径再重建一次就会出现两个 `.empty-state`；插回之后补叫一次 `renderChatEmptyState()` 会被内容级去重短路，两类占位状态（摘过 / 没摘过）都只留一个欢迎页元素。
+- **reconcile 的 isConnected 清理**：这条路径属于全量重建之后——容器刚被重写，视图由调用方的渲染决定，补画欢迎页只会被覆盖，有历史行时还会盖掉正文。
+- **会话切换清理**（`render()` 开头的上下文键比对）：紧随其后的渲染会决定整个视图，中途补画上一个会话的欢迎页只是白写一次 `innerHTML`。
+
+临时行自身的呈现、权威性、收敛与有界生命周期见 [input-area-behavioral-contract.md §6.1 发送](../protocols/input-area-behavioral-contract.md)（线程路径的即时回显）。
+
 ### 转场边界：增量追加的前提是容器已有历史行（2026-10-20）
 
 欢迎态转发只覆盖"仍在欢迎态"的 append；首条 user 消息到达后 `shouldShowChatWelcome` 已为 false，`appendNewMessages()` 走增量路径——但容器里只有欢迎页 DOM，`[0, startIndex)` 的系统前缀从未物化，末尾签名却被记成"完整已渲染"。此后显示过程切换（只切类）与同数据全量 render（签名去重跳过）都无法恢复，用户滚到绝对顶部也看不到系统提示词，直到某次签名变化的全量重建。
 
-守卫（chat-renderer.js `appendNewMessages()`，与欢迎态转发、错误组升级同族）：`startIndex > 0` 且容器无历史行（排除 `.optimistic-user-echo` 覆盖层——echo 不算历史行，全量重建后由 reconcile 的 isConnected 清理兜底）时升级 `render()` 全量构建。任何新增的增量 DOM 路径都要遵守同一前提：**渲染签名必须始终描述容器实际呈现的消息列表**，否则签名去重会把缺失的 DOM 判定为"已渲染"。
+守卫（chat-renderer.js `appendNewMessages()`，与欢迎态转发、错误组升级同族）：`startIndex > 0` 且容器无历史行（排除乐观临时行——临时行与正式 user 行类名相同，判定按渲染器的 `_optimisticEchoRows` 登记表，见上一节；echo 不算历史行，全量重建后由 reconcile 的 isConnected 清理兜底）时升级 `render()` 全量构建。任何新增的增量 DOM 路径都要遵守同一前提：**渲染签名必须始终描述容器实际呈现的消息列表**，否则签名去重会把缺失的 DOM 判定为"已渲染"。
 
 ---
 
