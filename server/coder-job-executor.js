@@ -290,10 +290,15 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
       function startExecution(grant, resume) {
         startingJob = true;
         admitted.set(runtime, { targetThreadId: threadId, runtimeIdentity });
+        // 批次追加指令随首轮一起下发（ADR-0063 2026-12-05 第二批）。续跑不带：
+        // 续跑以已验证检查点为前提，而检查点只能由已启动的执行产生；执行中
+        // 追加的指令是线程指令，按线程指令的恢复语义到达新 head。
+        const supplements = resume ? [] : ledger.batchedSupplements(grant.job.jobId);
         // A lost response never gives permission to start this grant again.
         startReply = control(runtime, 'start', {
           runtimeIdentity, threadId, headGeneration: core.headGeneration(current),
           jobId: grant.job.jobId, executionId: grant.executionId, instruction: grant.job.request.instruction,
+          ...(supplements.length > 0 ? { supplements } : {}),
           ...(resume ? { resume: true } : {}),
         });
       }

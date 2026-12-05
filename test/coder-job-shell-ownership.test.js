@@ -43,9 +43,12 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
     async () => { busy.resolve(); await release.promise; return 'ordinary reply'; },
     () => 'ordinary Shell reply',
     () => {
+      // 工单轮现在在步骤边界消费会话输入（ADR-0063 2026-12-05 第二批）：
+      // 第一条回复排入一条普通输入，下一步并入同一轮，由第二条回复收尾。
       ordinaryMail.push({ text: 'ordinary input during owned wakeup', source: 'web' });
-      return 'real job result';
+      return 'premature job reply during wakeup';
     },
+    () => 'real job result',
   ];
   const agent = new Agent({ llm: { chat: async messages => {
     modelInputs.push(messages.at(-1).content);
@@ -120,7 +123,11 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
     assert.doesNotMatch(modelInputs[5], /owned command/);
     assert.match(modelInputs[6], /owned command/);
     assert.doesNotMatch(modelInputs[6], /foreign command/);
-    assert.equal(ordinaryMail[0]?.text, 'ordinary input during owned wakeup');
+    // 步骤边界并入的输入没有新开一轮：它被同一工单轮消费（模型上下文里出现
+    // 其正文），工单结果仍是该轮的最后一条自有回复。
+    assert.equal(modelInputs.length, 8);
+    assert.match(modelInputs[7], /ordinary input during owned wakeup/);
+    assert.deepEqual(ordinaryMail, [], 'the queued input was consumed inside the job turn');
   } finally {
     release.resolve();
     foreign.emit('close', 0);

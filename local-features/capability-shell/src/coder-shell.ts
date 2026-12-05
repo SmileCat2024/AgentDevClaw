@@ -27,7 +27,7 @@
 
 import type { BackgroundAccess } from '@agentdevjs/core';
 import type { CoderMonitor } from './coder-monitor.js';
-import { describeDispatch, type CoderJobClient } from './coder-job-shell.js';
+import { describeDispatch, describeSupplement, type CoderJobClient } from './coder-job-shell.js';
 
 /** 落定报文附带的事件尾条数（取证用，防长文本撑爆上下文）。 */
 const TAIL_EVENT_COUNT = 5;
@@ -476,6 +476,12 @@ export function createThreadsAdapter(deps: {
         if (deps.jobs) {
           context?.signal?.throwIfAborted();
           const receipt = await deps.jobs('submit', { targetThreadId: threadId, requestKey: idempotencyKey, instruction: text, dispatchOnly });
+          if ('appended' in receipt) {
+            // 追加指令不产生新工单：等待登记用所属工单号，与普通派发同一机制。
+            // dispatch-only 不登记——结果照样随该工单自动通知。
+            if (!dispatchOnly) deps.holdJob?.(receipt.appended.jobId);
+            return describeSupplement(threadId, receipt.appended, { dispatchOnly });
+          }
           if (!('legacy' in receipt)) {
             const commandId = receipt.jobId;
             // 默认派发：本轮等结果，此刻就登记。dispatch-only：不挂起本轮，

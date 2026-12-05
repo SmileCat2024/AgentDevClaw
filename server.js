@@ -902,6 +902,7 @@ function assembleCoderJobExecutor() {
   const ledger = openCoderJobLedger(coderJobWorkspace);
   coderJobLedger = ledger;
   coderJobDispatch = createCoderJobDispatch({ ledger, core: threadControl.core, archive: threadControl.archive,
+    deliver: threadId => threadIntegration.tryDeliver(threadId),
     isCurrentRuntime: runtime => connectedJobRuntime(runtime.agentId, runtime.selectedSessionId) === runtime,
     isAccepting: () => process.env.CLAW_CODER_JOB_ADMISSION_PAUSED !== '1',
     supportsTransport: async (_source, target) => {

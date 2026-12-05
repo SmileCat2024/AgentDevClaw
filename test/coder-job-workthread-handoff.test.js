@@ -25,7 +25,7 @@ test('a conversation-only Coder can change heads without job IPC', async () => {
     const source = await core.start({ sessionRef: { agentId: 'programming-helper', sessionId: 'origin' } });
     const caller = { agentId: source.agentId, sessionId: source.headSessionId };
     const dispatch = createCoderJobDispatch({ ledger, core, archive, isCurrentRuntime: rt => rt === caller,
-      supportsTransport: async () => true });
+      supportsTransport: async () => true, deliver: async () => {} });
     const host = createCoderJobExecutor({ ledger, core, archive,
       getRuntime: () => assert.fail('ordinary succession does not depend on job transport') });
     const begun = await core.beginSessionHandoff({ threadId, fromSessionId: 'first', reason: 'trim' });

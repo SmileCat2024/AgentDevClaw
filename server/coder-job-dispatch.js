@@ -1,4 +1,5 @@
 import { appendCommand, createCommandRecord, pruneCommands } from '@agentdevjs/core';
+import { ThreadNotFoundError } from './thread-control/thread-store.js';
 
 // Trusted host entry point. The caller supplies the identity of the actual
 // requesting runtime, not a recipient selected by tool arguments.
@@ -53,7 +54,22 @@ export function createCoderJobDispatchIPC({ dispatch, resolveRuntime, resolveExe
   };
 }
 
-export function createCoderJobDispatch({ ledger, core, archive, isCurrentRuntime, supportsTransport, isAccepting = () => true }) {
+// ADR-0063 2026-12-05 第二批 §1「追加指令」：让 Coder 知道这条输入是对当前
+// 工单的补充，而不是一条新的待办。工单尚未开始时由 runtime 另外拼装抬头。
+const supplementHeader = jobId => `【追加指令｜工单 ${jobId}】来自派发方的补充要求，与你正在执行的工单属于同一件事，一并完成，不需要单独回复确认。
+`;
+
+// 执行中追加指令的线程指令幂等键：由追加指令编号派生。不用请求键——框架给
+// 线程指令保留 `reissue-` 前缀（appendCommand 对未豁免的保留前缀抛
+// invalid_request），请求键可能正好落在其中；派生键也不会撞上线程上其他指令
+// 的键，重试时稳定。
+const supplementCommandKey = supplementId => `coder-supplement:${supplementId}`;
+
+// 追加指令入箱后的投递触发由宿主注入：线程指令路由（appendLegacy 的调用点）
+// 入箱后走同一个投递消费面（含失败退避与滞留水位告警），本处不另开旁路。
+// head runtime 不在时指令保持 pending 等下一个触发点；投递结果不改受理事实。
+export function createCoderJobDispatch({ ledger, core, archive, isCurrentRuntime, supportsTransport, deliver,
+  isAccepting = () => true }) {
   function legacyTarget(thread, transport) {
     return !ledger.ownsExecutionTarget(thread.threadId) && (transport === 'container'
       || (transport === true && thread.commands?.some(command => command.source === 'coder_shell')));
@@ -96,36 +112,93 @@ export function createCoderJobDispatch({ ledger, core, archive, isCurrentRuntime
       const input = { recipientThreadId, targetThreadId, requestKey, instruction, priorJobId, dispatchOnly };
       let submitted;
       let legacy = false;
+      let deliverTarget = null;
       // Reading an existing receipt does not need the original target to be
       // open or even present. The current sender must still own its thread.
       const recoverReceipt = records => {
         assertCaller(records.get(recipientThreadId), caller);
         submitted = ledger.lookupSubmission(input);
       };
+      // 执行中追加指令的受理分两步落盘：账本事务先提交，线程指令随后写入。
+      // 两步之间中断（或线程写入本身失败）会留下「账本有记录、线程没指令」
+      // 的状态，而同键重试本来只返回原回执——这条指令就再也进不了会话。
+      // 已有回执时补写一次，正文与来源与首次受理相同，键由追加指令编号派生。
+      const backfillSupplement = target => {
+        const { supplementId, jobId } = submitted.appended;
+        const key = supplementCommandKey(supplementId);
+        const commands = Array.isArray(target.commands) ? target.commands : [];
+        // appendCommand 只对 pending / delivered 判重，同键指令已到终态时会
+        // 再追加一条；这里按派生键查任意状态，存在即视为无需补写。
+        if (commands.some(command => command.idempotencyKey === key)) return;
+        // 目标线程已 closed 或处于 deleting 窗口时不可再写入，受理事实保持原样。
+        if (target.status === 'closed' || target.deleting) return;
+        appendCommand(target, createCommandRecord({ threadId: targetThreadId, kind: 'user_message',
+          text: `${supplementHeader(jobId)}${instruction}`, source: 'coder_shell', idempotencyKey: key }));
+        pruneCommands(target);
+        deliverTarget = targetThreadId;
+      };
       await withThreads([recipientThreadId], recoverReceipt);
-      if (submitted) return submitted;
+      // 工单与批次追加的回执不需要碰目标线程，照旧立即返回。
+      if (submitted && submitted.appended?.mode !== 'input') return submitted;
       // A fixed lock order also allows the delete guard to order any new
       // admission before or after the durable deleting marker on either thread.
-      await withThreads([recipientThreadId, targetThreadId].sort(), async records => {
-        const source = records.get(recipientThreadId);
-        const target = records.get(targetThreadId);
-        recoverReceipt(records);
-        if (submitted) return;
-        if (target.workspaceId !== 'coder') refuse('invalid_coder_target');
-        await assertAdmissible(source);
-        await assertAdmissible(target, { allowQueueDuringSuccession: true });
-        const supported = await supportsTransport(source, target);
-        assertCaller(source, caller);
-        // The host chooses the lane before accepting anything. Never fall
-        // back after a timeout, pause, conflict or uncertain receipt.
-        if (legacyTarget(target, supported)) {
-          legacy = true;
-          return;
-        }
-        if (supported !== true) refuse('coder_job_transport_unavailable');
-        if (!isAccepting()) refuse('coder_job_admission_paused');
-        submitted = ledger.submit(input);
-      });
+      try {
+        await withThreads([recipientThreadId, targetThreadId].sort(), async held => {
+          const source = held.get(recipientThreadId);
+          const target = held.get(targetThreadId);
+          recoverReceipt(held);
+          // 回执即受理事实：进入受理校验之前补写可能缺失的线程指令。
+          if (submitted) {
+            // 工单回执不碰目标线程（此时目标已不可用也照常返回）。
+            if (submitted.appended?.mode === 'input') backfillSupplement(target);
+            return;
+          }
+          if (target.workspaceId !== 'coder') refuse('invalid_coder_target');
+          await assertAdmissible(source);
+          await assertAdmissible(target, { allowQueueDuringSuccession: true });
+          const supported = await supportsTransport(source, target);
+          assertCaller(source, caller);
+          // The host chooses the lane before accepting anything. Never fall
+          // back after a timeout, pause, conflict or uncertain receipt.
+          if (legacyTarget(target, supported)) {
+            legacy = true;
+            return;
+          }
+          if (supported !== true) refuse('coder_job_transport_unavailable');
+          if (!isAccepting()) refuse('coder_job_admission_paused');
+          // 追加判定只在「不是显式重新施工」时进行：priorJobId 表示新建工单
+          // 并关联原单，永远按新工单受理（ADR-0063 §1「追加指令」）。
+          const appended = priorJobId === undefined || priorJobId === null
+            ? ledger.appendSupplement(input) : null;
+          if (appended) {
+            // 执行中的追加指令走线程既有的指令通道：写线程记录，由投递链路
+            // 送进会话输入队列。批次追加随工单下发，不写线程指令。
+            submitted = appended;
+            if (appended.appended.mode === 'input') {
+              appendCommand(target, createCommandRecord({
+                threadId: targetThreadId, kind: 'user_message',
+                text: `${supplementHeader(appended.appended.jobId)}${instruction}`,
+                source: 'coder_shell',
+                idempotencyKey: supplementCommandKey(appended.appended.supplementId),
+              }));
+              pruneCommands(target);
+              deliverTarget = targetThreadId;
+            }
+            return;
+          }
+          submitted = ledger.submit(input);
+        });
+      } catch (error) {
+        // 读取既有回执不要求目标线程仍然可用：目标已不存在时返回原回执。
+        // 收件线程消失是另一回事（调用方已不属于任何线程），其余错误也照常
+        // 抛出。加锁顺序按 id 排序，故用收件线程是否仍在区分两种情况。
+        if (submitted?.appended?.mode !== 'input' || !(error instanceof ThreadNotFoundError)) throw error;
+        if (!(await core.getThread(recipientThreadId))) throw error;
+      }
+      // 投递入口由宿主注入（与 appendLegacy 的调用方同一条消费面）：入箱后
+      // 尝试一次投递，head runtime 不在时指令保持 pending 等下一个触发点。
+      // 投递结果不改受理事实——指令已持久化。
+      if (deliverTarget) await deliver(deliverTarget);
       return legacy ? { legacy: true } : submitted;
     },
     async appendLegacy({ threadId, text, idempotencyKey }) {

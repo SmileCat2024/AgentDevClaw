@@ -22,7 +22,10 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
     grant.turns.add(turn.id);
     ownedTurns.set(turn.id, grant);
     try {
-      const entry = arbiter.enqueue({ ...turn, consumeQueuedInputs: false, deferOnDenied: false });
+      // 工单轮与普通轮一样在步骤边界消费会话输入（ADR-0063 2026-12-05 第二
+      // 批）。报告来源隔离不依赖它：结果只取自有轮次的最后一条回复，
+      // 步骤边界并入的输入既不新开轮次，也不获得结果发布权。
+      const entry = arbiter.enqueue({ ...turn, deferOnDenied: false });
       // clearQueued resolves the envelope without emitting callFinished. Never
       // leave a job waiting forever on a wakeup the arbiter removed.
       if (entry && typeof arbiter.waitForCompletion === 'function') {
@@ -36,6 +39,12 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       grant.turns.delete(turn.id);
       throw error;
     }
+  }
+
+  // 批次追加指令的首轮拼装：与上面的指令属于同一张工单，不单独回复确认。
+  function batchedText(supplements) {
+    const items = supplements.map((entry, index) => `${index + 1}. ${entry.instruction}`).join('\n');
+    return `追加指令（与上面的指令属于同一张工单，一并完成，不需要单独回复确认）：\n${items}`;
   }
 
   return Object.freeze({
@@ -104,7 +113,7 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       }
       return pause;
     },
-    start({ runtimeIdentity: expectedIdentity, threadId, headGeneration, jobId, executionId, instruction, resume }) {
+    start({ runtimeIdentity: expectedIdentity, threadId, headGeneration, jobId, executionId, instruction, resume, supplements = [] }) {
       const identity = agent.getRuntimeInputIdentity();
       if (expectedIdentity !== runtimeIdentity || identity.threadId !== threadId
           || identity.headGeneration !== headGeneration || !identity.sessionId) {
@@ -112,6 +121,12 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       }
       if (typeof jobId !== 'string' || !jobId || typeof executionId !== 'string' || !executionId
           || typeof instruction !== 'string' || !instruction.trim()) {
+        return { ok: false, error: 'coder_job_invalid_grant' };
+      }
+      // 批次追加指令（工单尚未开始时受理的）：形状不对按非法授权拒绝，不猜测。
+      if (!Array.isArray(supplements) || supplements.some(entry => !entry
+          || typeof entry.supplementId !== 'string' || !entry.supplementId
+          || typeof entry.instruction !== 'string' || !entry.instruction.trim())) {
         return { ok: false, error: 'coder_job_invalid_grant' };
       }
       if (closed || active || pendingFact || seen.has(executionId) || arbiter.getStatus().status !== 'idle') {
@@ -125,7 +140,7 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
           id: executionId, source: 'coder-job', sourceRef: jobId,
           text: resume
             ? `继续此前的任务。根据接续上下文和已有产物完成剩余事项，不要重复已完成的操作。\n\n原指令：${instruction}`
-            : instruction,
+            : supplements.length === 0 ? instruction : `${instruction}\n\n${batchedText(supplements)}`,
         });
       } catch (error) {
         active = null;

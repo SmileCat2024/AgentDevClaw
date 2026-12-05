@@ -19,6 +19,7 @@ import { createCoderShellPolicy } from '../src/coder-policy.js';
 import { createThreadsAdapters } from '../src/coder-shell.js';
 import { runCapabilityShellPipeline, createCapabilityShellTool } from '../src/tool-factory.js';
 import type { FetchLike } from '../src/coder-shell.js';
+import type { CoderJobClient, CoderSupplementReceipt } from '../src/coder-job-shell.js';
 
 const POLICY = createCoderShellPolicy();
 
@@ -957,5 +958,83 @@ describe('coder_shell list 检索语法（默认 10 条 + 过滤 flag）', () =>
     const bareFlag = await runCapabilityShellPipeline(POLICY, 'list --dir /some/path', { adapters: {} });
     assert.equal(bareFlag.ok, false);
     assert.equal(bareFlag.rejection?.code, 'arg_rejected', `裸 --dir 应在参数道拒绝: ${bareFlag.rejection?.code}`);
+  });
+});
+
+/**
+ * ADR-0063 §1「追加指令」：目标线程上有本会话尚未结束的工单时，指令作为该工单
+ * 的追加指令并入，不新建工单。回执要让模型知道并入了哪张工单、何时生效。
+ */
+describe('coder_shell send 追加指令回执', () => {
+  const appended = (overrides: Partial<CoderSupplementReceipt['appended']> = {}): CoderSupplementReceipt => ({
+    appended: { supplementId: 'supp-1', jobId: 'job-1', mode: 'input', duplicate: false, ...overrides },
+  });
+  const submitReturning = (receipt: CoderSupplementReceipt) =>
+    (async () => receipt) as unknown as CoderJobClient;
+
+  it('默认派发 + 执行中并入：说明并入哪张工单、下一步骤边界生效，并按所属工单登记等待', async () => {
+    const held: string[] = [];
+    const adapters = createThreadsAdapters({
+      serverOrigin: 'http://test',
+      jobs: submitReturning(appended()),
+      holdJob: (jobId) => { held.push(jobId); },
+      fetchImpl: async () => assert.fail('an appended receipt is never sent over HTTP again'),
+    });
+    const r = await runCapabilityShellPipeline(POLICY, "send wt-1 fix-002 'also handle retries'", { adapters });
+    assert.equal(r.ok, true, r.output);
+    assert.match(r.output, /^appended supp-1 jobId=job-1 mode=input duplicate=false$/m, '首行是稳定可解析的 key=value');
+    assert.match(r.output, /monitoring threadId=wt-1 commandId=job-1/, '按所属工单号登记等待');
+    assert.match(r.output, /并入工单 job-1，没有新工单/);
+    assert.match(r.output, /工单执行中，将在下一个步骤边界并入/);
+    assert.match(r.output, /结果随该工单通知，不另开工单/);
+    assert.doesNotMatch(r.output, /重复追加/, '首次受理不应提到同键重试');
+    assert.deepEqual(held, ['job-1'], '等待登记用所属工单号');
+  });
+
+  it('默认派发 + 尚未开始：说明随工单一起下发', async () => {
+    const held: string[] = [];
+    const adapters = createThreadsAdapters({
+      serverOrigin: 'http://test',
+      jobs: submitReturning(appended({ mode: 'batch' })),
+      holdJob: (jobId) => { held.push(jobId); },
+      fetchImpl: async () => assert.fail('an appended receipt is never sent over HTTP again'),
+    });
+    const r = await runCapabilityShellPipeline(POLICY, "send wt-1 fix-003 'extra scope'", { adapters });
+    assert.equal(r.ok, true, r.output);
+    assert.match(r.output, /^appended supp-1 jobId=job-1 mode=batch duplicate=false$/m);
+    assert.match(r.output, /工单尚未开始，将随工单一起下发/);
+    assert.match(r.output, /结果随该工单通知，不另开工单/);
+    assert.deepEqual(held, ['job-1']);
+  });
+
+  it('--dispatch-only + 执行中：不登记等待，并说明结果仍会自动通知', async () => {
+    const held: string[] = [];
+    const adapters = createThreadsAdapters({
+      serverOrigin: 'http://test',
+      jobs: submitReturning(appended()),
+      holdJob: (jobId) => { held.push(jobId); },
+      fetchImpl: async () => assert.fail('an appended receipt is never sent over HTTP again'),
+    });
+    const r = await runCapabilityShellPipeline(POLICY, "send wt-1 fix-004 'more' --dispatch-only", { adapters });
+    assert.equal(r.ok, true, r.output);
+    assert.match(r.output, /并入工单 job-1，没有新工单/);
+    assert.match(r.output, /dispatch-only：本轮不等待；结果出来后随该工单自动通知/);
+    assert.doesNotMatch(r.output, /monitoring/, 'dispatch-only does not start a wait');
+    assert.deepEqual(held, [], 'dispatch-only 不登记等待');
+  });
+
+  it('同键重试：回执说明没有重复追加，用所属工单号登记', async () => {
+    const held: string[] = [];
+    const adapters = createThreadsAdapters({
+      serverOrigin: 'http://test',
+      jobs: submitReturning(appended({ duplicate: true })),
+      holdJob: (jobId) => { held.push(jobId); },
+      fetchImpl: async () => assert.fail('an appended receipt is never sent over HTTP again'),
+    });
+    const r = await runCapabilityShellPipeline(POLICY, "send wt-1 fix-005 'more'", { adapters });
+    assert.equal(r.ok, true, r.output);
+    assert.match(r.output, /^appended supp-1 jobId=job-1 mode=input duplicate=true$/m);
+    assert.match(r.output, /同键重试：此前已受理这条追加指令，本次没有重复追加/);
+    assert.deepEqual(held, ['job-1']);
   });
 });

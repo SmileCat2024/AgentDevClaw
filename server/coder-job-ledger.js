@@ -187,6 +187,26 @@ const UNIFIED_OUTCOME_SCHEMA = `
   CREATE INDEX jobs_dispatch_lookup ON jobs(recipient_thread_id, target_thread_id, seq);
   PRAGMA user_version = 8;
 `;
+
+// ADR-0063 2026-12-05 第二批：向同一目标线程再次派发时，若发起线程在该目标
+// 上还有一张未结束的自有工单，这条指令是它的追加指令，不新建工单。追加指令
+// 没有独立的结算状态：工单结果覆盖原指令与已并入的追加指令（§1「追加指令」）。
+// mode 记录受理时的生效方式——'batch' 随工单下发，'input' 经会话输入队列并入。
+const SUPPLEMENT_SCHEMA = `
+  CREATE TABLE job_supplements (
+    seq INTEGER PRIMARY KEY,
+    supplement_id TEXT NOT NULL UNIQUE,
+    job_id TEXT NOT NULL REFERENCES jobs(job_id),
+    recipient_thread_id TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    target_thread_id TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('batch', 'input')),
+    UNIQUE (recipient_thread_id, request_key)
+  ) STRICT;
+  CREATE INDEX job_supplements_job ON job_supplements(job_id, seq);
+  PRAGMA user_version = 9;
+`;
 const viewSql = `SELECT j.*, f.state AS followup_state, f.reason AS followup_reason, f.review AS followup_review,
     f.grant_id AS followup_grant_id, f.owner AS followup_owner, f.job_id IS NOT NULL AS accepted,
     r.payload AS registered_report
@@ -296,8 +316,9 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           });
         } finally { db.exec('PRAGMA foreign_keys = ON'); }
       }
+      if (version() === 8) transaction(() => { if (version() === 8) db.exec(SUPPLEMENT_SCHEMA); });
     }
-    if (version() !== 8) refuse('unsupported_schema');
+    if (version() !== 9) refuse('unsupported_schema');
 
     const byId = db.prepare(`${viewSql} WHERE j.job_id = ?`);
     const required = (jobId) => byId.get(jobId) ?? refuse('unknown_job');
@@ -316,9 +337,26 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           || existing.prior_job_id !== priorJobId) refuse('request_conflict');
       return { jobId: existing.job_id, duplicate: true };
     }
+    // 追加指令沿用工单的幂等规则：同键同内容返回原回执，同键异内容冲突。
+    // 回执形状与首次受理一致（`{ appended: … }`），重试不会变成新工单。
+    function submittedSupplement({ recipientThreadId, requestKey, targetThreadId, priorJobId = null }, instruction) {
+      const existing = supplementByKey.get(recipientThreadId, requestKey);
+      if (!existing) return null;
+      // 追加指令没有原单关联，带 priorJobId 的同键请求只能是另一个请求。
+      if (priorJobId !== null || existing.target_thread_id !== targetThreadId
+          || existing.instruction !== instruction) refuse('request_conflict');
+      return { appended: { supplementId: existing.supplement_id, jobId: existing.job_id,
+        mode: existing.mode, duplicate: true } };
+    }
     const insert = db.prepare(`INSERT INTO jobs
       (job_id, recipient_thread_id, request_key, target_thread_id, request, prior_job_id, observed) VALUES (?, ?, ?, ?, ?, ?, ?)`);
     const lastDispatch = db.prepare(`${viewSql} WHERE j.recipient_thread_id = ? AND j.target_thread_id = ? ORDER BY j.seq DESC LIMIT 1`);
+    const supplementByKey = db.prepare('SELECT * FROM job_supplements WHERE recipient_thread_id = ? AND request_key = ?');
+    const insertSupplement = db.prepare(`INSERT INTO job_supplements
+      (supplement_id, job_id, recipient_thread_id, request_key, target_thread_id, instruction, mode)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    const batchedByJob = db.prepare(`SELECT supplement_id, instruction FROM job_supplements
+      WHERE job_id = ? AND mode = 'batch' ORDER BY seq`);
     const observeJob = db.prepare('UPDATE jobs SET observed = 1 WHERE job_id = ?');
     const requestCancellation = db.prepare('UPDATE jobs SET cancellation_reason = ? WHERE job_id = ?');
     const checkpointByExecution = db.prepare('SELECT * FROM execution_checkpoints WHERE execution_id = ?');
@@ -666,7 +704,43 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           return view(row);
         });
       },
-      lookupSubmission(input) { return submittedJob(input, dispatchRequest(input)); },
+      lookupSubmission(input) {
+        const request = dispatchRequest(input);
+        return submittedJob(input, request) ?? submittedSupplement(input, JSON.parse(request).instruction);
+      },
+
+      // ADR-0063 2026-12-05 第二批 §1「追加指令」：受理事务内判定去向。命中
+      // 返回 `{ appended: { supplementId, jobId, mode } }`；不命中返回 null，
+      // 由调用方按新工单受理。最近一张工单是历史上该发起方在此目标上的最后一
+      // 张（可能已结束），只有未结束的自有工单才接受追加。
+      appendSupplement(input) {
+        const { recipientThreadId, requestKey, targetThreadId } = input;
+        const request = dispatchRequest(input);
+        const instruction = JSON.parse(request).instruction;
+        return transaction(() => {
+          const duplicate = submittedSupplement(input, instruction);
+          if (duplicate) return duplicate;
+          if (byKey.get(recipientThreadId, requestKey)) refuse('request_conflict');
+          // 「需核对」的目标线程不接收任何新指令，追加指令也不收（ADR-0063
+          // §1「追加指令」）。不能靠「未命中就按新工单受理」兜住这一步：排队
+          // 中的自有工单本身可以追加，而占用执行槽的是另一张需核对的工单。
+          if (active.get(targetThreadId)?.state === 'uncertain') refuse('coder_target_needs_review');
+          const latest = lastDispatch.get(recipientThreadId, targetThreadId);
+          const mode = latest?.state === 'queued' ? 'batch'
+            : latest?.state === 'running' && latest.cancellation_reason === null ? 'input' : null;
+          if (mode === null) return null;
+          const supplementId = randomUUID();
+          insertSupplement.run(supplementId, latest.job_id, recipientThreadId, requestKey,
+            targetThreadId, instruction, mode);
+          return { appended: { supplementId, jobId: latest.job_id, mode, duplicate: false } };
+        });
+      },
+
+      // 工单尚未开始时随工单一起下发的追加指令，按受理顺序。
+      batchedSupplements(jobId) {
+        return batchedByJob.all(id(jobId, 'job_id'))
+          .map(row => ({ supplementId: row.supplement_id, instruction: row.instruction }));
+      },
 
       submit(input) {
         const { recipientThreadId, requestKey, targetThreadId, priorJobId = null } = input;
@@ -674,6 +748,10 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
         return transaction(() => {
           const existing = submittedJob(input, request);
           if (existing) return existing;
+          // 同一个键只能代表一次受理，不分工单与追加指令（§1「追加指令」：
+          // 追加指令沿用工单的幂等规则）。派发明细先查追加指令，走到这里说明
+          // 内容或原单不同，按冲突拒绝而不是再受理一次。
+          if (supplementByKey.get(recipientThreadId, requestKey)) refuse('request_conflict');
           if (priorJobId !== null) {
             const prior = byId.get(priorJobId);
             if (prior?.recipient_thread_id !== recipientThreadId) refuse('coder_job_not_found');

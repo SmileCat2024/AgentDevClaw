@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { openCoderJobLedger } from '../server/coder-job-ledger.js';
 
@@ -548,3 +549,137 @@ test('deletion is blocked exactly while a job owes the thread a notification', (
     assert.equal(ledger.hasUnsettledThreadJobs('origin'), true, 'the recipient stays until the result is processed');
     close(ledger);
   }));
+
+// ADR-0063 2026-12-05 第二批 §1「追加指令」：账本在受理事务内判定去向。
+// 追加指令没有结算状态，只记录受理事实与生效方式（batch / input）。
+function supplementLedger(run) {
+  const dir = mkdtempSync(join(tmpdir(), 'claw-job-supplement-'));
+  const ledger = openCoderJobLedger(dir);
+  try { return run({ ledger, dir }); }
+  finally { ledger.close(); rmSync(dir, { recursive: true, force: true }); }
+}
+const supplementInput = (fields = {}) => ({ recipientThreadId: 'origin', targetThreadId: 'coder',
+  requestKey: 'supplement', instruction: 'also cover the edge case', ...fields });
+const coderTarget = { targetThreadId: 'coder', runtimeIdentity: 'runtime' };
+
+test('a supplement joins a queued job and a running job without a cancellation request', () => supplementLedger(({ ledger }) => {
+  const { jobId } = ledger.submit(request);
+  const queued = ledger.appendSupplement(supplementInput());
+  assert.deepEqual({ jobId: queued.appended.jobId, mode: queued.appended.mode }, { jobId, mode: 'batch' });
+  assert.equal(queued.appended.duplicate, false);
+
+  ledger.admitExecutionTarget(coderTarget);
+  ledger.claimNext(coderTarget);
+  const running = ledger.appendSupplement(supplementInput({ requestKey: 'supplement-running' }));
+  assert.deepEqual({ jobId: running.appended.jobId, mode: running.appended.mode }, { jobId, mode: 'input' });
+  assert.equal(ledger.get(jobId).state, 'running', 'appending never changes the job state');
+}));
+
+// The remaining states have no open own job to append to: a running job with a
+// pending cancellation request, a finished job (completed / failed / canceled),
+// and a job under review. Each returns null so the caller accepts a new job
+// (review is refused earlier by `submit`).
+test('a supplement is not appended to a canceling, finished or reviewed job', () => supplementLedger(({ ledger }) => {
+  assert.equal(ledger.appendSupplement(supplementInput()), null, 'no job yet: the dispatch accepts a new one');
+
+  const first = ledger.submit(request);
+  ledger.admitExecutionTarget(coderTarget);
+  const grant = ledger.claimNext(coderTarget);
+  ledger.requestCancellation({ jobId: first.jobId, recipientThreadId: 'origin', reason: 'stop' });
+  assert.equal(ledger.appendSupplement(supplementInput({ requestKey: 'canceling' })), null,
+    'a cancellation request makes further instructions a new job');
+  ledger.confirmCancellation({ jobId: first.jobId, executionId: grant.executionId });
+  assert.equal(ledger.appendSupplement(supplementInput({ requestKey: 'canceled' })), null,
+    'a canceled job takes no supplements');
+
+  const completed = ledger.submit({ ...request, requestKey: 'second' });
+  const completedGrant = ledger.claimNext(coderTarget);
+  ledger.registerExecutionReport({ ...coderTarget, jobId: completed.jobId, executionId: completedGrant.executionId,
+    outcome: 'completed', report: 'done' });
+  ledger.finish({ jobId: completed.jobId, executionId: completedGrant.executionId });
+  assert.equal(ledger.appendSupplement(supplementInput({ requestKey: 'completed' })), null,
+    'a completed job takes no supplements');
+
+  // 目标线程处于「需核对」时不接收任何新指令：追加指令也一样被拒绝，而
+  // 不是退回「按新工单受理」——否则排队中的自有工单会成为绕开评审闸门的
+  // 入口（ADR-0063 §1「追加指令」）。
+  const reviewed = ledger.submit({ ...request, requestKey: 'third' });
+  const reviewedGrant = ledger.claimNext(coderTarget);
+  ledger.markExecutionUncertain({ jobId: reviewed.jobId, executionId: reviewedGrant.executionId, reason: 'lost runtime' });
+  assert.throws(() => ledger.appendSupplement(supplementInput({ requestKey: 'reviewed' })),
+    { code: 'coder_target_needs_review' });
+  assert.throws(() => ledger.submit({ ...request, requestKey: 'fourth' }), { code: 'coder_target_needs_review' },
+    'review still refuses new admission');
+}));
+
+// 拒绝的判定依据是「目标线程被另一张需核对的工单占着执行槽」，不是发起线程
+// 自己的工单状态：A 在该目标上最近一张自有工单仍在排队（本可以追加），占槽的
+// 是 B 的工单，且 B 的工单转为需核对。此时 A 的追加也必须被拒绝，否则排队中的
+// 自有工单会成为绕开核对闸门的入口。
+test('a queued own job cannot accept a supplement while another thread\'s job holds the slot under review',
+  () => supplementLedger(({ ledger }) => {
+    const otherRequest = { ...request, recipientThreadId: 'other-origin', requestKey: 'other-key' };
+    const occupied = ledger.submit(otherRequest);
+    const own = ledger.submit(request);
+    assert.equal(ledger.get(own.jobId).state, 'queued');
+    ledger.admitExecutionTarget(coderTarget);
+    const grant = ledger.claimNext(coderTarget);
+    assert.equal(grant.job.jobId, occupied.jobId, 'the other thread holds the execution slot');
+    ledger.markExecutionUncertain({ jobId: occupied.jobId, executionId: grant.executionId, reason: 'lost runtime' });
+    assert.equal(ledger.get(own.jobId).state, 'queued', 'own work is still queued, not the review holder');
+
+    assert.throws(() => ledger.appendSupplement(supplementInput()), { code: 'coder_target_needs_review' });
+    assert.throws(() => ledger.appendSupplement(supplementInput({ recipientThreadId: 'other-origin' })),
+      { code: 'coder_target_needs_review' }, 'the review holder takes no supplement either');
+  }));
+
+test('supplement idempotency: the same key returns its receipt, a different body or a job key conflicts', () => supplementLedger(({ ledger }) => {
+  ledger.submit(request);
+  const first = ledger.appendSupplement(supplementInput());
+  assert.deepEqual(ledger.appendSupplement(supplementInput()), { appended: { ...first.appended, duplicate: true } });
+  assert.throws(() => ledger.appendSupplement(supplementInput({ instruction: 'different' })), { code: 'request_conflict' });
+  assert.throws(() => ledger.appendSupplement(supplementInput({ targetThreadId: 'other-coder' })), { code: 'request_conflict' });
+  // A request key already used by a job cannot address a supplement, and vice versa.
+  assert.throws(() => ledger.appendSupplement(supplementInput({ requestKey: 'key' })), { code: 'request_conflict' });
+  assert.equal(ledger.lookupSubmission({ ...request, requestKey: 'key', instruction: 'make it work' }).duplicate, true);
+  assert.deepEqual(ledger.lookupSubmission(supplementInput()), { appended: { ...first.appended, duplicate: true } });
+  assert.throws(() => ledger.submit({ ...supplementInput() }), { code: 'request_conflict' },
+    'a supplement key cannot be reused to accept a job');
+}));
+
+test('batchedSupplements returns only batch supplements in acceptance order', () => supplementLedger(({ ledger }) => {
+  const { jobId } = ledger.submit(request);
+  const second = ledger.appendSupplement(supplementInput({ requestKey: 'second', instruction: 'second' }));
+  const first = ledger.appendSupplement(supplementInput({ requestKey: 'first', instruction: 'first' }));
+  ledger.admitExecutionTarget(coderTarget);
+  ledger.claimNext(coderTarget);
+  ledger.appendSupplement(supplementInput({ requestKey: 'third', instruction: 'third' }));
+  assert.deepEqual(ledger.batchedSupplements(jobId), [
+    { supplementId: second.appended.supplementId, instruction: 'second' },
+    { supplementId: first.appended.supplementId, instruction: 'first' },
+  ]);
+  assert.deepEqual(ledger.batchedSupplements('another-job'), []);
+}));
+
+test('upgrading a v8 ledger to v9 keeps old jobs readable and repeats idempotently', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'claw-job-upgrade-'));
+  try {
+    const before = openCoderJobLedger(dir);
+    const { jobId } = before.submit(request);
+    before.close();
+    // Drop the new table and rewind the marker: this is the on-disk shape a
+    // ledger from before the revision leaves behind.
+    const raw = new DatabaseSync(join(dir, 'jobs.db'));
+    raw.exec('DROP TABLE job_supplements; PRAGMA user_version = 8;');
+    raw.close();
+    const upgraded = openCoderJobLedger(dir);
+    assert.equal(upgraded.get(jobId).request.instruction, 'make it work');
+    const receipt = upgraded.appendSupplement(supplementInput());
+    assert.equal(receipt.appended.jobId, jobId);
+    upgraded.close();
+    const reopened = openCoderJobLedger(dir);
+    assert.deepEqual(reopened.batchedSupplements(jobId),
+      [{ supplementId: receipt.appended.supplementId, instruction: supplementInput().instruction }]);
+    reopened.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

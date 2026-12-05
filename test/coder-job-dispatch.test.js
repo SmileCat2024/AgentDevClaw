@@ -23,10 +23,14 @@ async function fixture(run) {
     const caller = { agentId: source.agentId, sessionId: source.headSessionId };
     const otherCaller = { agentId: branch.agentId, sessionId: branch.headSessionId };
     const live = new Set([caller, otherCaller]);
+    // 投递入口由宿主注入；夹具记录调用以便断言「只在真的写入新指令时投递」。
+    const delivered = [];
+    const deliver = async threadId => { delivered.push(threadId); };
     const dispatch = (supportsTransport = async () => true, isAccepting) => createCoderJobDispatch({ ledger, core, archive,
-      isCurrentRuntime: runtime => live.has(runtime), supportsTransport, isAccepting });
+      deliver, isCurrentRuntime: runtime => live.has(runtime), supportsTransport, isAccepting });
     const input = { targetThreadId: target.threadId, requestKey: 'one', instruction: 'work' };
-    await run({ baseDir, ledger, core, archive, control, board, caller, otherCaller, source, branch, target, dispatch, input, live });
+    await run({ baseDir, ledger, core, archive, control, board, caller, otherCaller, source, branch, target,
+      dispatch, input, live, delivered });
   } finally {
     ledger.close();
     rmSync(baseDir, { recursive: true, force: true });
@@ -175,6 +179,9 @@ test('IPC receipt loss and retry preserve one job, and another runtime cannot re
       }
       assert.equal(ledger.listForPanel(source.threadId).length, before + 1);
     }
+    // A second dispatch to the same target would now be a supplement (ADR-0063
+    // 2026-12-05 第二批). Close this sample's job so the next one starts clean.
+    ledger.cancelQueued({ jobId, recipientThreadId: source.threadId, report: 'sample cleanup' });
   }), { seed: 6303, numRuns: 25 });
 }));
 
@@ -260,11 +267,15 @@ test('dispatch-only jobs are delivered like any other; only the tracked list wai
   const { caller, target, source, input, ledger, dispatch } = env;
   const host = dispatch();
   const silent = await host.submit(caller, { ...input, dispatchOnly: true });
-  const watched = await host.submit(caller, { ...input, requestKey: 'watched', dispatchOnly: true });
+  // A second dispatch to the same target would become a supplement of the open
+  // job (ADR-0063 2026-12-05 第二批), so the tracked job goes to another target.
+  const second = await startCoderThread({ core: env.core }, 'target-2');
+  const watched = await host.submit(caller, { ...input, requestKey: 'watched', dispatchOnly: true,
+    targetThreadId: second.threadId });
   // The list shows the jobs the sender waits for: dispatch-only alone does not
   // qualify, an explicit watch does.
   assert.deepEqual(await host.list(caller), []);
-  assert.equal((await host.watch(caller, { targetThreadId: target.threadId })).commandId, watched.jobId);
+  assert.equal((await host.watch(caller, { targetThreadId: second.threadId })).commandId, watched.jobId);
   assert.deepEqual((await host.list(caller)).map(row => row.jobId), [watched.jobId]);
   for (const job of [silent, watched]) ledger.cancelQueued({ jobId: job.jobId, recipientThreadId: source.threadId, report: `report-${job.jobId}` });
   // Delivery does not depend on the list: both published results are owed to
@@ -312,4 +323,207 @@ test('a legacy dispatch record is not converted into or replayed as a durable jo
   assert.notEqual(next.command.commandId, command.commandId);
   assert.deepEqual(ledger.executionWorkTargets(), []);
   assert.equal((await core.getThread(target.threadId)).commands[0].commandId, command.commandId);
+}));
+
+// ADR-0063 2026-12-05 第二批 §1「追加指令」：再向同一目标线程派发时，若发起
+// 线程在该目标上还有未结束的自有工单，这条指令成为它的追加指令，不新建工单。
+const appendedHeader = /^【追加指令｜工单 .+】/;
+
+test('a second dispatch during execution becomes an input supplement on the thread', () => fixture(async env => {
+  const { ledger, caller, target, input, dispatch } = env;
+  const host = dispatch();
+  const { jobId } = await host.submit(caller, input);
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  ledger.claimNext(binding);
+  const before = (await env.core.getThread(target.threadId)).commands.length;
+
+  const receipt = await host.submit(caller, { ...input, requestKey: 'more', instruction: 'also handle retries' });
+  assert.equal(receipt.appended.jobId, jobId, 'the instruction joins the running job');
+  assert.equal(receipt.appended.mode, 'input');
+  assert.equal(receipt.appended.duplicate, false);
+  assert.equal(ledger.listForPanel(env.source.threadId).length, 1, 'no second job was accepted');
+
+  const thread = await env.core.getThread(target.threadId);
+  assert.equal(thread.commands.length, before + 1, 'the supplement became a thread command');
+  const command = thread.commands.at(-1);
+  assert.equal(command.source, 'coder_shell');
+  assert.equal(command.idempotencyKey, `coder-supplement:${receipt.appended.supplementId}`,
+    'the thread command key derives from the supplement, not from the request key');
+  assert.match(command.text, appendedHeader);
+  assert.match(command.text, /also handle retries/);
+  assert.match(command.text, new RegExp(jobId));
+
+  // Retrying with the same key reuses the durable receipt and adds no command.
+  assert.deepEqual(await host.submit(caller, { ...input, requestKey: 'more', instruction: 'also handle retries' }),
+    { appended: { ...receipt.appended, duplicate: true } });
+  assert.equal((await env.core.getThread(target.threadId)).commands.length, before + 1);
+  await assert.rejects(host.submit(caller, { ...input, requestKey: 'more', instruction: 'different' }),
+    { code: 'request_conflict' });
+}));
+
+// 投递触发只发生在确实写入了新线程指令时：新工单与批次追加不碰目标线程的
+// 指令通道，同键重试回执也没有改动任何内容。
+test('only a supplement written to the thread triggers delivery through the injected deliver', () => fixture(async env => {
+  const { ledger, caller, target, input, dispatch, delivered } = env;
+  const host = dispatch();
+  await host.submit(caller, input);
+  assert.deepEqual(delivered, [], 'a new job writes no thread command');
+  await host.submit(caller, { ...input, requestKey: 'batched', instruction: 'runs with the job' });
+  assert.deepEqual(delivered, [], 'a batched supplement travels with the job');
+
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  ledger.claimNext(binding);
+  const receipt = await host.submit(caller, { ...input, requestKey: 'during', instruction: 'also handle retries' });
+  assert.equal(receipt.appended.mode, 'input');
+  assert.deepEqual(delivered, [target.threadId], 'the new thread command is delivered once');
+
+  assert.deepEqual(await host.submit(caller, { ...input, requestKey: 'during', instruction: 'also handle retries' }),
+    { appended: { ...receipt.appended, duplicate: true } });
+  assert.deepEqual(delivered, [target.threadId], 'an unchanged retry delivers nothing');
+}));
+
+// 受理分两步落盘：账本先提交，线程指令随后写。两步之间中断后同键重试要补回
+// 这条指令并投递，回执不变、不重新受理。
+test('a retry backfills a supplement the ledger accepted but the thread never received', () => fixture(async env => {
+  const { ledger, caller, source, target, input, dispatch, delivered } = env;
+  const host = dispatch();
+  const { jobId } = await host.submit(caller, input);
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  ledger.claimNext(binding);
+  const supplement = { recipientThreadId: source.threadId, targetThreadId: target.threadId,
+    requestKey: 'more', instruction: 'also handle retries' };
+  // The ledger committed; the process stopped before the thread command landed.
+  const first = ledger.appendSupplement(supplement);
+  assert.equal(first.appended.mode, 'input');
+  assert.equal((await env.core.getThread(target.threadId)).commands.length, 0);
+  assert.deepEqual(delivered, []);
+
+  assert.deepEqual(await host.submit(caller, { ...input, requestKey: 'more', instruction: 'also handle retries' }),
+    { appended: { ...first.appended, duplicate: true } });
+  const commands = (await env.core.getThread(target.threadId)).commands;
+  assert.equal(commands.length, 1, 'the missing thread command is written once');
+  assert.equal(commands[0].idempotencyKey, `coder-supplement:${first.appended.supplementId}`);
+  assert.equal(commands[0].source, 'coder_shell');
+  assert.match(commands[0].text, appendedHeader);
+  assert.match(commands[0].text, /also handle retries/);
+  assert.match(commands[0].text, new RegExp(jobId));
+  assert.deepEqual(delivered, [target.threadId], 'the recovered command is delivered');
+  assert.equal(ledger.listForPanel(source.threadId).length, 1, 'no second job was accepted');
+}));
+
+// 请求键可能正好落在框架给线程指令保留的 reissue- 前缀里：派生键让受理照常
+// 成功，指令照常进入线程记录。
+test('a request key using the reserved reissue- prefix still reaches the thread record', () => fixture(async env => {
+  const { ledger, caller, target, input, dispatch } = env;
+  const host = dispatch();
+  await host.submit(caller, input);
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  ledger.claimNext(binding);
+  const receipt = await host.submit(caller, { ...input, requestKey: 'reissue-fix-001', instruction: 'fix the retry loop' });
+  assert.equal(receipt.appended.mode, 'input');
+  const commands = (await env.core.getThread(target.threadId)).commands;
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].idempotencyKey, `coder-supplement:${receipt.appended.supplementId}`);
+  assert.match(commands[0].text, /fix the retry loop/);
+}));
+
+// 同键指令已到终态时同键重试不再追加第二条：appendCommand 只对 pending /
+// delivered 判重，补写前的查找必须按任意状态判存在。
+test('a supplement whose thread command already reached a terminal state is not appended again', () => fixture(async env => {
+  const { ledger, caller, target, input, dispatch, delivered } = env;
+  const host = dispatch();
+  await host.submit(caller, input);
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  ledger.claimNext(binding);
+  const receipt = await host.submit(caller, { ...input, requestKey: 'more', instruction: 'also handle retries' });
+  const command = (await env.core.getThread(target.threadId)).commands.at(-1);
+  await env.core.cancelCommand(target.threadId, command.commandId);
+  assert.equal((await env.core.getThread(target.threadId)).commands.at(-1).status, 'cancelled');
+
+  await host.submit(caller, { ...input, requestKey: 'more', instruction: 'also handle retries' });
+  const commands = (await env.core.getThread(target.threadId)).commands;
+  assert.equal(commands.filter(entry => entry.idempotencyKey === `coder-supplement:${receipt.appended.supplementId}`).length, 1);
+  assert.deepEqual(delivered, [target.threadId], 'nothing new was written, so nothing is delivered');
+}));
+
+// 目标线程已 closed 时不再补写，只返回原回执。
+test('a closed target thread takes no backfilled command and still returns its receipt', () => fixture(async env => {
+  const { ledger, caller, target, input, dispatch, delivered } = env;
+  const host = dispatch();
+  await host.submit(caller, input);
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  ledger.claimNext(binding);
+  const accepted = ledger.appendSupplement({ recipientThreadId: env.source.threadId, requestKey: 'more',
+    targetThreadId: target.threadId, instruction: 'also handle retries' });
+  await env.core.closeThread(target.threadId);
+  assert.deepEqual(await host.submit(caller, { ...input, requestKey: 'more', instruction: 'also handle retries' }),
+    { appended: { ...accepted.appended, duplicate: true } });
+  assert.equal((await env.core.getThread(target.threadId)).commands.length, 0, 'a closed thread takes no backfill');
+  assert.deepEqual(delivered, []);
+}));
+
+// 目标线程已不存在时直接返回原回执：读取既有回执不要求目标仍然可用。
+test('a vanished target thread still returns the accepted receipt', () => fixture(async env => {
+  const { ledger, caller, target, input, dispatch, delivered } = env;
+  const host = dispatch();
+  await host.submit(caller, input);
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  ledger.claimNext(binding);
+  const accepted = ledger.appendSupplement({ recipientThreadId: env.source.threadId, requestKey: 'more',
+    targetThreadId: target.threadId, instruction: 'also handle retries' });
+  await env.control.store.remove(target.threadId);
+  assert.deepEqual(await host.submit(caller, { ...input, requestKey: 'more', instruction: 'also handle retries' }),
+    { appended: { ...accepted.appended, duplicate: true } });
+  assert.deepEqual(delivered, []);
+}));
+
+test('a supplement to a queued job is batched and writes no thread command', () => fixture(async env => {
+  const { ledger, caller, target, input, dispatch } = env;
+  const host = dispatch();
+  const { jobId } = await host.submit(caller, input);
+  const before = (await env.core.getThread(target.threadId)).commands.length;
+  const receipt = await host.submit(caller, { ...input, requestKey: 'queued-more', instruction: 'extra' });
+  assert.deepEqual(receipt.appended.jobId, jobId);
+  assert.equal(receipt.appended.mode, 'batch');
+  assert.equal((await env.core.getThread(target.threadId)).commands.length, before,
+    'a batched supplement travels with the job, not through the thread inbox');
+  assert.deepEqual(ledger.batchedSupplements(jobId).map(entry => entry.instruction), ['extra']);
+
+  // A batched receipt keeps returning without a usable target: unlike an input
+  // supplement it never had a thread command to recover.
+  await env.core.closeThread(target.threadId);
+  assert.deepEqual(await host.submit(caller, { ...input, requestKey: 'queued-more', instruction: 'extra' }),
+    { appended: { ...receipt.appended, duplicate: true } });
+}));
+
+test('priorJobId always accepts a new job, and review still refuses admission', () => fixture(async env => {
+  const { ledger, caller, target, input, dispatch } = env;
+  const host = dispatch();
+  const { jobId } = await host.submit(caller, input);
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  const { executionId } = ledger.claimNext(binding);
+  ledger.registerExecutionReport({ ...binding, jobId, executionId, outcome: 'completed', report: 'done' });
+  ledger.finish({ jobId, executionId });
+  const replacement = await host.submit(caller, { ...input, requestKey: 'replacement', priorJobId: jobId });
+  assert.equal(replacement.appended, undefined, 'an explicit rework request never appends');
+  assert.notEqual(replacement.jobId, jobId);
+  assert.equal(replacement.duplicate, false);
+  ledger.cancelQueued({ jobId: replacement.jobId, recipientThreadId: env.source.threadId, report: 'not needed' });
+
+  // A running job under review refuses new instructions before any appending.
+  const reviewedBinding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  const { jobId: running } = await host.submit(caller, { ...input, requestKey: 'running' });
+  const grant = ledger.claimNext(reviewedBinding);
+  assert.equal(grant.job.jobId, running);
+  ledger.markExecutionUncertain({ jobId: running, executionId: grant.executionId, reason: 'lost runtime' });
+  await assert.rejects(host.submit(caller, { ...input, requestKey: 'while-reviewing' }),
+    { code: 'coder_target_needs_review' });
 }));

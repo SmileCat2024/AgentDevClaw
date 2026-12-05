@@ -65,7 +65,8 @@ export function createCoderShellPolicy(): CapabilityShellPolicy {
           { name: 'text', kind: 'literal' },
         ],
         flags: ['--dispatch-only'],
-        usage: "send <threadId> <idempotencyKey> '<指令文本>' [--dispatch-only]",
+        usage: "send <threadId> <idempotencyKey> '<指令文本>' [--dispatch-only]"
+          + "（目标线程上有本会话尚未结束的工单时，这条指令作为它的追加指令）",
         adapter: { key: 'threads:send' },
       },
       'watch': {

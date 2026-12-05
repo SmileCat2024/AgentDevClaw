@@ -223,3 +223,29 @@ test('an ambiguous send receipt is not retried through the older submit path', a
   assert.equal(requests, 0);
 });
 
+
+/**
+ * ADR-0063 §1「追加指令」：目标线程上有本会话尚未结束的工单时，submit 返回
+ * 追加回执而不是新工单。这一层只负责原样透传——工具层据此渲染，不自己判断
+ * 是追加还是新工单。
+ */
+test('submit passes a supplement receipt through to the model with its job and effect', async () => {
+  const jobs = (async (op: string, input: { requestKey: string }) => {
+    assert.equal(op, 'submit');
+    assert.equal(input.requestKey, 'k2');
+    return { appended: { supplementId: 'supp-1', jobId: 'job-1', mode: 'input', duplicate: false } };
+  }) as CoderJobClient;
+  const { feature, execute } = await fixture(jobs);
+  const probe = pendingWorkProbe();
+  await feature.registerBackground({ agent: probe.agent, context: probe.context } as never);
+  await afterReconcile();
+
+  const receipt = await execute("send wt-1 k2 'also handle retries'");
+  assert.match(receipt, /^appended supp-1 jobId=job-1 mode=input duplicate=false$/m,
+    'the receipt names the supplement and the job it joined');
+  assert.match(receipt, /并入工单 job-1，没有新工单/);
+  assert.match(receipt, /下一个步骤边界并入/);
+  assert.match(receipt, /结果随该工单通知/);
+  // 等待登记用的是所属工单号：本会话仍欠这张工单一个结果。
+  assert.equal(probe.pending().length, 1, 'the owning job is registered as pending work');
+});
