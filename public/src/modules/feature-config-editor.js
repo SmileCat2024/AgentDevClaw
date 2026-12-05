@@ -52,10 +52,54 @@ function _fcePropText(value) {
   return '';
 }
 
+/**
+ * showWhen 传递求值（纯函数，DOM 无关）。
+ *
+ * 每个 row 是一个带 showWhen 的字段所在行：它的显隐取决于依赖控件的值命中
+ * `values`，且依赖控件所在行本身可见。依赖可以成链（attachSummary → strategy
+ * → mode），所以按依赖关系递归求解，而不是只看单级的值，避免「上层行已隐藏、
+ * 下层还显示」的悬空字段。递归不依赖遍历顺序。
+ *
+ * @param {object} input
+ * @param {Array<{ key: string, dependsOn?: string|null, values?: string[] }>} input.rows
+ *   key：该行控件的键；dependsOn：它依赖的控件键；values：依赖控件取哪些值时显示。
+ * @param {Record<string, string>|Map<string, string>} input.values
+ *   所有联动控件的当前值（布尔控件用 'true' / 'false'）。依赖控件可能自身没有
+ *   showWhen（如 mode），所以值表独立于 rows。
+ * @returns {Map<string, boolean>} 控件键 → 该控件所在行是否显示
+ */
+export function resolveShowWhenVisibility({ rows, values }) {
+  const valuesByKey = values instanceof Map ? values : new Map(Object.entries(values || {}));
+  const byKey = new Map(rows.map(row => [row.key, row]));
+  const resolved = new Map();
+  const visiting = new Set();
+
+  const isVisible = (row) => {
+    if (!row) return true;
+    if (resolved.has(row.key)) return resolved.get(row.key);
+    // 循环依赖（畸形 manifest）：按可见处理，避免无限递归
+    if (visiting.has(row.key)) return true;
+    visiting.add(row.key);
+    let visible = true;
+    if (row.dependsOn) {
+      visible = isVisible(byKey.get(row.dependsOn))
+        && (Array.isArray(row.values) ? row.values.includes(valuesByKey.get(row.dependsOn) ?? '') : true);
+    }
+    visiting.delete(row.key);
+    resolved.set(row.key, visible);
+    return visible;
+  };
+
+  for (const row of rows) isVisible(row);
+  return resolved;
+}
+
 // ── 实例工厂 ──────────────────────────────────────────────────
 
 export function createFeatureConfigEditor(options = {}) {
   const instanceId = `fce-${++_fceSeq}`;
+  /** 控件 → 当前 refresh 监听（局部重建后重绑，避免累积与闭包引用旧行） */
+  const showWhenHandlers = new WeakMap();
   const host = options.host;
   if (!host || typeof host.querySelector !== 'function') {
     throw new Error('createFeatureConfigEditor: host element required');
@@ -471,29 +515,51 @@ export function createFeatureConfigEditor(options = {}) {
   // ── showWhen 联动 ────────────────────────────────────────────
 
   function attachShowWhen(container) {
-    const fields = container.querySelectorAll('[data-showwhen]:not([data-sw-bound])');
-    if (!fields.length) return;
-    const watchMap = new Map();
-    for (const field of fields) {
-      field.dataset.swBound = '1';
+    if (!container.querySelector('[data-showwhen]')) return;
+    const readValue = (ctrl) => (ctrl.value || (ctrl.checked ? 'true' : 'false'));
+    // 每次刷新都重新从 DOM 读联动字段与取值：局部重建某一行后，依赖链的其余
+    // 节点仍在，新元素也在树上，整条链才能完整求值（不在闭包里缓存旧行）。
+    const refresh = () => {
+      const rows = [];
+      const values = new Map();
+      for (const field of container.querySelectorAll('[data-showwhen]')) {
+        const sw = JSON.parse(field.getAttribute('data-showwhen'));
+        if (!sw?.property) continue;
+        const fk = field.getAttribute('data-prop-key');
+        const scope = fk?.includes('.') ? fk.substring(0, fk.lastIndexOf('.')) : '';
+        // 依赖键统一加分区前缀，与控件的 data-config-key 同一口径
+        const ck = scope ? `${scope}.${sw.property}` : sw.property;
+        const own = container.querySelector(`[data-config-key="${CSS.escape(fk)}"]`);
+        if (own) values.set(fk, readValue(own));
+        // 依赖控件可能自身没有 showWhen（mode），它的值同样要进值表
+        const dep = container.querySelector(`[data-config-key="${CSS.escape(ck)}"]`);
+        if (dep) values.set(ck, readValue(dep));
+        rows.push({ el: field, key: fk, dependsOn: ck, values: sw.values });
+      }
+      // 传递求值：依赖行隐藏时字段一并隐藏，依赖行重现后按依赖值重新决定
+      const visible = resolveShowWhenVisibility({ rows, values });
+      for (const row of rows) row.el.style.display = visible.get(row.key) ? '' : 'none';
+    };
+    // 链上每一级的变化都要重算：联动字段自身的控件与它依赖的控件都绑 refresh。
+    // 重绑前先摘旧监听，局部重建后不会累积委托，也不会留下引用旧行的闭包。
+    const keys = new Set();
+    for (const field of container.querySelectorAll('[data-showwhen]')) {
       const sw = JSON.parse(field.getAttribute('data-showwhen'));
       if (!sw?.property) continue;
       const fk = field.getAttribute('data-prop-key');
       const scope = fk?.includes('.') ? fk.substring(0, fk.lastIndexOf('.')) : '';
-      const ck = scope ? `${scope}.${sw.property}` : sw.property;
-      if (!watchMap.has(ck)) watchMap.set(ck, new Set());
-      watchMap.get(ck).add({ el: field, values: sw.values });
+      keys.add(fk);
+      keys.add(scope ? `${scope}.${sw.property}` : sw.property);
     }
-    for (const [ck, deps] of watchMap) {
-      const ctrl = container.querySelector(`[data-config-key="${CSS.escape(ck)}"]`);
+    for (const key of keys) {
+      const ctrl = container.querySelector(`[data-config-key="${CSS.escape(key)}"]`);
       if (!ctrl) continue;
-      const update = () => {
-        const cv = ctrl.value || (ctrl.checked ? 'true' : 'false');
-        for (const d of deps) d.el.style.display = d.values.includes(cv) ? '' : 'none';
-      };
-      ctrl.addEventListener('change', update);
-      update();
+      const previous = showWhenHandlers.get(ctrl);
+      if (previous) ctrl.removeEventListener('change', previous);
+      showWhenHandlers.set(ctrl, refresh);
+      ctrl.addEventListener('change', refresh);
     }
+    refresh();
   }
 
   // ── 即时保存管道（防抖合并，失败行内红边）────────────────────

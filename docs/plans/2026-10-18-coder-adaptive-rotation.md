@@ -93,3 +93,25 @@ coder 是线程宿主（ADR-0025），上下文过阈值时经 `ContextRotationT
 - 产物字段只在启用时出现（`handoff.appendix`），未启用时包形态与之前逐字节一致。
 
 **未纳入本轮。** 按工具名倾斜的保留预算（read 多留、执行类少留）需要框架提供按名分配的预算能力，本次不做。
+
+## 修订（2026-12-05）：自适应取消纯精简档，收成两档
+
+**新阶梯。** 试探 trim 后按同一字符比两分派：`ratio ≤ 0.4` 走「精简加追加摘要」（框架官方组合变换），`ratio > 0.4` 走「纯摘要」（summarized-nine-section，试探 seed 弃用）。边界值归低档、非有限值按 0 处理落低档的约定不变。纯精简档（`exportHistoryOnlyHandoffPackage`）从自适应编排中移除；显式「精简优先」策略仍然走它。
+
+**原因。** 纯精简接续之后，新会话对被裁掉的那部分旧内容一无所知。两档都带摘要后，这个口子不再出现。
+
+**参数变化。** `ADAPTIVE_DEFAULTS` 删掉 `appendSummaryRatio`，`pureSummaryRatio` 由 0.8 改为 0.4（常量名保留，语义仍是「超过它走纯摘要」）。阶梯参数仍不进配置页。
+
+**影响。**
+
+- 原先落在纯精简档、也就是工具输出占比高的会话（试探比 ≤ 0.4），现在落到精简加摘要档，多一次摘要模型调用。这是本轮明确的代价：用一次调用换调查结论的留存。
+- 「摘要模型失败即 `rotation_failed`、不隐式降级」的语义现在覆盖自适应的全部档位——此前纯精简档不调模型，因此不受该语义影响。
+- 需要零模型调用时显式选「精简优先」（会话控制面板或配置声明的 `strategy: 'trim'`）。
+
+**范围。** 所有声明 `adaptive` 的工作空间一并生效（定档与编排是共享逻辑，`server/context-continuity/adaptive-rotation.js`）。APP 级策略枚举三选一不变。
+
+**同步面。**
+
+- 测试：`test/adaptive-rotation.test.js` 边界与非有限值用例改判两档、分派用例组标题与断言同步、`stubExecutors` 去掉 `exportHistoryOnly`；`test/coder-rotation-e2e.test.js` 场景 A 改为会话级策略载荷 `trim` 取得零模型的全链成功、场景 B 注明落在纯摘要档、场景 D 夹具换成 tool-heavy（断言 `ratio < 0.4`）；`test/thread-rotation.test.js` 的 `adaptive.tier` 夹具与断言改为 `trim-summary`。
+- 界面文案：`public/src/panel-plugins/session-controls.js` 与 `public/src/modules/ph-settings.js` 的自适应卡片描述改为两档口径。
+- 工单：[2026-12-05 自适应接续两档化与「精简优先附带摘要」配置项](2026-12-05-adaptive-rotation-two-tier.md)。

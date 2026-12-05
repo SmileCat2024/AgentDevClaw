@@ -199,7 +199,7 @@ Claw 不自带连续性引擎，全部消费 `@agentdevjs/core`。权威设计�
 - **Transformation**：官方变换（Trim / Summary / 组合），LLM 经 `TransformContext.llm` 进程内注入
 - **WorkThread**：线程状态机与看板，替代 Claw 原线程控制
 
-Claw 装配点索引：trim 引擎与落盘在 `server/context-continuity/`（handoff-package / trim-appended-summary / inprocess-summary，`resolveSummaryLLM` 供各装配层共用；自适应接续编排在 adaptive-rotation.js——试探 trim 定档三路分派，产品层验证，验证后视结果下沉框架）；seed feature 由 `scripts/run-prebuilt-agent.js` 与 `run-one-shot-agent.js` 装配；连续性字段经 [local-features/continuity-participant](local-features/continuity-participant)（读旧写新，协议保留 `claw.*` 命名空间）；线程控制在 `server/thread-control/` 模块族，数据目录全局 `~/.agentdev/AgentDevClaw/threads/`，状态 × 事件矩阵与测试锚见 [docs/reference/thread-state-matrix.md](docs/reference/thread-state-matrix.md)；线程宿主判定为 APP 级（`agentId=coder`，判定入口 `thread-integration.js` 的 `isThreadHostApp()`）。
+Claw 装配点索引：trim 引擎与落盘在 `server/context-continuity/`（handoff-package / trim-appended-summary / inprocess-summary，`resolveSummaryLLM` 供各装配层共用；自适应接续编排在 adaptive-rotation.js——试探 trim 定档两路分派（精简加摘要 / 纯摘要），产品层验证，验证后视结果下沉框架）；seed feature 由 `scripts/run-prebuilt-agent.js` 与 `run-one-shot-agent.js` 装配；连续性字段经 [local-features/continuity-participant](local-features/continuity-participant)（读旧写新，协议保留 `claw.*` 命名空间）；线程控制在 `server/thread-control/` 模块族，数据目录全局 `~/.agentdev/AgentDevClaw/threads/`，状态 × 事件矩阵与测试锚见 [docs/reference/thread-state-matrix.md](docs/reference/thread-state-matrix.md)；线程宿主判定为 APP 级（`agentId=coder`，判定入口 `thread-integration.js` 的 `isThreadHostApp()`）。
 
 易错：
 

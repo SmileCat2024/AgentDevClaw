@@ -79,12 +79,21 @@ describe('system_feature_manifests：守卫条目取自自声明', () => {
     assert.deepEqual(item.manifest, new ContextGuardFeature({}).getFeatureManifest());
   });
 
-  it('守卫声明的属性恰为 mode + strategy，mode 三选', () => {
+  it('守卫声明的属性恰为 mode + strategy + attachSummary，mode 三选', () => {
     const item = features.find((entry) => entry.featureName === 'context-guard');
-    assert.deepEqual(Object.keys(item.manifest.settings.properties), ['mode', 'strategy']);
+    assert.deepEqual(
+      Object.keys(item.manifest.settings.properties),
+      ['mode', 'strategy', 'attachSummary'],
+    );
     const mode = item.manifest.settings.properties.mode;
     assert.equal(mode.type, 'select');
     assert.deepEqual(mode.options.map((option) => option.value), ['off', 'interrupt', 'rotate']);
+
+    // 精简优先附带摘要：布尔初值，依赖 strategy=trim 才出现在配置面
+    const attachSummary = item.manifest.settings.properties.attachSummary;
+    assert.equal(attachSummary.type, 'boolean');
+    assert.equal(attachSummary.default, false);
+    assert.deepEqual(attachSummary.showWhen, { property: 'strategy', values: ['trim'] });
   });
 });
 

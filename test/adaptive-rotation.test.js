@@ -23,13 +23,12 @@ function buildSnapshot(messages) {
 }
 
 function stubExecutors() {
-  const calls = { history: [], trimWithSummary: [], writeTrimWithSummary: [], summarized: [] };
+  const calls = { trimWithSummary: [], writeTrimWithSummary: [], summarized: [] };
   const seedSentinel = { seedMessages: [], meta: { mode: 'trim-transcript-with-summary' } };
   return {
     calls,
     seedSentinel,
     executors: {
-      exportHistoryOnly: async (args) => { calls.history.push(args); return { handoff: { mode: 'trim-transcript' }, handoffPath: '/tmp/h.json' }; },
       runTrimWithSummary: async (args) => { calls.trimWithSummary.push(args); return seedSentinel; },
       writeTrimWithSummary: async (args) => { calls.writeTrimWithSummary.push(args); return { handoff: { mode: 'trim-transcript-with-summary' }, handoffPath: '/tmp/hs.json' }; },
       exportSummarized: async (args) => { calls.summarized.push(args); return { handoff: { mode: 'summarized-nine-section' }, handoffPath: '/tmp/s.json' }; },
@@ -58,20 +57,19 @@ function baseParams(sessionSnapshot, options = {}) {
   };
 }
 
-describe('adaptive rotation tier decision (一次性阶梯)', () => {
+describe('adaptive rotation tier decision (两档)', () => {
   it('maps ratio bands to tiers with boundary values falling to the lower tier', () => {
-    assert.equal(decideAdaptiveTier(0).tier, 'trim');
-    assert.equal(decideAdaptiveTier(0.4).tier, 'trim');
-    assert.equal(decideAdaptiveTier(0.400001).tier, 'trim-summary');
-    assert.equal(decideAdaptiveTier(0.8).tier, 'trim-summary');
-    assert.equal(decideAdaptiveTier(0.800001).tier, 'summary');
+    assert.equal(decideAdaptiveTier(0).tier, 'trim-summary');
+    assert.equal(decideAdaptiveTier(0.4).tier, 'trim-summary');
+    assert.equal(decideAdaptiveTier(0.400001).tier, 'summary');
+    assert.equal(decideAdaptiveTier(0.8).tier, 'summary');
     assert.equal(decideAdaptiveTier(1).tier, 'summary');
   });
 
-  it('treats non-finite ratios as zero (empty context falls to trim tier)', () => {
-    assert.equal(decideAdaptiveTier(Number.NaN).tier, 'trim');
-    assert.equal(decideAdaptiveTier(Number.POSITIVE_INFINITY).tier, 'trim');
-    assert.equal(decideAdaptiveTier(Number.NEGATIVE_INFINITY).tier, 'trim');
+  it('treats non-finite ratios as zero (empty context falls to the trim-summary tier)', () => {
+    assert.equal(decideAdaptiveTier(Number.NaN).tier, 'trim-summary');
+    assert.equal(decideAdaptiveTier(Number.POSITIVE_INFINITY).tier, 'trim-summary');
+    assert.equal(decideAdaptiveTier(Number.NEGATIVE_INFINITY).tier, 'trim-summary');
   });
 
 });
@@ -115,8 +113,8 @@ describe('adaptive rotation char measurement (对称口径)', () => {
   });
 });
 
-describe('adaptive rotation dispatch (三档复用既有产物路径)', () => {
-  it('tool-heavy context (low ratio) stays on the trim tier via history-only export', async () => {
+describe('adaptive rotation dispatch (两档复用既有产物路径)', () => {
+  it('tool-heavy context (low ratio) lands on the trim-summary tier', async () => {
     // 10 批调用，每批 1 个：前 5 批大结果被折叠，后 5 批小结果原样保留。
     const messages = [{ role: 'user', content: 'hello' }];
     for (let i = 1; i <= 10; i += 1) {
@@ -128,18 +126,17 @@ describe('adaptive rotation dispatch (三档复用既有产物路径)', () => {
     const { calls, params } = baseParams(buildSnapshot(messages));
     const result = await runAdaptiveRotationHandoff(params);
 
-    assert.equal(result.adaptive.tier, 'trim');
+    assert.equal(result.adaptive.tier, 'trim-summary');
     assert.ok(result.adaptive.ratio < 0.4);
-    assert.equal(calls.history.length, 1);
-    assert.equal(calls.trimWithSummary.length, 0);
+    assert.equal(calls.trimWithSummary.length, 1);
+    assert.equal(calls.writeTrimWithSummary.length, 1);
     assert.equal(calls.summarized.length, 0);
-    assert.equal(calls.history[0].agentId, 'coder');
   });
 
   it('the tier ratio uses the batch policy, not the old per-call budget', async () => {
     // 六批、每批三个 read：前四批结果很大，后两批很小。
-    // 按调用留 5 个 → seed 几乎只剩小结果，ratio 极低（trim 档）；
-    // 按批留 5 批 → b2..b6 的大结果一起留在 seed 里，ratio 升到追加摘要档。
+    // 按调用留 5 个 → seed 几乎只剩小结果，ratio 极低（精简加摘要档）；
+    // 按批留 5 批 → b2..b6 的大结果一起留在 seed 里，ratio 升过 0.4（纯摘要档）。
     const messages = [{ role: 'user', content: 'go' }];
     for (let batch = 1; batch <= 6; batch += 1) {
       const ids = [1, 2, 3].map((i) => `b${batch}-t${i}`);
@@ -151,25 +148,24 @@ describe('adaptive rotation dispatch (三档复用既有产物路径)', () => {
     const { calls, params } = baseParams(buildSnapshot(messages));
     const result = await runAdaptiveRotationHandoff(params);
 
-    assert.equal(result.adaptive.tier, 'trim-summary', 'tier follows the five-batch probe ratio');
+    assert.equal(result.adaptive.tier, 'summary', 'tier follows the five-batch probe ratio');
     assert.ok(result.adaptive.ratio > 0.4, `ratio came from the batch policy, got ${result.adaptive.ratio}`);
-    assert.equal(calls.trimWithSummary.length, 1);
-    assert.equal(calls.history.length, 0);
+    assert.equal(calls.trimWithSummary.length, 0);
+    assert.equal(calls.summarized.length, 1);
   });
 
-  it('middle band escalates to the official trim+summary combined path', async () => {
+  it('the low band escalates to the official trim+summary combined path', async () => {
     const sessionSnapshot = buildSnapshot([
       { role: 'user', content: 'hello' },
       { role: 'assistant', content: '', toolCalls: [{ id: 'tc1', name: 'read', arguments: '{"filePath":"a.js"}' }] },
       { role: 'tool', toolCallId: 'tc1', content: 'x'.repeat(400) },
       { role: 'assistant', content: 'done' },
     ]);
-    // 阈值测试缝：强制任意非零比例落入追加摘要档
-    const { calls, seedSentinel, params } = baseParams(sessionSnapshot, { appendSummaryRatio: 0, pureSummaryRatio: 2 });
+    // 阈值测试缝：把纯摘要阈值抬到 2，强制任意有限比例落入低档（精简加摘要）
+    const { calls, seedSentinel, params } = baseParams(sessionSnapshot, { pureSummaryRatio: 2 });
     const result = await runAdaptiveRotationHandoff(params);
 
     assert.equal(result.adaptive.tier, 'trim-summary');
-    assert.equal(calls.history.length, 0);
     assert.equal(calls.trimWithSummary.length, 1);
     assert.equal(calls.writeTrimWithSummary.length, 1);
     assert.equal(calls.summarized.length, 0);
@@ -185,7 +181,6 @@ describe('adaptive rotation dispatch (三档复用既有产物路径)', () => {
     const result = await runAdaptiveRotationHandoff(params);
 
     assert.equal(result.adaptive.tier, 'summary');
-    assert.equal(calls.history.length, 0);
     assert.equal(calls.trimWithSummary.length, 0);
     assert.equal(calls.summarized.length, 1);
     assert.equal(calls.summarized[0].agentRelativeDir, 'prebuilt-agents/official/coder');
@@ -193,11 +188,11 @@ describe('adaptive rotation dispatch (三档复用既有产物路径)', () => {
       'adaptive may choose the summary transform, but it must not opt into the summary-only raw-input appendix');
   });
 
-  it('empty context (ratio 0) degrades to the trim tier instead of throwing', async () => {
+  it('empty context (ratio 0) falls to the lower tier instead of throwing', async () => {
     const { calls, params } = baseParams(buildSnapshot([]));
     const result = await runAdaptiveRotationHandoff(params);
-    assert.equal(result.adaptive.tier, 'trim');
-    assert.equal(calls.history.length, 1);
+    assert.equal(result.adaptive.tier, 'trim-summary');
+    assert.equal(calls.trimWithSummary.length, 1);
   });
 });
 

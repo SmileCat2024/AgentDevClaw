@@ -7,10 +7,12 @@
  * handoff 环境变量）、线程 head 推进与 R3 恢复指令投递。中间全部走真实
  * 实现：框架 WorkThread 状态机（state-kernel）、挡板 / 失败收敛、
  * thread-succession 提交点、真实 sessionApi（createSessionHandoffHelpers）、
- * 真实三档产物路径与 trim 引擎。
+ * 真实产物路径与 trim 引擎。
  *
  * 不出真实 API：
- *   - trim 档本身零 LLM；
+ *   - 显式「精简优先」（会话级策略载荷 trim）仍零模型调用；
+ *   - 自适应两档（精简加摘要 / 纯摘要）都要调摘要模型，本文件没有模型预设，
+ *     所以自适应只能给出解析失败与注入缝两类用例；
  *   - 失败注入走真实解析失败（stub agentDir 无 metadata.json →
  *     resolveSummaryLLM 抛 "No model preset resolved"）；
  *   - trim-summary 档成功路径经 llm 注入缝（runTrimTranscriptWithSummary
@@ -48,7 +50,7 @@ const FAKE_AGENT_DIR = path.join(tmpRoot, 'fake-agent-dir');
 
 // ── fixture：模拟 coder 真实工单上下文 ──────────────────────────────
 
-/** tool-heavy：早期大文件调查（折叠面）+ 最近五批小修复（含同批多个工具）→ trim 档。 */
+/** tool-heavy：早期大文件调查（折叠面）+ 最近五批小修复（含同批多个工具）→ 精简加摘要档。 */
 function buildToolHeavyMessages() {
   const messages = [
     { role: 'system', content: '你是无人值守编码 agent，修复指定工单。', turn: 0 },
@@ -76,7 +78,7 @@ function buildToolHeavyMessages() {
   return messages;
 }
 
-/** mixed：早期大工具结果（超出保护面的部分折叠）+ 主体长对话（全保留）→ 追加摘要档。 */
+/** mixed：早期大工具结果（超出保护面的部分折叠）+ 主体长对话（全保留）→ 试探比超过 0.4，落在纯摘要档。 */
 function buildMixedMessages() {
   const messages = [
     { role: 'system', content: '你是无人值守编码 agent，按工单重构模块。', turn: 0 },
@@ -115,6 +117,8 @@ function assertReplayedToolBatchResults(handoff, expectedIds) {
 }
 
 const MIXED_RETAINED_TOOL_IDS = ['scan-4', 'scan-4-bash', 'scan-5', 'scan-6', 'scan-7', 'scan-8'];
+// tool-heavy 夹具最近五批的调用：第 1 批两个工具，其余各一个。
+const TOOL_HEAVY_RETAINED_TOOL_IDS = ['fix-1-1', 'fix-1-2', 'fix-2-1', 'fix-3-1', 'fix-4-1', 'fix-5-1'];
 async function writeSessionSnapshot(sessionId, messages) {
   const snapshot = {
     schemaVersion: 1,
@@ -211,8 +215,10 @@ after(async () => {
   await rm(tmpRoot, { recursive: true, force: true });
 });
 
-// ── 场景 A：作者默认 adaptive + tool-heavy 上下文 → trim 档全链成功 ──
-describe('scenario A: adaptive default rotates a tool-heavy thread end-to-end (trim tier)', () => {
+// ── 场景 A：会话级策略载荷 trim + tool-heavy 上下文 → 全链成功 ──
+// 自适应两档都要摘要模型，而线程接力这条全链路没有模型注入缝；零模型的全链
+// 成功只能经显式「精简优先」（会话级策略载荷优先于 APP 级判定链）取得。
+describe('scenario A: session strategy payload trim rotates a tool-heavy thread end-to-end', () => {
   it('exports a real trim handoff, spawns the successor, advances the head and delivers the R3 instruction', async () => {
     const sessionId = 'session-e2e-a';
     await writeSessionSnapshot(sessionId, buildToolHeavyMessages());
@@ -220,7 +226,7 @@ describe('scenario A: adaptive default rotates a tool-heavy thread end-to-end (t
     const spawnBase = spawnCalls.length;
     const stopBase = stopCalls.length;
 
-    const result = await rotationService.handleContextGuard(AGENT_ID, sessionId);
+    const result = await rotationService.handleContextGuard(AGENT_ID, sessionId, 'trim');
 
     assert.equal(result.applied, true, `rotation should apply: ${JSON.stringify(result)}`);
     const nextSessionId = result.headSessionId;
@@ -254,8 +260,7 @@ describe('scenario A: adaptive default rotates a tool-heavy thread end-to-end (t
     assert.equal(record.pendingSuccession, null);
     const predecessor = record.sessionChain.find((e) => e.sessionId === sessionId);
     assert.equal(predecessor.role, 'predecessor');
-    // 作者默认声明的是 adaptive，但这组 tool-heavy 上下文试探定档为 trim：
-    // endKind 必须记实际档（trim），记成 adaptive 就分不清真正走了哪条路径。
+    // 会话级策略载荷声明的是 trim：声明即实际，endKind 记 trim。
     assert.equal(predecessor.endKind, 'trim');
 
     // R3 恢复指令：播种 + 投递给新 head 的 viewer runtime
@@ -279,7 +284,7 @@ describe('scenario B: escalation tier fails on missing model preset → rotation
   it('converges the barrier, keeps the old head, leaves the R3 instruction pending', async () => {
     const sessionId = 'session-e2e-b';
     const messages = buildMixedMessages();
-    // fixture 刻意保留长对话主体，试探比落在追加摘要档
+    // 长对话主体使试探比超过 0.4，落在纯摘要档
     await writeSessionSnapshot(sessionId, messages);
     await control.core.start({ sessionRef: { agentId: AGENT_ID, sessionId }, title: '重构认证模块' });
     const spawnBase = spawnCalls.length;
@@ -341,8 +346,8 @@ describe('scenario D: adaptive trim-summary tier with an injected stub LLM', () 
   const sessionId = 'session-e2e-d';
 
   it('runs the official combined transformation and writes the v1 handoff with the appended summary', async () => {
-    const messages = buildMixedMessages();
-    // fixture 刻意保留长对话主体，试探比落在追加摘要档
+    // tool-heavy 夹具的试探比低于 0.4，落在精简加摘要档
+    const messages = buildToolHeavyMessages();
     const snapshot = await writeSessionSnapshot(sessionId, messages);
     const llmCalls = [];
 
@@ -365,7 +370,7 @@ describe('scenario D: adaptive trim-summary tier with an injected stub LLM', () 
     });
 
     assert.equal(result.adaptive.tier, 'trim-summary');
-    assert.ok(result.adaptive.ratio > 0.5 && result.adaptive.ratio <= 0.8);
+    assert.ok(result.adaptive.ratio < 0.4, `tool-heavy probe ratio should stay under 0.4, got ${result.adaptive.ratio}`);
     // stub LLM 被官方变换真实消费：非流式、对话素材完整
     assert.equal(llmCalls.length, 1);
     assert.equal(llmCalls[0].opts.noStream, true);
@@ -374,8 +379,9 @@ describe('scenario D: adaptive trim-summary tier with an injected stub LLM', () 
     const handoff = JSON.parse(await readFile(result.handoffPath, 'utf8'));
     assert.equal(handoff.mode, 'trim-transcript-with-summary');
     assert.ok(handoff.appendedSummary.summaryText.includes('接续摘要'));
-    // trimPolicy 保留保护面（框架 meta.trimPolicy 透传）
-    assert.equal(handoff.policy.keepRecentToolCalls, MIXED_RETAINED_TOOL_IDS.length);
+    // trimPolicy 保留保护面（框架 meta.trimPolicy 透传）：tool-heavy 最近五批
+    // 的调用是 fix-1-1、fix-1-2、fix-2-1、fix-3-1、fix-4-1、fix-5-1
+    assert.equal(handoff.policy.keepRecentToolCalls, TOOL_HEAVY_RETAINED_TOOL_IDS.length);
     // 摘要种子追加末尾 + seedBoundary 注入账目
     const last = handoff.seedMessages[handoff.seedMessages.length - 1];
     assert.equal(last.role, 'system');
@@ -385,8 +391,8 @@ describe('scenario D: adaptive trim-summary tier with an injected stub LLM', () 
 
   it('surfaces escalation LLM failure without silent downgrade (maxAttempts retries then throws)', async () => {
     // 自建快照（不依赖上一用例的落盘），失败注入独立可跑
-    const messages = buildMixedMessages();
-    // fixture 刻意保留长对话主体，试探比落在追加摘要档
+    const messages = buildToolHeavyMessages();
+    // tool-heavy 夹具的试探比低于 0.4，落在精简加摘要档
     const snapshot = await writeSessionSnapshot(sessionId, messages);
     const llmCalls = [];
 

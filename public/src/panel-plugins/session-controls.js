@@ -263,7 +263,7 @@ const stateByRuntime = new Map();
   // 策略行只在面板中呈现。选择器复用 trim-page-mode 三选一 segmented 配方。
 
   const GUARD_STRATEGY_OPTIONS = [
-    { value: 'adaptive', zh: '自适应', en: 'Adaptive', zhDesc: '先精简，不足再逐级升级摘要', enDesc: 'Trim first; escalate to summary only if needed' },
+    { value: 'adaptive', zh: '自适应', en: 'Adaptive', zhDesc: '先试探精简效果，再决定精简加摘要还是纯摘要', enDesc: 'Probe the trim yield first, then trim with a summary or summarize outright' },
     { value: 'trim', zh: '精简优先', en: 'Trim first', zhDesc: '折叠工具活动，保留对话与最近五批工具调用', enDesc: 'Fold tool activity; keep dialogue and the last five tool batches' },
     { value: 'summary', zh: '摘要优先', en: 'Summary first', zhDesc: '整会话浓缩为一份摘要', enDesc: 'Condense the whole session into one summary' },
   ];

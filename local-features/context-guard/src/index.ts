@@ -37,10 +37,14 @@ export type ContextGuardMode = 'off' | 'interrupt' | 'rotate';
 export type ContextRotationStrategy = 'adaptive' | 'trim' | 'summary';
 
 /**
- * 装配事实（构造参数）。用户可配的 mode / strategy 不从这里进来：框架初始化
- * feature 时按其运行时名从 config.features 取出同名配置放进 ctx.featureConfig，
- * feature 在 onInitiate 读它（ADR-0040 决策 8）。attachSummary /
- * attachRecentUserInput 是会话级开关，只经控制面与快照流转。
+ * 装配事实（构造参数）。用户可配的 mode / strategy / attachSummary 不从
+ * 这里进来：框架初始化 feature 时按其运行时名从 config.features 取出同名
+ * 配置放进 ctx.featureConfig，feature 在 onInitiate 读它（ADR-0040 决策 8/9）。
+ *
+ * attachSummary 三层关系：配置是「新对话的初值」；快照是会话级选择，由
+ * declareContinuity 包装器在 onInitiate 之后重放，优先于配置；会话内切换
+ * （控制面 set）只影响当前会话。attachRecentUserInput 没有配置项，仍是纯
+ * 会话级开关，只经控制面与快照流转。
  */
 export interface ContextGuardConfig {
   /** 装配能力门控：线程宿主工作空间传 true 才开放 rotate 态（agent-studio 等纯会话工作空间不传）。 */
@@ -66,7 +70,10 @@ export interface ContextGuardStatus {
   /** 当前模式（badge 循环点击的真值）：触发不改变它，只有用户手动切换或配置初值影响。 */
   mode: ContextGuardMode;
   strategy: ContextRotationStrategy;
-  /** 精简优先（trim）的增强开关：仅该策略下生效。 */
+  /**
+   * 精简优先（trim）的增强开关：仅该策略下生效。新对话以配置项 attachSummary
+   * 为初值，之后可被快照重放或会话内切换改写。
+   */
   attachSummary: boolean;
   /** 摘要优先（summary）的增强开关：仅该策略下生效。 */
   attachRecentUserInput: boolean;
@@ -283,7 +290,7 @@ export class ContextGuardFeatureInner implements AgentFeature {
           strategy: {
             type: 'select',
             title: '接续策略',
-            description: '自动接续时如何整理上下文：自适应按需在精简与摘要之间选择；精简优先只裁剪旧内容，不额外调用模型；摘要优先压成一份摘要。可在会话内切换，下一次接续生效。',
+            description: '自动接续时如何整理上下文：自适应按需在精简加摘要与纯摘要之间选择；精简优先只裁剪旧内容，默认不额外调用模型；摘要优先压成一份摘要。可在会话内切换，下一次接续生效。',
             default: 'adaptive',
             options: [
               { label: '自适应', value: 'adaptive' },
@@ -292,11 +299,18 @@ export class ContextGuardFeatureInner implements AgentFeature {
             ],
             showWhen: { property: 'mode', values: ['rotate'] },
           },
+          attachSummary: {
+            type: 'boolean',
+            title: '精简优先附带摘要',
+            description: '仅接续策略为「精简优先」时生效：新对话默认在裁剪结果末尾追加一份摘要，接续后不必重读调查过程，每次接力多一次模型调用。这是新对话的初值，会话控制面板里可以单独切换。',
+            default: false,
+            showWhen: { property: 'strategy', values: ['trim'] },
+          },
         },
         sections: [{
           id: 'guard',
           title: '上下文接续',
-          properties: ['mode', 'strategy'],
+          properties: ['mode', 'strategy', 'attachSummary'],
         }],
       },
     };
@@ -304,10 +318,11 @@ export class ContextGuardFeatureInner implements AgentFeature {
 
   /**
    * 用户配置经框架按名绑定送达（ctx.featureConfig = config.features['context-guard']）。
-   * 配置是初值来源：合法的 mode / strategy 覆盖构造期缺省档；rotate 在装配未
-   * 开放时钳制为 interrupt（与 setMode / restoreState 同一规则）；非法或缺省
-   * 字段保持初值。快照是会话级选择，由 declareContinuity 包装器在本方法之后
-   * 重放，优先于配置。
+   * 配置是新对话的初值来源：合法的 mode / strategy / attachSummary 覆盖构造期
+   * 缺省档；rotate 在装配未开放时钳制为 interrupt（与 setMode / restoreState
+   * 同一规则）；非法或缺省字段保持初值。快照是会话级选择，由
+   * declareContinuity 包装器在本方法之后重放，优先于配置；会话内切换只影响
+   * 当前会话。
    */
   async onInitiate(ctx: FeatureInitContext): Promise<void> {
     this.logger = ctx.logger;
@@ -320,10 +335,12 @@ export class ContextGuardFeatureInner implements AgentFeature {
       }
       const configuredStrategy = normalizeGuardStrategy(record.strategy);
       if (configuredStrategy) this.strategy = configuredStrategy;
+      if (typeof record.attachSummary === 'boolean') this.attachSummary = record.attachSummary;
     }
     this.logger?.info('Context guard initiated', {
       mode: this.mode,
       strategy: this.strategy,
+      attachSummary: this.attachSummary,
       allowRotation: this.allowRotation,
       thresholdTokens: this.core.getThresholdTokens(),
     });

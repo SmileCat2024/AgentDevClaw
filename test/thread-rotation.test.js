@@ -369,21 +369,21 @@ describe('thread rotation strategy dispatch (声明驱动三选一)', () => {
   });
 
   it('endKind records the tier adaptive actually settled on, not the declared adaptive', async () => {
-    // 承诺：adaptive 只是声明，实际可能定档到 trim / trim-summary / summary。
+    // 承诺：adaptive 只是声明，实际会定档到 trim-summary / summary 两档之一。
     // endKind 记的是「这一棒以什么方式结束」，必须取实际定档结果，否则审计
-    // 无法区分「实际精简」与「实际摘要」这两条完全不同的路径。
+    // 无法区分「精简加摘要」与「纯摘要」这两条路径。
     const { service, calls } = buildDeps({
       thread,
       strategy: 'adaptive',
       // 真实 helper 在 adaptive 档把定档结果挂在返回值上（adaptive.tier）。
-      compactResult: { session: { id: 'session-next' }, adaptive: { tier: 'trim', ratio: 0.013 } },
+      compactResult: { session: { id: 'session-next' }, adaptive: { tier: 'trim-summary', ratio: 0.013 } },
     });
     const result = await service.handleContextGuard('programming-helper', 'session-1', 'adaptive');
 
     assert.equal(result.applied, true);
     assert.equal(calls.begin[0].reason, 'adaptive', 'begin 只知声明档');
-    assert.equal(calls.apply[0].reason, 'trim',
-      'endKind 必须记实测定档结果 trim，而非声明的 adaptive');
+    assert.equal(calls.apply[0].reason, 'trim-summary',
+      'endKind 必须记实测定档结果 trim-summary，而非声明的 adaptive');
   });
 
   it('undeclared strategy labels events as combined', async () => {

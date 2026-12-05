@@ -185,10 +185,10 @@ export function createThreadRotationService({
           { code: 'compact_or_successor' },
         );
       }
-      // 实际执行档位：adaptive 由试探结果定档（adaptive.tier，取 trim /
+      // 实际执行档位：adaptive 由试探结果定档（adaptive.tier，取
       // trim-summary / summary），其余档声明即实际。endKind 记的是「这一棒
       // 以什么方式结束」，所以这里必须是实际档而非声明档——否则 adaptive
-      // 定档到 trim 的接力会被记成 adaptive，审计看不出真正走了哪条路径。
+      // 定档到 trim-summary 的接力会被记成 adaptive，审计看不出真正走了哪条路径。
       const executedTier = cleanSessionText(result?.adaptive?.tier) || resolvedStrategy || 'combined';
       // T002 接力提交点：successor READY（result.agent 为 ready 证据）
       // 之前不得成为有效 head；失败由提交点落阶段与原因。

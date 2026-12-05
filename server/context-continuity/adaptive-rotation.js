@@ -1,21 +1,23 @@
 /**
  * Adaptive Rotation — 自适应上下文接续策略的定档与编排（Claw 产品层验证）
  *
- * 一次性阶梯（设计定案 2026-10-18）：
+ * 一次性阶梯（设计定案 2026-10-18；2026-12-05 收成两档）：
  *   1. 进程内先按「trim + 保最近五批工具调用」跑一遍框架引擎（纯函数、
  *      零 LLM 成本）得到试探 seed；
  *   2. 字符比 = 试探 seed 消息字符总量 ÷ 原始消息字符总量（对称口径：
  *      content 字符 + toolCalls JSON 字符，无分词器依赖）：
- *        ratio ≤ 0.4        → trim 档（history-only handoff）
- *        0.4 < ratio ≤ 0.8  → trim+追加摘要档（框架官方组合变换）
- *        ratio > 0.8        → 纯摘要档（summarized-nine-section，试探 seed 弃用）
+ *        ratio ≤ 0.4  → 精简加追加摘要档（框架官方组合变换）
+ *        ratio > 0.4  → 纯摘要档（summarized-nine-section，试探 seed 弃用）
  *   3. 摘要追加后不复测：摘要自身体积不参与判定，避免自我指涉的档位抖动。
  *
- * 失败语义与既有组合路径一致（设计定案 Q5=B）：升级档的摘要 LLM 失败直接
+ * 取消纯精简档的原因：纯精简接续后，新会话对被裁掉的旧内容一无所知；
+ * 两档都带摘要，这个口子不再出现。需要零模型调用时显式选「精简优先」。
+ *
+ * 失败语义与既有组合路径一致（设计定案 Q5=B）：任一档的摘要 LLM 失败直接
  * 抛错 → 接力失败 → rotation_failed，不引入隐式降级。
  *
  * 分层（设计定案 Q1=B）：定档与编排在产品层验证，验证后视结果下沉框架
- * 官方变换；引擎原语（keepRecentToolCalls）在框架侧，三条 handoff 产物
+ * 官方变换；引擎原语（keepRecentToolCalls）在框架侧，两条 handoff 产物
  * 路径全部复用既有实现；Claw 将批次数换算为框架已有的调用数预算。
  */
 
@@ -24,7 +26,6 @@ import {
   buildTrimmedSeedMessages,
 } from '@agentdevjs/core';
 import {
-  exportHistoryOnlyHandoffPackage,
   resolveTrimToolBatchPolicy,
   ROTATION_KEEP_RECENT_TOOL_BATCHES,
   writeTrimWithSummaryHandoffPackage,
@@ -38,8 +39,7 @@ const logger = createClawLogger('adaptive-rotation');
 
 /** 自适应阶梯参数（常量，不进配置页；试验反馈后再议参数化）。 */
 export const ADAPTIVE_DEFAULTS = Object.freeze({
-  appendSummaryRatio: 0.4,
-  pureSummaryRatio: 0.8,
+  pureSummaryRatio: 0.4,
 });
 
 /** 单条消息字符计量（对称口径）：content 字符 + toolCalls JSON 字符。 */
@@ -65,25 +65,23 @@ export function measureMessagesCharTotal(messages) {
 }
 
 /**
- * 一次性阶梯定档（纯函数）。
- * 边界：≤ appendSummaryRatio 归 trim 档；append < ratio ≤ pure 归追加摘要档；
+ * 两档定档（纯函数）。
+ * 边界：≤ pureSummaryRatio 归「精简加追加摘要」档（低档）；
  * > pureSummaryRatio 归纯摘要档（严格不等号，边界值归低档）。
+ * 非有限值按 0 处理，同样落到低档。
  */
 export function decideAdaptiveTier(ratio, {
-  appendSummaryRatio = ADAPTIVE_DEFAULTS.appendSummaryRatio,
   pureSummaryRatio = ADAPTIVE_DEFAULTS.pureSummaryRatio,
 } = {}) {
   const value = Number.isFinite(ratio) ? Math.max(0, ratio) : 0;
   if (value > pureSummaryRatio) return { tier: 'summary', ratio: value };
-  if (value > appendSummaryRatio) return { tier: 'trim-summary', ratio: value };
-  return { tier: 'trim', ratio: value };
+  return { tier: 'trim-summary', ratio: value };
 }
 
 /**
- * 运行自适应接续：试探 trim → 定档 → 三分派。
+ * 运行自适应接续：试探 trim → 定档 → 两分派。
  *
- * 三档全部复用既有产物路径（本模块不落盘、不改写产物 schema）：
- *   trim          → exportHistoryOnlyHandoffPackage（内部重跑同策略 trim，确定性同结果）
+ * 两档全部复用既有产物路径（本模块不落盘、不改写产物 schema）：
  *   trim-summary  → runTrimTranscriptWithSummary + writeTrimWithSummaryHandoffPackage
  *   summary       → exportSummarizedHandoffPackage
  *
@@ -92,7 +90,7 @@ export function decideAdaptiveTier(ratio, {
  * @param {object} [params.llm] 显式注入的摘要 LLM（trim-summary 档透传给
  *   runTrimTranscriptWithSummary；缺省走模型预设解析，生产不传行为不变）
  * @param {object} [params.options] 阶梯参数覆盖（测试缝）
- * @param {object} [params.executors] 三档执行器注入（测试缝；缺省绑定真实路径）
+ * @param {object} [params.executors] 两档执行器注入（测试缝；缺省绑定真实路径）
  * @returns {Promise<{ handoff: object, handoffPath: string, adaptive: { tier: string, ratio: number } }>}
  */
 export async function runAdaptiveRotationHandoff(params) {
@@ -112,7 +110,6 @@ export async function runAdaptiveRotationHandoff(params) {
     options = {},
     executors = {},
   } = params;
-  const exportHistoryOnly = executors.exportHistoryOnly || exportHistoryOnlyHandoffPackage;
   const runTrimWithSummary = executors.runTrimWithSummary || runTrimTranscriptWithSummary;
   const writeTrimWithSummary = executors.writeTrimWithSummary || writeTrimWithSummaryHandoffPackage;
   const exportSummarized = executors.exportSummarized || exportSummarizedHandoffPackage;
@@ -121,7 +118,7 @@ export async function runAdaptiveRotationHandoff(params) {
     ? sessionSnapshot.runtime.context.messages
     : [];
 
-  // 试探 trim 与 trim / 追加摘要两档的产物策略完全同面（含 continuity 装饰），
+  // 试探 trim 与精简加摘要档的产物策略完全同面（含 continuity 装饰），
   // 定档与落盘出自同一策略，避免「测一套、写一套」的分叉。
   const probePolicy = applyContinuityToolPolicy(resolveTrimToolBatchPolicy({
     ...rawPolicy,
@@ -134,12 +131,6 @@ export async function runAdaptiveRotationHandoff(params) {
   const { tier } = decideAdaptiveTier(ratio, options);
   logger.info(`agent=${agentId} session=${sessionId} tier=${tier} chars ${trimmedTotal}/${originalTotal} ratio=${(ratio * 100).toFixed(1)}%`);
 
-  if (tier === 'trim') {
-    const result = await exportHistoryOnly({
-      userDataRoot, agentId, sessionId, sessionPath, sourceRecord, policy: probePolicy,
-    });
-    return { ...result, adaptive: { tier, ratio } };
-  }
   if (tier === 'trim-summary') {
     const seed = await runTrimWithSummary({
       agentRelativeDir,

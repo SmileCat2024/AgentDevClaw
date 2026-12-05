@@ -206,11 +206,12 @@ describe('ContextGuardFeature (interactive shell)', () => {
   });
 
   it('onInitiate applies the user config delivered as ctx.featureConfig', async () => {
-    // 合法 mode / strategy 生效（覆盖构造期缺省档）
+    // 合法 mode / strategy / attachSummary 生效（覆盖构造期缺省档）
     const configured = new ContextGuardFeature({ allowRotation: true });
-    await initiate(configured, { mode: 'interrupt', strategy: 'trim' });
+    await initiate(configured, { mode: 'interrupt', strategy: 'trim', attachSummary: true });
     assert.equal(configured.getStatus().mode, 'interrupt');
     assert.equal(configured.getStatus().strategy, 'trim');
+    assert.equal(configured.getStatus().attachSummary, true);
 
     // 关闭态不触发（关闭行为经配置表达）
     const off = new ContextGuardFeature({ allowRotation: true });
@@ -236,9 +237,14 @@ describe('ContextGuardFeature (interactive shell)', () => {
 
   it('onInitiate ignores illegal values and missing / malformed featureConfig (initial values kept)', async () => {
     const invalid = new ContextGuardFeature({ allowRotation: true });
-    await initiate(invalid, { mode: 'nonsense', strategy: 42 });
+    await initiate(invalid, { mode: 'nonsense', strategy: 42, attachSummary: 'true' });
     assert.equal(invalid.getStatus().mode, 'rotate');
     assert.equal(invalid.getStatus().strategy, 'adaptive');
+    // 非布尔值不算配置：初值保持 false（1 / 字符串都不得被当作真值）
+    assert.equal(invalid.getStatus().attachSummary, false);
+    const numeric = new ContextGuardFeature({ allowRotation: true });
+    await initiate(numeric, { attachSummary: 1 });
+    assert.equal(numeric.getStatus().attachSummary, false);
 
     for (const featureConfig of [undefined, null, 'rotate', 7]) {
       const feature = new ContextGuardFeature({ allowRotation: true });
@@ -251,10 +257,20 @@ describe('ContextGuardFeature (interactive shell)', () => {
   it('restored snapshot wins over the config initial value (wrapper replay path)', async () => {
     const feature = new ContextGuardFeature({ allowRotation: true });
     // 恢复先于初始化：declareContinuity 包装器在 onInitiate 后重放快照
-    await feature.restoreState({ schemaVersion: 1, mode: 'interrupt', strategy: 'trim' });
-    await initiate(feature, { mode: 'rotate', strategy: 'summary' });
+    await feature.restoreState({
+      schemaVersion: 1, mode: 'interrupt', strategy: 'trim', attachSummary: false,
+    });
+    await initiate(feature, { mode: 'rotate', strategy: 'summary', attachSummary: true });
     assert.equal(feature.getStatus().mode, 'interrupt');
     assert.equal(feature.getStatus().strategy, 'trim');
+    // 配置声明的初值是 true，快照的会话级选择是 false：快照胜出
+    assert.equal(feature.getStatus().attachSummary, false);
+
+    // 反向：配置 false、快照 true 时同样由快照决定
+    const reverse = new ContextGuardFeature({ allowRotation: true });
+    await reverse.restoreState({ schemaVersion: 1, attachSummary: true });
+    await initiate(reverse, { attachSummary: false });
+    assert.equal(reverse.getStatus().attachSummary, true);
   });
 
   it('rotate requires assembly capability: rejected on control, clamped on restore', async () => {
@@ -434,7 +450,7 @@ describe('ContextGuardFeature (interactive shell)', () => {
     const rotating = new ContextGuardFeature({ allowRotation: true }).getFeatureManifest();
     // 静态声明：装配能力只约束运行时行为，不裁剪声明
     assert.deepEqual(plain, rotating);
-    assert.deepEqual(Object.keys(plain.settings.properties), ['mode', 'strategy']);
+    assert.deepEqual(Object.keys(plain.settings.properties), ['mode', 'strategy', 'attachSummary']);
 
     const mode = plain.settings.properties.mode as {
       type: string; default: string; options: Array<{ value: string }>;
@@ -451,6 +467,17 @@ describe('ContextGuardFeature (interactive shell)', () => {
     assert.equal(strategy.default, 'adaptive');
     assert.deepEqual(strategy.options.map((option) => option.value), ['adaptive', 'trim', 'summary']);
     assert.deepEqual(strategy.showWhen, { property: 'mode', values: ['rotate'] });
+
+    // 精简优先附带摘要：新对话的配置初值，只在 strategy=trim 时出现在配置面
+    const attachSummary = plain.settings.properties.attachSummary as {
+      type: string; default: boolean; showWhen: { property: string; values: string[] };
+    };
+    assert.equal(attachSummary.type, 'boolean');
+    assert.equal(attachSummary.default, false);
+    assert.deepEqual(attachSummary.showWhen, { property: 'strategy', values: ['trim'] });
+
+    // 分区属性顺序即界面呈现顺序：依赖先于被依赖者
+    assert.deepEqual(plain.settings.sections[0].properties, ['mode', 'strategy', 'attachSummary']);
 
     // 未开放接续能力的实例行为仍被钳制（声明不再表达能力）
     const clamped = new ContextGuardFeature({});

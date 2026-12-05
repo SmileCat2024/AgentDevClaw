@@ -47,7 +47,7 @@ const RUNTIME_IDENTITY = {
 };
 
 /** 会话注入的守卫配置：键名 = feature 运行时名（配置队列的顶层分桶键）。 */
-const GUARD_OVERRIDES = { mode: 'interrupt', strategy: 'trim' };
+const GUARD_OVERRIDES = { mode: 'interrupt', strategy: 'trim', attachSummary: true };
 
 describe('PH context-guard 装配 wiring（rotate 上报身份）', () => {
   /** @type {any} guard feature 实例 */
@@ -156,9 +156,10 @@ describe('PH context-guard 用户配置送达（按名绑定）', () => {
     const entry = staticFeatureManifest.find((item) => item.name === 'context-guard');
     assert.ok(entry, '清单应含 context-guard 条目');
     const instance = entry.create(manifestCtx);
-    // 构造期不落用户配置：mode 取缺省档、strategy 取缺省值
+    // 构造期不落用户配置：mode 取缺省档、strategy 取缺省值、attachSummary 取缺省初值
     assert.equal(instance.getStatus().mode, 'rotate');
     assert.equal(instance.getStatus().strategy, 'adaptive');
+    assert.equal(instance.getStatus().attachSummary, false);
     assert.equal(instance.getStatus().allowRotation, true);
   });
 
@@ -176,6 +177,9 @@ describe('PH context-guard 用户配置送达（按名绑定）', () => {
     const status = guard.getStatus();
     assert.equal(status.mode, GUARD_OVERRIDES.mode);
     assert.equal(status.strategy, GUARD_OVERRIDES.strategy);
+    // 新对话的初值来自配置：这条链路经过真实的配置队列、清单工厂、框架绑定
+    // 与守卫 onInitiate
+    assert.equal(status.attachSummary, GUARD_OVERRIDES.attachSummary);
   });
 });
 

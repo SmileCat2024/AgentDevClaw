@@ -1,7 +1,7 @@
 # ADR 0040: 编程小助手上下文守卫三态化与过界自动接续
 
 日期：2026-11-03
-状态：已接受（2026-11-04 修订：缺省档翻转为自动接续，见决策 1 末条；2026-12-04 修订：配置声明静态化、用户配置改经框架按名绑定送达、配置面取自声明，见决策 8）
+状态：已接受（2026-11-04 修订：缺省档翻转为自动接续，见决策 1 末条；2026-12-04 修订：配置声明静态化、用户配置改经框架按名绑定送达、配置面取自声明，见决策 8；2026-12-05 修订：manifest 新增 `attachSummary` 配置初值，见决策 9）
 
 ## 背景与问题
 
@@ -54,11 +54,21 @@ thread-rotation 的策略解析变为：**事件载荷中的会话级策略（�
 四条约定在本守卫上的落点：
 
 1. **配置键 = feature 运行时名**。配置队列顶层按 featureName 分桶，这个 featureName 就是 `AgentFeature.name`。守卫的键名是 `context-guard`；旧配置面内联清单里的 `contextGuard` 是 2026-07 诞生时的驼峰，2026-08-24 装配改读 `merged['context-guard']` 后两侧分叉，守卫从此回落缺省档。
-2. **用户可配字段只经框架按名绑定送达**。`mode` / `strategy` 不再经构造参数：框架 `initSingleFeature` 按运行时名从 `config.features` 取出同名配置放进 `ctx.featureConfig`，守卫在 `onInitiate` 里读它。构造参数（`ContextGuardConfig`）只保留装配事实：`allowRotation`、`contextLength`、`compressRatio`、`agentId`、`sessionId`、`serverOrigin`。`attachSummary` / `attachRecentUserInput` 是会话级开关，只经控制面与快照流转。
-3. **配置声明是静态声明**。`getFeatureManifest()` 恒为三态（`mode` + `strategy`），不再按 `allowRotation` 裁剪；装配能力只约束运行时行为（构造初值、`onInitiate` 配置应用、`setMode`、`restoreState` 四处把 `rotate` 钳制为 `interrupt`），并在声明文案里说明。这样通用配置面（无参构造）也能拿到完整的三态声明。
+2. **用户可配字段只经框架按名绑定送达**。`mode` / `strategy` 不再经构造参数：框架 `initSingleFeature` 按运行时名从 `config.features` 取出同名配置放进 `ctx.featureConfig`，守卫在 `onInitiate` 里读它。构造参数（`ContextGuardConfig`）只保留装配事实：`allowRotation`、`contextLength`、`compressRatio`、`agentId`、`sessionId`、`serverOrigin`。~~`attachSummary` / `attachRecentUserInput` 是会话级开关，只经控制面与快照流转。~~ **（2026-12-05 修订：`attachSummary` 部分被决策 9 取代——它现在也是配置项，作为新对话的初值；`attachRecentUserInput` 仍是纯会话级开关。）**
+3. **配置声明是静态声明**。`getFeatureManifest()` 恒为三态（`mode` + `strategy` + `attachSummary`，第三项见决策 9），不再按 `allowRotation` 裁剪；装配能力只约束运行时行为（构造初值、`onInitiate` 配置应用、`setMode`、`restoreState` 四处把 `rotate` 钳制为 `interrupt`），并在声明文案里说明。这样通用配置面（无参构造）也能拿到完整的三态声明。
 4. **配置面只取 feature 自声明**。`/protoclaw/system_feature_manifests` 的条目来源按**实例形态**识别（类语法或 `prototype` 自有属性不可写 → 无参构造 → 实例 `name` + `getFeatureManifest().settings.properties`），不再按类名 `/Feature$/` 过滤——`declareContinuity` 包装后导出类是 `ContinuityAware`，按类名过滤认不出守卫，历史上因此维护了一份手抄副本。普通函数导出一律不调用（八个来源里有 160 个普通函数导出，带 `new` 即执行其函数体）。
 
 初始化时序保证：`ensureFeatureTools()` 幂等且 `onInitiate` 只执行一次；恢复路径与新会话路径都在运行时就绪前先执行它，所以面板能查到状态时初值已是配置值。恢复场景下 `declareContinuity` 包装器在 `onInitiate` 之后重放快照缓冲，快照值不会被配置初值覆盖（快照是会话级选择，优先于配置）。
+
+### 9. `attachSummary` 升级为配置项（2026-12-05 修订）
+
+工单：[2026-12-05 自适应接续两档化与「精简优先附带摘要」配置项](../plans/2026-12-05-adaptive-rotation-two-tier.md)。此前「精简优先附带摘要」只能在会话控制面板里逐会话切换，新对话永远是关闭态——想要默认带摘要的用户每个新会话都要点一次。
+
+- **manifest 新增 `attachSummary`**：`type: 'boolean'`、`default: false`、`title: '精简优先附带摘要'`、`showWhen: { property: 'strategy', values: ['trim'] }`。分区 `properties` 顺序为 `mode`、`strategy`、`attachSummary`（依赖先于被依赖者）。
+- **它是新对话的初值来源**：经框架按名绑定在 `onInitiate` 送达（与 `mode` / `strategy` 同一规则：布尔值才覆盖初值，非布尔值忽略）。默认不带摘要。
+- **优先级不变**：快照是会话级选择，由 `declareContinuity` 包装器在 `onInitiate` 之后重放，优先于配置；会话内切换（控制面 `set`）只影响当前会话，不改配置。
+- **`attachRecentUserInput` 不加配置项**：它仍是纯会话级开关，只经控制面与快照流转（本轮不做，见工单「不在范围内」）。
+- **配置编辑器的 `showWhen` 改为传递求值**：依赖控件所在行隐藏时，依赖它的字段一并隐藏（`attachSummary` 依赖 `strategy`，`strategy` 又依赖 `mode`）；此前只按依赖值单级判定，`mode` 改离「自动接续」后 `strategy` 行隐藏而 `attachSummary` 行仍显示。可见性判定抽成同模块导出纯函数 `resolveShowWhenVisibility`。
 
 ## 影响
 

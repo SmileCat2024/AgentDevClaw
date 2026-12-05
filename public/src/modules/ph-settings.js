@@ -624,8 +624,8 @@ async function _phLoadCoderPolicy() {
       optionCard('adaptive', strategy === 'adaptive',
         isZh ? '自适应' : 'Adaptive',
         isZh
-          ? '默认。先精简并保留最近五批工具调用（同批调用及其结果一起留）；压缩不足时逐级升级——仍超 40% 追加摘要，超 80% 只保留摘要。'
-          : 'Default. Trim first, keeping the last five tool-call batches (all calls in a batch and their results); escalate only when compression falls short: above 40% appends a summary, above 80% keeps the summary only.'),
+          ? '默认。先精简并保留最近五批工具调用（同批调用及其结果一起留），再按压缩效果定档：裁剪后不超过 40% 用精简加追加摘要，超过 40% 只保留摘要。'
+          : 'Default. Trim first, keeping the last five tool-call batches (all calls in a batch and their results); the yield picks the tier: at or below 40% keeps the trim with an appended summary, above 40% keeps the summary only.'),
       optionCard('trim', strategy === 'trim',
         isZh ? '精简优先' : 'Trim first',
         isZh

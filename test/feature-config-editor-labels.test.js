@@ -69,6 +69,61 @@ function createHost() {
   };
 }
 
+/**
+ * 配置编辑器的 showWhen 传递求值（mode → strategy → attachSummary 两段依赖）。
+ *
+ * 这里只测同模块导出的纯函数 `resolveShowWhenVisibility`：编辑器的宿主由调用方
+ * 传进，现有夹具是一个没有 DOM 树、也解析不了 HTML 的假 host，驱动不了
+ * change 事件；项目也没有 HTML 解析依赖（不引入 jsdom 一类新依赖）。可见性
+ * 判定被抽成纯函数后，四条场景的语义在无 DOM 下可完整覆盖；DOM 层只负责读控件
+ * 值与写 display，与此处的求值结果一一对应。
+ */
+const GUARD_SHOW_WHEN_ROWS = [
+  { key: 'strategy', dependsOn: 'mode', values: ['rotate'] },
+  { key: 'attachSummary', dependsOn: 'strategy', values: ['trim'] },
+];
+
+test('showWhen 传递求值：依赖行隐藏时，依赖它的字段一并隐藏', async () => {
+  await withP2EsmCase({
+    globals: { document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} }, fetch: makeFetch() },
+    classic: (sandbox) => {
+      sandbox.run('requestAnimationFrame = (callback) => { callback(); return 0; };'
+        + 'applyTheme = () => {}; applyLanguage = () => {};');
+      sandbox.ClawFW = { actions: { registerMany() {}, bindEventType() {}, invoke() {} } };
+    },
+  }, async (c) => {
+    const { resolveShowWhenVisibility } = await c.load('public/src/modules/feature-config-editor.js');
+    // attachSummary 的开关值不参与它自己的显隐判定（只看 strategy），固定传 false
+    const visible = (mode, strategy) => Object.fromEntries(resolveShowWhenVisibility({
+      rows: GUARD_SHOW_WHEN_ROWS,
+      values: { mode, strategy, attachSummary: 'false' },
+    }));
+
+    // 1. mode=rotate、strategy=trim：两行都显示
+    assert.deepEqual(visible('rotate', 'trim'), {
+      strategy: true, attachSummary: true,
+    });
+
+    // 2. mode 改为 interrupt：strategy 行连同依赖它的 attachSummary 行都隐藏
+    assert.deepEqual(visible('interrupt', 'trim'), {
+      strategy: false, attachSummary: false,
+    });
+
+    // 3. 改回 rotate：strategy 行重现，attachSummary 按 strategy 的值决定
+    assert.deepEqual(visible('rotate', 'trim'), {
+      strategy: true, attachSummary: true,
+    });
+    assert.deepEqual(visible('rotate', 'summary'), {
+      strategy: true, attachSummary: false,
+    });
+
+    // 4. 初次渲染 mode=interrupt、strategy=trim：两行都隐藏
+    const initial = visible('interrupt', 'trim');
+    assert.equal(initial.strategy, false);
+    assert.equal(initial.attachSummary, false);
+  });
+});
+
 test('双语 label/description 渲染为当前语言文本，不出现 [object Object]', async () => {
   const { host, main, nav } = createHost();
   await withP2EsmCase({

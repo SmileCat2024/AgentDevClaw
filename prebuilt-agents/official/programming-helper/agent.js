@@ -303,10 +303,10 @@ export const staticFeatureManifest = [
     // 触发后拦截机器唤醒直到人工输入——那条输入即视为批准继续，本次越界
     // 期间维持放行；rotate = coder 同构的自动接续：过界打断后经服务端
     // thread-rotation 执行线程接力（策略随事件载荷送达）。
-    // 本工厂只传装配事实：用户可配的 mode / strategy 由框架按运行时名经
-    // ctx.featureConfig 送达，feature 在 onInitiate 读它（ADR-0040 决策 8），
-    // 不在工厂里手写取键。allowRotation 是装配能力声明（编程小助手是线程
-    // 宿主）；config.contextGuard 是宿主注入的阈值种子（启动预设的窗口期
+    // 本工厂只传装配事实：用户可配的 mode / strategy / attachSummary 由框架
+    // 按运行时名经 ctx.featureConfig 送达，feature 在 onInitiate 读它（ADR-0040
+    // 决策 8/9），不在工厂里手写取键。allowRotation 是装配能力声明（编程小助手
+    // 是线程宿主）；config.contextGuard 是宿主注入的阈值种子（启动预设的窗口期
     // 快照，阈值真相是当前模型的 live meta）。
     // runtimeIdentity（rotate 上报必需）：缺失时 feature 在上报处静默跳过，
     // 表现为「过界打断但不轮转」。

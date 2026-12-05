@@ -84,7 +84,7 @@ export function createSessionHandoffHelpers(deps) {
       return result;
     }
     // 自适应接续（coder 三选一策略之一，设计定案 2026-10-18）：试探 trim 定档
-    // 后复用下方三条既有产物路径，编排与口径见 adaptive-rotation.js。
+    // 后复用下方既有产物路径，编排与口径见 adaptive-rotation.js。
     if (normalizedStrategy === 'adaptive') {
       const agent = await requirePrebuiltAgentForRuntime(ownerAgentId);
       const sessionSnapshot = await readSessionSnapshotForContinuity(ownerAgentId, sessionId);
@@ -282,7 +282,7 @@ export function createSessionHandoffHelpers(deps) {
     const handoffId = cleanSessionText(exportResult?.handoff?.handoffId);
     // adaptive 档的试探定档结果（tier / ratio）随产物带给接力编排：sessionChain
     // 的 endKind 要记实际档位，审计才能区分 adaptive 究竟走了哪条路径
-    // （trim / trim-summary / summary），见 createCompactedResumeFromHandoff 的
+    // （trim-summary / summary），见 createCompactedResumeFromHandoff 的
     // adaptiveTier 参数。
     return createCompactedResumeFromHandoff({
       preferredAgentId,
