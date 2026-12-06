@@ -17,6 +17,18 @@ use std::process::{Command, Stdio};
 
 const MAIN_EXE: &str = "agentdev-claw-desktop.exe";
 
+/// Spawn helper processes without creating a transient console window on Windows.
+fn configure_no_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RunningProcess {
     pub pid: u32,
@@ -41,9 +53,10 @@ pub fn detect(install_dir: &Path) -> Vec<RunningProcess> {
             ConvertTo-Json -Compress
         "#
     );
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output();
+    let mut command = Command::new("powershell");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    configure_no_window(&mut command);
+    let output = command.output();
     match output {
         Ok(out) if out.status.success() => parse_json_stdout(&String::from_utf8_lossy(&out.stdout)),
         _ => Vec::new(),
@@ -83,11 +96,13 @@ fn parse_json_stdout(stdout: &str) -> Vec<RunningProcess> {
 /// 结束给定进程（整棵进程树）。
 pub fn kill_all(procs: &[RunningProcess]) {
     for p in procs {
-        let _ = Command::new("taskkill")
+        let mut command = Command::new("taskkill");
+        command
             .args(["/PID", &p.pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        configure_no_window(&mut command);
+        let _ = command.status();
     }
 }
 

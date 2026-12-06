@@ -210,6 +210,7 @@ fn main() {
             .title("AgentDevClaw 安装向导")
             .inner_size(780.0, 540.0)
             .resizable(false)
+            .always_on_top(true)
             .center()
             .decorations(false)
             .disable_drag_drop_handler()
