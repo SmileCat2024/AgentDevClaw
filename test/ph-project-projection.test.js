@@ -420,6 +420,140 @@ describe('044 内容搜索归属', () => {
   });
 });
 
+// ── 列表接口「不限归属」开关（ownership=all）────────────────────────────
+// 首页「最近会话」要显示所有目录里最近的若干条：带 limit 且不带目录时，
+// 路由默认把范围限定到 workspace_state.openDirectory，调用方无从豁免。
+// ownership=all 显式声明全部范围；它只跳过目录回填，查询本身（无目录/项目
+// 即全部、按更新时间倒序）保持不变。
+
+describe('列表接口 ownership=all', () => {
+  const AGENT = 'programming-helper';
+
+  function captureListRoute(overrides = {}) {
+    const handlers = {};
+    const fakeMethods = {
+      get: (p, ...rest) => { handlers[`GET ${p}`] = rest[rest.length - 1]; },
+      post: () => {}, put: () => {}, delete: () => {}, patch: () => {},
+    };
+    setupSessionRoutes({ ...fakeMethods }, { json: () => (_req, _res, next) => next?.() }, {
+      ...helpers,
+      requireAgentLight: async (agentId) => ({ id: agentId }),
+      discoverAgents: async () => [{ id: AGENT }],
+      startManagedAgent: async () => ({ ok: true }),
+      stopManagedAgent: async () => {},
+      waitForManagedRuntimeReady: async () => true,
+      clearUISurfaces: async () => {},
+      threadRotation: {},
+      threadLifecycle: { findThreadBySession: async () => null },
+      threadSuccession: {},
+      threadDelete: {},
+      ...overrides,
+    });
+    return handlers['GET /protoclaw/prebuilt_sessions'];
+  }
+
+  function makeRes() {
+    return {
+      statusCode: 200, payload: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.payload = payload; },
+    };
+  }
+
+  /** 记录 listPrebuiltSessions 收到的 options，再委托真实实现。 */
+  function captureListOptions() {
+    const seen = [];
+    const handler = captureListRoute({
+      listPrebuiltSessions: async (agentId, options = {}) => {
+        seen.push({ agentId, options });
+        return helpers.listPrebuiltSessions(agentId, options);
+      },
+    });
+    return { handler, seen };
+  }
+
+  before(async () => {
+    await writeSessionIndex(AGENT, {
+      revision: 11, activeSessionId: 'd1',
+      sessions: [...dRecords(), ...aRecords(), ...bRecords()],
+    });
+    await writeWorkspaceState(AGENT, { forms: {}, openDirectory: dirD, updatedAt: null });
+  });
+
+  test('不带 ownership 时 limit 仍自动限定到 workspace_state.openDirectory（既有行为）', async () => {
+    const { handler, seen } = captureListOptions();
+    await handler({ query: { agentId: AGENT, limit: '8' } }, makeRes());
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].options.sessionProjectDir, dirD, '既有行为：缺省回填工作区当前目录');
+  });
+
+  test('ownership=all 跳过目录回填，返回全部归属的会话', async () => {
+    const { handler, seen } = captureListOptions();
+    const res = makeRes();
+    await handler({ query: { agentId: AGENT, limit: '8', ownership: 'all' } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal('sessionProjectDir' in seen[0].options, false, 'options 里不应出现 sessionProjectDir');
+    assert.equal('sessionProjectId' in seen[0].options, false, 'options 里不应出现 sessionProjectId');
+    assert.equal(seen[0].options.sessionLimit, 8, 'limit 照常生效');
+    // 目录会话（d1..d3）与项目会话（a/b）同在一个切片里。
+    const ids = res.payload.sessions.map((s) => s.id);
+    for (const id of ['d1', 'a1', 'b1']) assert.ok(ids.includes(id), `${id} 应出现在不限归属的切片中`);
+    assert.equal(res.payload.sessionProjectDir, null);
+    assert.equal(res.payload.sessionProjectId, null);
+    assert.equal(res.payload.sessionTotal, 7);
+  });
+
+  test('ownership=all 与 projectDir / projectId / sessionId 同现时 400', async () => {
+    const handler = captureListRoute();
+    const cases = [
+      { agentId: AGENT, ownership: 'all', projectDir: dirD },
+      { agentId: AGENT, ownership: 'all', projectId: projectA.id },
+      { agentId: AGENT, ownership: 'all', sessionId: 'd1' },
+    ];
+    for (const query of cases) {
+      const res = makeRes();
+      await handler({ query }, res);
+      assert.equal(res.statusCode, 400, JSON.stringify(query));
+      assert.match(res.payload.error, /互斥/);
+    }
+  });
+
+  test('ownership 取其他值时 400', async () => {
+    const handler = captureListRoute();
+    const res = makeRes();
+    await handler({ query: { agentId: AGENT, ownership: 'mine' } }, res);
+    assert.equal(res.statusCode, 400);
+    assert.match(res.payload.error, /ownership/);
+  });
+
+  test('ownership=all 与条件刷新组合：版本匹配时返回 unchanged', async () => {
+    const handler = captureListRoute();
+    const first = makeRes();
+    await handler({ query: { agentId: AGENT, limit: '8', ownership: 'all' } }, first);
+    assert.equal(first.statusCode, 200);
+    const res = makeRes();
+    await handler({
+      query: {
+        agentId: AGENT, limit: '8', ownership: 'all',
+        sinceRevision: String(first.payload.revision),
+        sinceThreadListVersion: first.payload.threadListVersion,
+      },
+    }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.payload.unchanged, true);
+    assert.deepEqual(res.payload.sessions, []);
+  });
+
+  test('非 PH agent 忽略 ownership（与其他分页参数同口径）', async () => {
+    const { handler, seen } = captureListOptions();
+    const res = makeRes();
+    await handler({ query: { agentId: 'coder', limit: '8', ownership: 'all' } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(seen[0].agentId, 'coder');
+    assert.deepEqual(Object.keys(seen[0].options), [], '非 PH 分支不下发任何分页选项');
+  });
+});
+
 // ── 4. 轮询/详情接口的切片归属（get_connected_agents / agent_detail）────
 // 契约：调用方显式给出浏览归属时，切片与计数必须按该归属产出，并在响应上
 // 声明同一个归属身份（sessionProjectId / sessionProjectDir）。此前一律按

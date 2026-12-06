@@ -385,7 +385,7 @@ app.get('/protoclaw/prebuilt_sessions', async (req, res, next) => {
       const hostTarget = resolveForwardHostTarget(req.query.agentId);
       if (hostTarget.scope === 'remote') {
         const passthrough = new URLSearchParams({ agentId: bareId(req.query.agentId) });
-        for (const key of ['sinceRevision', 'sinceThreadListVersion', 'projectDir', 'projectId', 'sessionId', 'query', 'archived', 'offset', 'limit']) {
+        for (const key of ['sinceRevision', 'sinceThreadListVersion', 'projectDir', 'projectId', 'sessionId', 'query', 'archived', 'ownership', 'offset', 'limit']) {
           if (typeof req.query[key] === 'string' && req.query[key] !== '') {
             passthrough.set(key, req.query[key]);
           }
@@ -434,12 +434,26 @@ app.get('/protoclaw/prebuilt_sessions', async (req, res, next) => {
     const listOptions = threadSnapshot ? { threadSnapshot } : {};
     if (isPhWorkspace) {
       listOptions.wireTrim = true;
+      // ownership=all：显式声明「不限归属」（首页「最近会话」要跨全部目录与项目
+      // 取最近若干条）。分页查询在没有目录与项目时本来就是全部范围、按更新
+      // 时间倒序，这里只负责跳过下方的目录回填，不另开查询路径；不带该参数时
+      // 行为与既有实现完全一致。
+      const ownership = typeof req.query.ownership === 'string' ? req.query.ownership.trim() : '';
+      if (ownership && ownership !== 'all') {
+        return res.status(400).json({ error: `ownership 只支持 all，收到: ${ownership}` });
+      }
+      const ownershipAll = ownership === 'all';
       let projectDir = typeof req.query.projectDir === 'string' ? req.query.projectDir.trim() : '';
       const requestProjectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
       // sessionId（单会话精确查询）：前端按 id 解析正式归属的权威路径——
       // 切片缓存与项目实体缓存都不是归属事实源。与 projectDir/projectId
       // 互斥（单查不叠加归属过滤）。
       const requestSessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+      // ownership=all 与任何显式归属过滤互斥：前者声明「全部范围」，后者要求
+      // 限定到某个目录/项目/会话，同时提供即调用方错误（与上方互斥提示同口径）。
+      if (ownershipAll && (projectDir || requestProjectId || requestSessionId)) {
+        return res.status(400).json({ error: 'ownership=all 与 projectDir/projectId/sessionId 是互斥的归属过滤参数，不能同时提供' });
+      }
       if (requestSessionId) {
         if (projectDir || requestProjectId) {
           return res.status(400).json({ error: 'sessionId 与 projectDir/projectId 是互斥的过滤参数，不能同时提供' });
@@ -455,7 +469,7 @@ app.get('/protoclaw/prebuilt_sessions', async (req, res, next) => {
           return res.status(error.statusCode || 400).json({ error: error.message });
         }
         listOptions.sessionProjectId = requestProjectId;
-      } else if (!projectDir) {
+      } else if (!projectDir && !ownershipAll) {
         try {
           const wsState = await readWorkspaceState(req.query.agentId);
           projectDir = String(wsState?.openDirectory || '').trim();

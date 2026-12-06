@@ -1159,6 +1159,17 @@ describe('session routes remote namespace branches (R2-01)', () => {
       expectUrl: `${REMOTE_ORIGIN}/protoclaw/prebuilt_sessions?agentId=agent-9`,
     },
     {
+      name: 'GET /protoclaw/prebuilt_sessions (ownership=all)',
+      path: '/protoclaw/prebuilt_sessions',
+      handler: () => captureSessionHandler('/protoclaw/prebuilt_sessions', 'get'),
+      run: (handler, res) => handler(
+        { query: { agentId: NAMESPACE, limit: '8', ownership: 'all' } },
+        res,
+        (e) => { throw e; },
+      ),
+      expectUrl: `${REMOTE_ORIGIN}/protoclaw/prebuilt_sessions?agentId=agent-9&ownership=all&limit=8`,
+    },
+    {
       name: 'GET /protoclaw/search_sessions',
       path: '/protoclaw/search_sessions',
       handler: () => captureSessionHandler('/protoclaw/search_sessions'),
