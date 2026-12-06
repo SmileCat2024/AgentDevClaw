@@ -2068,7 +2068,40 @@ async function shutdown(exitCode = 0) {
 process.on('SIGINT', () => void shutdown(0));
 process.on('SIGTERM', () => void shutdown(0));
 
+/**
+ * 启动分段计时（纯观测）。时基取 performance.now()：Node 中它相对进程启动，
+ * 因此记录到的偏移就是「从进程启动算起」的偏移。入口偏移在构造时就地取一次
+ * （本函数被 main() 开头调用，等价于模块加载完成、入口开始时的偏移），各阶段
+ * 由 markPhase() 记录开始偏移与耗时，就绪时汇总输出一行 JSON。
+ *
+ * 契约：只读时间，不改变启动顺序 / 并发 / 错误处理 / 返回值——record 不包
+ * try/catch，阶段内的异常照原样抛出。
+ */
+function createStartupTimer() {
+  const round = (ms) => Math.round(ms * 10) / 10;
+  // 入口点：main() 一开始就取，等于「模块加载完成、入口开始」时的偏移。
+  const entryMs = performance.now();
+  const phases = [];
+  return {
+    now: () => performance.now(),
+    record(name, startedAt) {
+      phases.push({ name, startMs: round(startedAt), durationMs: round(performance.now() - startedAt) });
+    },
+    summary() {
+      return { entryMs: round(entryMs), readyMs: round(performance.now()), phases };
+    },
+  };
+}
+
 async function main() {
+  const startup = createStartupTimer();
+  let phaseStart = startup.now();
+  // 结束当前阶段并开启下一段：名称需能对回下方代码位置。
+  const markPhase = (name) => {
+    startup.record(name, phaseStart);
+    phaseStart = startup.now();
+  };
+
   // 启动前只检查端口。已有 listener 时明确报冲突并停止启动；当前实例
   // 无权判断对方归属，更不能请求对方关机或终止其进程树。
   await ensureAppPortAvailable({ port: APP_PORT });
@@ -2098,6 +2131,10 @@ async function main() {
 
   await viewerWorker.start();
 
+  // 端口检查、出站代理落地、旧配置搬移与 ViewerWorker 启动合并为一段：
+  // 它们是「进程能开始提供任何服务」之前的准备动作。
+  markPhase('port-and-viewer-worker');
+
   // Initialize user-owned settings from the immutable application template.
   try {
     await ensureDir(APP_CONFIG_ROOT);
@@ -2113,12 +2150,14 @@ async function main() {
   } catch (err) {
     log('server', `config init failed: ${err.message}`, 'warn');
   }
+  markPhase('config-init');
 
   // coder 身份投影退役搬移（ADR-0025，幂等 + fail-hard）：coder 侧全部
   // 现存数据一次性遗弃搬移，任何一步失败拒绝启动（回滚以遗弃目录为基础
   // 人工整体还原）。
   await runCoderIdentityRetirement();
   coderJobExecutor = assembleCoderJobExecutor();
+  markPhase('coder-identity-retirement');
 
   // coder 工作空间 feature 预设一次性出厂预填（agent.json 不存在时写入，
   // 已存在不动——用户配置优先）。失败告警不阻断启动。
@@ -2192,6 +2231,9 @@ async function main() {
   } catch (err) {
     console.warn('[session-index] startup migration failed:', err.message);
   }
+  // coder 预设预填 / context-guard 配置 / studio / codex 槽位 / PH 血缘 /
+  // 归档补记 / 会话索引七组启动期迁移连续执行，合并为一段。
+  markPhase('startup-migrations');
 
   // 线程宿主集合按 metadata 声明派生注册（ADR-0024 可拔插约束：公共代码
   // 不按 APP ID 硬编码；coder / memo 等宿主在各自 metadata 声明 threadHost）。
@@ -2253,6 +2295,8 @@ async function main() {
   } catch (err) {
     console.warn('[install-service] register featureMounts identities failed:', err.message);
   }
+  // 线程宿主 / 会话存储分区 / featureMounts 身份三项声明式注册合并为一段。
+  markPhase('host-and-mount-registration');
 
   // Finish interrupted archive decisions and repair cancelled Inbox mirrors
   // before any startup path can offer inputs to a replacement runtime.
@@ -2293,6 +2337,8 @@ async function main() {
 
   // Cancel expired/orphaned dispatch inputs before any replacement can claim them.
   prepareScheduledInputsOnBoot();
+  // 启动期归档对账 + legacy 输入接管 + 到期调度输入取消合并为一段。
+  markPhase('startup-archive-and-legacy-input');
 
   // One-time cleanup of stale empty sessions from previous runs.
   // Only runs at startup — never during normal operation.
@@ -2303,6 +2349,7 @@ async function main() {
       console.warn(`[sessions] startup cleanup failed for ${agentId}:`, err.message);
     }
   }
+  markPhase('empty-session-cleanup');
 
   // 初始化 crash recovery 缓存：读取上次异常关闭时的 open-sessions → 内存，然后清空文件
   for (const agentId of WORKSPACE_SESSION_AGENT_IDS) {
@@ -2312,6 +2359,7 @@ async function main() {
       console.warn(`[open-sessions] initRecoveryCache failed for ${agentId}:`, err.message);
     }
   }
+  markPhase('recovery-cache-init');
 
   // T002 接力恢复：按落盘状态收敛上次进程崩溃时被打断的交接
   // （pendingSuccession 非空 = prepare 完成、commit 未完成）。状态判定，
@@ -2341,6 +2389,8 @@ async function main() {
       console.warn(`[thread-recovery] ${convergence.skipped.length} thread(s) left unconverged:`, convergence.skipped);
     }
   }
+  // 接力收敛（含 manual-stop head 对账）到此结束；下方是监听前的定时器装配。
+  markPhase('succession-convergence');
 
   // 运行期幽灵挡板兜底：status='rotating' 但本进程无编排在办
   // （rotation-registry 事实判定，非 TTL——慢接续不误杀）。覆盖启动收敛
@@ -2378,6 +2428,9 @@ async function main() {
     httpServer.once('error', onError);
     httpServer.once('listening', onListening);
   });
+  // 监听就绪：httpServer 已 resolve listening（含语音 WS 代理装配）。
+  markPhase('http-listen-ready');
+
   // The boot migrations may have run long enough for more inputs to expire.
   reconcileScheduledInputs({ deferRearm: true });
   // Runtime registration and turn permits use the host HTTP listener. Run
@@ -2389,6 +2442,11 @@ async function main() {
   } catch (error) {
     console.warn('[thread-recovery] startup resume scan failed:', error.message);
   }
+  markPhase('interrupted-thread-resume');
+  // 本段覆盖：监听就绪后重跑一次调度输入对账（启动期迁移可能让更多输入
+  // 到期），以及依赖 HTTP 监听可用的中断线程恢复扫描——runtime 注册与轮次
+  // 许可都要经宿主 listener。到此启动序列结束，汇总输出各段耗时。
+  console.log('[startup-timing]', JSON.stringify(startup.summary()));
   serviceLifecycle.markReady();
   if (coderJobExecutor) {
     let scanning = false;
