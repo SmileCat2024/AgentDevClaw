@@ -681,6 +681,15 @@ async function updateRelay(suffix, payload, method = 'PUT') {
   }
 }
 
+// 子路径部署时地址带前缀（如 http://host/advclaw/）：与已保存地址比较前把结尾斜杠
+// 一并规整，否则输入框里的一个斜杠就会把同一台主机判成「更换主机」。
+function relayOriginKey(value) {
+  try {
+    const url = new URL(value);
+    return url.origin + url.pathname.replace(/\/+$/, '');
+  } catch { return ''; }
+}
+
 // 输入即连接：地址或 Key 还在输入中时不发请求，等防抖窗口结束后再提交。
 // 已保存过 Key 时，只改地址也可以直接连接（服务端保留原 Key）。
 function connectRelay() {
@@ -689,7 +698,10 @@ function connectRelay() {
   if (!origin) return;
   if (!apiKey && !relaySettings?.remote?.hasApiKey) return;
   let changedHost = false;
-  try { changedHost = !!relaySettings?.remote?.origin && new URL(origin).origin !== relaySettings.remote.origin; } catch {}
+  try {
+    changedHost = !!relaySettings?.remote?.origin
+      && relayOriginKey(origin) !== relayOriginKey(relaySettings.remote.origin);
+  } catch {}
   const isZh = getCurrentLanguage() === 'zh';
   if (changedHost && !confirm(isZh ? '更换主机后，原主机的模型将不可用，不会自动改连新主机。继续？' : 'Models from the previous host will become unavailable and will not be redirected. Continue?')) return;
   return updateRelay('/remote', { origin, apiKey });
@@ -1940,7 +1952,8 @@ window.ClawFW.actions.registerMany({
   'modelSettings.toggleRelaySharing': () => updateRelay('/sharing', { enabled: !relaySettings?.sharing?.enabled }),
   'modelSettings.addSharingKey': () => updateRelay('/keys', undefined, 'POST'),
   'modelSettings.copySharingKey': (el) => copyRelayValue(sharingKeyOf(el)?.key),
-  'modelSettings.copyRelayAddress': () => copyRelayValue(window.location.origin),
+  // 子路径部署时工作台地址 = 域名 + 挂载前缀；只复制 origin 会让使用端拿到错误地址。
+  'modelSettings.copyRelayAddress': () => copyRelayValue(window.location.origin + (window.__PROTOCLAW_BASE_PATH__ || '')),
   'modelSettings.toggleSharingKeyVisibility': (el) => toggleSharingKeyVisibility(el),
   'modelSettings.renameSharingKey': (el) => renameSharingKey(el),
   'modelSettings.deleteSharingKey': (el) => deleteSharingKey(el),

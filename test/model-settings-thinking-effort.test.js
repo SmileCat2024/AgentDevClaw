@@ -315,6 +315,41 @@ describe('模型设置编辑表单渲染', () => {
     });
   });
 
+  it('子路径部署按同一主机处理，复制的工作台地址带上挂载前缀', async (t) => {
+    await withSettingsHarness(async (h) => {
+      h.server.relay = { remote: { origin: 'https://claw.example.com/advclaw', hasApiKey: true },
+        sharing: { enabled: false, keys: [] }, authEnabled: true };
+      window.ClawFW.settingsTab = 'claw-remote';
+      await h.module.openSettings();
+      await h.settle();
+      const origin = h.trackingDocument.getElementById('claw-relay-origin');
+      const key = h.trackingDocument.getElementById('claw-relay-remote-key');
+      origin.value = 'https://claw.example.com/advclaw/';
+      key.value = 'claw_fixture';
+      let confirmed = 0;
+      h.dialogs.confirm = () => { confirmed += 1; return true; };
+
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      window.ClawFW.actions.invoke('modelSettings.relayFieldChanged', origin, { type: 'input' });
+      window.ClawFW.actions.invoke('modelSettings.relayFieldChanged', key, { type: 'input' });
+      t.mock.timers.tick(1500);
+      await h.settle();
+
+      assert.equal(confirmed, 0, '只差一个结尾斜杠不算更换主机，不弹确认框');
+      const call = h.server.calls.find((entry) => entry.url === '/protoclaw/model_relay/remote');
+      assert.ok(call && call.method === 'PUT', '仍然提交远端连接');
+
+      // 复制工作台地址：子路径部署要带上挂载前缀，否则使用端只拿到域名根
+      window.location.origin = 'http://127.0.0.1:1420';
+      window.__PROTOCLAW_BASE_PATH__ = '/advclaw';
+      let copied = '';
+      window.prompt = (_message, value) => { copied = value; return null; };
+      window.ClawFW.actions.invoke('modelSettings.copyRelayAddress', {}, { type: 'click' });
+      await h.settle();
+      assert.equal(copied, 'http://127.0.0.1:1420/advclaw');
+    });
+  });
+
   it('自定义模型协议下拉只提供 OpenAI / Anthropic 两族协议', async () => {
     await withSettingsHarness(async (h) => {
       await seedCustomPreset(h);
