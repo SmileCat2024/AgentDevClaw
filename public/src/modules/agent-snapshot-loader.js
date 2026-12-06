@@ -4,6 +4,20 @@ import { readConversationVisit } from './conversation-visit.js';
 // reads must not erase previously confirmed workspace identities.
 export function createAgentSnapshotLoader(host) {
   const { state } = host;
+  // 首页预载每个 loader 实例只触发一次（首次 loadAgents）。它不在 Promise.all
+  // 里，也不 await：预载只是提前把首页请求发出去，与侧栏快照无关。
+  let homePreloadStarted = false;
+  // 项目列表与侧栏快照无关：它失败只记警告，不能让一个并行分支把整次快照拖
+  // 进 catch。宿主实现 ensurePhProjectEntitiesLoaded 自带错误收敛（失败保留旧
+  // 清单、loaded 不置位、下次重试），这里兜的是适配器层面的同步异常。
+  const loadProjectsSafely = () => {
+    try {
+      return Promise.resolve(host.loadProjects()).catch((error) => host.warn(error));
+    } catch (error) {
+      host.warn(error);
+      return undefined;
+    }
+  };
 
   async function loadAgents() {
     if (state.inFlight) return state.inFlight;
@@ -11,13 +25,26 @@ export function createAgentSnapshotLoader(host) {
     const token = host.captureToken();
     const task = (async () => {
       try {
+        if (!homePreloadStarted) {
+          homePreloadStarted = true;
+          try {
+            void Promise.resolve(host.preloadHome?.()).catch((error) => host.warn(error));
+          } catch (error) {
+            // 同步抛错的预载同样不能影响 loadAgents。
+            host.warn(error);
+          }
+        }
         const ownership = host.ownership((Array.isArray(state.agents) ? state.agents : [])
           .find((agent) => agent.id === 'programming-helper') || null);
+        // 项目列表并入第一批并行请求：原先「先等已连接列表、确认有编程小助手
+        // 才请求项目」的串行等待是首屏的主要空转之一。并行后无法再按已连接
+        // 列表做条件，因此无条件发出——项目清单本就与 agent 存活无关，多拉一
+        // 次空清单的代价远小于一个完整往返。ensurePhProjectEntitiesLoaded 自身
+        // 收敛错误（失败保留旧清单，loaded 不置位，下次重试），不会让本函数失败。
         const [connected, response] = await Promise.all([
-          host.connected(ownership), host.viewer(), host.loadLayout(),
+          host.connected(ownership), host.viewer(), host.loadLayout(), loadProjectsSafely(),
         ]);
         const data = response.ok ? await response.json().catch(() => ({ agents: [] })) : { agents: [] };
-        if (connected.some((agent) => agent.id === 'programming-helper')) await host.loadProjects();
         if (token && !host.isTokenCurrent(token)) {
           host.schedule(() => loadAgents().catch((error) => host.warn(error)), 25);
           return { stale: true };

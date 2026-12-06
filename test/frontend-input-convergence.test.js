@@ -194,6 +194,11 @@ function createMiniElement(tagName, doc) {
     querySelectorAll(selector) {
       return findAllDeep(this, selectorPredicate(selector));
     },
+    // 活集合计数（chat-viewport 的 getChatViewportMetrics 每帧数行）：按 class
+    // 名收集后代元素，与 querySelectorAll('.name') 同口径。
+    getElementsByClassName(name) {
+      return findAllDeep(this, (node) => node.classList.contains(name));
+    },
     get isConnected() {
       let node = this;
       while (node.parentNode) node = node.parentNode;

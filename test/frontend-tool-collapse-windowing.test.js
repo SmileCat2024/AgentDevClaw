@@ -173,6 +173,10 @@ function installLayout(container) {
     }
     return [];
   };
+  // getChatViewportMetrics 用活集合数行（流式期间每帧调用，不分配列表）。
+  container.getElementsByClassName = (name) => (name === 'message-row'
+    ? container._entries.map((e) => e.row)
+    : []);
   container.querySelector = (sel) => (sel === '.message-row'
     ? (container.querySelectorAll('.message-row')[0] || null)
     : null);

@@ -124,6 +124,8 @@ function createChatContainer() {
     },
   });
   container.querySelectorAll = (selector) => (selector === '.message-row' ? container.rows : []);
+  // getChatViewportMetrics 用活集合数行（流式期间每帧调用，不分配列表）。
+  container.getElementsByClassName = (name) => (name === 'message-row' ? container.rows : []);
   // 与真实调用一致地支持合并选择器（chat-viewport 用
   // `.empty-welcome, .chat-loading` 判断空态），按逗号拆分逐个匹配。
   container.querySelector = (selector) => {

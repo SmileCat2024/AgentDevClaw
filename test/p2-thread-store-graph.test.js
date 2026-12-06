@@ -83,6 +83,9 @@ function createInertElement() {
     getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
     querySelector() { return createInertElement(); },
     querySelectorAll() { return []; },
+    // 活集合计数（chat-viewport 的 getChatViewportMetrics 每帧数行）：
+    // 惰性元素没有任何行，空集合即可。
+    getElementsByClassName() { return []; },
   };
   return element;
 }

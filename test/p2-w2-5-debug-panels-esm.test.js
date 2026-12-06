@@ -178,6 +178,8 @@ function createHarness() {
     }])],
     ['/api/agents/runtime-1/message-sync', () => jsonResponse({ messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages: [], timestamps: [] })],
     ['/api/agents', () => jsonResponse({ agents: [{ id: 'runtime-1', connected: true, messageCount: 2 }] })],
+    // 项目清单与快照同批并行发出（首屏不再等已连接列表），刷新链路必然带它。
+    ['/protoclaw/ph_project/projects', () => jsonResponse({ projects: [] })],
     ['/protoclaw/agent_detail', () => jsonResponse({ workspace_state: {}, name: 'PH' })],
     ['/api/templates/feature', () => jsonResponse({})],
     ['/protoclaw/session_generate_summary', () => jsonResponse({ ok: true })],

@@ -6,15 +6,16 @@
  *
  * 数据来源：
  *   - allAgents (全局)：agent 运行状态
- *   - GET /protoclaw/model_config：模型预设
  *   - GET /protoclaw/usage/summary：今日 token 用量
  *   - GET /protoclaw/im_workspace_bundle：IM 线路绑定
- *   - GET /protoclaw/prebuilt_sessions?agentId=programming-helper：编程小助手会话
+ *   - GET /protoclaw/prebuilt_sessions?agentId=programming-helper&limit=8&ownership=all
+ *     ：编程小助手最近会话（按更新时间倒序的 8 条，带版本游标做条件刷新）
  *
  * 依赖（全局变量，声明于 app-core.js / app-main.js）：
  *   - escapeHtml, allAgents, renderCurrentMainView
  *
- * 导出: renderHomeDashboard
+ * 导出: renderHomeDashboard（窗口函数）；`hdLoadData(force, { render: false })`
+ * 是启动链路的新首页预载入口（只取数据、不设置重绘标记）。
  */
 
 // ══════════════════════════════════════════════════════════════
@@ -22,12 +23,20 @@
 // ══════════════════════════════════════════════════════════════
 
 let hdState = {
-  modelConfig: null,
   usageSummary: null,
   imBundle: null,
-  phSessions: null,       // programming-helper 会话
+  phSessions: null,       // programming-helper 会话（最近 8 条）
+  // 条件刷新游标：只对下面这个固定请求范围成立
+  // （agentId=programming-helper&limit=8&ownership=all）。请求范围一旦改变，
+  // 旧游标描述的就是另一份数据，必须一并作废——这里范围是常量，因此游标不
+  // 单独存范围键，改范围时连带清空 phSessionsCursor 即可。
+  phSessionsCursor: null, // { revision, threadListVersion }
+  loadPromise: null,      // 在飞加载（并发调用合流到同一份）
   loading: false,
   loadedAt: 0,
+  // 首页正在显示且在等数据：每次加载请求结算后据此决定是否重绘
+  // （用户在别的视图上时数据照常更新，只是不打扰）。
+  renderPending: false,
 };
 
 let HD_TTL = 15000;
@@ -36,46 +45,120 @@ function hdIsStale() {
   return !hdState.loadedAt || (Date.now() - hdState.loadedAt > HD_TTL);
 }
 
-let hdLoadPromise = null;
-
-function hdLoadData(force) {
-  if (hdLoadPromise && !force) return hdLoadPromise;
+/**
+ * 加载首页数据。
+ *
+ * `options.render === false` 是启动链路的预载形态：只取数据，不设置重绘标记
+ * （首页此刻可能根本没显示）。默认形态（`render` 为真）在结算后重绘首页。
+ * 重绘的实际执行还看 `hdState.renderPending`——「首页正在显示且在等数据」的
+ * 标记，由 `renderHomeDashboard` 设置、重绘执行后清除，因此预载期间首页开始
+ * 渲染时，预载数据到达后照样会重绘一次。
+ */
+function hdLoadData(force, options) {
+  let wantsRedraw = !(options && options.render === false);
+  if (hdState.loadPromise && !force) return hdState.loadPromise;
   if (!force && !hdIsStale()) return Promise.resolve();
 
+  if (wantsRedraw) hdState.renderPending = true;
   hdState.loading = true;
-  hdLoadPromise = (async function () {
-    let today = new Date();
-    let todayStr = today.getFullYear() + '-' +
-      String(today.getMonth() + 1).padStart(2, '0') + '-' +
-      String(today.getDate()).padStart(2, '0');
-    let usageParams = 'from=' + todayStr + '&to=' + todayStr + '&groupBy=model';
 
-    let results = await Promise.allSettled([
-      fetch('/protoclaw/model_config').then(function (r) { return r.json(); }),
-      fetch('/protoclaw/usage/summary?' + usageParams).then(function (r) { return r.json(); }),
-      fetch('/protoclaw/im_workspace_bundle').then(function (r) { return r.json(); }),
-      fetch('/protoclaw/prebuilt_sessions?agentId=programming-helper').then(function (r) { return r.json(); }),
-    ]);
+  let today = new Date();
+  let todayStr = today.getFullYear() + '-' +
+    String(today.getMonth() + 1).padStart(2, '0') + '-' +
+    String(today.getDate()).padStart(2, '0');
+  let usageParams = 'from=' + todayStr + '&to=' + todayStr + '&groupBy=model';
 
-    if (results[0].status === 'fulfilled') hdState.modelConfig = results[0].value;
-    if (results[1].status === 'fulfilled') hdState.usageSummary = results[1].value;
-    if (results[2].status === 'fulfilled') hdState.imBundle = results[2].value;
-    if (results[3].status === 'fulfilled') hdState.phSessions = results[3].value;
-
-    hdState.loading = false;
-    hdState.loadedAt = Date.now();
-    hdLoadPromise = null;
-
-    if (typeof renderCurrentMainView === 'function') {
-      renderCurrentMainView();
+  // 会话请求只取首页卡片要显示的 8 条，并带上次的版本游标：范围不变时
+  // 服务端回 `{ unchanged: true, sessions: [] }`，此时 sessions 为空数组
+  // 只表示「没有变化」，不能当作「没有会话」。
+  let sessionParams = new URLSearchParams({
+    agentId: 'programming-helper', limit: '8', ownership: 'all',
+  });
+  let cursor = hdState.phSessionsCursor;
+  if (cursor) {
+    sessionParams.set('sinceRevision', String(cursor.revision));
+    if (cursor.threadListVersion) {
+      sessionParams.set('sinceThreadListVersion', cursor.threadListVersion);
     }
-  })().catch(function (err) {
-    hdState.loading = false;
-    hdLoadPromise = null;
-    console.error('[HomeDashboard] load error:', err);
+  }
+
+  // 三个请求各自结算：成功的更新自己那张卡片的数据并安排重绘；失败的只保留
+  // 该项旧值，不影响其它卡片。
+  let requests = [
+    {
+      url: '/protoclaw/usage/summary?' + usageParams,
+      apply: function (data) { hdState.usageSummary = data; },
+    },
+    {
+      url: '/protoclaw/im_workspace_bundle',
+      apply: function (data) { hdState.imBundle = data; },
+    },
+    {
+      url: '/protoclaw/prebuilt_sessions?' + sessionParams.toString(),
+      apply: function (data) {
+        if (!data) return;
+        if (data.unchanged === true) {
+          // 只推进游标，数据保持上一次的结果。
+          if (cursor) {
+            let revision = Number(data.revision);
+            if (Number.isFinite(revision)) cursor.revision = revision;
+            if (data.threadListVersion !== undefined) cursor.threadListVersion = data.threadListVersion;
+          }
+          return;
+        }
+        hdState.phSessions = data;
+        let revision = Number(data.revision);
+        if (Number.isFinite(revision)) {
+          hdState.phSessionsCursor = {
+            revision: revision,
+            threadListVersion: data.threadListVersion,
+          };
+        }
+      },
+    },
+  ];
+
+  // 同一批请求先后结算时合并为一次重绘：宏任务（setTimeout 0）去抖。
+  // 选宏任务而非按帧——首页重绘不依赖布局读值，宏任务把同一轮里先后到达的
+  // 响应合成一次重绘，实现也比按帧调度简单。是否真的重绘只看
+  // hdState.renderPending（首页正在显示且在等数据）；预载（render: false）不设
+  // 它，纯预载结算时这个定时器空转一次、不重绘。
+  let redrawTimer = null;
+  let scheduleRedraw = function () {
+    if (redrawTimer !== null) return;
+    redrawTimer = setTimeout(function () {
+      redrawTimer = null;
+      if (!hdState.renderPending) return;
+      // 还有请求没结算（本批或后续一批）：首页仍在等数据，标记复原，等下一
+      // 个响应到达时再重绘（同一轮到达的仍被上面的宏任务合并成一次）。
+      hdState.renderPending = hdState.loading;
+      if (typeof renderCurrentMainView === 'function') renderCurrentMainView();
+    }, 0);
+  };
+
+  let settle = requests.map(function (request) {
+    return fetch(request.url).then(function (response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    }).then(function (data) {
+      request.apply(data);
+      scheduleRedraw();
+    }).catch(function (err) {
+      console.error('[HomeDashboard] request failed:', request.url, err);
+    });
   });
 
-  return hdLoadPromise;
+  // 全部请求结算（含失败）后结束加载状态、更新 loadedAt；force 触发的重叠加载
+  // 只认最后一代，先结算的旧一代不覆盖新一代的在飞状态。
+  let batch = Promise.all(settle).then(function () {
+    if (hdState.loadPromise !== batch) return;
+    hdState.loading = false;
+    hdState.loadedAt = Date.now();
+    hdState.loadPromise = null;
+  });
+
+  hdState.loadPromise = batch;
+  return batch;
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -373,7 +456,11 @@ function renderSessionsSection() {
 // ══════════════════════════════════════════════════════════════
 
 function renderHomeDashboard() {
-  if (hdIsStale() && !hdState.loading) {
+  // 首页正在显示：缓存过期就设重绘标记并发起加载（在飞加载会合流，含启动链路
+  // 的预载）。标记保证那次加载结算后把新数据画出来——所以在飞加载期间首页被
+  // 再次渲染时，无需重新发请求也能拿到结算后的重绘。
+  if (hdIsStale()) {
+    hdState.renderPending = true;
     hdLoadData(false);
   }
 

@@ -123,6 +123,8 @@ function makeContainer() {
       }
     },
     getElementsByTagName: () => [],
+    // getChatViewportMetrics 用活集合数行（流式期间每帧调用，不分配列表）。
+    getElementsByClassName(name) { return name === 'message-row' ? this._rows : []; },
     scrollTop: 0,
     style: {},
     dataset: {},

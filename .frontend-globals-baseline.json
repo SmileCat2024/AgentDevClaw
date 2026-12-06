@@ -220,7 +220,6 @@
   "public/src/modules/home-dashboard.js": {
     "state": [
       "HD_TTL",
-      "hdLoadPromise",
       "hdState"
     ],
     "behavior": [

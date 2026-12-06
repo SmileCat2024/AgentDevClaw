@@ -218,6 +218,8 @@ function createHarness() {
     [APP_INFO_API, () => jsonResponse({ ok: true, version: '0.0.0-p2-fixture', frameworkVersion: '0.0.0-p2-fixture' })],
     // /protoclaw/get_connected_agents（app-core invoke 的 HTTP 回退，返回数组）
     ['/protoclaw/get_connected_agents', () => jsonResponse(agents)],
+    // 项目清单与快照同批并行发出（首屏不再等已连接列表），刷新链路必然带它。
+    ['/protoclaw/ph_project/projects', () => jsonResponse({ projects: [] })],
     ['/api/agents', () => jsonResponse({ agents: [{ id: 'runtime-1', connected: true, messageCount: 2 }] })],
     ['/protoclaw/agent_detail', () => jsonResponse({ workspace_state: {}, name: 'PH' })],
     ['/protoclaw/session_summary', () => jsonResponse({ sessionTitle: 'Summary title', summaryText: 'Summary body' })],

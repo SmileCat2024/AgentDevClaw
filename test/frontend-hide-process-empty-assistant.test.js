@@ -121,6 +121,10 @@ function createRig() {
   container.querySelectorAll = (sel) => (sel === '.message-row'
     ? container._entries.map((e) => e.row)
     : []);
+  // getChatViewportMetrics 用活集合数行（流式期间每帧调用，不分配列表）。
+  container.getElementsByClassName = (name) => (name === 'message-row'
+    ? container._entries.map((e) => e.row)
+    : []);
   container.querySelector = (selector) => {
     if (selector === '.message-row') return container._entries[0]?.row || null;
     const match = /^#msg-\d+$/.test(selector);

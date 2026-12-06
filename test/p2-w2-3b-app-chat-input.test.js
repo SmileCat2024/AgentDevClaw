@@ -261,9 +261,13 @@ function jsonResponse(payload, ok = true, status = 200) {
   return { ok, status, json: async () => payload };
 }
 
-/** 业务端点（排除刷新链路的 Viewer 存活读取）。 */
+/**
+ * 业务端点（排除刷新链路的那批读：Viewer 存活读取，以及与它同批并行发出的
+ * 项目清单——首屏并行后项目列表不再等已连接列表）。
+ */
 function businessCalls(state) {
-  return state.calls.filter((call) => call.url !== '/api/agents');
+  return state.calls.filter((call) => call.url !== '/api/agents'
+    && !call.url.startsWith('/protoclaw/ph_project/projects'));
 }
 
 /** 设定本轮网络桩（调用点由 classic 相安装的代理统一记账）。 */

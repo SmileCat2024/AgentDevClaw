@@ -93,6 +93,10 @@ function makeContainer() {
       if (sel === '.empty-state' || sel.endsWith('.empty-state')) return [...this._emptyStates];
       return [];
     },
+    // getChatViewportMetrics 用活集合数行（流式期间每帧调用，不分配列表）。
+    getElementsByClassName(name) {
+      return name === 'message-row' ? this._rows : [];
+    },
     insertAdjacentHTML(_pos, html) {
       const count = (String(html).match(/<div class="message-row/g) || []).length;
       for (let i = 0; i < count; i += 1) {

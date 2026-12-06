@@ -571,6 +571,9 @@ export function createAgentSnapshotLoaderHost() {
     viewer: () => fetch('/api/agents'),
     loadLayout: () => window.ClawSidebarLayout?.load(),
     loadProjects: () => typeof window.ensurePhProjectEntitiesLoaded === 'function' ? window.ensurePhProjectEntitiesLoaded() : undefined,
+    // 首页数据预载（可选能力）：home-dashboard 仍是 classic script，按窗口函数
+    // 存在性取用，调用形态与 loadProjects 一致。
+    preloadHome: () => typeof window.hdLoadData === 'function' ? window.hdLoadData(undefined, { render: false }) : undefined,
     schedule: (callback, delay) => window.setTimeout(callback, delay),
     diagnostic: (event) => { if (typeof window.queueSidebarDiagnosticEvent === 'function') window.queueSidebarDiagnosticEvent(event); },
     runtimeId: (agent) => window.getRuntimeId(agent),

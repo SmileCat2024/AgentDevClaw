@@ -418,6 +418,11 @@ async function withMutationCase(fn) {
     querySelectorAll(sel) {
       return sel.includes('.message-row') ? [row] : [];
     },
+    // 活集合计数（chat-viewport 的 getChatViewportMetrics 每帧数行）：与
+    // querySelectorAll('.message-row') 返回同一批行，其他类名空集合。
+    getElementsByClassName(name) {
+      return name === 'message-row' ? container._rows : [];
+    },
     insertAdjacentHTML() {},
     getElementsByTagName: () => [],
     style: {},

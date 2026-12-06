@@ -95,6 +95,9 @@ export function createFrontendSandbox(overrides = {}) {
     removeAttribute() {},
     querySelector() { return null; },
     querySelectorAll() { return []; },
+    // 活集合计数（chat-viewport 的 getChatViewportMetrics 每帧数行）：
+    // 真实元素必有该面，桩缺它会把视口结算路径误判成 TypeError。
+    getElementsByClassName() { return []; },
     closest() { return null; },
     matches() { return false; },
     contains() { return false; },

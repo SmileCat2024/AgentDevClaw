@@ -143,6 +143,9 @@ function makeEl(tag, env) {
     getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
     querySelector(selector) { return el.stubs[selector] || null; },
     querySelectorAll() { return []; },
+    // 活集合计数（chat-viewport 的 getChatViewportMetrics 每帧数行）：与
+    // querySelectorAll('.message-row') 同口径——本夹具不建行元素，返回空集合。
+    getElementsByClassName() { return []; },
     focus() { env.active = el; },
   };
   Object.defineProperty(el, 'innerHTML', {

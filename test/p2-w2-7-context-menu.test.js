@@ -740,12 +740,14 @@ test('删除动作：agent 只删断连条目、feature 走仓库端点、projec
     fire(menuEl(dom, 'delete-agent-action'), 'click', {});
     await new Promise((resolve) => setTimeout(resolve, 5));
     // 删除后走真实 loadAgents 重投影侧栏（P4 T2 起由 ESM 装载器宿主驱动）：
-    // DELETE 之外只允许 viewer 快照刷新，别的请求一律不该出现。
+    // DELETE 之外只允许快照刷新的那批请求（viewer 快照 + 与它同批发出的项目
+    // 清单——首屏并行后项目列表不再等已连接列表），别的请求一律不该出现。
     assert.deepEqual(
       fetchCalls.map((call) => ({ method: call.method, url: call.url })),
       [
         { method: 'DELETE', url: '/api/agents/orphan' },
         { method: 'GET', url: '/api/agents' },
+        { method: 'GET', url: '/protoclaw/ph_project/projects?agentId=programming-helper' },
       ],
     );
 

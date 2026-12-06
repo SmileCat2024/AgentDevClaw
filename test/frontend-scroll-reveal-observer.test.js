@@ -150,6 +150,11 @@ function createBenchRig({ rows = 1000, clientHeight = 400 } = {}) {
       harnessState.selectorCalls += 1;
       return sel === '.message-row' ? containerRows.slice() : [];
     },
+    // getChatViewportMetrics 用活集合数行（不分配新列表，也不计入 selectorCalls
+    // ——该计数钉的是全量重扫行为）。
+    getElementsByClassName(name) {
+      return name === 'message-row' ? containerRows : [];
+    },
     // Layout model: height of row i = placeholder(css var) if distant else realH.
     effectiveHeight(row) {
       if (row.classList.contains('chat-row-distant') && row.cssVars['--chat-row-height']) {

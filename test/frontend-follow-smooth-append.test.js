@@ -36,6 +36,10 @@ async function withFollowHarness(fn) {
     querySelectorAll(selector) {
       return selector === '.message-row' ? container._rows : [];
     },
+    // getChatViewportMetrics 用活集合数行（流式期间每帧调用，不分配列表）。
+    getElementsByClassName(name) {
+      return name === 'message-row' ? container._rows : [];
+    },
   };
   Object.defineProperty(container, 'scrollTop', {
     get() { return container._scrollTop; },

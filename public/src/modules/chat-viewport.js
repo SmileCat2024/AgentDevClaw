@@ -215,7 +215,9 @@ function getChatViewportMetrics() {
     top: container.scrollTop,
     height: container.scrollHeight,
     clientHeight: container.clientHeight,
-    rowCount: container.querySelectorAll('.message-row').length,
+    // 只需要行数：活集合计数不必每次遍历后代并分配一个列表（本函数在流式
+    // 输出期间每帧调用）。
+    rowCount: container.getElementsByClassName('message-row').length,
   };
 }
 

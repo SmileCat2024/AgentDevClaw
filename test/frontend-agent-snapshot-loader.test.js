@@ -159,3 +159,124 @@ test('default landing onto a Programming Helper conversation opens it through na
     assert.equal(scheduled.length, 0, 'an uncontested landing must not reschedule itself');
   });
 });
+
+/**
+ * 首屏链路契约（工单 F 目标 2）用的最小宿主：connected 由用例控制何时返回，
+ * 其余能力给空实现。state.suppressRender 让渲染面不参与（本文件不测渲染）。
+ */
+function createLoaderHost(overrides = {}) {
+  const calls = { loadProjects: 0, preloadHome: 0, connected: 0 };
+  const errors = [];
+  let releaseConnected = null;
+  const host = {
+    state: { agents: [], inFlight: null, focused: null, suppressRender: true, activePanel: 'none' },
+    detailIds: new Set(),
+    now: () => 0,
+    captureToken: () => null,
+    isTokenCurrent: () => true,
+    ownership: () => ({}),
+    connected: () => {
+      calls.connected += 1;
+      return new Promise((resolve) => { releaseConnected = resolve; });
+    },
+    viewer: async () => ({ ok: false, status: 500, json: async () => ({ agents: [] }) }),
+    loadLayout: async () => {},
+    loadProjects: () => { calls.loadProjects += 1; return Promise.resolve(); },
+    preloadHome: () => { calls.preloadHome += 1; return Promise.resolve(); },
+    schedule: () => 0,
+    diagnostic: () => {},
+    runtimeId: (agent) => agent.runtimeId || agent.id,
+    agentRuntimeId: (agent) => agent.runtimeId || agent.id,
+    logicalId: (agent) => (agent ? agent.id : null),
+    mergeSessions: (previous) => previous,
+    reconcileStops: () => {},
+    pruneCallStates: () => {},
+    renderList: () => {},
+    renderPanel: () => {},
+    refreshCalls: async () => {},
+    isRemote: () => false,
+    fallback: () => null,
+    loadDetail: async () => {},
+    selectSurface: () => {},
+    preferHome: () => {},
+    resolveFocus: () => null,
+    clickPrebuilt: () => {},
+    conversationKey: () => null,
+    switchRuntime: async () => {},
+    loadData: async () => {},
+    restoreConversation: async () => false,
+    warn: (...args) => errors.push(['warn', ...args]),
+    error: (...args) => errors.push(['error', ...args]),
+    log: () => {},
+    ...overrides,
+  };
+  return { host, calls, errors, releaseConnected: (agents) => releaseConnected(agents) };
+}
+
+test('loadProjects 与已连接列表并行发出，不再等 connected 返回', async () => {
+  await withP2EsmCase({}, async (c) => {
+    const { createAgentSnapshotLoader: create } = await c.load('public/src/modules/agent-snapshot-loader.js');
+    const { host, calls, releaseConnected } = createLoaderHost();
+    const { loadAgents } = create(host);
+
+    const pending = loadAgents();
+    assert.equal(calls.connected, 1);
+    // 让出一次微任务：并行分支（含项目列表）此时应已发出，connected 仍挂起。
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(calls.loadProjects, 1,
+      '项目列表必须与已连接列表同批发出：串行等待正是首屏的空转');
+
+    releaseConnected([]);
+    await pending;
+    assert.equal(calls.loadProjects, 1);
+  });
+});
+
+test('首页预载只在首次 loadAgents 触发一次，且不等它', async () => {
+  await withP2EsmCase({}, async (c) => {
+    const { createAgentSnapshotLoader: create } = await c.load('public/src/modules/agent-snapshot-loader.js');
+    let releasePreload;
+    const { host, calls, releaseConnected } = createLoaderHost({
+      preloadHome: () => {
+        calls.preloadHome += 1;
+        return new Promise((resolve) => { releasePreload = resolve; });
+      },
+    });
+    const { loadAgents } = create(host);
+
+    const first = loadAgents();
+    releaseConnected([]);
+    // 预载仍在飞：loadAgents 不得等它（否则页面首屏被首页请求拖住）。
+    await first;
+    assert.equal(calls.preloadHome, 1, '首次加载触发一次预载');
+
+    releasePreload();
+    const again = loadAgents();
+    releaseConnected([]);
+    await again;
+    assert.equal(calls.preloadHome, 1, '每个 loader 实例只预载一次');
+  });
+});
+
+test('loadProjects / preloadHome 抛错不影响 loadAgents 完成', async () => {
+  await withP2EsmCase({}, async (c) => {
+    const { createAgentSnapshotLoader: create } = await c.load('public/src/modules/agent-snapshot-loader.js');
+
+    const preloadThrows = createLoaderHost({ preloadHome: () => { throw new Error('preload boom'); } });
+    const first = create(preloadThrows.host).loadAgents();
+    preloadThrows.releaseConnected([]);
+    await first;
+    assert.ok(preloadThrows.errors.some((entry) => entry[0] === 'warn'),
+      '预载的同步异常只记警告，不打断快照');
+
+    // 项目列表同步抛错：并行分支由适配器收敛为警告，快照照常完成。
+    const projectsThrow = createLoaderHost({ loadProjects: () => { throw new Error('projects boom'); } });
+    const second = create(projectsThrow.host).loadAgents();
+    projectsThrow.releaseConnected([]);
+    await second;
+    assert.ok(projectsThrow.errors.some((entry) => entry[0] === 'warn'),
+      '项目列表失败必须留下可观察的记录');
+    assert.equal(projectsThrow.host.state.inFlight, null, '失败后 inFlight 必须解锁');
+  });
+});

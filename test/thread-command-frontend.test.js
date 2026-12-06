@@ -65,6 +65,9 @@ function createDocumentStub(elements) {
     removeEventListener() {},
     querySelector() { return null; },
     querySelectorAll() { return []; },
+    // 活集合计数（chat-viewport 的 getChatViewportMetrics 每帧数行）：与
+    // querySelectorAll('.message-row') 同口径，本桩无行元素，同类返回空集合。
+    getElementsByClassName() { return []; },
     setAttribute() {},
     removeAttribute() {},
     closest() { return null; },
