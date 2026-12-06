@@ -629,13 +629,13 @@ async function _phLoadCoderPolicy() {
       optionCard('trim', strategy === 'trim',
         isZh ? '精简优先' : 'Trim first',
         isZh
-          ? '折叠工具活动，保留对话文本与最近五批工具调用（含配对结果）；不生成摘要，无额外模型开销。'
-          : 'Fold tool activity, keep dialogue plus the last five tool-call batches (with paired results). No summary, no extra LLM cost.'),
+          ? '折叠工具活动，保留对话与最近五批工具调用。'
+          : 'Fold tool activity; keep dialogue and the last five tool batches.'),
       optionCard('summary', strategy === 'summary',
         isZh ? '摘要优先' : 'Summary first',
         isZh
-          ? '将整个会话浓缩为一份九段式摘要；上下文最小，保留细节最少。'
-          : 'Condense the whole session into one nine-section summary. Smallest context, least detail.'),
+          ? '将整个会话浓缩为一份摘要；上下文最小，保留细节最少。'
+          : 'Condense the whole session into one summary. Smallest context, least detail.'),
       '</div>',
       '</section>',
       '<div id="ph-coder-policy-status" style="margin:12px 24px 0;"></div>',
