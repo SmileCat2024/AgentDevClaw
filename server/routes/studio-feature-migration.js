@@ -54,19 +54,22 @@ async function rebindStudioSessions(features) {
   if (stale.length === 0) return 0;
 
   await updateSessionIndex(STUDIO_AGENT_ID, (currentIndex) => {
-    for (const record of currentIndex.sessions) {
-      if (!legacyProjectId(record)) continue;
-      const directory = normalizeDirForCompare(record?.openDirectory);
-      const featureIds = directory ? (byDirectory.get(directory) || []) : [];
-      record.metadata = { ...(record.metadata || {}) };
-      delete record.metadata.studioProjectId;
-      delete record.studioProjectId;
-      // 绑定只写 metadata（light record 从 metadata 派生顶层投影）
-      if (featureIds.length > 0) {
-        record.metadata.studioFeatureIds = featureIds;
-      }
-    }
-    return currentIndex;
+    // 行是冻结的浅拷贝：改一行必须新建行对象（metadata 同理，不得原地改）。
+    return {
+      ...currentIndex,
+      sessions: currentIndex.sessions.map((record) => {
+        if (!legacyProjectId(record)) return record;
+        const directory = normalizeDirForCompare(record?.openDirectory);
+        const featureIds = directory ? (byDirectory.get(directory) || []) : [];
+        const metadata = { ...(record.metadata || {}) };
+        delete metadata.studioProjectId;
+        // 绑定只写 metadata（light record 从 metadata 派生顶层投影）
+        if (featureIds.length > 0) metadata.studioFeatureIds = featureIds;
+        const next = { ...record, metadata };
+        delete next.studioProjectId;
+        return next;
+      }),
+    };
   });
   return stale.length;
 }

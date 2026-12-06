@@ -91,6 +91,10 @@ const _dbConnections = new Map();
 // revision 覆盖本进程与外部写者经 API 的变更；data_version 兜底探测绕过 API
 // 直连 db 改写 sessions 而不动 meta 的外部写。命中返回同一稳定对象（共享只读
 // 契约，findPrebuiltSessionRecordShared 等下游 WeakMap 身份键依赖此语义）。
+//
+// 身份稳定性跨 revision 也成立：updateSessionIndex 增量提交后直接改写本缓存，
+// 未变的行沿用上一版的共享行对象，只有真正变更的行是新对象。下游按行身份做
+// 缓存的场景因此不会因为一次无关写入而整体失效。
 const _indexReadCache = new Map();
 
 // db → 预编译语句。高频读路径（侧栏轮询每秒多次）避免逐次 prepare。
@@ -162,11 +166,13 @@ function openSessionDb(dbPath) {
 
 // 冗余列与 position 由同一事务从 record 提取，不构成第二事实源；position 承载
 // 数组顺序（持久事实），读时 ORDER BY position 还原。
-function sessionRowValues(record, position) {
+// `recordJson` 可由调用方预先序列化：增量提交既要把它写进 record 列，又要用它
+// 还原提交后的缓存行（与库内存储形态逐字节相同），序列化一次即可。
+function sessionRowValues(record, position, recordJson = JSON.stringify(record)) {
   return [
     String(record.id),
     position,
-    JSON.stringify(record),
+    recordJson,
     record.updatedAt ?? null,
     record.archived === true ? 1 : 0,
     record.projectId ?? null,
@@ -931,74 +937,134 @@ export async function upsertSessionIndexAt(indexPath, record, { lockKey = indexP
   }
 }
 
-// updateSessionIndex 的提交核心：三分支写入策略。比较必须在归一化之前进行
-// （normalizeSessionRecord 会为所有行创建新对象，破坏引用可比性），归一化
-// 只作用于实际要写的行。
-// 1. mutator 产出数组与输入数组非同一引用、id 序列相同（turn 级 meta_sync 的
-//    `.map()` 形态：未变行保留原引用）→ 指针 diff，只归一化并 UPDATE 引用
-//    变化的行；
-// 2. mutator 返回了原数组引用（可能原地突变行）→ 归一化后与库内当前内容做
-//    行级比较，保证原地突变的行也被持久化；
-// 3. id 序列不同（头插新会话/删除/重排，均为低频操作）→ 全量重建行与 position。
-// 三分支都在同一 BEGIN IMMEDIATE 事务内，revision + 1 写 meta。
-function commitIndexToDb(agentId, newIndex, mutatorSessions) {
+// ── updateSessionIndex 的增量比较与提交 ────────────────────────────
+//
+// 成本口径：一次更新只花"与变更行数成正比"的时间。旧实现每次克隆整份索引、
+// 把整份索引序列化两次做内容签名、必要时全表读回逐行比对，并在提交后删掉读
+// 缓存迫使下一次读整份重载——对数千会话的索引，改一个字段就要几百毫秒。
+//
+// 现在的三个环节：
+//   1. 快照：readSessionIndexShared（命中缓存时零拷贝），每行套一个冻结的浅
+//      拷贝交给 mutator；
+//   2. 变更判定：按对象身份——发出去的行没被换掉就是"没变"，只有新行对象才做
+//      一次内容比对（与更新前该位置的存储形态比）；
+//   3. 提交：id 序列不变时只 UPDATE 变更行，并直接改写读缓存，不整份重载。
+
+// 索引快照 → mutator 私有视图。顶层字段来自共享快照（含 revision），sessions
+// 是新数组，每行是冻结的浅拷贝：原地给行字段赋值会抛 TypeError（事务不发生、
+// 异常上抛），要改一行就新建行对象。原地改数组（unshift / splice / push /
+// sort）仍然安全，因为数组本身是私有的。嵌套对象（metadata / tokenUsage）与
+// 读缓存共享，只能读——要改也一样新建对象。
+//
+// 返回的 rowSources 是"冻结拷贝 → 共享原行"的身份映射（仅本次更新有效）：
+// 用它判断哪些行原样通过，也用它取回该行的存储形态。
+function buildMutatorView(shared) {
+  const rowSources = new Map();
+  const sessions = shared.sessions.map((row) => {
+    const copy = Object.freeze({ ...row });
+    rowSources.set(copy, row);
+    return copy;
+  });
+  return { view: { ...shared, sessions }, rowSources };
+}
+
+// 新行对象是否只是"内容相同的重建"：归一化后的存储形态与更新前该位置的行比。
+// 共享行就是库内 record 字符串 JSON.parse 出来的，两者可直接比较。
+// 只有新行对象会走到这里，常见情况（只改一行）也就一次比对。
+function rowMatchesBase(row, baseRow) {
+  if (!baseRow) return false;
+  return JSON.stringify(normalizeSessionRecord(row)) === JSON.stringify(baseRow);
+}
+
+// 提交核心：id 序列不变时只写变更行；序列变了（新建 / 删除 / 重排，均为低频
+// 操作）保持全量重建。两条路径都在同一 BEGIN IMMEDIATE 事务内，revision 与
+// activeSessionId 写 meta。
+//
+// `baseSessions` 必须是 mutator 执行前的共享快照数组（不可变）——不能用 mutator
+// 的视图数组：它会被原地 unshift / splice 改写，拿它做基准会把新会话当成"未变"。
+//
+// 提交后不删读缓存而直接更新它：未变的行沿用共享原行对象（身份稳定，下游按行
+// 身份做的缓存不会因为一次无关写入整体失效），变更行用刚写入的存储形态。
+// 若提交后读到的 data_version 与提交前不同，说明期间有别的连接写过库，缓存值
+// 可能拼错版本——此时按旧做法删掉缓存项，交给下一次读整份装载。
+function commitIndexToDb(agentId, newIndex, baseSessions, rowSources, dataVersionBefore) {
   const rawList = Array.isArray(newIndex?.sessions) ? newIndex.sessions : [];
-  const oldList = Array.isArray(mutatorSessions) ? mutatorSessions : [];
-  const sameIds = rawList.length === oldList.length
-    && rawList.every((s, i) => s?.id === oldList[i]?.id);
+  const sameIds = rawList.length === baseSessions.length
+    && rawList.every((row, i) => row?.id === baseSessions[i]?.id);
+  // activeSessionId 只认指向现存会话的值（与 writeSessionIndex 的归一化一致）。
+  const activeSessionId = rawList.some((row) => row?.id === newIndex.activeSessionId)
+    ? (newIndex.activeSessionId || null)
+    : null;
+  const revision = Math.max(0, Number(newIndex.revision) || 0);
   const db = ensureOrCreateSessionDb(agentId);
   const stmts = getSessionStatements(db);
+  // 只有 id 序列不变才可能复用缓存行；全量重建路径一律删缓存项。
+  let cachedSessions = null;
   db.exec('BEGIN IMMEDIATE');
   try {
     if (!sameIds) {
       stmts.clearSessions.run();
       rawList
-        .filter((s) => s && s.id && s.id !== 'legacy')
-        .map((s) => normalizeSessionRecord(s))
+        .filter((row) => row && row.id && row.id !== 'legacy')
+        .map((row) => normalizeSessionRecord(row))
         .forEach((record, i) => stmts.insertSession.run(...sessionRowValues(record, i)));
-    } else if (newIndex.sessions === mutatorSessions) {
-      // 数组为同一引用：以库内当前内容为准做行级比较，覆盖原地突变。
-      const stored = new Map(
-        db.prepare('SELECT id, record FROM sessions').all().map((row) => [row.id, row.record]),
-      );
-      for (const raw of rawList) {
-        const record = normalizeSessionRecord(raw);
-        if (JSON.stringify(record) === stored.get(String(record.id))) continue;
-        stmts.updateSessionRecord.run(...sessionRowValues(record, 0).slice(2), String(record.id));
-      }
     } else {
-      // 新数组：未变行引用相同，直接跳过；引用变化行归一化后 UPDATE（id 序列
-      // 不变，无插入删除）。行对象必须由 mutator 新建（契约见 updateSessionIndex）。
+      cachedSessions = new Array(rawList.length);
       for (let i = 0; i < rawList.length; i++) {
-        if (oldList[i] === rawList[i]) continue;
-        const record = normalizeSessionRecord(rawList[i]);
-        stmts.updateSessionRecord.run(...sessionRowValues(record, 0).slice(2), String(record.id));
+        const row = rawList[i];
+        if (rowSources.has(row)) {
+          cachedSessions[i] = rowSources.get(row);
+          continue;
+        }
+        if (rowMatchesBase(row, baseSessions[i])) {
+          cachedSessions[i] = baseSessions[i];
+          continue;
+        }
+        const record = normalizeSessionRecord(row);
+        const recordJson = JSON.stringify(record);
+        stmts.updateSessionRecord.run(...sessionRowValues(record, 0, recordJson).slice(2), String(record.id));
+        cachedSessions[i] = JSON.parse(recordJson);
       }
     }
-    const normalizedActive = rawList.some((s) => s?.id === newIndex.activeSessionId)
-      ? newIndex.activeSessionId
-      : null;
-    stmts.setMeta.run('activeSessionId', normalizedActive ?? '');
-    stmts.setMeta.run('revision', String(Math.max(0, Number(newIndex.revision) || 0)));
+    stmts.setMeta.run('activeSessionId', activeSessionId ?? '');
+    stmts.setMeta.run('revision', String(revision));
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
   }
-  _indexReadCache.delete(agentId);
+  const dataVersionAfter = readDataVersion(db);
+  if (!cachedSessions || dataVersionAfter !== dataVersionBefore) {
+    _indexReadCache.delete(agentId);
+    return;
+  }
+  _indexReadCache.set(agentId, {
+    revision,
+    dataVersion: dataVersionAfter,
+    value: { revision, activeSessionId, sessions: cachedSessions },
+  });
 }
 
 /**
  * 会话索引事务更新：锁内"读快照 → fn(mutator) → 提交"。
  *
- * mutator 契约：接收 readSessionIndex 的可突变副本；返回新 index 对象
- * （或原地修改后返回原对象——此形态走内容比较兜底，可正确持久化，但每行
- * 需全量比较，性能次于新建对象形态）。修改已存在的行时必须新建行对象
- * （`{ ...record, changes }`），在 `.map()` 中原地改字段后返回原引用的行
- * 不会被检测为变更。mutator 抛错时事务不发生，异常原样上抛。
+ * mutator 契约：接收索引的私有视图——顶层字段与共享快照一致，`sessions` 是
+ * 新数组，每行是**冻结的浅拷贝**。因此：
+ *   - 原地改数组（`unshift` / `splice` / `push` / `sort`）安全；
+ *   - 改一行必须新建行对象（`{ ...record, changes }`），原地给已有行的字段
+ *     赋值会抛 `TypeError`（事务不发生，异常原样上抛）；
+ *   - 行的嵌套对象（`metadata` / `tokenUsage`）与读缓存共享，只能读——原地改
+ *     `row.metadata.xxx` 会污染缓存且不会被持久化，要改也一样新建对象。
  *
- * `{ skipContentComparison: true }`：跳过"内容无变化不提交"的短路（用于
- * 明知有新增/变更的调用方，避免全量签名比对成本）。
+ * 返回值的 `sessions` 里没变的行与共享快照是同一对象（一次更新前后身份不变），
+ * 只有真正变更的行是新对象。调用方只读返回值，不得原地修改其中的行。
+ *
+ * "无变化不提交"：没有真的变更行、id 序列（顺序与集合）不变、`activeSessionId || null`
+ * 不变时不提交，revision 不加一，返回对象的 revision 仍是旧值。mutator 抛错时
+ * 事务不发生，异常原样上抛。
+ *
+ * `{ skipContentComparison: true }`：跳过"无变化不提交"的短路，总是提交，
+ * revision 加一（用于明知有变更、不想付内容比对成本的调用方）。
  */
 export async function updateSessionIndex(agentId, fn, { skipContentComparison = false } = {}) {
   const prev = _indexLocks.get(agentId) || Promise.resolve();
@@ -1007,25 +1073,30 @@ export async function updateSessionIndex(agentId, fn, { skipContentComparison = 
   _indexLocks.set(agentId, next);
   await prev;
   try {
-    const index = await readSessionIndex(agentId);
-    // 必须在 fn 执行前捕获 sessions 数组引用：mutator 可能原地替换
-    // index.sessions（返回原 index 对象），fn 之后再取已是新数组，diff 会
-    // 误走"同引用兜底"分支——新 id 以 UPDATE 写入不存在的行，静默丢失。
-    const sessionsBefore = index.sessions;
-    const before = skipContentComparison ? null : sessionIndexContentSignature(index);
-    const proposedIndex = await fn(index);
-    const comparableIndex = {
-      ...(proposedIndex || index),
-      revision: Math.max(0, Number(index.revision) || 0),
-    };
-    if (!skipContentComparison && sessionIndexContentSignature(comparableIndex) === before) {
-      return index;
+    await ensureDir(getPrebuiltAgentSessionDir(agentId));
+    const db = ensureSessionDb(agentId);
+    const shared = await readSessionIndexShared(agentId);
+    const dataVersionBefore = db ? readDataVersion(db) : null;
+    // 基准数组必须在 fn 之前取：mutator 可能原地改写视图数组。
+    const baseSessions = shared.sessions;
+    const { view, rowSources } = buildMutatorView(shared);
+    const effective = (await fn(view)) || view;
+    const rawList = Array.isArray(effective.sessions) ? effective.sessions : [];
+    if (!skipContentComparison) {
+      const idsUnchanged = rawList.length === baseSessions.length
+        && rawList.every((row, i) => row?.id === baseSessions[i]?.id);
+      const activeUnchanged = (effective.activeSessionId || null) === (shared.activeSessionId || null);
+      if (idsUnchanged && activeUnchanged) {
+        // 原样通过的行身份未变；只有新行对象需要一次内容比对。
+        const hasRealChange = rawList.some((row, i) => !rowSources.has(row) && !rowMatchesBase(row, baseSessions[i]));
+        if (!hasRealChange) return view;
+      }
     }
     const newIndex = {
-      ...comparableIndex,
-      revision: Math.max(0, Number(index.revision) || 0) + 1,
+      ...effective,
+      revision: Math.max(0, Number(shared.revision) || 0) + 1,
     };
-    commitIndexToDb(agentId, newIndex, sessionsBefore);
+    commitIndexToDb(agentId, newIndex, baseSessions, rowSources, dataVersionBefore);
     return newIndex;
   } finally {
     release();

@@ -24,6 +24,7 @@ import {
 } from '../shared/string-helpers.js';
 import {
   readSessionIndex,
+  readSessionIndexShared,
   updateSessionIndex,
   getPrebuiltSessionFilePath,
   findPrebuiltSessionRecordShared,
@@ -406,7 +407,8 @@ app.get('/protoclaw/prebuilt_sessions', async (req, res, next) => {
     const threadSnapshot = conditional && isPhWorkspace ? await readThreadMembershipSnapshot() : null;
     if (conditional && (!isPhWorkspace
       || (threadSnapshot?.version && req.query.sinceThreadListVersion === threadSnapshot.version))) {
-      const index = await readSessionIndex(req.query.agentId);
+      // 只读 revision 与 activeSessionId：共享只读变体不做整份深拷贝。
+      const index = await readSessionIndexShared(req.query.agentId);
       if ((Number(index.revision) || 0) === sinceRevision) {
         res.json({
           agentId: req.query.agentId,
@@ -1528,12 +1530,18 @@ app.post('/protoclaw/prebuilt_sessions/:sessionId/studio_feature_binding', expre
         throw Object.assign(new Error('Session not found'), { statusCode: 404 });
       }
       const existing = Array.isArray(record.metadata?.studioFeatureIds) ? record.metadata.studioFeatureIds : [];
-      record.metadata = {
-        ...(record.metadata || {}),
-        studioFeatureIds: cleanStudioFeatureIds([...existing, ...ids]),
+      // 行是冻结的浅拷贝：改一行必须新建行对象（metadata 同理，不得原地改）。
+      return {
+        ...index,
+        sessions: index.sessions.map((s) => (s.id === sessionId ? {
+          ...s,
+          metadata: {
+            ...(s.metadata || {}),
+            studioFeatureIds: cleanStudioFeatureIds([...existing, ...ids]),
+          },
+          updatedAt: new Date().toISOString(),
+        } : s)),
       };
-      record.updatedAt = new Date().toISOString();
-      return index;
     });
     const updatedSession = updatedIndex.sessions.find(s => s.id === sessionId) || null;
     res.json({

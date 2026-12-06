@@ -205,17 +205,22 @@ describe('updateSessionIndex 提交', () => {
     assert.equal(reread.sessions[1].updatedAt, 'T2');
   });
 
-  test('原地突变兜底：mutator 改行字段后返回原对象也能持久化', async () => {
+  test('原地给行字段赋值：抛 TypeError，事务不发生', async () => {
     const agentId = 'in-place-test';
     await writeSessionIndex(agentId, { revision: 1, activeSessionId: null, sessions: [
       { id: 'a', title: 'A', sessionType: 'main' },
     ] });
-    await updateSessionIndex(agentId, (index) => {
-      index.sessions[0].title = '原地改';
-      return index;
-    });
+    // 行是冻结的浅拷贝：改一行必须新建行对象（契约见 updateSessionIndex 注释）。
+    await assert.rejects(
+      updateSessionIndex(agentId, (index) => {
+        index.sessions[0].title = '原地改';
+        return index;
+      }),
+      TypeError,
+    );
     const reread = await readSessionIndex(agentId);
-    assert.equal(reread.sessions[0].title, '原地改');
+    assert.equal(reread.sessions[0].title, 'A');
+    assert.equal(reread.revision, 1);
   });
 
   test('头插新会话（顺序变化）：全量重建，顺序与 revision 正确', async () => {

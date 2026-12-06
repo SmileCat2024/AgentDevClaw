@@ -191,10 +191,16 @@ export function createSessionTitleService(deps) {
       const at = index.sessions.findIndex((session) => session.id === sessionId);
       if (at === -1) return index;
       if (!canOverwriteTitle(index.sessions[at], { allowUserOverride })) return index;
-      index.sessions[at].title = title;
-      index.sessions[at].titleState = nextState;
-      index.sessions[at].updatedAt = new Date().toISOString();
-      return index;
+      // 行是冻结的浅拷贝：改一行必须新建行对象。
+      return {
+        ...index,
+        sessions: index.sessions.map((session, i) => (i === at ? {
+          ...session,
+          title,
+          titleState: nextState,
+          updatedAt: new Date().toISOString(),
+        } : session)),
+      };
     });
     const updated = updatedIndex.sessions.find((session) => session.id === sessionId) || null;
     // 被挡下时落盘的仍是原值；回报实际生效的标题，避免调用方乐观写入一个
