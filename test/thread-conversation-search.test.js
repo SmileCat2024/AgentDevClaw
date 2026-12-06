@@ -4,10 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import {
-  ensureThreadConversationIndex,
+  extractSearchableMessages,
   searchThreadConversations,
   setupThreadConversationSearchRoute,
 } from '../server/routes/thread-conversation-search.js';
+import { closeThreadConversationSearchStores } from '../server/shared/thread-conversation-search-store.js';
+import { readSessionSnapshotFile } from '../server/shared/session-file-reader.js';
+import { segmentGeneration } from '../server/routes/thread-transcript.js';
 
 const FIXTURE_MESSAGES = [
   { role: 'user', text: 'find repeated input', turn: 1, messageIndex: 4 },
@@ -72,152 +75,6 @@ test('search applies archived-scope filters', () => {
   assert.equal(searchThreadConversations(records, 'needle light').total, 0);
 });
 
-test('incremental index reuses unchanged sessions and rebuilds on size or mtime change', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-index-'));
-  try {
-    const sessionPath = path.join(root, 'session.json');
-    await fs.writeFile(sessionPath, JSON.stringify({ runtime: { context: { messages: [
-      { role: 'user', turn: 1, content: 'alpha', tag: { kind: 'summary' } },
-      { role: 'assistant', turn: 1, content: '', toolCalls: [{ name: 'grep', args: { pattern: 'needle' } }] },
-      { role: 'tool', turn: 1, toolCallId: 'c1', content: 'tool needle result' },
-    ], enrichedMessages: [{ timestamp: 10 }, { timestamp: 11 }, { timestamp: 12 }] } } }));
-    const session = { id: 's1', fileMtimeMs: 10, fileSize: 100, title: 'topic', updatedAt: 'now' };
-    let readCount = 0;
-    const options = {
-      agentId: 'a', getAgentSessionDir: () => root,
-      getSessionFilePath: () => { readCount++; return sessionPath; },
-      sessions: [session], threadBySession: new Map([['s1', { threadId: 'wt-1', title: 'thread' }]]),
-    };
-    const first = await ensureThreadConversationIndex(options);
-    assert.equal(readCount, 1);
-    assert.equal(first.records[0].messages.length, 3);
-    assert.equal(first.records[0].messages[0].kind, 'summary');
-    assert.equal(first.records[0].messages[1].role, 'tool-call');
-    assert.equal(first.coverage.degraded, false);
-    const second = await ensureThreadConversationIndex(options);
-    assert.equal(readCount, 1);
-    assert.equal(second.records[0].threadId, 'wt-1');
-    await ensureThreadConversationIndex({ ...options, sessions: [{ ...session, fileSize: 101 }] });
-    assert.equal(readCount, 2);
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
-});
-
-test('index clips oversized message text by role and flags truncation', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-clip-'));
-  try {
-    const sessionPath = path.join(root, 'session.json');
-    await fs.writeFile(sessionPath, JSON.stringify({ runtime: { context: { messages: [
-      { role: 'user', turn: 1, content: 'u'.repeat(20000) },
-      { role: 'tool', turn: 1, toolCallId: 'c1', content: 't'.repeat(5000) },
-      { role: 'assistant', turn: 2, content: '', toolCalls: [{ name: 'grep', args: { pattern: 'x'.repeat(5000) } }] },
-    ], enrichedMessages: [{ timestamp: 10 }, { timestamp: 11 }, { timestamp: 12 }] } } }));
-    const { records, coverage } = await ensureThreadConversationIndex({
-      agentId: 'a', getAgentSessionDir: () => root, getSessionFilePath: () => sessionPath,
-      sessions: [{ id: 's1', fileMtimeMs: 1, fileSize: 10, title: 't', updatedAt: 'now' }], threadBySession: new Map(),
-    });
-    const rows = records[0].messages;
-    const userRow = rows.find((row) => row.role === 'user');
-    assert.ok(userRow.text.endsWith('…[truncated 20000]'));
-    assert.equal(userRow.text.length, 8000 + '…[truncated 20000]'.length);
-    const toolRow = rows.find((row) => row.role === 'tool');
-    assert.ok(toolRow.text.endsWith('…[truncated 5000]'));
-    assert.equal(toolRow.text.length, 1200 + '…[truncated 5000]'.length);
-    const callRow = rows.find((row) => row.role === 'tool-call');
-    assert.ok(callRow.text.startsWith('grep {"pattern":"xxxx'));
-    assert.ok(callRow.text.includes('…[truncated '));
-    assert.equal(coverage.degraded, false);
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
-});
-
-test('index marks the replayed seed segment from the handoff account', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-replay-'));
-  try {
-    const sessionPath = path.join(root, 'session.json');
-    await fs.writeFile(sessionPath, JSON.stringify({ runtime: { context: { messages: [
-      { role: 'system', turn: 0, content: 'idp' },
-      { role: 'user', turn: 1, content: 'replayed user line' },
-      { role: 'assistant', turn: 1, content: 'replayed answer', toolCalls: [{ name: 'grep', args: { pattern: 'replayed' } }] },
-      { role: 'system', turn: 1, content: 'trim notice' },
-      { role: 'user', turn: 3, content: 'fresh user line' },
-    ], enrichedMessages: [] } } }));
-    const readHandoffCalls = [];
-    const { records } = await ensureThreadConversationIndex({
-      agentId: 'a', getAgentSessionDir: () => root, getSessionFilePath: () => sessionPath,
-      sessions: [{ id: 's1', fileMtimeMs: 1, fileSize: 10, title: 't', updatedAt: 'now', metadata: { handoffId: 'h1' } }],
-      threadBySession: new Map(),
-      readHandoff: async (agentId, handoffId) => {
-        readHandoffCalls.push({ agentId, handoffId });
-        return {
-          seedKind: 'trim+seed',
-          seedMessages: [
-            { role: 'user', turn: 1, content: 'replayed user line' },
-            { role: 'assistant', turn: 1, content: 'replayed answer', toolCalls: [{ name: 'grep', args: { pattern: 'replayed' } }] },
-            { role: 'system', turn: 1, content: 'trim notice' },
-          ],
-          seedBoundary: { seedMessageCount: 3, appendedInjection: [{ kind: 'trim-notice', messageIndex: 2 }] },
-        };
-      },
-    });
-    assert.deepEqual(readHandoffCalls, [{ agentId: 'a', handoffId: 'h1' }]);
-    const rows = records[0].messages;
-    const replayedTexts = rows.filter((row) => row.replayed === true).map((row) => row.role);
-    // 重放段（种子区 [1,4)）的行全部标记：user 正文、assistant 正文、其 tool-call 行、trim 注记。
-    assert.deepEqual(replayedTexts.sort(), ['assistant', 'system', 'tool-call', 'user']);
-    const freshRow = rows.find((row) => row.text === 'fresh user line');
-    assert.ok(freshRow);
-    assert.notEqual(freshRow.replayed, true);
-    // 前置 runtime 注入（idp，在锚定窗口内但不在种子区）不标记。
-    const idpRow = rows.find((row) => row.text === 'idp');
-    assert.ok(idpRow);
-    assert.notEqual(idpRow.replayed, true);
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
-});
-
-test('index guardrail drops tool result rows, then tool-call rows, then skips the oldest sessions', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-guard-'));
-  try {
-    const writeSession = async (name, messages) => {
-      const file = path.join(root, name);
-      await fs.writeFile(file, JSON.stringify({ runtime: { context: { messages, enrichedMessages: [] } } }));
-      return file;
-    };
-    const files = {
-      s1: await writeSession('s1.json', [{ role: 'user', turn: 1, content: 'u'.repeat(50) }]),
-      s2: await writeSession('s2.json', [
-        { role: 'user', turn: 1, content: 'v'.repeat(50) },
-        { role: 'assistant', turn: 2, content: '', toolCalls: [{ name: 'grep', args: { pattern: 'p'.repeat(10) } }] },
-        { role: 'tool', turn: 2, toolCallId: 'c1', content: 't'.repeat(50) },
-      ]),
-      s3: await writeSession('s3.json', [
-        { role: 'user', turn: 1, content: 'w'.repeat(50) },
-        { role: 'assistant', turn: 2, content: '', toolCalls: [{ name: 'grep', args: { pattern: 'q'.repeat(10) } }] },
-      ]),
-      s4: await writeSession('s4.json', [
-        { role: 'user', turn: 1, content: 'z'.repeat(50) },
-        { role: 'assistant', turn: 2, content: '', toolCalls: [{ name: 'grep', args: { pattern: 'r'.repeat(10) } }] },
-      ]),
-    };
-    const { records, coverage } = await ensureThreadConversationIndex({
-      agentId: 'a', getAgentSessionDir: () => root,
-      getSessionFilePath: (agentId, sessionId) => files[sessionId],
-      sessions: ['s1', 's2', 's3', 's4'].map((id, index) => ({ id, fileMtimeMs: index + 1, fileSize: 10, title: id, updatedAt: String(index + 1) })),
-      threadBySession: new Map(),
-    }, { toolDrop: 40, callDrop: 100, hardCap: 200 });
-    // s1 预算内全保留；s2 超 toolDrop 丢 tool 结果行但保留 tool-call；s3 超 callDrop 连 tool-call 也丢；
-    // s4 超 hardCap 整体跳过。
-    assert.deepEqual(records.map((record) => record.sessionId), ['s1', 's2', 's3']);
-    const s2Roles = records[1].messages.map((row) => row.role);
-    assert.ok(s2Roles.includes('tool-call'));
-    assert.ok(!s2Roles.includes('tool'));
-    const s3Roles = records[2].messages.map((row) => row.role);
-    assert.deepEqual(s3Roles, ['user']);
-    assert.equal(coverage.degraded, true);
-    assert.equal(coverage.droppedToolRows, 1);
-    assert.equal(coverage.droppedCallRows, 2);
-    assert.equal(coverage.skippedSessions, 1);
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
-});
-
 test('search excludes the current thread and current standalone session', () => {
   const records = [
     { agentId: 'a', sessionId: 'current', threadId: 'wt-current', updatedAt: '2026-11-23', messages: [{ role: 'user', text: 'shared needle' }] },
@@ -234,69 +91,262 @@ test('search excludes the current thread and current standalone session', () => 
   assert.equal(sessionFiltered.results[0].threadId, 'wt-other');
 });
 
-test('an open reader on the index file degrades persist instead of failing the whole build', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-persist-'));
-  try {
-    const sessionPath = path.join(root, 'session.json');
-    await fs.writeFile(sessionPath, JSON.stringify({ runtime: { context: { messages: [
-      { role: 'user', turn: 1, content: 'persist needle' },
-    ], enrichedMessages: [{ timestamp: 10 }] } } }));
-    const session = { id: 's1', fileMtimeMs: 10, fileSize: 100, title: 'topic', updatedAt: 'now' };
-    const options = {
-      agentId: 'a', getAgentSessionDir: () => root, getSessionFilePath: () => sessionPath,
-      sessions: [session], threadBySession: new Map(),
-    };
-    const indexPath = path.join(root, 'thread-conversation-search.json');
-    await ensureThreadConversationIndex(options);
-    // 生产缺陷场景：另一并发读路径正持有索引只读句柄（Windows 上 rename 到
-    // 被只读句柄打开的目标必 EPERM），此时 rebuild 不得把整次搜索打挂。
-    const reader = await fs.open(indexPath, 'r');
-    let rebuilt;
-    try {
-      rebuilt = await ensureThreadConversationIndex({ ...options, sessions: [{ ...session, fileMtimeMs: 11 }] });
-    } finally { await reader.close(); }
-    assert.equal(rebuilt.records.length, 1);
-    assert.equal(rebuilt.persistFailed, true);
-    // 句柄释放后，下一次构建恢复持久化，磁盘索引回到最新。
-    const persisted = await ensureThreadConversationIndex({ ...options, sessions: [{ ...session, fileMtimeMs: 12 }] });
-    const stored = JSON.parse(await fs.readFile(indexPath, 'utf8'));
-    assert.equal(stored.entries.s1.fileMtimeMs, 12);
-    assert.notEqual(persisted.persistFailed, true);
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
+test('extraction clips oversized message text by role and flags truncation', () => {
+  const rows = extractSearchableMessages([
+    { role: 'user', turn: 1, content: 'u'.repeat(20000) },
+    { role: 'tool', turn: 1, toolCallId: 'c1', content: 't'.repeat(5000) },
+    { role: 'assistant', turn: 2, content: '', toolCalls: [{ name: 'grep', args: { pattern: 'x'.repeat(5000) } }] },
+    { role: 'system', turn: 3, content: 'sys'.repeat(1000) },
+  ], [{ timestamp: 10 }, { timestamp: 11 }, { timestamp: 12 }, { timestamp: 13 }]);
+  const userRow = rows.find((row) => row.role === 'user');
+  assert.ok(userRow.text.endsWith('…[truncated 20000]'));
+  assert.equal(userRow.text.length, 8000 + '…[truncated 20000]'.length);
+  const toolRow = rows.find((row) => row.role === 'tool');
+  assert.ok(toolRow.text.endsWith('…[truncated 5000]'));
+  assert.equal(toolRow.text.length, 1200 + '…[truncated 5000]'.length);
+  const callRow = rows.find((row) => row.role === 'tool-call');
+  assert.ok(callRow.text.startsWith('grep {"pattern":"xxxx'));
+  assert.ok(callRow.text.includes('…[truncated '));
+  // system 行会被抽取（重放标记需要它），但不在任何搜索域里。
+  assert.ok(rows.some((row) => row.role === 'system'));
+  assert.equal(rows[0].timestamp, 10);
 });
 
-test('concurrent index builds for the same agent coalesce into a single build', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-coalesce-'));
-  try {
-    const sessionPath = path.join(root, 'session.json');
-    await fs.writeFile(sessionPath, JSON.stringify({ runtime: { context: { messages: [
-      { role: 'user', turn: 1, content: 'coalesce needle' },
-    ], enrichedMessages: [] } } }));
-    let readHandoffCalls = 0;
-    let releaseGate;
-    const gate = new Promise((resolve) => { releaseGate = resolve; });
-    // 单一构建时兜底放行：并发被合并则第二个调用永远不会进 readHandoff。
-    const gateTimeout = setTimeout(() => releaseGate(), 150);
-    const buildOptions = () => ({
-      agentId: 'a', getAgentSessionDir: () => root, getSessionFilePath: () => sessionPath,
-      sessions: [{ id: 's1', fileMtimeMs: 1, fileSize: 10, title: 't', updatedAt: 'now', metadata: { handoffId: 'h1' } }],
-      threadBySession: new Map(),
-      readHandoff: async () => {
-        readHandoffCalls += 1;
-        if (readHandoffCalls >= 2) releaseGate();
-        await gate;
-        return null;
+// ── 等价性：新路径（SQLite 候选筛选 + 纯函数）与「抽取输出直接交给纯函数」 ──
+//
+// 参照实现刻意不依赖新存储层：抽取用路由导出的 extractSearchableMessages，
+// 重放标记用 segmentGeneration 就地复刻旧实现那三行，再走未改动的纯函数。
+// 两边都命中同一批语料，结果必须逐字段相同。
+
+const CORPUS_ROOT_NAME = 'thread-search-equivalence-';
+
+function markReplayedInTest(rows, messages, handoff) {
+  if (!handoff) return rows;
+  const seg = segmentGeneration({ messages, handoff });
+  if (seg.boundary !== 'accounted') return rows;
+  for (const row of rows) {
+    if (row.messageIndex >= seg.offset && row.messageIndex < seg.seedEnd) row.replayed = true;
+  }
+  return rows;
+}
+
+function sessionFile(messages, enrichedImages = []) {
+  return JSON.stringify({ runtime: { context: { messages, enrichedMessages: enrichedImages } } });
+}
+
+async function writeCorpus(root) {
+  const sessionsRoot = path.join(root, 'sessions');
+  const threadsRoot = path.join(root, 'threads');
+  await fs.mkdir(path.join(sessionsRoot, 'a'), { recursive: true });
+  await fs.mkdir(path.join(sessionsRoot, 'b'), { recursive: true });
+  await fs.mkdir(path.join(threadsRoot, 'threads'), { recursive: true });
+
+  // a-s1 / a-s2 同线程：合起来超过每线程 12 条命中，截断必须两边一致。
+  const threadHits = Array.from({ length: 9 }, (_, i) => ({ role: 'user', turn: i + 1, content: `alpha needle hit ${i}` }));
+  await fs.writeFile(path.join(sessionsRoot, 'a', 'a-s1.json'), sessionFile(threadHits, threadHits.map((_, i) => ({ timestamp: 100 + i }))));
+  await fs.writeFile(path.join(sessionsRoot, 'a', 'a-s2.json'), sessionFile(
+    Array.from({ length: 7 }, (_, i) => ({ role: 'assistant', turn: 20 + i, content: `alpha needle more ${i}` })),
+  ));
+  // 独立会话（无线程）：中英文、标点、大小写、长文本截断、工具行与工具调用行。
+  await fs.writeFile(path.join(sessionsRoot, 'a', 'a-s3.json'), sessionFile([
+    { role: 'system', turn: 0, content: 'system prompt needle' },
+    { role: 'user', turn: 1, content: '中文检索：needle，with,commas. 混合 NEEDLE 大小写' },
+    { role: 'assistant', turn: 1, content: 'İstanbul NEEDLE 回答', toolCalls: [{ name: 'grep', args: { pattern: 'needle' } }] },
+    { role: 'tool', turn: 2, toolCallId: 'c1', content: 'needle tool result 工具结果' },
+    { role: 'user', turn: 3, content: `长文本 ${'long '.repeat(4000)}needle tail` },
+    { role: 'user', turn: 4, content: '   ' },
+    { role: 'assistant', turn: 5, content: [{ type: 'text', text: 'array content needle' }, { type: 'image', url: 'x' }] },
+  ], [{ timestamp: 1 }, { timestamp: 2 }, { timestamp: 3 }, { timestamp: 4 }, { timestamp: 5 }, { timestamp: 6 }, { timestamp: 7 }]));
+  // 已归档会话。
+  await fs.writeFile(path.join(sessionsRoot, 'a', 'a-s4.json'), sessionFile([
+    { role: 'user', turn: 1, content: 'archived needle note' },
+  ]));
+  // 重放会话：种子段来自 handoff 账目，重放行不得参与命中。
+  await fs.writeFile(path.join(sessionsRoot, 'a', 'a-s5.json'), sessionFile([
+    { role: 'user', turn: 1, content: 'seed line needle' },
+    { role: 'assistant', turn: 1, content: 'seed answer needle' },
+    { role: 'user', turn: 5, content: 'fresh line needle' },
+  ]));
+  // 另一 agent 的线程会话。
+  await fs.writeFile(path.join(sessionsRoot, 'b', 'b-s1.json'), sessionFile([
+    { role: 'user', turn: 1, content: 'alpha needle from b' },
+    { role: 'tool', turn: 2, toolCallId: 'c9', content: 'needle tool from b' },
+  ]));
+
+  const sessionsByAgent = {
+    a: [
+      { id: 'a-s1', fileMtimeMs: 1000, fileSize: 1000, title: 'alpha thread one', updatedAt: '2026-11-01T10:00:00Z' },
+      { id: 'a-s2', fileMtimeMs: 1000, fileSize: 1000, title: 'alpha thread two', updatedAt: '2026-11-02T10:00:00Z' },
+      { id: 'a-s3', fileMtimeMs: 1000, fileSize: 1000, title: 'standalone', updatedAt: '2026-11-03T10:00:00Z' },
+      { id: 'a-s4', fileMtimeMs: 1000, fileSize: 1000, title: 'archived', updatedAt: '2026-11-04T10:00:00Z', archived: true },
+      { id: 'a-s5', fileMtimeMs: 1000, fileSize: 1000, title: 'replay', updatedAt: '2026-11-05T10:00:00Z', metadata: { handoffId: 'h-1' } },
+    ],
+    b: [
+      { id: 'b-s1', fileMtimeMs: 1000, fileSize: 1000, title: 'b thread', updatedAt: '2026-11-06T10:00:00Z' },
+    ],
+  };
+  const threadIndex = { threads: [
+    { agentId: 'a', threadId: 'wt-alpha', title: 'Alpha Thread', sessionIds: ['a-s1', 'a-s2'] },
+    { agentId: 'a', threadId: 'wt-replay', title: 'Replay Thread', sessionIds: ['a-s5'] },
+    { agentId: 'b', threadId: 'wt-b', title: 'B Thread', sessionIds: ['b-s1'] },
+  ] };
+  await fs.writeFile(path.join(threadsRoot, 'index.json'), JSON.stringify(threadIndex));
+  return {
+    sessionsRoot,
+    threadsRoot,
+    sessionsByAgent,
+    handoffs: {
+      'h-1': {
+        seedKind: 'trim+seed',
+        seedMessages: [
+          { role: 'user', turn: 1, content: 'seed line needle' },
+          { role: 'assistant', turn: 1, content: 'seed answer needle' },
+        ],
+        seedBoundary: { seedMessageCount: 2, appendedInjection: [] },
       },
+    },
+    agentIds: ['a', 'b'],
+  };
+}
+
+/** 参照实现：会话索引里每个可读会话抽取出的行，按旧记录形状交给纯函数。 */
+async function referenceResult(corpus, query, { agents, domain, scope, from, to, excludeThreadId, excludeSession, limit, offset }) {
+  const records = [];
+  for (const agentId of agents || corpus.agentIds) {
+    for (const session of corpus.sessionsByAgent[agentId]) {
+      const snapshot = await readSessionSnapshotFile(
+        path.join(corpus.sessionsRoot, agentId, `${session.id}.json`),
+      );
+      const context = snapshot.runtime.context || {};
+      const messages = Array.isArray(context.messages) ? context.messages : [];
+      const rows = extractSearchableMessages(messages, Array.isArray(context.enrichedMessages) ? context.enrichedMessages : []);
+      const handoff = session.metadata?.handoffId ? corpus.handoffs[session.metadata.handoffId] : null;
+      const thread = threadOf(corpus, agentId, session.id);
+      records.push({
+        agentId,
+        sessionId: session.id,
+        threadId: thread.threadId || null,
+        threadTitle: thread.title || '',
+        title: (session.title || '').trim(),
+        updatedAt: (session.updatedAt || '').trim(),
+        archived: session.archived === true,
+        messages: markReplayedInTest(rows, messages, handoff),
+      });
+    }
+  }
+  return searchThreadConversations(records, query, { domain, scope, from, to, excludeThreadId, excludeSession, limit, offset });
+}
+
+function threadOf(corpus, agentId, sessionId) {
+  for (const thread of corpus.threads) {
+    if (thread.agentId !== agentId || !thread.sessionIds.includes(sessionId)) continue;
+    return { threadId: thread.threadId, title: thread.title };
+  }
+  return {};
+}
+
+/** 与路由同口径的参数归一化（这部分逻辑本工单未改，参照实现复用）。 */
+function searchOptions(query) {
+  const excludeAgentId = typeof query.excludeAgentId === 'string' ? query.excludeAgentId.trim() : '';
+  const excludeSessionId = typeof query.excludeSessionId === 'string' ? query.excludeSessionId.trim() : '';
+  return {
+    domain: query.domain,
+    scope: query.scope === 'main' || query.scope === 'archived' ? query.scope : 'all',
+    from: typeof query.from === 'string' ? query.from : undefined,
+    to: typeof query.to === 'string' ? query.to : undefined,
+    excludeSession: excludeAgentId && excludeSessionId ? { agentId: excludeAgentId, sessionId: excludeSessionId } : undefined,
+    limit: Number(query.limit) || 50,
+    offset: Number(query.offset) || 0,
+  };
+}
+
+function excludedThreadIdFor(corpus, query) {
+  const agentId = typeof query.excludeAgentId === 'string' ? query.excludeAgentId.trim() : '';
+  const sessionId = typeof query.excludeSessionId === 'string' ? query.excludeSessionId.trim() : '';
+  if (!agentId || !sessionId) return undefined;
+  return threadOf(corpus, agentId, sessionId).threadId || undefined;
+}
+
+test('SQLite candidate filtering returns exactly the pure-function results', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), CORPUS_ROOT_NAME));
+  try {
+    const corpus = await writeCorpus(root);
+    corpus.threads = JSON.parse(await fs.readFile(path.join(corpus.threadsRoot, 'index.json'), 'utf8')).threads;
+    const routes = new Map();
+    setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, {
+      discoverAgents: async () => corpus.agentIds.map((id) => ({ id })),
+      readSessionIndex: async (agentId) => ({ revision: 7, sessions: corpus.sessionsByAgent[agentId] }),
+      getAgentSessionDir: (agentId) => path.join(corpus.sessionsRoot, agentId),
+      threadsRoot: corpus.threadsRoot,
+      getSessionFilePath: (agentId, sessionId) => path.join(corpus.sessionsRoot, agentId, `${sessionId}.json`),
+      readHandoff: async (agentId, handoffId) => corpus.handoffs[handoffId] || null,
+    }, { warmupDelayMs: 0 });
+    const call = async (query) => {
+      let body;
+      const res = { status() { return this; }, json(value) { body = value; return this; } };
+      let nextError;
+      await routes.get('/protoclaw/search_conversations')({ query }, res, (error) => { nextError = error; });
+      assert.equal(nextError, undefined, `route failed: ${nextError?.message || ''}`);
+      return body;
+    };
+
+    const queries = [
+      { q: 'alpha needle', domain: 'conversation' },
+      { q: 'needle', domain: 'conversation' },
+      { q: 'needle', domain: 'tooling' },
+      { q: 'NEEDLE', domain: 'conversation' },
+      { q: '中文检索', domain: 'conversation' },
+      { q: 'needle,with', domain: 'conversation' },
+      { q: 'İstanbul', domain: 'conversation' },
+      { q: 'needle tail', domain: 'conversation' },
+      { q: 'n', domain: 'conversation' },
+      { q: '  alpha   needle  ', domain: 'conversation' },
+      { q: 'alpha needle', domain: 'conversation', from: '2026-11-02' },
+      { q: 'alpha needle', domain: 'conversation', to: '2026-11-02' },
+      { q: 'alpha needle', domain: 'conversation', from: '2026-11-01', to: '2026-11-02' },
+      { q: 'needle', domain: 'conversation', scope: 'main' },
+      { q: 'needle', domain: 'conversation', scope: 'archived' },
+      { q: 'needle', domain: 'conversation', excludeAgentId: 'a', excludeSessionId: 'a-s1' },
+      { q: 'needle', domain: 'conversation', excludeAgentId: 'b', excludeSessionId: 'b-s1' },
+      { q: 'alpha needle', domain: 'conversation', agentId: 'a' },
+      { q: 'alpha needle', domain: 'conversation', limit: '2' },
+      { q: 'alpha needle', domain: 'conversation', limit: '1', offset: '1' },
+      { q: 'alpha needle', domain: 'conversation', limit: '500' },
+      { q: 'alpha needle', domain: 'conversation', scope: 'all', limit: '3', offset: '2' },
+    ];
+
+    const envelope = (result) => ({
+      total: result.total,
+      results: result.results,
+      offset: result.offset,
+      requestedLimit: result.requestedLimit,
+      maxResults: result.maxResults,
+      limitCapped: result.limitCapped,
     });
-    const [first, second] = await Promise.all([
-      ensureThreadConversationIndex(buildOptions()),
-      ensureThreadConversationIndex(buildOptions()),
-    ]);
-    clearTimeout(gateTimeout);
-    assert.equal(readHandoffCalls, 1);
-    assert.deepEqual(first.records, second.records);
-    assert.notEqual(first.persistFailed, true);
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
+
+    for (const query of queries) {
+      const body = await call(query);
+      assert.equal(body.indexCoverage, undefined, `unexpected coverage for ${JSON.stringify(query)}`);
+      const expected = await referenceResult(corpus, query.q, {
+        ...searchOptions(query),
+        agents: query.agentId ? query.agentId.split(',').map((id) => id.trim()) : corpus.agentIds,
+        excludeThreadId: excludedThreadIdFor(corpus, query),
+      });
+      assert.deepEqual(envelope(body), envelope(expected), `mismatch for ${JSON.stringify(query)}`);
+    }
+
+    // 语料自检：线程截断确实触发（9 + 7 条命中只留下 12 条）。
+    const threadBody = await call({ q: 'alpha needle', domain: 'conversation', agentId: 'a', scope: 'all' });
+    const alphaThread = threadBody.results.find((entry) => entry.threadId === 'wt-alpha');
+    assert.equal(alphaThread.matches.length, 12);
+    // 重放行（种子段，messageIndex 0/1）不入库，只剩后继新消息（2）参与命中。
+    const replayBody = await call({ q: 'needle', domain: 'conversation' });
+    const replayThread = replayBody.results.find((entry) => entry.threadId === 'wt-replay');
+    assert.deepEqual(replayThread.matches.map((match) => match.source.messageIndex), [2]);
+  } finally {
+    closeThreadConversationSearchStores();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test('search route requires domain, honors agentId filter, and returns grouped matches', async () => {
@@ -321,14 +371,14 @@ test('search route requires domain, honors agentId filter, and returns grouped m
     const routes = new Map();
     setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, {
       discoverAgents: async () => [{ id: 'a' }, { id: 'b' }],
-      readSessionIndex: async (agentId) => ({ sessions: agentId === 'a'
+      readSessionIndex: async (agentId) => ({ revision: 1, sessions: agentId === 'a'
         ? [{ id: 's1', fileMtimeMs: 1, fileSize: 100, title: 'session', updatedAt: '2026-11-09' }]
         : [{ id: 's1', fileMtimeMs: 1, fileSize: 100, title: 'other', updatedAt: '2026-11-08' }] }),
       getAgentSessionDir: (agentId) => path.join(root, 'sessions', agentId),
       threadsRoot,
       getSessionFilePath: (agentId, sessionId) => path.join(root, 'sessions', agentId, `${sessionId}.json`),
       readHandoff: async () => null,
-    });
+    }, { warmupDelayMs: 0 });
     const call = async (query) => {
       let body;
       let statusCode = 200;
@@ -360,5 +410,228 @@ test('search route requires domain, honors agentId filter, and returns grouped m
     // split 语义退化为整串精确匹配时此断言会失败（'a,b' 匹配不到任何空间 → 0）。
     const multi = await call({ q: 'handoff issue', domain: 'conversation', agentId: 'a,b' });
     assert.equal(multi.body.total, all.body.total);
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
+    // 响应外壳字段保持不变。
+    assert.equal(all.body.totalThreads, all.body.total);
+    assert.equal(all.body.maxResults, 50);
+    assert.equal(all.body.requestedLimit, 50);
+    assert.equal(all.body.limitCapped, false);
+  } finally {
+    closeThreadConversationSearchStores();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a session that cannot be read contributes metadata but no matches and is not reported as pending (R3)', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-unreadable-'));
+  try {
+    const sessionsRoot = path.join(root, 'sessions');
+    const threadsRoot = path.join(root, 'threads');
+    await fs.mkdir(path.join(sessionsRoot, 'a'), { recursive: true });
+    await fs.mkdir(path.join(threadsRoot, 'threads'), { recursive: true });
+    await fs.writeFile(path.join(sessionsRoot, 'a', 'ok.json'), JSON.stringify({ runtime: { context: { messages: [
+      { role: 'user', turn: 1, content: 'readable needle' },
+    ], enrichedMessages: [] } } }));
+    const routes = new Map();
+    setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, {
+      discoverAgents: async () => [{ id: 'a' }],
+      readSessionIndex: async () => ({ revision: 1, sessions: [
+        { id: 'ok', fileMtimeMs: 1, fileSize: 10, title: 'ok', updatedAt: '2026-11-01' },
+        { id: 'gone', fileMtimeMs: 2, fileSize: 10, title: 'gone', updatedAt: '2026-11-02' },
+      ] }),
+      getAgentSessionDir: () => path.join(sessionsRoot, 'a'),
+      threadsRoot,
+      getSessionFilePath: (agentId, sessionId) => path.join(sessionsRoot, 'a', `${sessionId}.json`),
+      readHandoff: async () => null,
+    }, { warmupDelayMs: 0 });
+    let body;
+    await routes.get('/protoclaw/search_conversations')(
+      { query: { q: 'needle', domain: 'conversation' } },
+      { status() { return this; }, json(value) { body = value; return this; } },
+      (error) => { throw error; },
+    );
+    assert.equal(body.total, 1);
+    assert.deepEqual(body.results[0].matches.map((match) => match.source.sessionId), ['ok']);
+    // 返修 R3：读不到的会话每次同步都会重试，不计入 pendingSessions，也不进覆盖信息——
+    // 否则一个文件已不存在的会话会让每一次搜索都被标成降级。
+    assert.equal(body.indexCoverage, undefined, 'no coverage block when nothing is pending');
+  } finally {
+    closeThreadConversationSearchStores();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('an agent without a session directory is skipped instead of failing the whole search (R7)', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-nodir-'));
+  try {
+    const sessionsRoot = path.join(root, 'sessions');
+    const threadsRoot = path.join(root, 'threads');
+    // 只有 a 有会话目录；b 是全新安装 / 新加入的 agent（无目录、无库文件）。
+    await fs.mkdir(path.join(sessionsRoot, 'a'), { recursive: true });
+    await fs.mkdir(path.join(threadsRoot, 'threads'), { recursive: true });
+    await fs.writeFile(path.join(sessionsRoot, 'a', 's1.json'), JSON.stringify({ runtime: { context: { messages: [
+      { role: 'user', turn: 1, content: 'readable needle' },
+    ], enrichedMessages: [] } } }));
+    const missingDir = path.join(sessionsRoot, 'b');
+    const indexReads = [];
+    const routes = new Map();
+    setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, {
+      discoverAgents: async () => [{ id: 'a' }, { id: 'b' }],
+      readSessionIndex: async (agentId) => {
+        indexReads.push(agentId);
+        return { revision: 1, sessions: agentId === 'a'
+          ? [{ id: 's1', fileMtimeMs: 1, fileSize: 10, title: 'ok', updatedAt: '2026-11-01' }]
+          : [] };
+      },
+      getAgentSessionDir: (agentId) => path.join(sessionsRoot, agentId),
+      threadsRoot,
+      getSessionFilePath: (agentId, sessionId) => path.join(sessionsRoot, agentId, `${sessionId}.json`),
+      readHandoff: async () => null,
+    }, { warmupDelayMs: 0 });
+    let body;
+    let statusCode = 200;
+    let nextError;
+    await routes.get('/protoclaw/search_conversations')(
+      { query: { q: 'needle', domain: 'conversation' } },
+      { status(code) { statusCode = code; return this; }, json(value) { body = value; return this; } },
+      (error) => { nextError = error; },
+    );
+    // 不能 500：没有会话目录的 agent 只是不参与，其余 agent 照常出结果。
+    assert.equal(nextError, undefined, `route failed: ${nextError?.message || ''}`);
+    assert.equal(statusCode, 200);
+    assert.equal(body.total, 1);
+    assert.deepEqual(body.results[0].matches.map((match) => match.source.agentId), ['a']);
+    assert.equal(body.indexCoverage, undefined);
+    // 连会话索引都不读：它在读取时会把目录建出来（ensureDir），之后就分不清
+    // 「本来没有目录」和「刚被建出来」。
+    assert.deepEqual(indexReads, ['a']);
+    // 不为它建目录，也不建库文件。
+    await assert.rejects(() => fs.stat(missingDir), { code: 'ENOENT' });
+  } finally {
+    closeThreadConversationSearchStores();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('coverage reports pending sessions with only the new response shape (R3)', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-coverage-'));
+  try {
+    const sessionsRoot = path.join(root, 'sessions');
+    const threadsRoot = path.join(root, 'threads');
+    await fs.mkdir(path.join(sessionsRoot, 'a'), { recursive: true });
+    await fs.mkdir(path.join(threadsRoot, 'threads'), { recursive: true });
+    // 默认预算 100 个会话：给 101 个，必然留下 1 个没轮到重建。每个会话一行正文，
+    // 便于断言 indexedChars。
+    const sessions = [];
+    for (let i = 0; i < 101; i++) {
+      await fs.writeFile(path.join(sessionsRoot, 'a', `s${i}.json`), JSON.stringify({ runtime: { context: { messages: [
+        { role: 'user', turn: 1, content: 'readable needle' },
+      ], enrichedMessages: [] } } }));
+      sessions.push({ id: `s${i}`, fileMtimeMs: i + 1, fileSize: 10, title: `t${i}`, updatedAt: '2026-11-01' });
+    }
+    const routes = new Map();
+    setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, {
+      discoverAgents: async () => [{ id: 'a' }],
+      readSessionIndex: async () => ({ revision: 1, sessions }),
+      getAgentSessionDir: () => path.join(sessionsRoot, 'a'),
+      threadsRoot,
+      getSessionFilePath: (agentId, sessionId) => path.join(sessionsRoot, 'a', `${sessionId}.json`),
+      readHandoff: async () => null,
+    }, { warmupDelayMs: 0 });
+    let body;
+    await routes.get('/protoclaw/search_conversations')(
+      { query: { q: 'needle', domain: 'conversation' } },
+      { status() { return this; }, json(value) { body = value; return this; } },
+      (error) => { throw error; },
+    );
+    assert.equal(body.indexCoverage.length, 1);
+    // 返修 R3：每项只有这三个字段，旧的 droppedToolRows / droppedCallRows / skippedSessions / degraded 已删除。
+    assert.deepEqual(Object.keys(body.indexCoverage[0]).sort(), ['agentId', 'indexedChars', 'pendingSessions']);
+    assert.equal(body.indexCoverage[0].agentId, 'a');
+    assert.equal(body.indexCoverage[0].pendingSessions, 1, 'only the session the budget did not reach');
+    // indexedChars 是已存行的 text 长度之和（建好的 100 个会话各一行）。
+    assert.equal(body.indexCoverage[0].indexedChars, 'readable needle'.length * 100);
+  } finally {
+    closeThreadConversationSearchStores();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+test('date bound validation failures reach next() instead of returning a partial result', async () => {
+  const routes = new Map();
+  setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, {
+    discoverAgents: async () => [],
+    readSessionIndex: async () => ({ revision: 0, sessions: [] }),
+    getAgentSessionDir: (agentId) => path.join(os.tmpdir(), `no-such-dir-${agentId}`),
+    threadsRoot: path.join(os.tmpdir(), 'no-such-threads'),
+    getSessionFilePath: () => '',
+    readHandoff: async () => null,
+  }, { warmupDelayMs: 0 });
+  let nextError;
+  await routes.get('/protoclaw/search_conversations')(
+    { query: { q: 'needle', domain: 'conversation', from: 'not-a-date' } },
+    { status() { return this; }, json() { throw new Error('should not respond'); } },
+    (error) => { nextError = error; },
+  );
+  assert.ok(nextError instanceof TypeError);
+});
+
+test('index warmup is skipped at delay 0 and fires a background sync otherwise', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-warmup-'));
+  try {
+    const sessionsRoot = path.join(root, 'sessions');
+    const threadsRoot = path.join(root, 'threads');
+    await fs.mkdir(path.join(sessionsRoot, 'a'), { recursive: true });
+    await fs.mkdir(path.join(threadsRoot, 'threads'), { recursive: true });
+    await fs.writeFile(path.join(sessionsRoot, 'a', 's1.json'), JSON.stringify({ runtime: { context: { messages: [
+      { role: 'user', turn: 1, content: 'warm needle' },
+    ], enrichedMessages: [] } } }));
+    let reads = 0;
+    const deps = {
+      discoverAgents: async () => [{ id: 'a' }],
+      readSessionIndex: async () => ({ revision: 1, sessions: [{ id: 's1', fileMtimeMs: 1, fileSize: 10, title: 't', updatedAt: '2026-11-01' }] }),
+      getAgentSessionDir: () => path.join(sessionsRoot, 'a'),
+      threadsRoot,
+      getSessionFilePath: (agentId, sessionId) => { reads += 1; return path.join(sessionsRoot, 'a', `${sessionId}.json`); },
+      readHandoff: async () => null,
+    };
+    const buildRoutes = (options) => {
+      const routes = new Map();
+      setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, deps, options);
+      return routes;
+    };
+    const search = async (routes) => {
+      let body;
+      await routes.get('/protoclaw/search_conversations')(
+        { query: { q: 'needle', domain: 'conversation' } },
+        { status() { return this; }, json(value) { body = value; return this; } },
+        (error) => { throw error; },
+      );
+      return body;
+    };
+
+    // warmupDelayMs: 0 → 不调度预热。
+    let scheduledAtZero = 0;
+    buildRoutes({ warmupDelayMs: 0, scheduleWarmup: () => { scheduledAtZero += 1; return null; } });
+    assert.equal(scheduledAtZero, 0);
+
+    // 非 0 → 按给定延迟调度一次，定时器要 unref（不拖住进程退出）。
+    const scheduled = [];
+    let unrefCalls = 0;
+    buildRoutes({
+      warmupDelayMs: 25,
+      scheduleWarmup: (fn, delay) => { scheduled.push({ fn, delay }); return { unref() { unrefCalls += 1; } }; },
+    });
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].delay, 25);
+    assert.equal(unrefCalls, 1);
+
+    // 预热的回调触发后对每个 agent 各做一次同步（这里通过后续搜索不再读会话文件证明）。
+    await scheduled[0].fn();
+    assert.equal(reads, 1, 'warmup reads the session file');
+    const warmed = await search(buildRoutes({ warmupDelayMs: 0 }));
+    assert.equal(reads, 1, 'warmed index serves the first search without rereading');
+    assert.equal(warmed.total, 1);
+  } finally {
+    closeThreadConversationSearchStores();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

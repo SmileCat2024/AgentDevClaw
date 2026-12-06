@@ -584,6 +584,40 @@ describe('read tools transport and paging', () => {
       globalThis.fetch = realFetch;
     }
   });
+
+  it('session_search reports how many sessions are still being indexed (R4)', async () => {
+    const tools = makeTools();
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        results: [],
+        totalThreads: 0,
+        indexCoverage: [{ agentId: 'programming-helper', pendingSessions: 42, indexedChars: 1000 }],
+      }),
+    })) as any;
+    try {
+      const result = await (tools.get('session_search')!.execute as any)({ query: 'needle', domain: 'conversation' });
+      assert.match(result.text, /\[索引提示\]/);
+      assert.match(result.text, /programming-helper 还有 42 个会话尚未建入搜索索引/);
+      assert.match(result.text, /本次结果可能不完整/);
+      // 旧口径的三个计数已从响应里删除，不得再出现在提示里。
+      assert.doesNotMatch(result.text, /丢工具结果行|丢工具调用行|跳过最旧会话|分级降级/);
+    } finally { globalThis.fetch = realFetch; }
+  });
+
+  it('session_search stays silent when the response carries no coverage (R4)', async () => {
+    const tools = makeTools();
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ results: [], totalThreads: 0, indexCoverage: [] }),
+    })) as any;
+    try {
+      const result = await (tools.get('session_search')!.execute as any)({ query: 'needle', domain: 'conversation' });
+      assert.doesNotMatch(result.text, /索引提示/);
+    } finally { globalThis.fetch = realFetch; }
+  });
 });
 
 // ── session_myself（自身会话身份，供转述给其他 agent） ────────────

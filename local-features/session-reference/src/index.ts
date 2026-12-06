@@ -1448,9 +1448,18 @@ class SessionReferenceFeatureInner implements AgentFeature {
             if (!resp.ok) return { error: data?.error || `search_conversations 请求失败 (${resp.status})` };
             const groups = Array.isArray(data?.results) ? data.results : [];
             const coverage = Array.isArray(data?.indexCoverage) ? data.indexCoverage : [];
-            const coverageNote = coverage.length
-              ? `[索引提示] ${coverage.map((cov: any) => `${cov.agentId}（丢工具结果行 ${cov.droppedToolRows ?? 0}、丢工具调用行 ${cov.droppedCallRows ?? 0}、跳过最旧会话 ${cov.skippedSessions ?? 0}）`).join('、')} 因体量超预算已分级降级索引，被丢弃的行不可搜（对话正文不受影响；工具调用域在该空间可能不完整）。`
-              : '';
+            // 服务端只在「还有会话没建完」时给出覆盖信息，每项为
+            // `{ agentId, pendingSessions, indexedChars }`。旧服务端（重启前）可能是别的形状，
+            // 那种情况只给中性提示——旧形状里的 droppedToolRows / droppedCallRows /
+            // skippedSessions 只统计「本次新丢弃的行」，恒为 0，照着说会误导模型。
+            const coverageParts = coverage.map((cov: any) => {
+              const agentId = cleanText(cov?.agentId) || '未知工作空间';
+              const pending = Number(cov?.pendingSessions);
+              return Number.isFinite(pending) && pending > 0
+                ? `${agentId} 还有 ${pending} 个会话尚未建入搜索索引（通常是刚发生过变化的会话），本次结果可能不完整；稍后重试可得到完整结果。`
+                : `${agentId} 的搜索索引不完整，工具调用域的结果可能不全。`;
+            });
+            const coverageNote = coverageParts.length ? `[索引提示] ${coverageParts.join('；')}` : '';
             const capped = requestedLimit > 50 || data?.limitCapped === true;
             const capNote = capped ? `请求 ${requestedLimit} 个结果，单次最多展示 ${data?.maxResults ?? 50} 个线程；可用 offset 翻页或缩小范围。` : '';
             const cappedTotal = data.totalThreads ?? data.total ?? 0;

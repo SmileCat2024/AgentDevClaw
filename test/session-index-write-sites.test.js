@@ -72,6 +72,15 @@ export const WRITE_SITE_ALLOWLIST = new Map([
 // sessions / meta 表 SQL 的模块。
 const STORAGE_MODULE = 'server/shared/session-access.js';
 
+// 独立索引库（不是会话索引 index.db）：会话搜索索引自成一库
+// （thread-conversation-search.db），表名同为 meta / sessions 但与 ADR-0062
+// 的会话索引无关。门禁对象是会话索引，因此按「模块 + 自己的库文件名」显式
+// 豁免（与 manual-handoffs.sqlite 的先例一致）：模块必须引用该库文件名，
+// 且一旦出现 index.db 仍按违规处理。
+const SEPARATE_INDEX_DATABASES = new Map([
+  ['server/shared/thread-conversation-search-store.js', 'thread-conversation-search.db'],
+]);
+
 function listSourceFiles() {
   const out = [];
   const walk = (dir) => {
@@ -207,7 +216,15 @@ describe('ADR-0062 门禁 2：索引写入点清单', () => {
     for (const file of listSourceFiles()) {
       const rel = path.relative(PROJECT_ROOT, file).replaceAll('\\', '/');
       if (rel === STORAGE_MODULE) continue;
-      for (const v of findRawIndexWriteCalls(readFileSync(file, 'utf8'))) {
+      const source = readFileSync(file, 'utf8');
+      const separateDb = SEPARATE_INDEX_DATABASES.get(rel);
+      // 豁免只覆盖「该模块自己的独立库」：源码必须真的引用这个库文件名，
+      // 且完全不得出现 index.db（提到会话索引就不再豁免）。
+      const separatelyScoped = Boolean(separateDb)
+        && source.includes(separateDb)
+        && !source.includes('index.db');
+      for (const v of findRawIndexWriteCalls(source)) {
+        if (separatelyScoped && (v.rule === 'raw-sql-index-write' || v.rule === 'read-write-index-db-handle')) continue;
         // ADR-0064 journal is not a Session index. Exempt only this exact
         // handle with its fixed database basename (not SQL writes or this file generally).
         if (rel === 'server/thread-control/manual-handoff-operations.js'

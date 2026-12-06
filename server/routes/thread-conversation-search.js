@@ -1,12 +1,15 @@
-import path from 'node:path';
-import { promises as fs } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { segmentGeneration } from './thread-transcript.js';
-import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
+import {
+  collectThreadConversationSearchRecords,
+  synchronizeThreadConversationSearchIndex,
+} from '../shared/thread-conversation-search-store.js';
 
-const INDEX_VERSION = 3;
 const MAX_RESULTS = 50;
 const MAX_MATCHES_PER_THREAD = 12;
+// 路由装配后在后台预热索引（首次搜索通常就不用等全量建库）。
+const DEFAULT_WARMUP_DELAY_MS = 10_000;
 
 // 搜索域分流：搜对话正文还是工具调用，由调用方显式指定，不做隐式全搜。
 export const DOMAIN_ROLES = {
@@ -19,15 +22,6 @@ export const DOMAIN_ROLES = {
 const TEXT_LIMIT_BY_ROLE = { user: 8000, assistant: 8000, tool: 1200, system: 1200 };
 const TOOL_CALL_ARGS_LIMIT = 1200;
 
-// 索引总字符护栏：全量快照达 GB 级的工作空间（编程小助手实测 4.6GB），
-// 不设限的 entries 会让 JSON.stringify 超过 V8 单字符串上限（~536M 字符）
-// 抛 Invalid string length，索引永远写不出来。三级降级按价值递减排：
-// tool 结果行（价值最低）→ tool-call 行（工具名+参数）→ 最旧会话整体。
-// user/assistant 正文任何情况下全量保留。会话按更新时间倒序处理。
-const INDEX_TOOL_DROP_CHARS = 96_000_000;
-const INDEX_CALL_DROP_CHARS = 180_000_000;
-const INDEX_HARD_CAP_CHARS = 280_000_000;
-
 function clipIndexText(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}…[truncated ${text.length}]` : text;
 }
@@ -39,7 +33,6 @@ function messageText(message) {
   if (Array.isArray(message?.content)) return message.content.filter((part) => part?.type === 'text').map((part) => part.text || '').join('\n');
   return '';
 }
-function fileSizeOf(session) { return Number(session.fileSize) || 0; }
 function queryTerms(query) { return [...new Set(clean(query).toLocaleLowerCase().split(' ').map((term) => term.trim()).filter(Boolean))]; }
 
 export function searchThreadConversations(records, query, { domain = 'conversation', limit = MAX_RESULTS, offset = 0, scope = 'all', from, to, excludeThreadId, excludeSession } = {}) {
@@ -155,141 +148,141 @@ function markReplayedRows(rows, messages, handoff) {
   return rows;
 }
 
-async function readJson(file) { return JSON.parse(await fs.readFile(file, 'utf8')); }
-
-// Windows 上 rename 到被只读句柄打开的目标（并发读索引、杀毒/索引器扫描刚
-// 写完的大文件）会 EPERM；短退避重试吸收这类瞬态窗口。
-const RENAME_RETRY_DELAYS_MS = [25, 50, 75];
-const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'ENOTEMPTY']);
-
-async function persistIndexFile(temporaryPath, indexPath) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await fs.rename(temporaryPath, indexPath);
-      return { ok: true };
-    } catch (error) {
-      if (!TRANSIENT_RENAME_CODES.has(error?.code) || attempt >= RENAME_RETRY_DELAYS_MS.length) {
-        await fs.rm(temporaryPath, { force: true }).catch(() => {});
-        return { ok: false, code: error?.code || 'UNKNOWN' };
-      }
-      await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_DELAYS_MS[attempt]));
-    }
-  }
+// SQLite 存储层只做候选筛选，结果判定仍是上面的纯函数；抽取规则在这里
+// 以回调注入存储层（存储层不反向依赖路由模块）。
+function extractRowsForStore(messages, enriched, handoff) {
+  return markReplayedRows(extractSearchableMessages(messages, enriched), messages, handoff);
 }
 
-// 同 agent 的并发构建在进程内合并成一份：并发 readJson（只读句柄）与 rename
-// 重叠在本机 Node 上必然 EPERM，共用 pid 后缀 tmp 的并发写还会互相截断。搜索
-// 是缓存读模型，后来者拿到先来者毫秒级领先的快照即可。
-const inFlightIndexBuilds = new Map();
-
-/** Build/update a dedicated per-agent message index using session file mtimes. */
-export async function ensureThreadConversationIndex(options, charBudgets) {
-  const agentId = clean(options?.agentId);
-  const agentSessionDir = typeof options?.getAgentSessionDir === 'function' ? options.getAgentSessionDir(agentId) : null;
-  if (!agentSessionDir || !safeId(agentId)) throw new Error('agentId/session directory is invalid');
-  const indexPath = path.join(agentSessionDir, 'thread-conversation-search.json');
-  const inFlight = inFlightIndexBuilds.get(indexPath);
-  if (inFlight) return inFlight;
-  const build = buildThreadConversationIndex(options, charBudgets, { agentId, indexPath })
-    .finally(() => { if (inFlightIndexBuilds.get(indexPath) === build) inFlightIndexBuilds.delete(indexPath); });
-  inFlightIndexBuilds.set(indexPath, build);
-  return build;
+// 记录级过滤谓词：必须与 searchThreadConversations 的过滤逐条等价——被过滤
+// 掉的会话的行不得占用线程命中配额（否则每线程 12 行截断会与纯函数失真）。
+// 日期解析规则与纯函数内保持一致（纯函数代码按工单要求不改）。
+function parseDateBound(value, endOfDay = false) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const raw = value.trim();
+  const normalized = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(raw)
+    ? `${raw}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`
+    : raw;
+  const timestamp = Date.parse(normalized);
+  return Number.isFinite(timestamp) ? timestamp : null;
 }
 
-async function buildThreadConversationIndex(options, charBudgets, { agentId, indexPath }) {
-  const toolDropChars = Number(charBudgets?.toolDrop) || INDEX_TOOL_DROP_CHARS;
-  const callDropChars = Number(charBudgets?.callDrop) || INDEX_CALL_DROP_CHARS;
-  const hardCapChars = Number(charBudgets?.hardCap) || INDEX_HARD_CAP_CHARS;
-  const { getSessionFilePath, sessions, threadBySession, readHandoff } = options;
-  let previous = null;
-  try {
-    const stored = await readJson(indexPath);
-    if (stored.version === INDEX_VERSION) previous = stored.entries || {};
-  } catch { /* first search or old/corrupt index: rebuild */ }
-  const entries = {};
-  let indexedChars = 0;
-  let droppedToolRows = 0;
-  let droppedCallRows = 0;
-  let skippedSessions = 0;
-  for (const session of sessions) {
-    const sessionId = safeId(session.id);
-    if (!sessionId) continue;
-    const thread = threadBySession.get(sessionId) || {};
-    const mtime = Number(session.fileMtimeMs) || 0;
-    const fileSize = fileSizeOf(session);
-    const cached = previous?.[sessionId];
-    const base = cached && mtime > 0 && cached.fileMtimeMs === mtime && cached.fileSize === fileSize ? cached : await (async () => {
-      try {
-        // 会话文件经统一解码展开（2.2 差量/思考去重形态），再取搜索语料
-        const snapshot = await readSessionSnapshotFile(getSessionFilePath(agentId, sessionId));
-        const context = snapshot?.runtime?.context || {};
-        const messages = Array.isArray(context.messages) ? context.messages : [];
-        const enriched = Array.isArray(context.enrichedMessages) ? context.enrichedMessages : [];
-        const handoffId = clean(session?.metadata?.handoffId);
-        const handoff = typeof readHandoff === 'function' && handoffId
-          ? await readHandoff(agentId, handoffId).catch(() => null)
-          : null;
-        return {
-          fileMtimeMs: mtime,
-          fileSize,
-          messages: markReplayedRows(extractSearchableMessages(messages, enriched), messages, handoff),
-        };
-      } catch { return null; }
-    })();
-    if (!base) continue;
-    let rows = base.messages;
-    if (indexedChars > hardCapChars) {
-      skippedSessions += 1;
-      continue;
-    } else if (indexedChars > callDropChars) {
-      const kept = rows.filter((row) => row.role === 'user' || row.role === 'assistant');
-      droppedToolRows += rows.filter((row) => row.role === 'tool').length;
-      droppedCallRows += rows.filter((row) => row.role === 'tool-call').length;
-      rows = kept;
-    } else if (indexedChars > toolDropChars) {
-      const kept = rows.filter((row) => row.role !== 'tool');
-      droppedToolRows += rows.length - kept.length;
-      rows = kept;
-    }
-    const rowChars = rows.reduce((sum, row) => sum + (row.text ? row.text.length : 0), 0);
-    if (indexedChars + rowChars > hardCapChars) { skippedSessions += 1; continue; }
-    indexedChars += rowChars;
-    entries[sessionId] = {
-      ...base,
-      messages: rows,
-      agentId,
-      sessionId,
-      threadId: thread.threadId || null,
-      threadTitle: thread.title || '',
-      title: clean(session.title),
-      updatedAt: clean(session.updatedAt),
-      archived: session.archived === true,
-    };
-  }
-  await fs.mkdir(path.dirname(indexPath), { recursive: true });
-  const temporaryPath = `${indexPath}.${process.pid}.tmp`;
-  await fs.writeFile(temporaryPath, JSON.stringify({ version: INDEX_VERSION, entries }), 'utf8');
-  const persist = await persistIndexFile(temporaryPath, indexPath);
-  const result = {
-    records: Object.values(entries),
-    coverage: {
-      degraded: droppedToolRows > 0 || droppedCallRows > 0 || skippedSessions > 0,
-      droppedToolRows,
-      droppedCallRows,
-      skippedSessions,
-      indexedChars,
-    },
+function buildRecordFilter({ scope, from, to, excludedThreadId, excludeSession }) {
+  const fromTime = parseDateBound(from);
+  const toTime = parseDateBound(to, true);
+  if (typeof from === 'string' && from.trim() && fromTime === null) throw new TypeError('from must be a valid ISO date/time');
+  if (typeof to === 'string' && to.trim() && toTime === null) throw new TypeError('to must be a valid ISO date/time');
+  if (fromTime !== null && toTime !== null && fromTime > toTime) throw new TypeError('from must not be later than to');
+  return (record) => {
+    if (excludedThreadId && clean(record.threadId) === excludedThreadId) return false;
+    if (excludeSession && excludeSession.agentId === clean(record.agentId) && excludeSession.sessionId === clean(record.sessionId)) return false;
+    const recordTime = Date.parse(String(record.updatedAt || ''));
+    if (fromTime !== null && (!Number.isFinite(recordTime) || recordTime < fromTime)) return false;
+    if (toTime !== null && (!Number.isFinite(recordTime) || recordTime > toTime)) return false;
+    if (scope === 'main' && record.archived === true) return false;
+    if (scope === 'archived' && record.archived !== true) return false;
+    return true;
   };
-  if (!persist.ok) {
-    // 索引已在内存构建完成：持久化失败只降级（磁盘旧索引供下次续跑并重试），
-    // 不把整次搜索打挂。
-    console.warn(`[thread-conversation-search] index persist degraded for ${agentId} (${persist.code}); serving in-memory index`);
-    return { ...result, persistFailed: true };
-  }
-  return result;
 }
 
-export function setupThreadConversationSearchRoute(app, { discoverAgents, readSessionIndex, getAgentSessionDir, threadsRoot, getSessionFilePath, readHandoff }) {
+/**
+ * 会话目录是否存在（预热只对真有的 agent 报错，R6）。
+ *
+ * 只有「不存在」（ENOENT / ENOTDIR）才算没有目录；权限、设备错误照实抛出——
+ * 把它们当成「没有会话」会让搜索静默少一批结果，等于把故障藏起来。
+ */
+async function hasSessionDir(sessionDir) {
+  let info;
+  try {
+    info = await stat(sessionDir);
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false;
+    throw error;
+  }
+  // 同名文件占位：会话存储已经坏了，不能当成「这个 agent 没有会话」。
+  if (!info.isDirectory()) throw new Error(`session directory is not a directory: ${sessionDir}`);
+  return true;
+}
+
+/**
+ * 「这个 agent 有没有会话目录」的唯一判断点（预热与查询共用，R7）。
+ *
+ * - 目录不存在 → 返回 null：全新安装 / 新加入的 agent 本来就没有会话，调用方
+ *   跳过它即可。不创建目录、不创建库文件（旧实现每次搜索前 mkdir，所以不会失败；
+ *   存储层打开库文件时目录不存在会抛 SQLITE_CANTOPEN，属于非损坏类错误）。
+ * - agentId 非法或装配缺 `getAgentSessionDir` → 抛错（与旧实现一致；把装配错误
+ *   当成「没有会话」会让所有搜索静默返回空结果）。
+ *
+ * 必须在使用 `readSessionIndex` 之前调用：它内部会 ensureDir，替无目录的 agent
+ * 把目录建出来，之后再判断就晚了。
+ */
+async function resolveSearchSessionDir(agentId, deps) {
+  if (!safeId(agentId)) throw new Error('agentId/session directory is invalid');
+  const sessionDir = typeof deps.getAgentSessionDir === 'function' ? deps.getAgentSessionDir(agentId) : null;
+  if (!sessionDir) throw new Error('agentId/session directory is invalid');
+  return (await hasSessionDir(sessionDir)) ? sessionDir : null;
+}
+
+/**
+ * 同步一个 agent 的搜索索引。`sessionDir` 由调用方经
+ * `resolveSearchSessionDir` 取得（存在且合法）。
+ */
+async function syncAgentSearchIndex({ agentId, sessionDir, sessionIndex, deps, membership }) {
+  const index = sessionIndex || await deps.readSessionIndex(agentId);
+  const summary = await synchronizeThreadConversationSearchIndex({
+    agentId,
+    sessionDir,
+    sessions: index?.sessions || [],
+    threadBySession: membership.membersForAgent(agentId),
+    sessionIndexRevision: index?.revision ?? 0,
+    threadListVersion: membership.version ?? null,
+    getSessionFilePath: deps.getSessionFilePath,
+    readHandoff: deps.readHandoff,
+    extractRows: extractRowsForStore,
+  });
+  return { sessionDir, ...summary };
+}
+
+/**
+ * 装配搜索路由。`warmupDelayMs: 0` 不设预热定时器（测试用）；预热在后台
+ * 对每个 agent 触发一次同步，首次搜索通常因此不用等建库。
+ */
+export function setupThreadConversationSearchRoute(app, deps, {
+  warmupDelayMs = DEFAULT_WARMUP_DELAY_MS,
+  scheduleWarmup = (fn, delay) => setTimeout(fn, delay),
+} = {}) {
+  const { discoverAgents, readSessionIndex, threadsRoot } = deps;
+
+  const warmUpIndexes = async () => {
+    try {
+      const agents = await discoverAgents();
+      const membership = await readThreadMembershipSnapshot(threadsRoot);
+      for (const agent of agents) {
+        // 本来就没有会话目录的 agent（每次启动都会出现）不算异常：静默跳过，
+        // 不打警告（返修 R6）。真正的失败（agentId 非法、有目录但同步抛错）仍然警告。
+        let sessionDir;
+        try {
+          sessionDir = await resolveSearchSessionDir(agent.id, deps);
+        } catch (error) {
+          console.warn(`[thread-conversation-search] index warmup skipped for ${agent.id}: ${error?.message || error}`);
+          continue;
+        }
+        if (!sessionDir) continue;
+        await syncAgentSearchIndex({ agentId: agent.id, sessionDir, deps, membership }).catch((error) => {
+          console.warn(`[thread-conversation-search] index warmup skipped for ${agent.id}: ${error?.message || error}`);
+        });
+      }
+    } catch (error) {
+      console.warn(`[thread-conversation-search] index warmup skipped: ${error?.message || error}`);
+    }
+  };
+
+  if (warmupDelayMs > 0) {
+    // 回调返回这轮预热的 Promise：注入的调度器（测试）可以 await 它。
+    const timer = scheduleWarmup(() => warmUpIndexes(), warmupDelayMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  }
+
   app.get('/protoclaw/search_conversations', async (req, res, next) => {
     try {
       const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -309,33 +302,61 @@ export function setupThreadConversationSearchRoute(app, { discoverAgents, readSe
       const excludeAgentId = typeof req.query.excludeAgentId === 'string' ? clean(req.query.excludeAgentId) : '';
       const excludeSessionId = typeof req.query.excludeSessionId === 'string' ? clean(req.query.excludeSessionId) : '';
       const excludedThreadId = membership.find(excludeAgentId, excludeSessionId)?.threadId;
-      const indexed = await Promise.all(targets.map(async (agent) => {
+      const scope = req.query.scope === 'main' || req.query.scope === 'archived' ? req.query.scope : 'all';
+      const from = typeof req.query.from === 'string' ? req.query.from : undefined;
+      const to = typeof req.query.to === 'string' ? req.query.to : undefined;
+      const excludeSession = excludeAgentId && excludeSessionId
+        ? { agentId: excludeAgentId, sessionId: excludeSessionId }
+        : undefined;
+      // 先校验日期边界（与纯函数的报错一致），再决定候选集。
+      const isRecordSelected = buildRecordFilter({ scope, from, to, excludedThreadId, excludeSession });
+
+      // 返修 R7：没有会话目录的 agent 不参与同步、也不参与候选筛选——它本来就没有
+      // 会话。旧实现每次搜索前会 mkdir，所以这类 agent 不会让搜索失败；新存储层打开
+      // 库文件时目录不存在会抛 SQLITE_CANTOPEN（非损坏类错误），若不跳过，一个全新
+      // 安装 / 新加入的 agent 会让所有搜索返回 500。这里不为它建目录、不建库文件。
+      // agentId 非法时 resolveSearchSessionDir 照样抛错（与现状一致）。
+      const indexed = (await Promise.all(targets.map(async (agent) => {
+        const sessionDir = await resolveSearchSessionDir(agent.id, deps);
+        if (!sessionDir) return null;
         const index = await readSessionIndex(agent.id);
-        const { records, coverage } = await ensureThreadConversationIndex({
+        const sync = await syncAgentSearchIndex({ agentId: agent.id, sessionDir, sessionIndex: index, deps, membership });
+        return {
           agentId: agent.id,
-          getAgentSessionDir,
-          getSessionFilePath,
-          sessions: index.sessions || [],
-          threadBySession: membership.membersForAgent(agent.id),
-          readHandoff,
-        });
-        return { agentId: agent.id, records, coverage };
-      }));
-      const result = searchThreadConversations(indexed.flatMap((item) => item.records), query, {
+          sessionDir: sync.sessionDir,
+          // 返修 R3：degraded 只表示「还有会话没建完」（预算没轮到）。读不到的
+          // 会话不计入、不进响应——它们每次都会重试，报成降级会把每次搜索都标脏。
+          pendingSessions: sync.pendingSessions,
+          indexedChars: sync.indexedChars,
+        };
+      }))).filter(Boolean);
+
+      const { records } = collectThreadConversationSearchRecords({
+        agents: indexed,
+        terms: queryTerms(query),
         domain,
-        scope: req.query.scope === 'main' || req.query.scope === 'archived' ? req.query.scope : 'all',
-        from: typeof req.query.from === 'string' ? req.query.from : undefined,
-        to: typeof req.query.to === 'string' ? req.query.to : undefined,
+        isRecordSelected,
+        maxMatchesPerThread: MAX_MATCHES_PER_THREAD,
+      });
+      const result = searchThreadConversations(records, query, {
+        domain,
+        scope,
+        from,
+        to,
         excludeThreadId: excludedThreadId || undefined,
-        excludeSession: excludeAgentId && excludeSessionId ? { agentId: excludeAgentId, sessionId: excludeSessionId } : undefined,
+        excludeSession,
         limit: Number(req.query.limit) || MAX_RESULTS,
         offset: Number(req.query.offset) || 0,
       });
-      const degradedAgents = indexed.filter((item) => item.coverage.degraded);
+      // 返修 R3：只在有会话还没建完时出现，每项只有 agentId / pendingSessions /
+      // indexedChars（旧的 dropped* / skippedSessions 恒为 0，已删除）。
+      const degradedAgents = indexed.filter((item) => item.pendingSessions > 0);
       const payload = {
         ...result,
         ...(degradedAgents.length ? {
-          indexCoverage: degradedAgents.map(({ agentId, coverage }) => ({ agentId, ...coverage })),
+          indexCoverage: degradedAgents.map(({ agentId, pendingSessions, indexedChars }) => ({
+            agentId, pendingSessions, indexedChars,
+          })),
         } : {}),
       };
       res.json({ ...payload, totalThreads: result.total, requestedLimit: result.requestedLimit, maxResults: MAX_RESULTS, limitCapped: result.limitCapped });
