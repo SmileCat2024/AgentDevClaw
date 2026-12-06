@@ -15,7 +15,8 @@ import {
   buildConversationListRow,
   buildChildRuntimeAgent,
 } from './session-helpers-pure.js';
-import { querySessionIndexPage } from '../shared/session-access.js';
+import { querySessionIndexPage, readSessionIndexShared } from '../shared/session-access.js';
+import { createVersionStampedMemo, objectVersionToken } from '../shared/version-stamped-memo.js';
 import { readWorkspaceVisibilityOverrides, readSidebarSessionsVisibilityOverrides } from './workspace-settings.js';
 import { getThreadControl } from '../thread-control/thread-controller.js';
 import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
@@ -39,6 +40,26 @@ import { performance } from 'node:perf_hooks';
 // 且绑定 Session 的 managed Runtime）以 sidebarVisible 下发，前端纯消费。
 const CONNECTED_PAGE_LIMIT = 60;
 
+// ── 会话切片缓存（wire 投影）─────────────────────────────────────────
+// 剖析（2026-12-06）：本函数是整接口的最大单项（readWireSessionPage 占
+// inclusive 56%，其中 querySessionIndexPage 占 55%）。命中条件严格按版本，
+// 因为它是**产物缓存**而不是原始数据缓存：结果只取决于下面这几份数据。
+//
+// 版本由四份依赖的版本组成（任一变化即 miss）：
+//   1. 会话索引对象身份 —— readSessionIndexShared 的 revision + data_version
+//      双重校验产物，换对象即「索引真的变了」；取其 token 等价于同时钉住
+//      本进程写入与外部直连 db 写入（后者 revision 不动，只有 data_version 变）。
+//   2. 线程成员快照版本 —— 文件 mtime+size（thread-membership 同一份缓存）。
+//   3. 归属过滤口径 —— projectId / projectDir / limit，参与 SQL 谓词。
+//   4. 删除事务中成员集合 —— excludeSessionIds 参与 SQL 谓词，且不进任何
+//      持久判据，只能按内容进键。
+//
+// 只缓存「摆出一页」（带 limit 的 PH 切片）。全量 wire 投影不缓存：它逐 agent
+// 返回所有会话行（coder 371 行、其余千级），常驻内存与命中次数不成比例，
+// 且只占剖析里的 0.3%。
+const WIRE_PAGE_CACHE_MAX_ENTRIES = 32;
+const _wireSessionPageCache = createVersionStampedMemo({ maxEntries: WIRE_PAGE_CACHE_MAX_ENTRIES });
+
 /**
  * 索引分页查询 → wire 会话条目（唯一实现，ADR-0062 决策 3）。
  *
@@ -50,20 +71,50 @@ async function readWireSessionPage(agentId, { projectId = '', projectDir = '', l
   // 归属过滤与分页谓词只在 SQL 里存在（ADR-0062 决策 3）：projectId 收窄到
   // 项目集合，projectDir 收窄到目录集合（排除项目会话）；两者都缺省 = 全量。
   const threadSnapshot = await readThreadMembershipSnapshot();
+  const excludeSessionIds = getInflightDeleteSessionIds?.(agentId);
+  // 线程成员快照的 version 为 null 表示「读盘期间文件正在变」——此时没有可
+  // 信的版本权威，一律不缓存（工单第 4 条：找不到廉价版本权威就不跨请求缓存）。
+  const cacheable = limit > 0 && threadSnapshot.version != null;
+  let version = null;
+  if (cacheable) {
+    const indexToken = objectVersionToken(await readSessionIndexShared(agentId));
+    version = JSON.stringify([
+      agentId,
+      indexToken,
+      threadSnapshot.version,
+      projectId,
+      projectDir,
+      limit,
+      Array.isArray(excludeSessionIds) ? excludeSessionIds : null,
+    ]);
+    const cached = _wireSessionPageCache.get(agentId, version);
+    if (cached !== undefined) return cached;
+  }
   const page = await querySessionIndexPage(agentId, {
     ...(projectId ? { projectId } : {}),
     ...(!projectId && projectDir ? { projectDir } : {}),
     ...(limit > 0 ? { limit } : {}),
     threadMembership: threadSnapshot.membersForAgent(agentId),
-    excludeSessionIds: getInflightDeleteSessionIds?.(agentId),
+    excludeSessionIds,
   });
-  return {
+  const result = {
     threadListVersion: threadSnapshot.version,
     sessions: page.slice.map((entry) => trimSessionRecordForWire(buildConversationListRow(agentId, entry))),
     total: page.total,
     mainTotal: page.mainTotal,
     archivedTotal: page.archivedTotal,
   };
+  return cacheable ? _wireSessionPageCache.set(agentId, version, result) : result;
+}
+
+/** 测试缝：清空会话切片缓存（等价性对照与用例隔离）。 */
+export function clearConnectedAgentsCaches() {
+  _wireSessionPageCache.clear();
+}
+
+/** 测试缝：缓存开关（`false` = 一律 miss，用于关缓存与开缓存的深度等值对照）。 */
+export function setConnectedAgentsCacheEnabled(enabled) {
+  _wireSessionPageCache.enabled = enabled !== false;
 }
 
 export async function buildWireSessionsSnapshot(agentId, workspaceSessions, { getInflightDeleteSessionIds } = {}) {
