@@ -5,9 +5,9 @@
  * env vars or the Windows system proxy by default. This module provides a
  * centralised way to configure a proxy that affects:
  *
- *   1. External server.js fetch() calls (via undici.setGlobalDispatcher)
- *   2. All agent child processes (via process.env.HTTPS_PROXY inheritance)
- *   3. All spawned mirror/sub-agent processes (same env inheritance)
+ *   1. HTTP requests using the process-wide Undici dispatcher
+ *   2. Future child processes that honor HTTP(S)_PROXY
+ *   3. Running local Agent hosts via the proxy-config-changed IPC message
  *
  * Loopback traffic is always excluded. Claw proxies its public /api routes to
  * a ViewerWorker on 127.0.0.1 and that internal control plane must never be
@@ -25,7 +25,6 @@ import { USER_DATA_ROOT } from './constants.js';
 
 const _require = createRequire(import.meta.url);
 const _undici = _require('undici');
-const _defaultGlobalDispatcher = _undici.getGlobalDispatcher();
 const LOOPBACK_NO_PROXY = ['localhost', '127.0.0.1'];
 const PROXY_CONNECT_TIMEOUT_MS = 10_000;
 // 非流式请求（transform 摘要走 noStream）的响应头要等服务端生成完整个结果才
@@ -49,7 +48,7 @@ let _appliedProxyUrl = null;   // The proxy URL currently applied (or null)
 let _managedDispatcher = null;
 
 function closeManagedDispatcher(dispatcher) {
-  if (!dispatcher || dispatcher === _defaultGlobalDispatcher) return;
+  if (!dispatcher) return;
   Promise.resolve(dispatcher.close?.()).catch((error) => {
     console.warn(`[Proxy] Failed to close previous dispatcher: ${error.message}`);
   });
@@ -127,17 +126,9 @@ export function getProxyConfig() {
  * Save proxy config.
  * @param {{ enabled: boolean, url: string }} proxyConfig
  */
-export function saveProxyConfig(proxyConfig) {
-  try {
-    mkdirSync(USER_DATA_ROOT, { recursive: true });
-    const data = { proxy: {
-      enabled: !!proxyConfig.enabled,
-      url: typeof proxyConfig.url === 'string' ? proxyConfig.url.trim() : '',
-    }};
-    writeFileSync(PROXY_CONFIG_PATH, JSON.stringify(data, null, 2), 'utf-8');
-  } catch (err) {
-    console.warn('[Proxy] Failed to save config:', err.message);
-  }
+function saveProxyConfig(proxyConfig) {
+  mkdirSync(USER_DATA_ROOT, { recursive: true });
+  writeFileSync(PROXY_CONFIG_PATH, JSON.stringify({ proxy: proxyConfig }, null, 2), 'utf-8');
 }
 
 // ── System proxy detection ───────────────────────────────────────
@@ -199,62 +190,73 @@ export function detectSystemProxy() {
 
 // ── Apply / Remove ───────────────────────────────────────────────
 
-/**
- * Apply the configured proxy globally.
- *
- * - Sets process.env.HTTPS_PROXY / HTTP_PROXY so child processes inherit
- * - Calls undici.setGlobalDispatcher so server.js fetch() calls use the proxy
- *
- * Should be called at server startup and whenever proxy config changes.
- */
-export function applyProxy() {
-  const { enabled, url } = getProxyConfig();
+export const PROXY_CONFIG_CHANGED = 'proxy-config-changed';
+export const PROXY_CONFIG_APPLIED = 'proxy-config-applied';
 
-  if (!enabled || !url) {
-    // Remove proxy from env
-    delete process.env.HTTPS_PROXY;
-    delete process.env.https_proxy;
-    delete process.env.HTTP_PROXY;
-    delete process.env.http_proxy;
-
-    restoreNoProxyEnvironment();
-    _undici.setGlobalDispatcher(_defaultGlobalDispatcher);
-    const previousDispatcher = _managedDispatcher;
-    _managedDispatcher = null;
-    closeManagedDispatcher(previousDispatcher);
-
-    _appliedProxyUrl = null;
-    console.log('[Proxy] Disabled — requests go direct.');
-    return;
-  }
-
-  // Set env vars for child process inheritance
-  process.env.HTTPS_PROXY = url;
-  process.env.HTTP_PROXY = url;
-
-  const noProxy = buildNoProxyValue(
-    ORIGINAL_NO_PROXY.upper,
-    ORIGINAL_NO_PROXY.lower,
-    process.env.NO_PROXY,
-    process.env.no_proxy,
-  );
-  process.env.NO_PROXY = noProxy;
-  process.env.no_proxy = noProxy;
-
-  // Set undici global dispatcher for server.js process
+function prepareProxyConfig({ enabled, url }) {
+  if (!enabled || !url) return {
+    url: null,
+    dispatcher: new _undici.Agent({
+      ...buildProxyDispatcherOptions(),
+      keepAliveTimeout: 30_000,
+      keepAliveMaxTimeout: 300_000,
+      connections: 50,
+      pipelining: 1,
+    }),
+  };
+  const noProxy = buildNoProxyValue(ORIGINAL_NO_PROXY.upper, ORIGINAL_NO_PROXY.lower);
   try {
-    const nextDispatcher = createProxyDispatcher(url, noProxy);
-    _undici.setGlobalDispatcher(nextDispatcher);
-    const previousDispatcher = _managedDispatcher;
-    _managedDispatcher = nextDispatcher;
-    closeManagedDispatcher(previousDispatcher);
-    _appliedProxyUrl = url;
-    console.log(`[Proxy] Global proxy active: ${url}`);
-  } catch (err) {
-    console.warn(`[Proxy] Failed to set undici dispatcher: ${err.message}`);
-    // Still set env vars as fallback
-    _appliedProxyUrl = url;
+    return { url, dispatcher: createProxyDispatcher(url, noProxy), noProxy };
+  } catch {
+    throw Object.assign(new Error('Invalid proxy URL'), { code: 'INVALID_PROXY_URL' });
   }
+}
+
+export function saveAndApplyProxyConfig(config) {
+  const proxy = prepareProxyConfig(config);
+  try {
+    saveProxyConfig(config);
+  } catch (error) {
+    closeManagedDispatcher(proxy.dispatcher);
+    throw error;
+  }
+  installProxyConfig(proxy);
+}
+
+export function applyProxy(config) {
+  installProxyConfig(prepareProxyConfig(config));
+}
+
+export function initializeProxy(config = getProxyConfig()) {
+  try {
+    applyProxy(config);
+  } catch (error) {
+    if (error.code !== 'INVALID_PROXY_URL') throw error;
+    console.warn('[Proxy] Invalid saved or inherited proxy URL. Starting without a proxy.');
+    applyProxy({ enabled: false });
+  }
+}
+
+function installProxyConfig({ url, dispatcher, noProxy }) {
+  _undici.setGlobalDispatcher(dispatcher);
+  const previousDispatcher = _managedDispatcher;
+  _managedDispatcher = dispatcher;
+  _appliedProxyUrl = url;
+
+  for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) {
+    if (url) process.env[key] = url;
+    else delete process.env[key];
+  }
+  if (url) {
+    process.env.NO_PROXY = noProxy;
+    process.env.no_proxy = noProxy;
+  } else {
+    restoreNoProxyEnvironment();
+  }
+
+  // close() stops accepting new work but lets in-flight responses finish.
+  closeManagedDispatcher(previousDispatcher);
+  console.log(url ? '[Proxy] Enabled.' : '[Proxy] Disabled — requests go direct.');
 }
 
 /**

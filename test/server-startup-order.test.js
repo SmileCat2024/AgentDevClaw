@@ -18,7 +18,7 @@ function mainBody(source) {
 
 test('server applies the outbound proxy before startup recovery can spawn runtimes', () => {
   const body = mainBody(SERVER_SOURCE);
-  const apply = body.indexOf('  applyProxy();');
+  const apply = body.indexOf('  initializeProxy();');
   assert.notEqual(apply, -1, 'main() must apply the proxy');
   assert.ok(apply < body.indexOf('await viewerWorker.start();'),
     'proxy must be applied before Viewer startup');
@@ -26,6 +26,6 @@ test('server applies the outbound proxy before startup recovery can spawn runtim
     'proxy must be applied before thread recovery can spawn a runtime');
   assert.ok(apply < body.indexOf('fireBootSchedules();'),
     'proxy must be applied before on-boot schedules can spawn a runtime');
-  assert.equal((body.match(/\bapplyProxy\(\);/g) || []).length, 1,
+  assert.equal((body.match(/\binitializeProxy\(\);/g) || []).length, 1,
     'main() must have one authoritative proxy-application point');
 });

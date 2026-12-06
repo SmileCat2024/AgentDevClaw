@@ -1,4 +1,4 @@
-import { getAgentRuntime, isManagedRuntimeRunning, listAgentRuntimes, managedAgents } from './agent-access.js';
+import { getAgentRuntime, isChildProcessRunning, isManagedRuntimeRunning, listAgentRuntimes, managedAgents } from './agent-access.js';
 import { log } from './string-helpers.js';
 
 /**
@@ -99,11 +99,26 @@ export function broadcastFeatureCommsRequest(featureId, channelId, requestType, 
  * @returns {Promise<{ ok: boolean, error?: string, meta?: object | null }>}
  */
 export function requestRuntimeAck(runtime, message, resultType, opts = {}) {
+  if (!isManagedRuntimeRunning(runtime)) {
+    return Promise.resolve({ ok: false, error: 'session runtime not connected' });
+  }
+  const sessionId = runtime.selectedSessionId;
+  const payload = sessionId ? { ...message, __targetSessionId: sessionId } : message;
+  return requestChildAck(runtime.process, payload, resultType, opts);
+}
+
+export function broadcastLocalProcessRequest(message, resultType) {
+  // The network configuration belongs to the process, even while a hosted session is closing.
+  const children = new Set([...managedAgents.values()].map(runtime => runtime.process));
+  return Promise.all([...children]
+    .filter(child => isChildProcessRunning(child) && child.connected && typeof child.send === 'function')
+    .map(child => requestChildAck(child, message, resultType)));
+}
+
+function requestChildAck(child, message, resultType, opts = {}) {
   return new Promise((resolve) => {
-    const child = runtime?.process;
-    if (!isManagedRuntimeRunning(runtime)
-      || typeof child.send !== 'function' || typeof child.on !== 'function') {
-      resolve({ ok: false, error: 'session runtime not connected' });
+    if (typeof child.send !== 'function' || typeof child.on !== 'function') {
+      resolve({ ok: false, error: 'runtime IPC not available' });
       return;
     }
     const requestId = `${resultType}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -125,12 +140,11 @@ export function requestRuntimeAck(runtime, message, resultType, opts = {}) {
       else finish({ ok: false, error: msg.error || `${resultType} request rejected` });
     };
     child.on('message', onMessage);
-    let sent = false;
+    const deliveryFailed = () => finish({ ok: false, error: 'failed to deliver runtime IPC' });
     try {
-      sent = sendIPCToRuntime(runtime, { ...message, requestId });
+      child.send({ ...message, requestId }, (error) => { if (error) deliveryFailed(); });
     } catch {
-      sent = false;
+      deliveryFailed();
     }
-    if (!sent) finish({ ok: false, error: 'failed to deliver session IPC' });
   });
 }

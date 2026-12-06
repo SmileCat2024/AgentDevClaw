@@ -8,12 +8,14 @@
 
 import {
   getProxyConfig,
-  saveProxyConfig,
+  saveAndApplyProxyConfig,
   detectSystemProxy,
-  applyProxy,
   getActiveProxyUrl,
   testProxyConnectivity,
+  PROXY_CONFIG_CHANGED,
+  PROXY_CONFIG_APPLIED,
 } from '../shared/proxy-manager.js';
+import { broadcastLocalProcessRequest } from '../shared/ipc.js';
 
 export function setupProxyConfigRoutes(app, express) {
   // ── Read current proxy config + system detection ──────────────
@@ -35,7 +37,7 @@ export function setupProxyConfigRoutes(app, express) {
 
   // ── Save proxy config and apply globally ─────────────────────
 
-  app.put('/protoclaw/proxy_config', express.json(), (req, res) => {
+  app.put('/protoclaw/proxy_config', express.json(), async (req, res) => {
     const body = req.body;
     if (!body || typeof body !== 'object') {
       return res.status(400).json({ error: 'Body must be a non-null object' });
@@ -50,10 +52,26 @@ export function setupProxyConfigRoutes(app, express) {
       return res.status(400).json({ error: 'Proxy URL is required when enabled' });
     }
 
-    saveProxyConfig(proxyConfig);
-    applyProxy();
+    try {
+      saveAndApplyProxyConfig(proxyConfig);
+    } catch (error) {
+      if (error.code === 'INVALID_PROXY_URL') {
+        return res.status(400).json({ error: error.message });
+      }
+      return res.status(500).json({ error: 'Could not save the proxy configuration' });
+    }
 
     const activeUrl = getActiveProxyUrl();
+    const results = await broadcastLocalProcessRequest({
+      type: PROXY_CONFIG_CHANGED,
+      config: proxyConfig,
+    }, PROXY_CONFIG_APPLIED);
+    const unconfirmed = results.filter(result => !result.ok).length;
+    if (unconfirmed > 0) {
+      return res.status(503).json({
+        error: `Proxy settings were saved, but ${unconfirmed} local Agent process(es) did not confirm the update. Save again to retry.`,
+      });
+    }
     res.json({
       ok: true,
       config: proxyConfig,

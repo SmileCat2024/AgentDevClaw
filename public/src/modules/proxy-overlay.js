@@ -106,7 +106,7 @@ async function _loadProxyPanel() {
     activeHtml = '<div class="proxy-active-banner proxy-active-pending">'
       + '<div class="proxy-active-banner-icon">◐</div>'
       + '<div class="proxy-active-banner-text">'
-      + (isZh ? '代理已启用，等待应用（需重启 Agent 子进程）' : 'Proxy enabled, pending apply (restart agent child processes)')
+      + (isZh ? '代理未应用，请检查地址后重新保存' : 'Proxy not applied. Check the address and save again.')
       + '</div>'
       + '</div>';
   }
@@ -114,7 +114,7 @@ async function _loadProxyPanel() {
   container.innerHTML = [
     // Description
     '<div class="proxy-info-text">',
-    isZh ? '为服务端所有网络请求和 Agent 子进程启用全局代理。' : 'Enable a global proxy for all server-side HTTP requests and agent child processes.',
+    isZh ? '保存后，Claw 服务及本地托管 Agent 的后续 HTTP 请求使用新设置。' : 'After saving, new HTTP requests from Claw and locally managed agents use the new settings.',
     '</div>',
 
     // Detected proxy

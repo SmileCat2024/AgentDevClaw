@@ -173,7 +173,7 @@ import {
 import { createThreadRestartResume } from './server/thread-control/thread-restart-resume.js';
 import { markRuntimeForHostShutdown } from './server/thread-control/runtime-stop-intent.js';
 import { submitUserTurn } from './server/shared/user-turn.js';
-import { applyProxy } from './server/shared/proxy-manager.js';
+import { initializeProxy } from './server/shared/proxy-manager.js';
 import {
   setupFeatureRepositoryRoutes,
   summarizeFeatureRepository,
@@ -2110,11 +2110,9 @@ async function main() {
   await ensureAppPortAvailable({ port: APP_PORT });
 
   // Establish the outbound proxy before any startup hook, Viewer initialization,
-  // or runtime recovery can spawn a child. applyProxy() mutates process.env for
-  // child inheritance and installs the server's global Undici dispatcher; leaving
-  // it until the end of startup creates a race where a runtime is born without
-  // HTTPS_PROXY and then keeps making direct external calls for its lifetime.
-  applyProxy();
+  // or runtime recovery can spawn a child. Children inherit the proxy from the
+  // server environment; subsequent settings changes arrive over IPC.
+  initializeProxy();
 
   // Move legacy app settings before any runtime or route can read the new paths.
   try {

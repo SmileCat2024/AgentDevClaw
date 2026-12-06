@@ -42,6 +42,7 @@ import { resolveWorkspaceAgent, resolveWorkspaceAgentClass, workspaceAgentDispla
 import { resolveSessionRuntimeDirectory } from '../server/shared/session-project.js';
 import { readSessionIndexSync } from '../server/shared/session-access.js';
 import { extractLastMessagePreview } from '../server/routes/session-helpers-pure.js';
+import { applyProxy, initializeProxy, PROXY_CONFIG_APPLIED, PROXY_CONFIG_CHANGED } from '../server/shared/proxy-manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -1681,9 +1682,29 @@ SessionLifecycle.prototype.runInputLoop = async function (userInput) {
   await closeHostedSession(this.sessionId, { expectedSession: this });
 };
 
+// Claim the dispatcher before the framework's first model request. The local
+// host inherits the current settings; later updates arrive on the same IPC channel.
+if (process.connected && !REGISTER_MODE) {
+  const url = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy;
+  initializeProxy({ enabled: !!url, url });
+}
+
 // ── Central IPC dispatcher ────────────────────────────────────
 process.on('message', async (msg) => {
   if (processDisposing || !msg || typeof msg !== 'object') return;
+
+  if (msg.type === PROXY_CONFIG_CHANGED) {
+    const reply = { type: PROXY_CONFIG_APPLIED, requestId: msg.requestId };
+    try {
+      applyProxy(msg.config);
+      reply.ok = true;
+    } catch {
+      reply.ok = false;
+      reply.error = 'Agent could not apply the proxy configuration';
+    }
+    if (process.connected) process.send(reply, () => {});
+    return;
+  }
 
   // ── add-session: request process to load a new session ──
   if (msg.type === 'add-session') {
