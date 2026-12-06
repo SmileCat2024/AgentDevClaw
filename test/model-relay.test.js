@@ -12,7 +12,8 @@ process.env.AGENTDEV_DATA_DIR = dir;
 const { registerAuthRoutes, authMiddleware, stopAuthPersistenceForTest } = await import('../server/auth.js');
 const { createSseCompressionFilter } = await import('../server/routes/sse-events.js');
 const { setupModelRelayRoutes } = await import('../server/routes/model-relay.js');
-const { MODEL_API_PATH } = await import('../server/shared/model-relay-config.js');
+const { MODEL_API_PATH, normalizeRemoteModelOrigin } = await import('../server/shared/model-relay-config.js');
+const { resolveModelPresetConfig } = await import('../server/model-preset-resolver.js');
 const { APP_CONFIG_ROOT } = await import('../server/shared/constants.js');
 const compression = (await import('compression')).default;
 const management = '/protoclaw/model_relay';
@@ -285,4 +286,46 @@ test('connecting a remote Claw works without access protection; sharing still re
     listener.closeAllConnections();
     await closed;
   }
+});
+
+test('a remote Claw under a reverse-proxy sub-path connects and keeps its prefix for calls', async () => {
+  assert.equal((await json('/protoclaw/auth/config', { enabled: false }, { Origin: base, Cookie: cookie }, 'PUT')).status, 200);
+  const remote = express();
+  remote.get('/advclaw' + MODEL_API_PATH + '/models', (_req, res) => res.json({ object: 'list', data: [
+    { id: 'claw-' + 'd'.repeat(64), object: 'model', displayName: 'Remote Sub', protocol: 'anthropic' }] }));
+  const listener = await listenHttp(remote);
+  const host = 'http://127.0.0.1:' + listener.address().port;
+  try {
+    const key = 'claw_' + 'e'.repeat(64);
+    // 从页面上复制或手输的地址可能带结尾斜杠：能连上，保存的是规整后的地址
+    const connected = await json(management + '/remote', { origin: host + '/advclaw/', apiKey: key }, { Origin: base }, 'PUT');
+    assert.equal(connected.status, 200);
+    const body = await connected.json();
+    assert.deepEqual(body.remote, { origin: host + '/advclaw', apiKey: key, hasApiKey: true });
+    assert.equal(body.models[0].displayName, 'Remote Sub');
+    // 导入的模型以保存的前缀为上游基址，调用才能落到 /advclaw/model-api/v1
+    const target = resolveModelPresetConfig('Sub', undefined, { presetData: { presets: [{
+      name: 'Sub', providerName: 'claw-remote', catalogProvider: 'claw-remote', protocol: 'anthropic',
+      model: 'Remote Sub', remoteModelId: body.models[0].id, remoteOrigin: host + '/advclaw' }] } });
+    assert.equal(target.config.baseUrl, host + '/advclaw' + MODEL_API_PATH);
+  } finally {
+    const closed = once(listener, 'close');
+    listener.close();
+    listener.closeAllConnections();
+    await closed;
+  }
+});
+
+test('remote address keeps a sub-path prefix and still rejects unusable values', () => {
+  assert.equal(normalizeRemoteModelOrigin('http://10.0.0.1'), 'http://10.0.0.1');
+  assert.equal(normalizeRemoteModelOrigin('http://10.0.0.1/'), 'http://10.0.0.1');
+  // 反向代理子路径：保留前缀，去掉结尾斜杠（否则拼出 //model-api/v1）
+  assert.equal(normalizeRemoteModelOrigin('http://10.0.0.1/advclaw/'), 'http://10.0.0.1/advclaw');
+  assert.equal(normalizeRemoteModelOrigin('http://10.0.0.1/advclaw'), 'http://10.0.0.1/advclaw');
+  // 粘贴接口地址会重复拼接，仍拒绝；带查询、凭证或非 http(s) 的地址同样拒绝
+  assert.equal(normalizeRemoteModelOrigin('http://10.0.0.1/advclaw' + MODEL_API_PATH), '');
+  assert.equal(normalizeRemoteModelOrigin('http://10.0.0.1/advclaw?x=1'), '');
+  assert.equal(normalizeRemoteModelOrigin('http://user:pass@10.0.0.1/advclaw'), '');
+  assert.equal(normalizeRemoteModelOrigin('ftp://10.0.0.1/advclaw'), '');
+  assert.equal(normalizeRemoteModelOrigin('not a url'), '');
 });

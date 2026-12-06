@@ -82,12 +82,17 @@ export function createModelRelayKey(existing = []) {
   return { id: modelRelayKeyId(key), name: `Key ${n}`, key };
 }
 
+// 工作台可以部署在反向代理的子路径下（如 http://host/advclaw/）：模型 API 拼在这个
+// 前缀之后，地址因此保留路径前缀，只把结尾斜杠收掉，避免拼出 //model-api/v1。
+// 已含模型 API 路径的地址拒绝，防止把接口地址整个粘进来后重复拼接。
 export function normalizeRemoteModelOrigin(value) {
   try {
     const url = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
-      || url.pathname !== '/' || url.search || url.hash) return '';
-    return url.origin;
+      || url.search || url.hash) return '';
+    const path = url.pathname.replace(/\/+$/, '');
+    if (path.toLowerCase().includes(MODEL_API_PATH)) return '';
+    return url.origin + path;
   } catch {
     return '';
   }
