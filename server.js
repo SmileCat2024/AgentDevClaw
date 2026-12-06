@@ -83,7 +83,7 @@ import {
   getProjectDocsetDir, getProjectDocsetProjectPath, getProjectDocsetFormsDir,
   getProjectDocsetMaterialsDir, getProjectDocsetConversationsDir,
   readSessionIndex, readSessionIndexShared, resolvePrebuiltSessionType,
-  writeSessionIndex, updateSessionIndex, migrateAllPrebuiltSessionIndexes,
+  writeSessionIndex, updateSessionIndex, migrateAllPrebuiltSessionIndexes, onSessionIndexCommitted,
   buildSessionTitle, normalizeSessionMetadata, readSessionIndexSync,
 } from './server/shared/session-access.js';
 import { sendIPCtoSession, requestRuntimeAck } from './server/shared/ipc.js';
@@ -115,7 +115,7 @@ import {
   setupDispatchRoutes, getProjectAdapter, fireBootSchedules, prepareScheduledInputsOnBoot,
   restoreDispatchSchedulesOnBoot, reconcileScheduledInputs,
 } from './server/routes/dispatch.js';
-import { createSseEventsModule, createSseCompressionFilter } from './server/routes/sse-events.js';
+import { createSseEventsModule, createSseCompressionFilter, publishSessionIndexChanged } from './server/routes/sse-events.js';
 import { setupAppNotificationRoutes, observeCallStatusSnapshot, observeThreadTurnFact } from './server/routes/app-notification.js';
 import { setupRuntimeRegistrationRoutes } from './server/routes/runtime-registration.js';
 import { setupFeatureCommunicationRoutes, featureCommunicationStore } from './server/routes/feature-communication.js';
@@ -301,6 +301,9 @@ const sseEvents = createSseEventsModule({
     isThreadHostAgentId: isThreadHostSession,
   }),
 });
+// 会话索引提交 → session-index 帧：提交点不认识传输层，经订阅反转依赖
+// （server/shared/session-access.js 不得 import 本目录任何模块）。
+onSessionIndexCommitted(publishSessionIndexChanged);
 sseEvents.setupRoutes(app);
 setupFeatureCommunicationRoutes(app, express, { communicationStore: featureCommunicationStore });
 

@@ -9,6 +9,10 @@ export function createPollMaintenance(host) {
   // 快照、不推进会话索引 revision，refreshWorkspace 的 sinceRevision/JSON 短路
   // 会让首页列表的绿灯残留旧状态——签名变化时绕过短路强制重绘一次。
   let lastOpenSessionsSig = '';
+  // 事件驱动的立即刷新按 agent 串行：同一工作空间的刷新在飞时到达的事件只
+  // 记一笔，等这一轮结束后补跑一次（多次事件合并成一次补跑，不排队）。
+  const workspaceRefreshInFlight = new Set(); // agentId
+  const workspaceRefreshQueued = new Set();   // agentId
   async function fetchWorkspaceSessionsForPoll(agentId, agentRecord = null) {
     const params = new URLSearchParams({ agentId });
     const agents = host.agents();
@@ -44,11 +48,34 @@ export function createPollMaintenance(host) {
     return data;
   }
 
-  async function refreshWorkspace(token = null) {
-    if (host.now() - host.lastWorkspaceRefresh() <= 3000) return true;
+  /**
+   * 会话列表轮询间隔：SSE 连接健康 **且** 服务端声明支持 session-index 推送
+   * 时才降到 30s 兜底，否则维持 3s。
+   *
+   * 兼容约束（滚动升级）：前端文件在页面下次加载就生效，服务端要等重启。
+   * 这段窗口里前端收不到 session-index 帧——若已按 30s 降频，列表变化会晚
+   * 最多 30s 才出现。所以降频必须以服务端能力声明为准，不能只看连接健康。
+   *
+   * 宿主未提供该谓词即按「不支持」处理（保守方向 = 维持 3s），与断连时
+   * sseActive 为假的语义一致，不是兜底分支。
+   */
+  function sessionIndexPushSupported() {
+    return typeof host.sessionIndexPushSupported === 'function' && host.sessionIndexPushSupported() === true;
+  }
+
+  function sessionListPollInterval() {
+    return sessionIndexPushSupported() ? 30_000 : 3000;
+  }
+
+  /** 聚焦工作空间记录的挑选：只有聚焦且已加载详情的 workspace 宿主才可刷新。 */
+  function focusedWorkspaceRecord() {
     const record = host.agents().find(agent => agent.id === host.focused() && host.isWorkspace(agent));
-    if (!record || !host.detailLoaded(record.id)) return true;
-    host.setWorkspaceRefresh(host.now());
+    if (!record || !host.detailLoaded(record.id)) return null;
+    return record;
+  }
+
+  /** 拉一次聚焦工作空间会话快照并合并渲染；返回 false 表示视图 token 已过期。 */
+  async function pullFocusedWorkspace(record, token = null) {
     try {
       const fresh = await fetchWorkspaceSessionsForPoll(record.id, record);
       if (!fresh) return true;
@@ -80,6 +107,50 @@ export function createPollMaintenance(host) {
       host.renderWorkspace(record);
     } catch { /* Preserve the previous best-effort workspace refresh semantics. */ }
     return true;
+  }
+
+  async function refreshWorkspace(token = null) {
+    if (host.now() - host.lastWorkspaceRefresh() <= sessionListPollInterval()) return true;
+    const record = focusedWorkspaceRecord();
+    if (!record) return true;
+    host.setWorkspaceRefresh(host.now());
+    return pullFocusedWorkspace(record, token);
+  }
+
+  /**
+   * 推送触发的立即刷新（绕过节流）。调用方是 SSE 订阅：session-index 帧
+   * （会话索引提交）与 thread.* 帧（线程清单变化，不经过索引提交）。
+   *
+   * - agentId 不是当前聚焦的工作空间：直接返回（每个标签页只刷新自己聚焦
+   *   的工作空间，不为别的 agent 取数）。
+   * - 同一 agent 的刷新串行：刷新在飞时到达的事件只置一个待跑标记，结束后
+   *   补跑一次。合并成一次而不是排队：帧是「再拉一次」的信号，重复的信号
+   *   没有增量价值。
+   */
+  async function refreshWorkspaceNow(agentId) {
+    const id = String(agentId || '').trim();
+    // 不是当前聚焦的工作空间：不为别人的列表取数（帧量虽小，取数不免费）。
+    if (!id || id !== host.focused()) return;
+    // 在飞：只记一笔待补跑，由在飞那一轮结束后的补跑循环消费。
+    if (workspaceRefreshInFlight.has(id)) {
+      workspaceRefreshQueued.add(id);
+      return;
+    }
+    workspaceRefreshInFlight.add(id);
+    try {
+      for (;;) {
+        // 聚焦目标在刷新期间被换走：剩余信号作废，不做无主刷新。
+        const record = focusedWorkspaceRecord();
+        if (!record || record.id !== id) return;
+        host.setWorkspaceRefresh(host.now());
+        await pullFocusedWorkspace(record, null);
+        // 一轮结束才消费待跑标记：期间累积的多个事件合并成一次补跑。
+        // 循环体到此处无 await，事件处理器不可能在此刻插入。
+        if (!workspaceRefreshQueued.delete(id)) return;
+      }
+    } finally {
+      workspaceRefreshInFlight.delete(id);
+    }
   }
 
   async function refreshUnfocusedPoll() {
@@ -133,5 +204,7 @@ export function createPollMaintenance(host) {
       host.trackRecap();
     });
   }
-  return { fetchWorkspaceSessionsForPoll, refreshUnfocusedPoll, _runPollTailLowFrequency };
+  return {
+    fetchWorkspaceSessionsForPoll, refreshWorkspaceNow, refreshUnfocusedPoll, _runPollTailLowFrequency,
+  };
 }

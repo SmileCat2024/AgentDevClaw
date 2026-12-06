@@ -66,6 +66,9 @@ let _unauthorized = false;     // 401：停止重连，等待登录流程 / 页�
 let _lastFrameAt = 0;          // 最近一次事件帧到达时间（心跳注释帧不触发回调，天然不计）
 let _watchdogTimer = null;
 let _retryTimer = null;
+// 服务端在 hello 里声明的推送能力集（滚动升级的兼容闸门）：前端文件先换、
+// 服务端要等重启，这段窗口里没有 session-index 帧，降频必须以此为准。
+let _serverFeatures = new Set();
 
 // 各 runtime 最近一次 queued-inputs 快照。非焦点期间队列变化也要缓存，
 // 否则切回该 runtime 时只能复用旧快照，已消费的排队消息会继续显示。
@@ -92,6 +95,16 @@ const THREAD_EVENT_NAMES = [
 const _threadHandlers = new Map(); // threadId -> Set<(evt) => void>
 let _threadsParamOnConnect = null;  // 本次连接使用的 ?threads= 值（null = 未带）
 
+// ── session-index 事件订阅（会话列表从轮询改推送）──────────────────
+// 帧是"该 agent 的会话索引变了"的信号，不带数据；消费方（poll-maintenance-host）
+// 收到后按 agentId 立即刷新聚焦工作空间的会话列表。这里只做分发——不 import
+// poll-maintenance，避免与轮询域形成静态环。
+const _sessionIndexHandlers = new Set();
+
+// 全量对账后置事件的订阅（重连 / resync / 看门狗）。同样让消费方订阅而不
+// 反向 import：会话列表在降频后需要立即补刷一次，否则盲窗变化要等 30s 兜底。
+const _reconcileHandlers = new Set();
+
 function threadsQueryParam() {
   if (_threadHandlers.has('*')) return '*';
   const ids = Array.from(_threadHandlers.keys());
@@ -112,6 +125,43 @@ function handleThreadEvent(type, event) {
     try { handler({ type, threadId, payload: frame }); }
     catch (e) { console.warn('[sse] thread event handler failed:', e); }
   }
+}
+
+/**
+ * 订阅 session-index 事件（会话索引提交的推送信号，全局帧）。
+ *
+ * handler 收到 `{ agentId, revision }`：帧不带会话数据，消费方按 agentId 走
+ * 既有的条件请求路径重新拉取。
+ * @param {(evt: {agentId: string, revision: number|null}) => void} handler
+ * @returns {() => void} 取消订阅函数
+ */
+export function subscribeSessionIndexEvents(handler) {
+  if (typeof handler !== 'function') return () => {};
+  _sessionIndexHandlers.add(handler);
+  return () => { _sessionIndexHandlers.delete(handler); };
+}
+
+function handleSessionIndexEvent(event) {
+  _lastFrameAt = Date.now();
+  let frame;
+  try { frame = JSON.parse(event.data); } catch { return; }
+  const agentId = String(frame?.agentId || '').trim();
+  if (!agentId) return;
+  const revision = Number(frame?.revision);
+  const payload = { agentId, revision: Number.isFinite(revision) ? revision : null };
+  for (const handler of _sessionIndexHandlers) {
+    try { handler(payload); } catch (e) { console.warn('[sse] session-index handler failed:', e); }
+  }
+}
+
+/**
+ * 服务端是否声明支持会话索引推送（hello 帧 features 含 'session-index'）。
+ *
+ * 这是降频闸门：只有连接健康 **且** 该谓词为真时才把会话列表轮询降到 30s。
+ * 滚动升级期（前端已换、服务端未重启）谓词为假，维持 3s。
+ */
+export function sessionIndexPushSupported() {
+  return _active && _serverFeatures.has('session-index');
 }
 
 /**
@@ -208,8 +258,29 @@ function handleConnectionEvent(frame) {
   loadAgents().catch((e) => console.warn('[sse] loadAgents on connection failed:', e));
   // UDS 层断连恢复（§6.5 层 2）：register 重连对账尾部的事件携带
   // reconnected:true，对该 agent 做一次全量对账兜底
-  if (frame?.reconnected && window.ClawFW?.forceFullPollOnce) {
-    window.ClawFW.forceFullPollOnce();
+  if (frame?.reconnected) requestFullReconcile();
+}
+
+/**
+ * 订阅全量对账事件（重连 / resync / 30s 看门狗触发）。
+ *
+ * 消费方是会话列表维护域：轮询降到 30s 兜底之后，盲窗期间的变化必须在重连
+ * 的那一刻补刷一次会话列表，而不是等下一个兜底周期。订阅而不是反向 import，
+ * 避免 sse-client → poll-maintenance 的静态环（连接层不认识会话列表）。
+ * @param {() => void} handler
+ * @returns {() => void} 取消订阅函数
+ */
+export function subscribeFullReconcile(handler) {
+  if (typeof handler !== 'function') return () => {};
+  _reconcileHandlers.add(handler);
+  return () => { _reconcileHandlers.delete(handler); };
+}
+
+/** 全量对账：既有 forceFullPollOnce + 通知订阅方（会话列表立即补刷）。 */
+function requestFullReconcile() {
+  if (typeof window.ClawFW?.forceFullPollOnce === 'function') window.ClawFW.forceFullPollOnce();
+  for (const handler of _reconcileHandlers) {
+    try { handler(); } catch (e) { console.warn('[sse] full-reconcile handler failed:', e); }
   }
 }
 
@@ -422,19 +493,23 @@ function onHello(event) {
   _lastFrameAt = Date.now();
   let payload = null;
   try { payload = JSON.parse(event.data); } catch { /* hello 帧异常按无负载处理 */ }
+  // 服务端能力声明（滚动升级闸门）：每帧覆盖，旧服务端没有该字段即视为空集。
+  _serverFeatures = new Set(
+    (Array.isArray(payload?.features) ? payload.features : [])
+      .map((name) => String(name ?? ''))
+      .filter(Boolean),
+  );
   // bell 双入口之一（§4.2）：首连/重连快照扫描已 pending 的 choice 请求
   if (Array.isArray(payload?.choiceAlerts)) {
     notifyChoiceAlerts(payload.choiceAlerts);
   }
   // 服务端重启（eid 归零）或缓冲超界：一次全量对账
-  if ((reconnected || payload?.resynced) && window.ClawFW?.forceFullPollOnce) {
-    window.ClawFW.forceFullPollOnce();
-  }
+  if (reconnected || payload?.resynced) requestFullReconcile();
 }
 
 function onResync() {
   _lastFrameAt = Date.now();
-  if (window.ClawFW?.forceFullPollOnce) window.ClawFW.forceFullPollOnce();
+  requestFullReconcile();
 }
 
 function onShutdown() {
@@ -511,6 +586,7 @@ function connect() {
   source.addEventListener('queued-inputs', (e) => dispatch('queued-inputs', e));
   source.addEventListener('messages', (e) => dispatch('messages', e));
   source.addEventListener('app-notification', handleAppNotificationEvent);
+  source.addEventListener('session-index', handleSessionIndexEvent);
   for (const name of THREAD_EVENT_NAMES) {
     source.addEventListener(name, (e) => handleThreadEvent(name, e));
   }
@@ -562,7 +638,7 @@ function startWatchdog() {
     if (decision.poll) {
       _lastFrameAt = Date.now(); // 防止 5s 粒度内重复触发
       if (decision.deactivate) _active = false; // 连接已死但未被 onerror 收敛：降级，poll 自动回全量
-      if (window.ClawFW?.forceFullPollOnce) window.ClawFW.forceFullPollOnce();
+      requestFullReconcile();
     }
   }, WATCHDOG_INTERVAL_MS);
   if (typeof _watchdogTimer.unref === 'function') _watchdogTimer.unref();
@@ -590,6 +666,9 @@ window.ClawFW.SseClient = {
   reconcileThreadEchoesWithQueue,
   reconcileQueuedTexts,
   subscribeThreadEvents,
+  subscribeSessionIndexEvents,
+  subscribeFullReconcile,
+  sessionIndexPushSupported,
 };
 
 // ── 兼容桥（桥接期）─────────────────────────────────────────────────────

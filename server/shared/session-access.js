@@ -72,6 +72,34 @@ export function getWorkspaceArtifactPath(agentId, artifactId) {
 
 // ── Session index read/write ──────────────────────────────────────
 
+// 提交订阅（索引变更的推送信号）。本文件是索引的唯一提交点，但不认识任何
+// 传输层：消费者（server.js 装配 SSE 发布入口）注册监听器，依赖由此反转，
+// 本模块不 import server/routes/ 下任何模块。监听器契约：COMMIT 成功后同步
+// 调用，参数 { agentId, revision }；抛错只记日志，绝不影响提交。
+const _commitListeners = new Set();
+
+/**
+ * 订阅会话索引提交事件，返回取消订阅函数。
+ * @param {(commit: { agentId: string, revision: number }) => void} listener
+ * @returns {() => void}
+ */
+export function onSessionIndexCommitted(listener) {
+  if (typeof listener !== 'function') return () => {};
+  _commitListeners.add(listener);
+  return () => { _commitListeners.delete(listener); };
+}
+
+// 提交后通知：逐监听器隔离错误（一个监听器坏掉不能影响别的，更不能回滚提交）。
+function notifySessionIndexCommitted(agentId, revision) {
+  for (const listener of _commitListeners) {
+    try {
+      listener({ agentId, revision });
+    } catch (err) {
+      console.warn('[session-access] session index commit listener failed:', err?.message || err);
+    }
+  }
+}
+
 // ── Session index storage（SQLite，ADR-0036）────────────────────────
 //
 // 会话索引的持久层是每工作空间一个 index.db（node:sqlite，Node 24 内置，
@@ -1036,13 +1064,16 @@ function commitIndexToDb(agentId, newIndex, baseSessions, rowSources, dataVersio
   const dataVersionAfter = readDataVersion(db);
   if (!cachedSessions || dataVersionAfter !== dataVersionBefore) {
     _indexReadCache.delete(agentId);
-    return;
+  } else {
+    _indexReadCache.set(agentId, {
+      revision,
+      dataVersion: dataVersionAfter,
+      value: { revision, activeSessionId, sessions: cachedSessions },
+    });
   }
-  _indexReadCache.set(agentId, {
-    revision,
-    dataVersion: dataVersionAfter,
-    value: { revision, activeSessionId, sessions: cachedSessions },
-  });
+  // COMMIT 之后才通知：监听器看到的是已落盘的事实，回滚路径不产生信号。
+  // 置于读缓存维护之后：监听器若同步回读索引，不会读到提交前的缓存值。
+  notifySessionIndexCommitted(agentId, revision);
 }
 
 /**

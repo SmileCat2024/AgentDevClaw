@@ -68,6 +68,20 @@ export function publishAppNotification(payload) {
   if (typeof _appNotificationPublisher === 'function') _appNotificationPublisher(payload);
 }
 
+// ── session-index 帧发布（模块级入口，会话列表从轮询改推送）────────────
+// 事实源是会话索引的提交点（server/shared/session-access.js 的
+// updateSessionIndex → commitIndexToDb COMMIT）。该模块不认识传输层，经
+// onSessionIndexCommitted 反向注册到本入口（server.js 装配）。
+// 帧语义 = "这个 agent 的会话列表该重新拉了"：不带会话数据、不带增量，
+// 数据仍由 GET /protoclaw/prebuilt_sessions 条件请求提供。全局帧（无
+// threadId）：投递全部 live 连接、进环形缓冲、参与 Last-Event-ID 重放。
+let _sessionIndexPublisher = null;
+
+/** 发布会话索引变更信号：{ agentId, revision }。发布永不抛错。 */
+export function publishSessionIndexChanged(commit) {
+  if (typeof _sessionIndexPublisher === 'function') _sessionIndexPublisher(commit);
+}
+
 export function createSseEventsModule(deps = {}) {
   const {
     viewerWorker,
@@ -94,6 +108,9 @@ export function createSseEventsModule(deps = {}) {
   let eidSeq = 0;
   const ring = []; // [{ eid, frame }]，frame 为已序列化 SSE 文本
   const pendingByAgent = new Map(); // `${kind}:${agentId}` -> 合并窗口条目
+  // session-index 的合并窗口（按 agentId，与上面 worker 事件表分开存：
+  // 键语义不同——那张表的键是 `${kind}:${agentId}`，值是快照组装条目）。
+  const pendingSessionIndex = new Map(); // agentId -> { revision, timer }
   const clients = new Set();
 
   function formatFrame(eid, eventName, data) {
@@ -167,6 +184,35 @@ export function createSseEventsModule(deps = {}) {
       }
     } catch (err) {
       console.warn('[sse-events] publishAppNotification failed:', err?.message || err);
+    }
+  }
+
+  /**
+   * session-index 帧发布（模块级 publishSessionIndexChanged 的实例侧实现）：
+   * 同一 agent 在 coalesceMs 窗口内的多次提交只发一帧，帧带窗口内最新
+   * revision（合并掉中间版本——前端要的是"再拉一次"，不是版本序列）。
+   * 定时器与既有合并窗口同生命周期：closeAll 清掉未 flush 的条目。
+   */
+  function publishSessionIndexChangedInternal(commit) {
+    try {
+      const agentId = String(commit?.agentId || '').trim();
+      if (!agentId) return;
+      const revision = Number(commit?.revision);
+      const pending = pendingSessionIndex.get(agentId);
+      if (pending) {
+        // 窗口内后到提交覆盖 revision：只发最新一版
+        if (Number.isFinite(revision)) pending.revision = revision;
+        return;
+      }
+      const entry = { revision: Number.isFinite(revision) ? revision : null, timer: null };
+      entry.timer = setTimeout(() => {
+        pendingSessionIndex.delete(agentId);
+        publish('session-index', { kind: 'session-index', agentId, revision: entry.revision });
+      }, coalesceMs);
+      if (typeof entry.timer.unref === 'function') entry.timer.unref();
+      pendingSessionIndex.set(agentId, entry);
+    } catch (err) {
+      console.warn('[sse-events] publishSessionIndexChanged failed:', err?.message || err);
     }
   }
 
@@ -385,6 +431,10 @@ export function createSseEventsModule(deps = {}) {
       coalesceMs,
       choiceAlerts: helloChoiceAlerts,
       agents: agentSummaries(),
+      // 服务端能力声明：前端据此把会话列表轮询从 3s 降到 30s 兜底。
+      // 滚动升级期前端先换、服务端后换——没有这条声明的服务端不发
+      // session-index 帧，前端必须维持 3s（否则变化最多晚 30s 才出现）。
+      features: ['session-index'],
     }));
 
     conn.hbTimer = setInterval(() => {
@@ -402,6 +452,7 @@ export function createSseEventsModule(deps = {}) {
   // closeAll 反注册，互不串扰）。
   _threadPublisher = publishThreadEventInternal;
   _appNotificationPublisher = publishAppNotificationInternal;
+  _sessionIndexPublisher = publishSessionIndexChangedInternal;
 
   return {
     setupRoutes(app) {
@@ -411,6 +462,8 @@ export function createSseEventsModule(deps = {}) {
     closeAll() {
       for (const entry of pendingByAgent.values()) clearTimeout(entry.timer);
       pendingByAgent.clear();
+      for (const entry of pendingSessionIndex.values()) clearTimeout(entry.timer);
+      pendingSessionIndex.clear();
       for (const conn of [...clients]) {
         if (!conn.res.writableEnded) writeConn(conn, formatFrame(eidSeq, 'shutdown', {}));
         closeConn(conn);
@@ -418,6 +471,7 @@ export function createSseEventsModule(deps = {}) {
       if (typeof unsubscribe === 'function') unsubscribe();
       if (_threadPublisher === publishThreadEventInternal) _threadPublisher = null;
       if (_appNotificationPublisher === publishAppNotificationInternal) _appNotificationPublisher = null;
+      if (_sessionIndexPublisher === publishSessionIndexChangedInternal) _sessionIndexPublisher = null;
     },
     stats() {
       return {
@@ -425,6 +479,7 @@ export function createSseEventsModule(deps = {}) {
         ringFrames: ring.length,
         clients: clients.size,
         pending: pendingByAgent.size,
+        pendingSessionIndex: pendingSessionIndex.size,
         coalesceMs, heartbeatMs,
       };
     },

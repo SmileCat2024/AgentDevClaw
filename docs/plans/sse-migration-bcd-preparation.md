@@ -236,6 +236,7 @@ data: {"kind":"connection","agentId":"session-x","data":{"connected":false}}
 | queued-inputs | 全量列表（含排队 id） | _queuedTexts / 队列气泡，乐观项按 id 对账（§5.5） |
 | overview | GET /overview 同构 | overview 签名对比 + 上下文条 |
 | messages | 仅 probe（含 sinceIndex/fakeFullBytes） | 复用 probe 对账 → 决定 /messages 增量拉取 |
+| session-index | `{agentId, revision}`（仅信号，不含会话数据） | 聚焦工作空间立即刷新会话列表（绕过节流）；服务端 `hello.features` 声明支持后，会话列表轮询才从 3s 降到 30s 兜底 |
 | resync | 无 | 触发一次完整 poll() |
 
 ## 五、前端设计
