@@ -903,6 +903,43 @@ test('文档级事件：outside click 关闭四类菜单，#ctx-menu 条目 clic
   });
 });
 
+test('⋯ 触发按钮经分发器打开会话菜单：同一次 click 不被外点关闭（单击即出菜单）', async () => {
+  // 回归：历史对话列表的 ⋯（data-action="sessions.ctxMenu"）自内联事件迁分发器起
+  // 只能靠双击打开。action-dispatcher 是页面靠前的 classic 脚本，document click
+  // 委托先注册；ctx-menu-handlers 的外点关闭随 ESM 图后注册。同一次 click 里
+  // 分发器先打开菜单，外点监听器随后把它当成「菜单外的点击」关掉——handler 里的
+  // stopPropagation 挡不住同一节点上的其他监听器。双击能出菜单，只是因为第二击
+  // 产生的 dblclick 也走分发器打开菜单，而外点关闭不监听 dblclick。
+  await withMenuCase(async (c, { dom, calls }) => {
+    const { store } = await loadMenu(c);
+    store.setAllAgents([makeAgent()]);
+    // 真实映射在图内：ctx-menu-items → session-list-render 注册 sessions.ctxMenu
+    assert.equal(c.read("ClawFW.actions.has('sessions.ctxMenu')"), true);
+
+    const moreBtn = makeElement('more');
+    moreBtn.dataset = { ctxNs: 'programming-helper', sessionId: 'sess-1', sessionType: 'main' };
+    moreBtn.getAttribute = (name) => (name === 'data-action' ? 'sessions.ctxMenu' : null);
+    moreBtn.hasAttribute = () => false;
+    moreBtn.closest = (selector) => (selector === '[data-action="sessions.ctxMenu"]' ? moreBtn : null);
+    const ctxCalls = () => calls
+      .filter((call) => call.fn === 'showCtxMenu' || call.fn === 'closeCtxMenu')
+      .map((call) => call.fn);
+    // 菜单是否打开：以最后一次开 / 关调用之后的终态为准
+    const menuOpenAfter = () => ctxCalls().at(-1) === 'showCtxMenu';
+
+    // 单击 ⋯：一次 click 走完整的 document 监听链（分发器 → 外点关闭），与生产
+    // 注册序一致。承诺是「点一次，菜单打开且保持打开」。
+    fire(dom.document, 'click', { type: 'click', target: moreBtn, stopPropagation() {} });
+    assert.equal(ctxCalls().filter((fn) => fn === 'showCtxMenu').length, 1, '单击只打开一次会话菜单');
+    assert.equal(menuOpenAfter(), true, '单击之后菜单应保持打开，不被同一次点击关掉');
+
+    // 对照：真正落在菜单与触发按钮之外的点击仍然关闭
+    calls.length = 0;
+    fire(dom.document, 'click', { target: makeElement('outside') });
+    assert.equal(menuOpenAfter(), false, '菜单外的点击应关闭菜单');
+  });
+});
+
 test('窗口级事件：resize 钳制右栏宽度并重定位 rail、scroll(capture) 关闭菜单', async () => {
   await withMenuCase(async (c, { dom, calls, windowListeners }) => {
     const { layout } = await loadMenu(c);

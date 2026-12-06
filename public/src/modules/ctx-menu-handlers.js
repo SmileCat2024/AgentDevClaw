@@ -499,8 +499,13 @@ document.addEventListener('click', (event) => {
     window.closeCtxMenu();
     return;
   }
-  // Close ctx-menu on outside click
-  if (!ctxMenu.contains(event.target)) {
+  // Close ctx-menu on outside click. ⋯ 触发按钮（data-action="sessions.ctxMenu"）
+  // 不计入「外点」：它经 action-dispatcher 在同一个 document 上打开菜单，分发器
+  // 先注册、先执行，同一次 click 里「打开」早于本监听器，而 handler 里的
+  // stopPropagation 挡不住同一节点上的其他监听器——不豁免的话菜单打开即被
+  // 同一次点击关闭，只剩双击产生的 dblclick 能把它留下。
+  if (!ctxMenu.contains(event.target)
+    && !event.target.closest('[data-action="sessions.ctxMenu"]')) {
     window.closeCtxMenu();
   }
 
