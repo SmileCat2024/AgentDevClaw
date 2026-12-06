@@ -14,7 +14,7 @@ import { describe, it, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 
 const DATA_ROOT = mkdtempSync(join(tmpdir(), 'claw-guard-migration-'));
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
@@ -52,9 +52,15 @@ const PH_AGENT_LAYER = agentLayerPath('programming-helper');
 const PH_DIR_LAYER = dirLayerPath('D:\\work\\demo');
 const CODER_AGENT_LAYER = agentLayerPath('coder');
 
-/** 用例里查结果条目：按数据根相对路径（posix）定位。 */
+/**
+ * 用例里查结果条目：按数据根相对路径（posix）定位。
+ *
+ * 只替换平台路径分隔符，与迁移模块的 `toPosix()` 同源。不能无条件把 `\` 换成 `/`：
+ * POSIX 上 Windows 风格目录名（`D:\work\demo`）的反斜杠会原样进文件名，那样替换
+ * 连文件名一起改掉，条目就再也匹配不上。
+ */
 function entryFor(result, absPath) {
-  const relPath = relative(DATA_ROOT, absPath).split('\\').join('/');
+  const relPath = relative(DATA_ROOT, absPath).split(sep).join('/');
   return result.files.find((item) => item.path === relPath);
 }
 
