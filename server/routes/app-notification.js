@@ -309,11 +309,17 @@ export async function observeCallStatusSnapshot(kind, agentId, snapshot, opts = 
     }
     if (!targetAgentId) return;
     if (kind === 'notification') {
-      // 线程宿主（coder / qqbot 接线员等）的完成事实由线程轮次事实承载
-      // （下方 observeThreadTurnFact——带线程身份与交付文本，与
-      // thread_events 同一事实源）；快照路径在此让位，避免同一轮次双通知。
+      // 线程宿主优先使用带执行轮次身份的即时快照；它会先于轮后消息/元数据
+      // 投影抵达。稍后的线程终态事实复用相同 turnKey，由 deliverAppNotification
+      // 去重。旧 runtime 没有轮次身份时仍让位给线程事实，避免无法对齐的双通知。
       // input-requests 不受影响：轮次事实不覆盖输入请求。
-      if (typeof opts.isThreadHostAgentId === 'function' && opts.isThreadHostAgentId(targetAgentId)) return;
+      const isThreadHost = typeof opts.isThreadHostAgentId === 'function'
+        && opts.isThreadHostAgentId(targetAgentId);
+      const executionTurnKey = snapshot.executionTurnKey
+        || (snapshot.state?.type === 'call.finish' && snapshot.state.data?.turnId && snapshot.state.data?.runtimeInstanceId
+          ? `${snapshot.state.data.runtimeInstanceId}:${snapshot.state.data.turnId}`
+          : null);
+      if (isThreadHost && !executionTurnKey) return;
       const finishTs = extractFinishTimestamp(snapshot);
       if (!finishTs) return; // 非结束态快照（call.start / calling 中）：无结束事实
       const outcome = extractCallOutcome(snapshot);
@@ -330,7 +336,7 @@ export async function observeCallStatusSnapshot(kind, agentId, snapshot, opts = 
         type: 'finish',
         finishTs,
         ...(outcome || {}),
-        turnKey: snapshot.executionTurnKey ? `execution:${snapshot.executionTurnKey}` : null,
+        turnKey: executionTurnKey ? `execution:${executionTurnKey}` : null,
         // Legacy runtimes do not emit execution-finished. Preserve their existing dedup scope.
         dedupeKey: `legacy:${agentId}:${finishTs}`,
         ...opts,

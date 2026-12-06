@@ -197,6 +197,40 @@ describe('sse-events: hello handshake', () => {
 // ── 3. 事件发布 ───────────────────────────────────────────────────
 
 describe('sse-events: event publishing', () => {
+  it('routes authoritative execution-finished events directly to notification observer with turn identity', async (t) => {
+    const fake = makeFakeWorker();
+    const observed = [];
+    const h = makeHarness(t, {
+      worker: fake.worker,
+      onCallStatusSnapshot: async (kind, agentId, snapshot) => {
+        observed.push({ kind, agentId, snapshot });
+      },
+    });
+    await h.start();
+    const s = await h.openStream();
+    await s.readUntil(hasHello);
+
+    fake.emit({
+      kind: 'execution-finished',
+      agentId: 'coder',
+      notification: {
+        type: 'execution.finish',
+        timestamp: 1710000000000,
+        data: {
+          turnId: 'turn-1', runtimeInstanceId: 'runtime-1',
+          outcome: { status: 'completed', response: 'done' },
+        },
+      },
+    });
+
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].kind, 'notification');
+    assert.equal(observed[0].agentId, 'coder');
+    assert.equal(observed[0].snapshot.authoritativeExecutionFinish, true);
+    assert.equal(observed[0].snapshot.executionTurnKey, 'runtime-1:turn-1');
+    assert.deepEqual(observed[0].snapshot.state.data, { status: 'completed', response: 'done' });
+  });
+
   it('notification event carries GET-shaped snapshot payload', async (t) => {
     const fake = makeFakeWorker();
     fake.state.notification.set('a1', {

@@ -213,9 +213,12 @@ export function createSseEventsModule(deps = {}) {
     if (event.kind === 'execution-finished') {
       const { turnId, runtimeInstanceId, outcome } = event.notification.data;
       Promise.resolve(onCallStatusSnapshot?.('notification', event.agentId, {
+        authoritativeExecutionFinish: true,
         executionTurnKey: `${runtimeInstanceId}:${turnId}`,
         state: { type: 'call.finish', timestamp: event.notification.timestamp, data: outcome },
       })).catch(err => console.warn('[sse-events] execution finish notification failed:', err));
+      // New runtimes publish the authoritative finish directly. Do not fetch a
+      // stale snapshot here: asynchronous publication may race a later turn.
       return;
     }
     const key = `${event.kind}:${event.agentId}`;

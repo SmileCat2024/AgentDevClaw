@@ -19,6 +19,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 
 // 测试隔离：必须先固化 AGENTDEV_DATA_DIR 再动态 import server 模块——
@@ -666,23 +667,36 @@ describe('observeCallStatusSnapshot', () => {
     assert.equal(parseFrames(sse.streamText).filter((f) => f.event === 'app-notification').length, before);
   });
 
-  it('yields finish to thread-turn facts for thread-host agents; input requests unaffected (ADR-0042)', async () => {
-    // 线程宿主（coder / qqbot 接线员等）的完成事实由 observeThreadTurnFact
-    // 承载（带线程身份与交付文本）；快照路径对 host 的 finish 让位，避免
-    // 同一轮次双通知。选择请求（input）不经轮次事实，照常投递。
-    const hostId = 'coder';
-    const isThreadHostAgentId = (id) => id === 'coder';
+  it('publishes the immediate finish snapshot for thread hosts and dedupes the later thread fact', async () => {
+    // 线程事实包含导航与摘要素材，但必须等待轮次投影上报；先用即时 runtime
+    // 快照显示通知，稍后终态事实沿用相同 turnKey 到达时由统一出口去重。
+    const hostId = `coder-immediate-${randomUUID()}`;
+    const isThreadHostAgentId = (id) => id === hostId;
     const sp = settingsPath();
+    const turnId = `turn-${randomUUID()}`;
+    const snapshot = { ...finishSnapshot(1710000000111), executionTurnKey: `worker-a:${turnId}` };
 
-    // host 的 finish 快照：不发帧
-    await observeCallStatusSnapshot('notification', hostId, finishSnapshot(1710000000111), {
+    await observeCallStatusSnapshot('notification', hostId, snapshot, {
       requireAgent, settingsPath: sp, isThreadHostAgentId,
     });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(parseFrames(sse.streamText)
-      .filter((f) => f.event === 'app-notification' && f.data.agentId === hostId && f.data.type === 'finish').length, 0);
+    const immediate = await waitAppNotificationFrame((f) => f.data.agentId === hostId && f.data.type === 'finish');
+    assert.ok(immediate, 'thread-host finish should publish without waiting for thread projection');
+    assert.equal(immediate.data.kind, 'app-notification');
+    assert.equal(immediate.data.type, 'finish');
+    assert.equal(immediate.data.agentId, hostId);
+    assert.equal(immediate.data.turnKey, `execution:worker-a:${turnId}`);
+    assert.equal(immediate.data.outcomeStatus, 'completed');
 
-    // 非 host 的 finish 快照：照常发帧（让位只作用于线程宿主）
+    const threadFact = {
+      threadId: 'wt-host', agentId: hostId, sessionId: 's-host', runtimeInstanceId: 'worker-a',
+      turnId, status: 'completed', turn: 1,
+    };
+    await observeThreadTurnFact(threadFact, { requireAgent, settingsPath: sp });
+    assert.equal(parseFrames(sse.streamText)
+      .filter((f) => f.event === 'app-notification' && f.data.agentId === hostId && f.data.type === 'finish').length, 1,
+      'the eventual thread fact must dedupe against the immediate snapshot');
+
+    // 非 host 的 finish 快照：照常发帧（thread-host fallback 只作用于宿主）
     const plainId = 'observe-nonhost';
     await observeCallStatusSnapshot('notification', plainId, finishSnapshot(1710000000222), {
       requireAgent, settingsPath: sp, isThreadHostAgentId,
