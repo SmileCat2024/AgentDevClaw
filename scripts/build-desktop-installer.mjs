@@ -23,7 +23,7 @@
 
 import { spawn } from 'node:child_process';
 import {
-  closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync,
+  closeSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readdirSync,
   readFileSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -41,6 +41,19 @@ const zipPath = join(root, 'dist', 'payload.zip');
 const SFX_MAGIC = Buffer.from('ACLAWSET', 'ascii');
 
 const payloadOnly = process.argv.includes('--payload-only');
+
+function formatDuration(ms) {
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+async function timeStage(label, action) {
+  const startedAt = performance.now();
+  try {
+    return await action();
+  } finally {
+    console.log(`[installer] ${label} 耗时 ${formatDuration(performance.now() - startedAt)}`);
+  }
+}
 
 let installerName = '';
 let installerPath = '';
@@ -118,13 +131,28 @@ function syncVersions() {
   return version;
 }
 
-// payload-root：app/ = staging 全树 + 主 exe 在根。直接复制（staging 是
-// 抛弃型中间产物，复制几百 MB 在本地 SSD 上数秒；不用 junction——bsdtar
-// 对目录联接的打包行为不保证展开为普通目录条目）。
+// payload-root：app/ = staging 全树 + 主 exe 在根。staging 与 payload-root
+// 同处本地 dist 卷，普通文件用 hard link 避免重复读写数百 MB；目录仍为独立普通目录，
+// 不用 junction / directory symlink，确保 bsdtar 看到完整普通文件树。
+function linkTree(source, destination) {
+  mkdirSync(destination, { recursive: true });
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const src = join(source, entry.name);
+    const dest = join(destination, entry.name);
+    if (entry.isDirectory()) {
+      linkTree(src, dest);
+    } else if (entry.isFile()) {
+      linkSync(src, dest);
+    } else {
+      throw new Error(`payload staging 含不支持的文件系统条目：${src}`);
+    }
+  }
+}
+
 function buildPayloadRoot() {
   rmSync(payloadRoot, { recursive: true, force: true });
-  mkdirSync(join(payloadRoot, 'app'), { recursive: true });
-  cpSync(stagingDir, join(payloadRoot, 'app'), { recursive: true });
+  mkdirSync(payloadRoot, { recursive: true });
+  linkTree(stagingDir, join(payloadRoot, 'app'));
   copyFileSync(
     join(desktopRelease, 'agentdev-claw-desktop.exe'),
     join(payloadRoot, 'agentdev-claw-desktop.exe'),
@@ -235,13 +263,13 @@ async function main() {
   } else {
     // pack:desktop 导出工作区现状（含未提交改动）。编译与拼装分开，
     // 拼装阶段遇到文件锁时可用 --payload-only 恢复，无需重新组装和编译。
-    await requireRun('cmd.exe', ['/d', '/s', '/c', 'npm run pack:desktop'], root);
-    await requireRun('cargo', ['tauri', 'build', '--no-bundle'], desktopDir);
+    await timeStage('pack:desktop staging 组装', () => requireRun('cmd.exe', ['/d', '/s', '/c', 'npm run pack:desktop'], root));
+    await timeStage('Tauri 桌面 exe 构建', () => requireRun('cargo', ['tauri', 'build', '--no-bundle'], desktopDir));
     console.log(`桌面 exe 已生成：${join(desktopRelease, 'agentdev-claw-desktop.exe')}`);
-    await requireRun('cargo', ['build', '--release'], installerCrate);
+    await timeStage('Rust 安装器 exe 构建', () => requireRun('cargo', ['build', '--release'], installerCrate));
     console.log(`安装器已生成：${installerExe}`);
-    buildPayloadRoot();
-    const zipSize = await packPayloadZip();
+    await timeStage('payload-root 文件复制', () => buildPayloadRoot());
+    const zipSize = await timeStage('payload.zip 压缩', () => packPayloadZip());
     console.log(`payload.zip 已生成：${zipPath}（${(zipSize / 1024 / 1024).toFixed(1)} MB）`);
   }
 
@@ -249,13 +277,13 @@ async function main() {
     throw new Error('未找到有效的安装器 exe（desktop-installer/target/release/agentdev-claw-setup.exe）。');
   }
 
-  const finalPath = assembleSfx(installerPath);
+  const finalPath = await timeStage('安装包 SFX 拼接', () => assembleSfx(installerPath));
   if (!isExecutable(finalPath)) {
     throw new Error('安装包拼接失败：产物缺失或不是有效 exe。');
   }
   console.log(`安装包已生成：${finalPath}（${(statSync(finalPath).size / 1024 / 1024).toFixed(1)} MB）`);
 
-  await selfcheck(finalPath);
+  await timeStage('安装包自检', () => selfcheck(finalPath));
 
   // payload-root 是抛弃型中间产物；payload.zip 保留供 --payload-only 快速重拼
   rmSync(payloadRoot, { recursive: true, force: true });

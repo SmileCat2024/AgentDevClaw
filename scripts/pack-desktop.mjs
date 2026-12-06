@@ -41,7 +41,31 @@ const SKIP_FRAMEWORK_BUILD = process.argv.includes('--skip-framework-build');
 const PINNED_NODE_VERSION = '24.19.0';
 const PINNED_NPM_VERSION = '11.17.0';
 
+const STAGE_STARTED_AT = performance.now();
+
 function log(msg) { console.log(`[pack:desktop] ${msg}`); }
+
+function formatDuration(ms) {
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function timeSync(label, action) {
+  const startedAt = performance.now();
+  try {
+    return action();
+  } finally {
+    log(`${label} 耗时 ${formatDuration(performance.now() - startedAt)}`);
+  }
+}
+
+async function timeAsync(label, action) {
+  const startedAt = performance.now();
+  try {
+    return await action();
+  } finally {
+    log(`${label} 耗时 ${formatDuration(performance.now() - startedAt)}`);
+  }
+}
 
 function runShell(command, cwd, label) {
   const r = spawnSync(command, { cwd, stdio: 'inherit', shell: true });
@@ -96,7 +120,7 @@ async function main() {
   // 1. 框架仓库构建（产出全部包 dist；--skip-framework-build 复用现有 dist）
   if (!SKIP_FRAMEWORK_BUILD) {
     log(`构建框架仓库 ${frameworkRoot}`);
-    runShell('npm run build', frameworkRoot, '框架仓库构建');
+    timeSync('框架仓库构建', () => runShell('npm run build', frameworkRoot, '框架仓库构建'));
   } else {
     log('跳过框架仓库构建（--skip-framework-build）');
   }
@@ -105,7 +129,7 @@ async function main() {
   rmSync(stagingDir, { recursive: true, force: true });
   mkdirSync(stagingDir, { recursive: true });
   log(`staging: ${stagingDir}`);
-  exportWorkingTree(stagingDir);
+  timeSync('staging 源码树导出', () => exportWorkingTree(stagingDir));
 
   // 3. 依赖清单（来自 staging 的根声明，与开发树同源）
   const stagingPkgPath = join(stagingDir, 'package.json');
@@ -120,22 +144,24 @@ async function main() {
   const vendorDir = join(stagingDir, 'vendor');
   mkdirSync(vendorDir, { recursive: true });
   const versions = new Map();
-  for (const name of agentdevDeps) {
-    const dir = join(frameworkRoot, 'packages', PACKAGE_DIR_OVERRIDES[name] ?? name.slice('@agentdevjs/'.length));
-    if (!existsSync(join(dir, 'package.json'))) {
-      console.error(`[pack:desktop] 框架仓库缺少包目录: ${dir}`);
-      process.exit(1);
+  timeSync('框架依赖 npm pack', () => {
+    for (const name of agentdevDeps) {
+      const dir = join(frameworkRoot, 'packages', PACKAGE_DIR_OVERRIDES[name] ?? name.slice('@agentdevjs/'.length));
+      if (!existsSync(join(dir, 'package.json'))) {
+        console.error(`[pack:desktop] 框架仓库缺少包目录: ${dir}`);
+        process.exit(1);
+      }
+      const version = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version;
+      runShell(`npm pack --pack-destination "${vendorDir}"`, dir, `打包 ${name}`);
+      const expected = tgzFileName(name, version);
+      if (!existsSync(join(vendorDir, expected))) {
+        console.error(`[pack:desktop] vendor 缺少 ${expected}（实际: ${readdirSync(vendorDir).join(', ')}）`);
+        process.exit(1);
+      }
+      versions.set(name, { version, tgz: expected });
+      log(`${name}@${version} -> vendor/${expected}`);
     }
-    const version = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version;
-    runShell(`npm pack --pack-destination "${vendorDir}"`, dir, `打包 ${name}`);
-    const expected = tgzFileName(name, version);
-    if (!existsSync(join(vendorDir, expected))) {
-      console.error(`[pack:desktop] vendor 缺少 ${expected}（实际: ${readdirSync(vendorDir).join(', ')}）`);
-      process.exit(1);
-    }
-    versions.set(name, { version, tgz: expected });
-    log(`${name}@${version} -> vendor/${expected}`);
-  }
+  });
   // vendor digest 清单：provisioner 的 dependency hash 以此为框架来源输入，
   // 同版本 tgz 重打包（字节变化）时环境缓存正确失效
   const manifest = {};
@@ -169,12 +195,14 @@ async function main() {
   }
 
   // 7. 干净安装 + 实体自检（无 junction、版本与 tgz 一致）
-  runShell('npm install --no-audit --no-fund', stagingDir, 'staging 安装');
+  // --prefer-offline 优先复用 npm 的元数据与 tarball 缓存，缺失内容仍可联网获取；
+  // staging 移除了 lockfile，因此尽量避免每次都向 registry 重新验证全部 semver 元数据。
+  timeSync('staging npm install', () => runShell('npm install --prefer-offline --no-audit --no-fund', stagingDir, 'staging 安装'));
   assertVendorEntities(stagingDir, agentdevDeps, versions);
 
   // 8. Claw 本地构建（local-features + features）
-  runShell('npm run build:local-features', stagingDir, 'local-features 构建');
-  runShell('npm run build:features', stagingDir, 'features 构建');
+  timeSync('local-features 构建', () => runShell('npm run build:local-features', stagingDir, 'local-features 构建'));
+  timeSync('features 构建', () => runShell('npm run build:features', stagingDir, 'features 构建'));
 
   // 9. 无损瘦身：剥离纯构建期依赖与运行时装饰文件（dist 已产出，发布树只读
   //    永不重建）。冒烟在 pruned 树上执行，剥离破坏运行时会被当场抓获。
@@ -193,9 +221,9 @@ async function main() {
     delete builtPkg.dependencies.typescript;
     writeFileSync(builtPkgPath, JSON.stringify(builtPkg, null, 2) + '\n');
   }
-  runShell('npm prune --omit=dev --no-audit --no-fund', stagingDir, 'prune 构建期依赖');
+  timeSync('npm prune 运行时依赖', () => runShell('npm prune --omit=dev --no-audit --no-fund', stagingDir, 'prune 构建期依赖'));
   assertVendorEntities(stagingDir, agentdevDeps, versions);
-  stripNodeModulesDecorations(stagingDir);
+  timeSync('node_modules 装饰文件剥离', () => stripNodeModulesDecorations(stagingDir));
 
   // 10. 运行时 pinned 分发（node + npm，下载缓存在 dist/pack-cache，首次联网后离线可重跑）。
   //     npm 落 runtime/npm/（registry tgz 原生结构，bin/npm-cli.js 为入口），
@@ -206,9 +234,10 @@ async function main() {
   await provisionPinnedNpm(runtimeDir);
 
   // 11. 隔离端口冒烟：bundled node 直启 supervisor → health ready → shutdown → 退出
-  await smoke(stagingDir, nodeBin);
+  await timeAsync('隔离端口冒烟', () => smoke(stagingDir, nodeBin));
 
   log('staging 组装完成');
+  log(`staging 总耗时 ${formatDuration(performance.now() - STAGE_STARTED_AT)}`);
 }
 
 // vendor 实体自检：@agentdevjs/* 必须是实体目录（非 junction）且版本与 tgz 一致

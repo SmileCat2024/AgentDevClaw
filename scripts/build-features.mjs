@@ -32,7 +32,10 @@ function runNpm(args, cwd) {
 
 function runStep(name, dir, label, args) {
   console.log(`[build:features] features/${name}: ${label}`);
-  const r = runNpm(args, dir);
+  const startedAt = performance.now();
+  const npmArgs = args[0] === 'install' ? [...args, '--prefer-offline'] : args;
+  const r = runNpm(npmArgs, dir);
+  console.log(`[build:features] features/${name}: ${label} 耗时 ${((performance.now() - startedAt) / 1000).toFixed(1)}s`);
   if (r.error || r.status !== 0) {
     console.error(`[build:features] features/${name} ${label} 失败${r.error ? `: ${r.error.message}` : ''}`);
     process.exit(r.status ?? 1);
