@@ -280,7 +280,7 @@ export async function allocateDistinctPorts(allocate, count = 2) {
  * 没设成功，服务会落回正式服务的全局管道名。Windows 的管道名经 Git Bash 命令行传参
  * 会被改写，所以另提供只给名称的 --pipe-name。
  */
-export function deriveUdsAddress({ platform = process.platform, explicit, pipeName, suffix, tmpdir = os.tmpdir() }) {
+export function deriveUdsAddress({ platform = process.platform, explicit, pipeName, suffix, tmpdir = os.tmpdir }) {
   if (explicit) {
     if (platform === 'win32') {
       const name = explicit.startsWith(WINDOWS_PIPE_PREFIX) ? explicit.slice(WINDOWS_PIPE_PREFIX.length) : '';
