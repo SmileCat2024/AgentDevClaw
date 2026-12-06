@@ -91,7 +91,8 @@ export class CallArbiter {
     this._stopSignal = null;
     this._unreportedTurn = null;
     this._status = 'idle'; // idle | queued | running
-    this._listeners = { callStarted: [], callFinished: [] };
+    // `interrupted` 只看本进程刚下过的打断决定（cause 随载荷给出），不是轮次结局。
+    this._listeners = { callStarted: [], callFinished: [], interrupted: [] };
     // callFinished effects are detached from queue admission, but close() still
     // waits for them so shutdown cannot discard persistence/projection work.
     this._completionEffects = new Set();
@@ -173,7 +174,14 @@ export class CallArbiter {
 
   /**
    * Register a lifecycle event listener.
-   * @param {'callStarted'|'callFinished'} event
+   *
+   * `interrupted` 不是轮次生命周期事件，而是「仲裁器刚下过一次打断」的
+   * notice：载荷是 `{ reason, cause }`，与 interruptActive() 收到的参数一致。
+   * 订阅者据此得知「本进程已经决定不再继续」，而不是从某一轮的结局反推
+   * ——被打断的可能是一轮与该订阅者无关的轮次（ADR-0063 2026-12-06
+   * 补充修订）。只增不改：轮次事件与状态机都不受它影响。
+   *
+   * @param {'callStarted'|'callFinished'|'interrupted'} event
    * @param {function} fn
    */
   on(event, fn) {
@@ -237,7 +245,7 @@ export class CallArbiter {
     this._queue.unshift(...resumed);
   }
 
-  clearQueued(reason = 'cancelled by interrupt', { retainReminders = false } = {}) {
+  clearQueued(reason = 'cancelled by interrupt', { retainReminders = false, cause } = {}) {
     const removed = [];
     const retain = queue => queue.filter(envelope => {
       if (retainReminders && envelope.retainOnInterrupt) return true;
@@ -249,6 +257,10 @@ export class CallArbiter {
     for (const envelope of removed) {
       applyEnvelopeEvent(envelope, 'cancelled');
       envelope.error = reason;
+      // A cleared envelope never runs, so _drainInterrupts never touches it:
+      // record the cause here too, so an observer can tell a rotation sweep
+      // from a sweep of its own (ADR-0063 2026-12-06 修订).
+      if (cause) envelope.interruptedBy = cause;
       this._resolveCompletion(envelope);
     }
     this._status = this._active ? 'running' : this._queue.length ? 'queued' : 'idle';
@@ -264,7 +276,9 @@ export class CallArbiter {
    * itself is not mutated here (single-writer: all envelope mutations live in
    * the _runEnvelope loop, which drains the queue via _drainInterrupts() at
    * its checkpoint positions). clearQueued() keeps its synchronous sweep
-   * semantics. Returns { active, cleared } synchronously as before.
+   * semantics, and stamps the same `cause` on every envelope it clears so an
+   * observer sees the reason on both the running and the queued turns.
+   * Returns { active, cleared } synchronously as before.
    *
    * ADR-0066: this is the single place that revokes the turn's continuation
    * authority, so every interrupt path triggers the hand-over through the
@@ -277,7 +291,10 @@ export class CallArbiter {
       this._interruptEvents.push({ target: envelope, reason, cause });
       this._agent.revokeExecutionTurn?.(envelope.id, cause ?? null);
     }
-    const cleared = clearQueue ? this.clearQueued(reason, { retainReminders }) : 0;
+    const cleared = clearQueue ? this.clearQueued(reason, { retainReminders, cause }) : 0;
+    // 打断决定本身也是事实：订阅者无需等到某一轮收场，也不必假设被打断的
+    // 那一轮与自己有关（ADR-0063 2026-12-06 补充修订）。
+    this._emit('interrupted', { reason, cause: cause ?? null });
     return { active: Boolean(envelope), cleared };
   }
 

@@ -688,6 +688,38 @@ describe('CallArbiter', () => {
     await arbiter.waitForCompletion(e1.id);
   });
 
+  it('an interrupt with a cause marks the cleared queued envelopes with it', async () => {
+    const agent = makeSlowAgent(100);
+    const arbiter = new CallArbiter(agent);
+
+    const active = arbiter.enqueue({ source: 'test', text: 'main' });
+    await new Promise(r => setTimeout(r, 5));
+    // 工单的唤醒轮、普通轮与被清掉的排队项混在一起：只有带着原因的这一次
+    // 中断给被清掉的轮次记原因（ADR-0063 2026-12-06 修订）。
+    const wake = arbiter.enqueue({ source: 'shell', kind: 'reminder', text: 'background done' });
+    const ordinary = arbiter.enqueue({ source: 'test', text: 'next' });
+    const wakeDone = arbiter.waitForCompletion(wake.id);
+    const ordinaryDone = arbiter.waitForCompletion(ordinary.id);
+    const activeDone = arbiter.waitForCompletion(active.id);
+
+    assert.deepEqual(arbiter.interruptActive('context rotation', { cause: 'context_rotation' }),
+      { active: true, cleared: 2 });
+    const [clearedWake, clearedOrdinary] = await Promise.all([wakeDone, ordinaryDone]);
+    assert.equal(clearedWake.status, 'cancelled');
+    assert.equal(clearedWake.interruptedBy, 'context_rotation',
+      'a queued turn cleared by rotation carries the cause the running turn does');
+    assert.equal(clearedOrdinary.interruptedBy, 'context_rotation');
+
+    const withoutCause = arbiter.enqueue({ source: 'test', text: 'after' });
+    const withoutCauseDone = arbiter.waitForCompletion(withoutCause.id);
+    arbiter.interruptActive('plain interrupt');
+    const finished = await withoutCauseDone;
+    assert.equal(finished.status, 'cancelled');
+    assert.equal('interruptedBy' in finished, false, 'no cause means no field');
+
+    await activeDone;
+  });
+
   it('stopping a turn clears ordinary queued work but still delivers retained reminders', async () => {
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();

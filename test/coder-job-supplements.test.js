@@ -120,7 +120,12 @@ test('a resumed first turn text never carries batched supplements', () => {
   assert.equal(execution.start({ ...identity, runtimeIdentity: execution.inspect().meta.runtimeIdentity,
     executionId: 'execution', jobId: 'job', instruction: 'base instruction', resume: true,
     supplements: [{ supplementId: 's1', instruction: 'should not appear' }] }).ok, true);
-  assert.equal(turns[0].text, '继续此前的任务。根据接续上下文和已有产物完成剩余事项，不要重复已完成的操作。\n\n原指令：base instruction');
+  // 续跑正文在 ADR-0063 2026-12-06 修订里多了一句「后台命令已随会话停止」，
+  // 这里只锁本用例的契约：是续跑指令、带着原指令、不带批次追加指令。
+  assert.match(turns[0].text, /^继续此前的任务。/);
+  assert.match(turns[0].text, /原指令：base instruction$/);
+  assert.doesNotMatch(turns[0].text, /should not appear/);
+  assert.doesNotMatch(turns[0].text, /追加指令/);
 });
 
 // 形状不对的追加指令按非法授权拒绝，不猜测、不静默丢弃。

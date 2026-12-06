@@ -87,6 +87,41 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
     ledger.retireExecutionRuntime({ ...binding, reason: 'execution_runtime_stopped' });
   }
 
+  // Record the volatile conclusion the runtime still holds. Both the steady
+  // reconcile and the retirement seam converge facts the same way.
+  function settleFact({ targetThreadId, fact, slot }) {
+    const saved = ledger.get(fact.jobId);
+    if (saved?.targetThreadId !== targetThreadId || !slot) throw new Error('Unexpected Coder execution fact');
+    // A host decision or audited resolution may have already revoked this
+    // grant. Clear the volatile fact without letting it overwrite that decision.
+    if (saved.state === 'running') {
+      if (slot.executionId !== fact.executionId) throw new Error('Unexpected Coder execution grant');
+      if (fact.kind === 'result') ledger.finish(fact);
+      else if (fact.kind === 'canceled') ledger.confirmCancellation(fact);
+      else if (fact.kind === 'uncertain') ledger.markExecutionUncertain(fact);
+      else throw new Error('Unknown Coder execution fact');
+    }
+  }
+
+  // A refused checkpoint only proves this job's own turns are not paused. The
+  // grant may have finished its report in the gap between the rotation notice
+  // and this stop; that conclusion belongs in the ledger before the job is
+  // treated as unknown (ADR-0063 2026-12-06 修订). A runtime that cannot be
+  // read here leaves the current decision to reconcile, as before.
+  async function collectConclusion(runtime, binding) {
+    let observation;
+    try { observation = await control(runtime, 'inspect'); } catch { return false; }
+    const meta = observation?.ok ? observation.meta : null;
+    if (!meta?.runtimeIdentity || meta.runtimeIdentity !== binding.runtimeIdentity || !meta.fact) return false;
+    settleFact({ targetThreadId: binding.targetThreadId, fact: meta.fact,
+      slot: ledger.inspectExecution(binding.targetThreadId) });
+    // Acknowledge only once SQLite has committed; repeating the write is idempotent.
+    // A lost acknowledgement leaves the fact available to the next inspection.
+    await Promise.resolve(control(runtime, 'inspect', { runtimeIdentity: meta.runtimeIdentity,
+      acknowledgedExecutionId: meta.fact.executionId })).catch(() => null);
+    return true;
+  }
+
   async function checkpointAndRetire(runtime, binding) {
     const { targetThreadId } = binding;
     const thread = await core.getThread(targetThreadId);
@@ -113,6 +148,13 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
         });
       }
       if (recorded) return;
+      // No checkpoint: the job may already have finished inside the old
+      // session. Take that conclusion into the ledger first, so a completed
+      // job is published instead of being retired as unknown. Retiring then
+      // finds no running job and marks nothing uncertain. An unreadable or
+      // inconsistent runtime keeps today's outcome — retired as unknown — and
+      // is reported like any other reconciliation error.
+      await collectConclusion(runtime, binding).catch(error => onError(error, targetThreadId));
     }
     ledger.retireExecutionRuntime({ ...binding, reason: 'execution_runtime_stopped' });
   }
@@ -255,17 +297,7 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
         slot = ledger.inspectExecution(threadId);
       }
       if (fact) {
-        const saved = ledger.get(fact.jobId);
-        if (saved?.targetThreadId !== threadId || !slot) throw new Error('Unexpected Coder execution fact');
-        // A host decision or audited resolution may have already revoked this
-        // grant. Clear the volatile fact without letting it overwrite that decision.
-        if (saved.state === 'running') {
-          if (slot.executionId !== fact.executionId) throw new Error('Unexpected Coder execution grant');
-          if (fact.kind === 'result') ledger.finish(fact);
-          else if (fact.kind === 'canceled') ledger.confirmCancellation(fact);
-          else if (fact.kind === 'uncertain') ledger.markExecutionUncertain(fact);
-          else throw new Error('Unknown Coder execution fact');
-        }
+        settleFact({ targetThreadId: threadId, fact, slot });
         // Only acknowledge once SQLite has committed. If the reply is lost the
         // child keeps this fact available; repeating the same write is idempotent.
         acknowledgedExecutionId = fact.executionId;

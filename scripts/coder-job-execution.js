@@ -10,8 +10,21 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
   let pendingFact = null;
   let closed = false;
   let pause;
+  // Settles when the in-flight result write lands; a checkpoint request that
+  // arrives mid-write waits for it instead of answering too early.
+  let finishingWrite = Promise.resolve();
   const seen = new Set();
   const ownedTurns = new Map();
+  // The context guard can trip while an unrelated ordinary turn is what is
+  // running, so a job waiting for its background work never learns about the
+  // rotation from its own turns. The arbiter's interrupt notice carries the
+  // cause: from that moment this session only winds down, and a wakeup that
+  // lands in the gap before the host retires it is discarded with the session
+  // (ADR-0063 2026-12-06 补充修订). The successor redoes the work.
+  let rotationPending = false;
+  arbiter.on?.('interrupted', ({ cause } = {}) => {
+    if (cause === 'context_rotation') rotationPending = true;
+  });
   function conclude(grant, kind, fields) {
     if (active !== grant || closed) return;
     active = null;
@@ -29,8 +42,14 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       // clearQueued resolves the envelope without emitting callFinished. Never
       // leave a job waiting forever on a wakeup the arbiter removed.
       if (entry && typeof arbiter.waitForCompletion === 'function') {
-        void arbiter.waitForCompletion(turn.id).then(() => {
+        void arbiter.waitForCompletion(turn.id).then((settled) => {
           ownedTurns.delete(turn.id);
+          // A rotation sweep discards the wakeup along with the old session;
+          // the successor redoes the work, so this is not a lost admission.
+          if (settled?.interruptedBy === 'context_rotation') {
+            grant.turns.delete(turn.id);
+            return;
+          }
           if (grant.turns.delete(turn.id)) conclude(grant, 'uncertain', { reason: 'job_turn_not_admitted' });
         });
       }
@@ -65,7 +84,11 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
     },
     deliverWakeup({ eventId, workScope, text, workIds, ownerTurnIds }) {
       const grant = active;
-      if (closed || !grant || grant.executionId !== workScope || grant.finishing || grant.pausedForRotation) {
+      // A rotation in progress ends this session's admission for the job: the
+      // wakeup is refused the same way one that finds the job already paused
+      // would be.
+      if (closed || !grant || grant.executionId !== workScope || grant.finishing || grant.pausedForRotation
+          || rotationPending) {
         throw new Error('Shell wakeup does not belong to a current Coder execution');
       }
       // A cancellation is already responsible for this work. Absorb its
@@ -93,20 +116,29 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       if (closed || expectedIdentity !== runtimeIdentity || grant?.executionId !== executionId || grant.canceling) {
         return { ok: false, error: 'coder_job_wrong_execution' };
       }
+      // The checkpoint proves one thing only: this job's own turns have
+      // stopped. Anything else the session was doing — live background work,
+      // queued wakeups, ordinary turns — goes away with the old session and
+      // is redone by the successor, so it is not a reason to refuse
+      // (ADR-0063 2026-12-06 修订).
+      //
       // Do not interrupt an arbitrary in-flight tool to manufacture evidence.
       // The rotation trigger has already drained the current step; wait for
-      // its arbiter envelope to settle before assessing the snapshot.
+      // its arbiter envelope to settle before answering.
       if (!pause) {
         pause = (async () => {
           const runningTurn = arbiter.getStatus().activeEnvelopeId;
           if (grant.turns.has(runningTurn)) await arbiter.waitForCompletion(runningTurn);
-          if (active !== grant || grant.turns.size || (!grant.pausedForRotation && !grant.waitingForWakeup)
-              || arbiter.getStatus().status !== 'idle' || hasLiveBackground()
-              || agent.collectPendingWakeups().length) return { ok: false, error: 'coder_job_not_quiescent' };
-          await arbiter.close('Coder checkpoint');
-          if (closed || hasLiveBackground() || agent.collectPendingWakeups().length) {
-            return { ok: false, error: 'coder_job_not_quiescent' };
+          // A grant that is finishing its report has no checkpoint to give:
+          // wait for the write to land, then let the host collect the result.
+          if (grant.finishing) await finishingWrite;
+          if (active !== grant || grant.turns.size || (!grant.pausedForRotation && !grant.waitingForWakeup)) {
+            return { ok: false, error: 'coder_job_turns_not_stopped' };
           }
+          // Revoke this process's admission before saving, so a queued turn
+          // cannot slip in between the snapshot and the successor.
+          await arbiter.close('Coder checkpoint');
+          if (closed) return { ok: false, error: 'coder_job_turns_not_stopped' };
           await persist();
           return { ok: true, meta: { checkpoint: randomUUID() } };
         })();
@@ -139,7 +171,8 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
         enqueueOwned(grant, {
           id: executionId, source: 'coder-job', sourceRef: jobId,
           text: resume
-            ? `继续此前的任务。根据接续上下文和已有产物完成剩余事项，不要重复已完成的操作。\n\n原指令：${instruction}`
+            ? `继续此前的任务。根据接续上下文和已有产物完成剩余事项，不要重复已完成的操作。`
+              + `上一个会话启动的后台命令已经随会话停止，需要的结果请重新运行取得。\n\n原指令：${instruction}`
             : supplements.length === 0 ? instruction : `${instruction}\n\n${batchedText(supplements)}`,
         });
       } catch (error) {
@@ -205,7 +238,12 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
       const report = typeof envelope.result === 'string' && envelope.result.trim()
         ? envelope.result : '本次执行已结束，但 Coder 没有留下最终回复。';
       grant.finishing = true;
-      try { await registerReport({ runtimeIdentity, jobId: grant.jobId, executionId: grant.executionId, outcome: 'completed', report }); }
+      // A synchronous throw from the sink must fail the same way as a rejected
+      // write, so the sink is always entered as a promise body.
+      const write = (async () => registerReport({ runtimeIdentity, jobId: grant.jobId,
+        executionId: grant.executionId, outcome: 'completed', report }))();
+      finishingWrite = write.catch(() => {});
+      try { await write; }
       catch { return conclude(grant, 'uncertain', { reason: 'job_report_not_persisted' }); }
       return conclude(grant, 'result');
     },
