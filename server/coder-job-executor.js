@@ -36,7 +36,8 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
     }
     const thread = await core.getThread(commit.threadId);
     const stoppedCheckpoint = commit.allowJobResume && existing?.job?.state === 'running'
-      && !existing.job.cancellationReason
+      && !existing.job.cancellationReason && ledger.hasExecutionExitProof({ targetThreadId: commit.threadId,
+        runtimeIdentity: existing.runtimeIdentity, executionId: existing.executionId })
       ? ledger.getExecutionCheckpoint(existing.executionId, commit.fromSessionId, core.headGeneration(thread)) : undefined;
     await handoff.seal({ ...commit, successorIdentity, handoffId: existing?.handoff?.handoffId ?? randomUUID(), stoppedCheckpoint });
     return handoff.authorizeHeadCommit(commit);
@@ -85,6 +86,18 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
     if (!binding) return;
     if (forSuccession) return checkpointAndRetire(runtime, binding);
     ledger.retireExecutionRuntime({ ...binding, reason: 'execution_runtime_stopped' });
+  }
+
+  function confirmSessionExit(runtime, proofs) {
+    retiring.add(runtime);
+    const binding = admitted.get(runtime);
+    if (!binding || !Array.isArray(proofs)) return;
+    for (const proof of proofs) {
+      if (proof?.targetThreadId !== binding.targetThreadId || proof.runtimeIdentity !== binding.runtimeIdentity
+          || typeof proof.executionId !== 'string' || !proof.executionId) continue;
+      try { ledger.confirmExecutionDrained({ ...binding, executionId: proof.executionId }); }
+      catch (error) { onError(error, binding.targetThreadId); }
+    }
   }
 
   // Record the volatile conclusion the runtime still holds. Both the steady
@@ -224,13 +237,15 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
       // The previous process may have performed work before it disappeared.
       // Never wake a new process for that grant, even on the same Session.
       if (slot?.job?.state === 'running' && !slot.handoff) return unknown(slot, 'execution_runtime_lost');
-      if (slot?.job?.state === 'uncertain' && !slot.handoff) return;
+      if (ledger.executionDrain(threadId)) return;
       const wake = await wakeRuntime(sessionId);
       if (!wake?.ok) return { attempted: 0, delivered: 0, reason: 'runtime_not_accepting', runtimeWake: wake };
       runtime = getRuntime(sessionId);
       if (!runtime) return;
     }
-    const observation = await control(runtime, 'inspect');
+    const draining = ledger.executionDrain(threadId);
+    const observation = await control(runtime, 'inspect', draining ? { drainExecutionId: draining.executionId,
+      drainRuntimeIdentity: draining.runtimeIdentity } : {});
     if (!observation?.ok || !observation.meta?.runtimeIdentity
         || observation.meta.sessionId !== sessionId || observation.meta.threadId !== threadId
         || observation.meta.headGeneration !== core.headGeneration(thread)) {
@@ -277,6 +292,9 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
     }
 
     function reconcileObserved(current) {
+      if (draining && draining.runtimeIdentity === runtimeIdentity && observation.meta.drainedExecutionId === draining.executionId) {
+        ledger.confirmExecutionDrained({ targetThreadId: threadId, runtimeIdentity, executionId: draining.executionId });
+      }
       slot = ledger.inspectExecution(threadId);
       if (slot?.handoff) {
         const pending = slot.handoff;
@@ -357,5 +375,5 @@ export function createCoderJobExecutor({ ledger, core, archive, getRuntime, wake
     }
   }
 
-  return Object.freeze({ tick, scan, retireRuntime, authorizeHeadCommit, abandonHeadCommit, registerReport });
+  return Object.freeze({ tick, scan, retireRuntime, confirmSessionExit, authorizeHeadCommit, abandonHeadCommit, registerReport });
 }

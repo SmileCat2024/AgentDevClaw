@@ -388,6 +388,7 @@ class SessionLifecycle {
       ...(agentId === 'coder' && this.sessionId && this.coderJobDispatch ? {
         coderShellWakeup: {
           getWorkScope: () => this.coderJobExecution?.getWorkScope(),
+          getProcessTracker: () => this.coderJobExecution?.getProcessTracker(),
           deliver: event => this.coderJobExecution.deliverWakeup(event),
         },
       } : {}),
@@ -783,6 +784,7 @@ class SessionLifecycle {
       } finally {
         this.turnControl?.close();
       }
+      this.coderExecutionExits = await this.coderJobExecution?.drainedOnClose();
       await Promise.allSettled([...this._hostRequests]);
       await this._commsSaveChain;
       // restoreFailed（快照恢复失败）不执行最终保存：内存里只有残缺的恢复
@@ -831,7 +833,9 @@ async function closeHostedSession(sessionId, { notify = true, expectedSession = 
       if (notify && process.connected) {
         try {
           await new Promise((resolve, reject) => {
-            process.send({ type: 'session-exited', sessionId, persisted }, error => error ? reject(error) : resolve());
+            process.send({ type: 'session-exited', sessionId, persisted,
+              ...(session.coderExecutionExits?.length ? { coderExecutionExits: session.coderExecutionExits } : {}),
+            }, error => error ? reject(error) : resolve());
           });
         } catch (error) {
           console.warn(`[ProtoClaw Runtime] session-exited 通知失败 (session=${sessionId}):`, error?.message || error);
@@ -1270,6 +1274,7 @@ SessionLifecycle.prototype.start = async function () {
     };
     this.coderJobExecution = createCoderJobExecution({ agent: this.agent, arbiter: this.callArbiter,
       persist: () => this.agent.saveSession(this.sessionId, sessionStore), hasLiveBackground,
+      tracksProcesses: () => this.agent.features?.get('shell')?.supportsProcessTracking?.() === true,
       registerReport: (report) => this.coderJobDispatch.request('registerReport', report),
     });
     this.callArbiter.on('callFinished', (envelope) => this.coderJobExecution.onCallFinished(envelope));

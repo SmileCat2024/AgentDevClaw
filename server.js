@@ -373,6 +373,7 @@ const agentLifecycle = createAgentLifecycleModule({
   getRuntimeNotification: inProcessViewerNotification,
   getInflightDeleteSessionIds,
   onCoderJobDispatch: (child, message) => coderJobDispatchIPC?.(child, message),
+  onCoderSessionExit: (runtime, proofs) => coderJobExecutor?.confirmSessionExit(runtime, proofs),
   beforeSessionStop: (runtime, options) => {
     coderJobDelivery?.retireRuntime(runtime);
     return coderJobExecutor?.retireRuntime(runtime, options);
@@ -980,7 +981,8 @@ threadIntegration.setRetiredSessionSnapshotLoader(loadSessionSnapshot);
 // C2 重启自动恢复：未完成事实判定（pending 指令 / 看板 running 残留）
 // → 拉起 +（后者）kind='resume' 空消息续跑。启动时挂接续收敛之后执行。
 const ownsDurableCoderExecution = (thread) => Boolean(coderJobLedger && (
-  thread.workspaceId === 'coder' && coderJobLedger.activeExecution(thread.threadId)
+  thread.workspaceId === 'coder' && (coderJobLedger.activeExecution(thread.threadId)
+    || coderJobLedger.executionDrain(thread.threadId))
 ));
 const coderJobHeadGate = {
   authorizeHeadCommit: (commit) => coderJobExecutor.authorizeHeadCommit(commit),

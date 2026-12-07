@@ -313,6 +313,9 @@ test('review and handoff settle independently; a reviewed job is never granted a
     assert.deepEqual(reopened.pendingAcceptance('origin')[0].result, receipt.result);
     assert.equal(reopened.activateExecutionHandoff(activation).grant, null);
     assert.throws(() => reopened.claimNext(predecessor), { code: 'stale_target' });
+    assert.equal(reopened.claimNext(nextTarget), null, 'a result review does not prove the old execution stopped');
+    assert.equal(reopened.confirmExecutionDrained({ ...nextTarget, executionId: result.executionId }), false);
+    assert.equal(reopened.confirmExecutionDrained({ ...predecessor, executionId: result.executionId }), true);
     assert.equal(reopened.claimNext(nextTarget)?.job.jobId, queued.jobId);
   }));
 
@@ -600,23 +603,16 @@ test('a supplement is not appended to a canceling, finished or reviewed job', ()
   assert.equal(ledger.appendSupplement(supplementInput({ requestKey: 'completed' })), null,
     'a completed job takes no supplements');
 
-  // 目标线程处于「需核对」时不接收任何新指令：追加指令也一样被拒绝，而
-  // 不是退回「按新工单受理」——否则排队中的自有工单会成为绕开评审闸门的
-  // 入口（ADR-0063 §1「追加指令」）。
-  const reviewed = ledger.submit({ ...request, requestKey: 'third' });
-  const reviewedGrant = ledger.claimNext(coderTarget);
-  ledger.markExecutionUncertain({ jobId: reviewed.jobId, executionId: reviewedGrant.executionId, reason: 'lost runtime' });
-  assert.throws(() => ledger.appendSupplement(supplementInput({ requestKey: 'reviewed' })),
-    { code: 'coder_target_needs_review' });
-  assert.throws(() => ledger.submit({ ...request, requestKey: 'fourth' }), { code: 'coder_target_needs_review' },
-    'review still refuses new admission');
+  const interrupted = ledger.submit({ ...request, requestKey: 'third' });
+  const interruptedGrant = ledger.claimNext(coderTarget);
+  ledger.markExecutionUncertain({ jobId: interrupted.jobId, executionId: interruptedGrant.executionId, reason: 'lost runtime' });
+  assert.equal(ledger.appendSupplement(supplementInput({ requestKey: 'interrupted' })), null);
+  const next = ledger.submit({ ...request, requestKey: 'fourth' });
+  assert.equal(ledger.get(next.jobId).state, 'queued');
+  assert.equal(ledger.claimNext(coderTarget), null);
 }));
 
-// 拒绝的判定依据是「目标线程被另一张需核对的工单占着执行槽」，不是发起线程
-// 自己的工单状态：A 在该目标上最近一张自有工单仍在排队（本可以追加），占槽的
-// 是 B 的工单，且 B 的工单转为需核对。此时 A 的追加也必须被拒绝，否则排队中的
-// 自有工单会成为绕开核对闸门的入口。
-test('a queued own job cannot accept a supplement while another thread\'s job holds the slot under review',
+test('a queued job accepts supplements while the previous execution drains',
   () => supplementLedger(({ ledger }) => {
     const otherRequest = { ...request, recipientThreadId: 'other-origin', requestKey: 'other-key' };
     const occupied = ledger.submit(otherRequest);
@@ -628,9 +624,11 @@ test('a queued own job cannot accept a supplement while another thread\'s job ho
     ledger.markExecutionUncertain({ jobId: occupied.jobId, executionId: grant.executionId, reason: 'lost runtime' });
     assert.equal(ledger.get(own.jobId).state, 'queued', 'own work is still queued, not the review holder');
 
-    assert.throws(() => ledger.appendSupplement(supplementInput()), { code: 'coder_target_needs_review' });
-    assert.throws(() => ledger.appendSupplement(supplementInput({ recipientThreadId: 'other-origin' })),
-      { code: 'coder_target_needs_review' }, 'the review holder takes no supplement either');
+    const receipt = ledger.appendSupplement(supplementInput());
+    assert.equal(receipt.appended.jobId, own.jobId);
+    assert.equal(receipt.appended.mode, 'batch');
+    assert.equal(ledger.appendSupplement(supplementInput({ recipientThreadId: 'other-origin' })), null);
+    assert.equal(ledger.claimNext(coderTarget), null);
   }));
 
 test('supplement idempotency: the same key returns its receipt, a different body or a job key conflicts', () => supplementLedger(({ ledger }) => {
@@ -661,19 +659,36 @@ test('batchedSupplements returns only batch supplements in acceptance order', ()
   assert.deepEqual(ledger.batchedSupplements('another-job'), []);
 }));
 
-test('upgrading a v8 ledger to v9 keeps old jobs readable and repeats idempotently', () => {
+test('upgrading a v8 ledger keeps old jobs readable and repeats idempotently', () => {
   const dir = mkdtempSync(join(tmpdir(), 'claw-job-upgrade-'));
   try {
     const before = openCoderJobLedger(dir);
     const { jobId } = before.submit(request);
+    const other = { ...coderTarget, targetThreadId: 'legacy-target' };
+    const interrupted = before.submit({ ...request, targetThreadId: other.targetThreadId, requestKey: 'legacy' });
+    before.admitExecutionTarget(other);
+    const { executionId } = before.claimNext(other);
+    before.markExecutionUncertain({ jobId: interrupted.jobId, executionId, reason: 'legacy interruption' });
+    const original = before.get(interrupted.jobId).result;
     before.close();
     // Drop the new table and rewind the marker: this is the on-disk shape a
     // ledger from before the revision leaves behind.
     const raw = new DatabaseSync(join(dir, 'jobs.db'));
-    raw.exec('DROP TABLE job_supplements; PRAGMA user_version = 8;');
+    raw.exec(`DROP TABLE job_supplements; DROP TABLE execution_drains; DROP TABLE execution_exit_proofs;
+      DROP TABLE execution_stop_attestations;
+      DROP INDEX jobs_execution_slot;
+      CREATE UNIQUE INDEX jobs_execution_slot ON jobs(target_thread_id) WHERE state IN ('running', 'uncertain');
+      PRAGMA user_version = 8;`);
     raw.close();
     const upgraded = openCoderJobLedger(dir);
     assert.equal(upgraded.get(jobId).request.instruction, 'make it work');
+    assert.deepEqual(upgraded.get(interrupted.jobId).result, original);
+    assert.deepEqual(upgraded.executionDrain(other.targetThreadId), { executionId, runtimeIdentity: null });
+    const next = upgraded.submit({ ...request, targetThreadId: other.targetThreadId, requestKey: 'after-upgrade' });
+    assert.equal(upgraded.claimNext(other), null);
+    assert.equal(upgraded.confirmExecutionDrained({ ...other, executionId }), false);
+    upgraded.attestExecutionStopped({ jobId: interrupted.jobId, operatorId: 'operator', evidence: 'old process tree verified absent' });
+    assert.equal(upgraded.claimNext(other).job.jobId, next.jobId);
     const receipt = upgraded.appendSupplement(supplementInput());
     assert.equal(receipt.appended.jobId, jobId);
     upgraded.close();

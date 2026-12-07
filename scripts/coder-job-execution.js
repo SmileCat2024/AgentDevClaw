@@ -3,7 +3,8 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export function createCoderJobExecution({ agent, arbiter, registerReport, persist, hasLiveBackground = () => false }) {
+export function createCoderJobExecution({ agent, arbiter, registerReport, persist, hasLiveBackground = () => false,
+  tracksProcesses = () => false }) {
   const turnScope = new AsyncLocalStorage();
   const runtimeIdentity = randomUUID();
   let active = null;
@@ -15,6 +16,33 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
   let finishingWrite = Promise.resolve();
   const seen = new Set();
   const ownedTurns = new Map();
+  const runningScopes = new Set();
+  const processes = new Map();
+  const stopOwnedProcesses = executionId => {
+    for (const child of processes.get(executionId) ?? []) child.stop();
+  };
+
+  function processesExited(executionId) {
+    const owned = processes.get(executionId);
+    if (owned && [...owned].some(child => !child.hasExited())) return false;
+    processes.delete(executionId);
+    return true;
+  }
+
+  async function waitForOwnedExit(executionIds) {
+    const deadline = Date.now() + 2_500;
+    while (executionIds.some(id => !processesExited(id))) {
+      // Expiration limits close latency; it never counts as exit evidence.
+      if (Date.now() >= deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return true;
+  }
+
+  function canRelease(executionId) {
+    return typeof executionId === 'string' && tracksProcesses() && active?.executionId !== executionId && !runningScopes.has(executionId)
+      && ![...ownedTurns.values()].some(grant => grant.executionId === executionId) && processesExited(executionId);
+  }
   // The context guard can trip while an unrelated ordinary turn is what is
   // running, so a job waiting for its background work never learns about the
   // rotation from its own turns. The arbiter's interrupt notice carries the
@@ -27,6 +55,8 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
   });
   function conclude(grant, kind, fields) {
     if (active !== grant || closed) return;
+    // Do not keep handles for commands that have already exited.
+    processesExited(grant.executionId);
     active = null;
     pendingFact = { jobId: grant.jobId, executionId: grant.executionId, kind, ...fields };
   }
@@ -75,8 +105,12 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
         throw new Error('Coder job turn authorization is no longer active');
       }
       const scope = { grant, open: true };
+      if (grant) runningScopes.add(grant.executionId);
       try { return await turnScope.run(scope, run); }
-      finally { scope.open = false; }
+      finally {
+        scope.open = false;
+        if (grant) runningScopes.delete(grant.executionId);
+      }
     },
     getWorkScope() {
       const scope = turnScope.getStore();
@@ -101,14 +135,49 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
         ...(Array.isArray(ownerTurnIds) && ownerTurnIds.length > 0 ? { ownerTurnIds } : {}),
         ...(workIds?.length ? { metadata: { shell: { taskId: workIds.at(-1), taskIds: workIds } } } : {}) });
     },
-    inspect({ runtimeIdentity: expectedIdentity, acknowledgedExecutionId } = {}) {
+    // An acknowledged outcome can disappear from memory before the Shell
+    // processes actually exit. Keep the grant identity separate from it.
+    getProcessTracker() {
+      const scope = turnScope.getStore();
+      if (!scope?.grant) return undefined;
+      if (closed || !scope.open || scope.grant !== active || active.canceling) {
+        throw new Error('Coder job process authorization is no longer active');
+      }
+      const { executionId } = scope.grant;
+      return child => {
+        let owned = processes.get(executionId);
+        if (!owned) processes.set(executionId, owned = new Set());
+        for (const previous of owned) if (previous.hasExited()) owned.delete(previous);
+        owned.add(child);
+      };
+    },
+    inspect({ runtimeIdentity: expectedIdentity, acknowledgedExecutionId, drainExecutionId, drainRuntimeIdentity } = {}) {
       if (expectedIdentity === runtimeIdentity && pendingFact?.executionId === acknowledgedExecutionId) pendingFact = null;
+      if (drainRuntimeIdentity === runtimeIdentity && typeof drainExecutionId === 'string' && active?.executionId === drainExecutionId) {
+        const grant = active;
+        active = null; // The host has already published the interruption.
+        if (grant.turns.has(arbiter.getStatus().activeEnvelopeId)) {
+          arbiter.interruptActive('Coder job execution revoked', { clearQueue: false, cause: 'coder-job-cancel' });
+        }
+        stopOwnedProcesses(drainExecutionId);
+      }
+      if (drainRuntimeIdentity === runtimeIdentity && typeof drainExecutionId === 'string') {
+        // A start that never arrived is also retired: a late start must not
+        // run after this runtime has issued the exit proof.
+        seen.add(drainExecutionId);
+      }
       const { threadId, headGeneration, sessionId } = agent.getRuntimeInputIdentity();
+      // An interruption can be published while its process tree winds down.
+      // For other results keep the execution visible until the tree has exited.
+      const settling = pendingFact && pendingFact.kind !== 'uncertain' && tracksProcesses()
+        && !processesExited(pendingFact.executionId);
       return { ok: true, meta: {
         runtimeIdentity, threadId, headGeneration, sessionId,
-        activeExecutionId: active?.executionId ?? null,
+        activeExecutionId: active?.executionId ?? (settling ? pendingFact.executionId : null),
         idle: !closed && !active && !pendingFact && arbiter.getStatus().status === 'idle',
-        fact: pendingFact,
+        fact: settling ? null : pendingFact,
+        ...(drainRuntimeIdentity === runtimeIdentity && canRelease(drainExecutionId)
+          ? { drainedExecutionId: drainExecutionId } : {}),
       } };
     },
     async checkpoint({ runtimeIdentity: expectedIdentity, executionId }) {
@@ -260,6 +329,19 @@ export function createCoderJobExecution({ agent, arbiter, registerReport, persis
 
     // A closed session is not a stopped OS job. Revoke local admission before
     // quiescing; never manufacture a checkpoint from session persistence.
-    close() { closed = true; },
+    close() {
+      closed = true;
+      active = null;
+      for (const executionId of processes.keys()) stopOwnedProcesses(executionId);
+    },
+    // Call only after closing the arbiter. A failed or incomplete teardown
+    // leaves the host fence in place, independently of snapshot persistence.
+    async drainedOnClose() {
+      const { threadId: targetThreadId } = agent.getRuntimeInputIdentity();
+      const candidates = [...seen];
+      if (!tracksProcesses()) return [];
+      await waitForOwnedExit(candidates);
+      return candidates.filter(canRelease).map(executionId => ({ targetThreadId, runtimeIdentity, executionId }));
+    },
   });
 }

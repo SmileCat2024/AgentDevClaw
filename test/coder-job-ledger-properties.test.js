@@ -54,8 +54,6 @@ test('ledger matches reachable request, execution and acceptance histories acros
           if (prior) {
             const conflict = ['targetThreadId', 'instruction'].some(field => prior[field] !== step[field]);
             expect(() => ledger.submit(step), conflict && 'request_conflict', { jobId: prior.jobId, duplicate: true });
-          } else if (jobs.some(j => j.targetThreadId === step.targetThreadId && j.state === 'uncertain')) {
-            assert.throws(() => ledger.submit(step), { code: 'coder_target_needs_review' });
           } else {
             const submitted = ledger.submit(step);
             assert.equal(submitted.duplicate, false);
@@ -85,7 +83,9 @@ test('ledger matches reachable request, execution and acceptance histories acros
           } else if (step.op === 'uncertain') {
             const refusal = input.executionId !== job.executionId ? 'stale_execution'
               : job.state !== 'running' && job.uncertainty !== step.report ? 'execution_not_running' : null;
-            if (!refusal) Object.assign(job, { state: 'uncertain', uncertainty: step.report });
+            if (!refusal) Object.assign(job, { state: 'uncertain', uncertainty: step.report, result: {
+              outcome: 'interrupted', reason: step.report, report: '执行已中断，无法确认完成。请核对工作现场，不要直接重发。',
+            } });
             expect(() => ledger.markExecutionUncertain({ ...input, reason: step.report }), refusal, expectedView(job));
           } else if (step.op === 'register') {
             const report = { outcome: step.outcome, report: step.report };

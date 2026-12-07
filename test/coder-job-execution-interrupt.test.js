@@ -18,6 +18,30 @@ test('stopping a suspended Coder ends the grant without claiming its background 
   assert.equal(execution.inspect().meta.fact.kind, 'uncertain');
 });
 
+test('publishing and acknowledging an interruption does not certify process exit', async () => {
+  const identity = { threadId: 'coder', sessionId: 's', headGeneration: 1 };
+  const execution = createCoderJobExecution({ agent: { getRuntimeInputIdentity: () => identity },
+    arbiter: { getStatus: () => ({ status: 'idle' }), enqueue() {} }, tracksProcesses: () => true });
+  const { runtimeIdentity } = execution.inspect().meta;
+  const grant = { ...identity, runtimeIdentity, executionId: 'execution', jobId: 'job', instruction: 'work' };
+  assert.equal(execution.start(grant).ok, true);
+  let exited = false;
+  await execution.runInTurn({ id: grant.executionId }, async () => {
+    execution.getProcessTracker()({ hasExited: () => exited, stop() {} });
+  });
+  await execution.onCallFinished({ id: grant.executionId, status: 'cancelled' });
+  const drain = { drainRuntimeIdentity: runtimeIdentity, drainExecutionId: grant.executionId };
+  const interrupted = execution.inspect(drain).meta;
+  assert.equal(interrupted.fact.kind, 'uncertain');
+  assert.equal(interrupted.drainedExecutionId, undefined);
+  const acknowledged = execution.inspect({ ...drain, runtimeIdentity, acknowledgedExecutionId: grant.executionId }).meta;
+  assert.equal(acknowledged.idle, true);
+  assert.equal(acknowledged.drainedExecutionId, undefined);
+  exited = true;
+  assert.equal(execution.inspect(drain).meta.drainedExecutionId, grant.executionId);
+  assert.equal(execution.start(grant).ok, false, 'the old execution cannot start again');
+});
+
 test('a session pending snapshot cannot give an older Shell task ownership of a new job', async () => {
   const identity = { threadId: 'coder', sessionId: 's', headGeneration: 1 };
   const reports = [];

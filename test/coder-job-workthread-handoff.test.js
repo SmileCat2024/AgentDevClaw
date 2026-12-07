@@ -452,6 +452,7 @@ test('a failed head commit releases its fence at the failure point, so an immedi
     // The automatic rotation is the path that offers a running grant a resume.
     const succession = { agentId: 'coder', threadId, fromSessionId: 'first', toSessionId: 'second',
       seedContinuation: false, allowJobResume: true };
+    assert.equal(ledger.confirmExecutionDrained({ ...prior, executionId }), true);
     await env.core.beginSessionHandoff({ threadId, fromSessionId: 'first', reason: 'trim' });
     let failures = 1;
     env.core.commitSessionSuccession = async (draft) => {

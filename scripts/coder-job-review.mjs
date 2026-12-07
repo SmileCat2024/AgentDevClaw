@@ -7,8 +7,9 @@ import { openCoderJobLedger } from '../server/coder-job-ledger.js';
 const usage = 'Usage: node scripts/coder-job-review.mjs <data-dir> list\n'
   + '       node scripts/coder-job-review.mjs <data-dir> show <jobId>\n'
   + '       node scripts/coder-job-review.mjs <data-dir> resolve <jobId> <review.json>\n'
-  + '       node scripts/coder-job-review.mjs <data-dir> resolve-followup <jobId> <review.json>';
-const writeActions = new Set(['resolve', 'resolve-followup']);
+  + '       node scripts/coder-job-review.mjs <data-dir> resolve-followup <jobId> <review.json>\n'
+  + '       node scripts/coder-job-review.mjs <data-dir> attest-stopped <jobId> <evidence.json>';
+const writeActions = new Set(['resolve', 'resolve-followup', 'attest-stopped']);
 
 function main([dataDir, action, jobId, reviewPath, ...extra]) {
   if (!dataDir || extra.length || (action === 'list' ? jobId !== undefined
@@ -23,9 +24,10 @@ function main([dataDir, action, jobId, reviewPath, ...extra]) {
     const job = ledger.get(jobId);
     if (!job) throw new Error('Unknown Coder job ID.');
     if (action === 'show') return { job, slot: ledger.inspectExecution(job.targetThreadId),
-      executionReports: ledger.listExecutionReports(jobId) };
+      drain: ledger.executionDrain(job.targetThreadId), executionReports: ledger.listExecutionReports(jobId) };
     const { operatorId, outcome, report, evidence, stopped } = JSON.parse(readFileSync(reviewPath, 'utf8'));
-    if (stopped !== true) throw new Error('确认旧轮次及其后台工作已停稳后，才能人工结清。');
+    if (stopped !== true) throw new Error('须明确确认旧轮次及其后台工作已经退出。');
+    if (action === 'attest-stopped') return ledger.attestExecutionStopped({ jobId, operatorId, evidence });
     if (action === 'resolve-followup') return ledger.resolveFollowup({ jobId, operatorId, evidence });
     return ledger.resolveExecution({ jobId, operatorId, outcome, report, evidence });
   } finally {

@@ -207,6 +207,33 @@ const SUPPLEMENT_SCHEMA = `
   CREATE INDEX job_supplements_job ON job_supplements(job_id, seq);
   PRAGMA user_version = 9;
 `;
+// A published interruption and an unconfirmed exit are different facts.
+const EXECUTION_DRAIN_SCHEMA = `
+  CREATE TABLE execution_drains (
+    target_thread_id TEXT PRIMARY KEY,
+    execution_id TEXT NOT NULL UNIQUE,
+    runtime_identity TEXT
+  ) STRICT;
+  INSERT INTO execution_drains (target_thread_id, execution_id, runtime_identity)
+    SELECT j.target_thread_id, j.execution_id, h.predecessor_identity
+    FROM jobs j LEFT JOIN execution_handoffs h ON h.retired_execution_id = j.execution_id
+    WHERE j.state = 'uncertain';
+  -- A v9 slot could be rebound without recording the interrupted grant in
+  -- execution_handoffs. Never attribute such a grant to the replacement.
+  CREATE TABLE execution_exit_proofs (
+    execution_id TEXT PRIMARY KEY,
+    target_thread_id TEXT NOT NULL,
+    runtime_identity TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE execution_stop_attestations (
+    execution_id TEXT PRIMARY KEY,
+    operator_id TEXT NOT NULL,
+    evidence TEXT NOT NULL
+  ) STRICT;
+  DROP INDEX jobs_execution_slot;
+  CREATE UNIQUE INDEX jobs_execution_slot ON jobs(target_thread_id) WHERE state = 'running';
+  PRAGMA user_version = 10;
+`;
 const viewSql = `SELECT j.*, f.state AS followup_state, f.reason AS followup_reason, f.review AS followup_review,
     f.grant_id AS followup_grant_id, f.owner AS followup_owner, f.job_id IS NOT NULL AS accepted,
     r.payload AS registered_report
@@ -317,8 +344,9 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
         } finally { db.exec('PRAGMA foreign_keys = ON'); }
       }
       if (version() === 8) transaction(() => { if (version() === 8) db.exec(SUPPLEMENT_SCHEMA); });
+      if (version() === 9) transaction(() => { if (version() === 9) db.exec(EXECUTION_DRAIN_SCHEMA); });
     }
-    if (version() !== 9) refuse('unsupported_schema');
+    if (version() !== 10) refuse('unsupported_schema');
 
     const byId = db.prepare(`${viewSql} WHERE j.job_id = ?`);
     const required = (jobId) => byId.get(jobId) ?? refuse('unknown_job');
@@ -361,7 +389,18 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
     const requestCancellation = db.prepare('UPDATE jobs SET cancellation_reason = ? WHERE job_id = ?');
     const checkpointByExecution = db.prepare('SELECT * FROM execution_checkpoints WHERE execution_id = ?');
     const insertCheckpoint = db.prepare('INSERT INTO execution_checkpoints VALUES (?, ?, ?, ?)');
-    const occupied = db.prepare(`SELECT 1 FROM jobs WHERE target_thread_id = ? AND state IN ('running', 'uncertain')`);
+    const drain = db.prepare('SELECT * FROM execution_drains WHERE target_thread_id = ?');
+    const insertDrain = db.prepare('INSERT INTO execution_drains VALUES (?, ?, ?)');
+    const clearDrain = db.prepare(`DELETE FROM execution_drains
+      WHERE target_thread_id = ? AND execution_id = ? AND runtime_identity IS ?`);
+    const saveExit = db.prepare('INSERT OR IGNORE INTO execution_exit_proofs VALUES (?, ?, ?)');
+    const consumeExit = db.prepare(`DELETE FROM execution_exit_proofs
+      WHERE execution_id = ? AND target_thread_id = ? AND runtime_identity = ?`);
+    const forgetExit = db.prepare('DELETE FROM execution_exit_proofs WHERE execution_id = ?');
+    const exitProof = db.prepare(`SELECT 1 FROM execution_exit_proofs
+      WHERE execution_id = ? AND target_thread_id = ? AND runtime_identity = ?`);
+    const attestExit = db.prepare('INSERT INTO execution_stop_attestations VALUES (?, ?, ?)');
+    const stopAttestation = db.prepare('SELECT operator_id, evidence FROM execution_stop_attestations WHERE execution_id = ?');
     const next = db.prepare(`SELECT job_id FROM jobs WHERE target_thread_id = ? AND state = 'queued' ORDER BY seq LIMIT 1`);
     const cancelTargetQueue = db.prepare(`UPDATE jobs SET state = 'canceled', result = ? WHERE target_thread_id = ? AND state = 'queued'`);
     const grant = db.prepare(`UPDATE jobs SET state = 'running', execution_id = ? WHERE job_id = ?`);
@@ -369,7 +408,13 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
     const recordExecutionReview = db.prepare(`UPDATE jobs SET state = 'interrupted', execution_review = ? WHERE job_id = ?`);
     function setUncertain(reason, jobId) {
       const payload = { outcome: 'interrupted', report: '执行已中断，无法确认完成。请核对工作现场，不要直接重发。', reason };
-      interrupt.run(JSON.stringify(reason), JSON.stringify(payload), jobId);
+      const row = required(jobId);
+      if (interrupt.run(JSON.stringify(reason), JSON.stringify(payload), jobId).changes) {
+        const runtimeIdentity = target.get(row.target_thread_id).runtime_identity;
+        if (!consumeExit.run(row.execution_id, row.target_thread_id, runtimeIdentity).changes) {
+          insertDrain.run(row.target_thread_id, row.execution_id, runtimeIdentity);
+        }
+      }
     }
     const byHandoffId = db.prepare('SELECT * FROM execution_handoffs WHERE handoff_id = ?');
     const byRetiredExecution = db.prepare('SELECT * FROM execution_handoffs WHERE retired_execution_id = ?');
@@ -389,6 +434,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       FROM jobs WHERE target_thread_id = ?`);
     const workTargets = db.prepare(`SELECT target_thread_id FROM jobs WHERE state IN ('queued', 'running')
       UNION SELECT target_thread_id FROM execution_handoffs WHERE phase = 'sealed'
+      UNION SELECT target_thread_id FROM execution_drains
       ORDER BY target_thread_id`);
     const handoffView = (row) => ({
       handoffId: row.handoff_id, targetThreadId: row.target_thread_id, jobId: row.job_id, checkpoint: row.checkpoint,
@@ -419,6 +465,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       } else {
         assertPublishable(row);
         publish.run(JSON.parse(result).outcome, result, row.job_id);
+        forgetExit.run(row.execution_id);
       }
       return { jobId: row.job_id, result: JSON.parse(result) };
     }
@@ -452,7 +499,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
     const blocksDeletion = db.prepare(`SELECT 1 FROM jobs j LEFT JOIN job_followups f USING(job_id)
       WHERE (j.recipient_thread_id = ?
           AND (j.result IS NULL OR f.job_id IS NULL OR f.state <> 'processed'))
-         OR (j.target_thread_id = ? AND j.state IN ('queued', 'running', 'uncertain')) LIMIT 1`);
+         OR (j.target_thread_id = ? AND j.state IN ('queued', 'running')) LIMIT 1`);
     function checkRecipient({ recipientThreadId, sessionId, generation }, runtimeIdentity) {
       id(recipientThreadId, 'recipient_thread_id');
       const head = recipientHead.get(recipientThreadId);
@@ -488,12 +535,12 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
             WHERE f.job_id = j.job_id AND f.state IN ('running', 'processed', 'uncertain'))))
       ORDER BY j.seq`);
     const ownsRecipient = db.prepare('SELECT 1 FROM jobs WHERE recipient_thread_id = ? LIMIT 1');
-    const active = db.prepare(`${viewSql} WHERE j.target_thread_id = ? AND j.state IN ('running', 'uncertain')`);
+    const active = db.prepare(`${viewSql} WHERE j.target_thread_id = ? AND j.state = 'running'`);
     const inspect = db.prepare(`SELECT j.*, t.target_thread_id AS inspected_target_id, t.runtime_identity,
         h.job_id AS handoff_job_id, h.handoff_id, h.checkpoint, h.head_transition,
         h.predecessor_identity, h.successor_identity, h.phase, 0 AS accepted, r.payload AS registered_report
       FROM execution_targets t
-      LEFT JOIN jobs j ON j.target_thread_id = t.target_thread_id AND j.state IN ('running', 'uncertain')
+      LEFT JOIN jobs j ON j.target_thread_id = t.target_thread_id AND state = 'running'
       LEFT JOIN execution_reports r ON r.execution_id = j.execution_id AND r.job_id = j.job_id
       LEFT JOIN execution_handoffs h ON h.target_thread_id = t.target_thread_id AND h.phase = 'sealed'
       WHERE t.target_thread_id = ?`);
@@ -534,7 +581,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
       },
       hasUnsettledThreadJobs(threadId) {
         id(threadId, 'thread_id');
-        return Boolean(blocksDeletion.get(threadId, threadId));
+        return Boolean(drain.get(threadId) || blocksDeletion.get(threadId, threadId));
       },
       inspectFollowup(recipientThreadId) {
         const row = runningFollowup.get(id(recipientThreadId, 'recipient_thread_id'));
@@ -670,6 +717,47 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
         });
       },
       activeExecution: (targetThreadId) => view(active.get(id(targetThreadId, 'target_thread_id'))),
+      executionDrain(targetThreadId) {
+        const row = drain.get(id(targetThreadId, 'target_thread_id'));
+        return row ? { runtimeIdentity: row.runtime_identity, executionId: row.execution_id } : null;
+      },
+      confirmExecutionDrained({ targetThreadId, runtimeIdentity, executionId }) {
+        id(targetThreadId, 'target_thread_id');
+        id(runtimeIdentity, 'runtime_identity');
+        id(executionId, 'execution_id');
+        return transaction(() => {
+          if (clearDrain.run(targetThreadId, executionId, runtimeIdentity).changes) return true;
+          // A graceful close can confirm exit before the host observes loss.
+          // Only the current running grant can bank this proof.
+          const row = active.get(targetThreadId);
+          if (row?.execution_id !== executionId || target.get(targetThreadId)?.runtime_identity !== runtimeIdentity) return false;
+          saveExit.run(executionId, targetThreadId, runtimeIdentity);
+          return true;
+        });
+      },
+      // Local operator fallback for legacy records or a lost runtime that can
+      // no longer report. This attests exit, not the outcome of the work.
+      attestExecutionStopped({ jobId, operatorId, evidence }) {
+        id(operatorId, 'operator_id');
+        text(evidence, 'evidence');
+        return transaction(() => {
+          const row = required(jobId);
+          if (row.uncertainty === null) refuse('execution_not_interrupted');
+          const previous = stopAttestation.get(row.execution_id);
+          if (previous) {
+            if (previous.operator_id !== operatorId || previous.evidence !== evidence) refuse('stop_attestation_conflict');
+          } else {
+            const pending = drain.get(row.target_thread_id);
+            if (pending?.execution_id !== row.execution_id) refuse('execution_not_draining');
+            attestExit.run(row.execution_id, operatorId, evidence);
+            clearDrain.run(row.target_thread_id, row.execution_id, pending.runtime_identity);
+          }
+          return { jobId, executionId: row.execution_id, operatorId, evidence };
+        });
+      },
+      hasExecutionExitProof({ targetThreadId, runtimeIdentity, executionId }) {
+        return Boolean(exitProof.get(executionId, targetThreadId, runtimeIdentity));
+      },
       executionWorkTargets: () => workTargets.all().map(row => row.target_thread_id),
       // Host-only recovery lookup. This observes a grant; it must not be used
       // to start or restart execution. Model/UI queries use activeExecution/get.
@@ -721,10 +809,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           const duplicate = submittedSupplement(input, instruction);
           if (duplicate) return duplicate;
           if (byKey.get(recipientThreadId, requestKey)) refuse('request_conflict');
-          // 「需核对」的目标线程不接收任何新指令，追加指令也不收（ADR-0063
-          // §1「追加指令」）。不能靠「未命中就按新工单受理」兜住这一步：排队
-          // 中的自有工单本身可以追加，而占用执行槽的是另一张需核对的工单。
-          if (active.get(targetThreadId)?.state === 'uncertain') refuse('coder_target_needs_review');
+
           const latest = lastDispatch.get(recipientThreadId, targetThreadId);
           const mode = latest?.state === 'queued' ? 'batch'
             : latest?.state === 'running' && latest.cancellation_reason === null ? 'input' : null;
@@ -755,9 +840,8 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
           if (priorJobId !== null) {
             const prior = byId.get(priorJobId);
             if (prior?.recipient_thread_id !== recipientThreadId) refuse('coder_job_not_found');
-            if (prior.result === null || prior.state === 'uncertain') refuse('coder_prior_job_unsettled');
+            if (prior.result === null) refuse('coder_prior_job_unsettled');
           }
-          if (active.get(targetThreadId)?.state === 'uncertain') refuse('coder_target_needs_review');
           const jobId = randomUUID();
           insert.run(jobId, recipientThreadId, requestKey, targetThreadId, request, priorJobId, input.dispatchOnly === true ? 0 : 1);
           return { jobId, duplicate: false };
@@ -825,7 +909,7 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
         id(runtimeIdentity, 'runtime_identity');
         return transaction(() => {
           if (target.get(targetThreadId)?.runtime_identity !== runtimeIdentity) refuse('stale_target');
-          if (targetFence.get(targetThreadId) || occupied.get(targetThreadId)) return null;
+          if (targetFence.get(targetThreadId) || active.get(targetThreadId) || drain.get(targetThreadId)) return null;
           const candidate = next.get(targetThreadId);
           if (!candidate) return null;
           const executionId = randomUUID();
@@ -947,7 +1031,8 @@ export function openCoderJobLedger(coderWorkspaceDir, { migrate = true } = {}) {
                 grant.run(executionId, handoff.job_id);
                 nextGrant = { job: view(required(handoff.job_id)), executionId };
               }
-            } else if (row.state !== 'uncertain' && row.result === null) refuse('stale_execution');
+            } else if (row.result === null) refuse('stale_execution');
+            forgetExit.run(handoff.retired_execution_id);
           }
           if (runtimeIdentity !== committedIdentity && (handoff.checkpoint === null
               || retiredIdentity.get(handoff.target_thread_id, runtimeIdentity)

@@ -2,7 +2,7 @@
 // CODER_JOB_PROBE_DURABLE=1 exercises the isolated ledger executor as well.
 // CODER_JOB_PROBE_UNFINISHED_REPLY=archive checks archive and restore across a host restart.
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { listenHttp } from '../local-features/http-test-listener.mjs';
@@ -95,7 +95,11 @@ test(scheduledRestartProbe ? 'dispatch restart cancels expired input and wakes t
       if (jobInput?.startsWith('legacy-upgrade-')) upgradeInputs.push(jobInput);
       const resuming = rotationProbe && jobInput?.includes('继续此前的任务。')
         && body.tools?.some(tool => tool.function?.name === 'bash_bg');
-      const trip = rotationProbe && !rotationTriggered && jobInput?.includes('coder-probe-rotate');
+      // In the background case trip on the Shell wakeup, not the response
+      // that requests the tool: the guard can revoke that turn before spawn.
+      const trip = rotationProbe && !rotationTriggered && (backgroundRotation
+        ? run && typeof lastContent === 'string' && lastContent.includes('[后台任务') && lastContent.includes('退出码: 0')
+        : jobInput?.includes('coder-probe-rotate'));
       if (trip) rotationTriggered = true;
       if (resuming) resumedJobs.push(jobInput);
       const shellReport = ownershipProbe && typeof lastContent === 'string' && lastContent.includes('[后台任务')
@@ -686,39 +690,24 @@ test(scheduledRestartProbe ? 'dispatch restart cancels expired input and wakes t
     assert.equal(siblingStatus.ready, true);
     assert.equal(siblingStatus.agent.runtime_session_id, activeSiblingViewer);
     await writeFile(join(cwd, 'probe-after-stop'), 'stop returned');
+    if (ledger) {
+      const probePid = Number(await readFile(join(cwd, 'probe-started'), 'utf8'));
+      assert.ok(Number.isSafeInteger(probePid) && probePid > 0);
+      assert.throws(() => process.kill(probePid, 0), { code: 'ESRCH' }, 'stop confirmed the owned writer exited');
+      const { jobId: next } = ledger.submit({ recipientThreadId: sibling.threadId, targetThreadId: worker.threadId,
+        requestKey: 'after-worker-stop', instruction: 'coder-probe-report-2' });
+      await until(() => ledger.get(next).state === 'completed', 'next job automatically starts after confirmed exit');
+      await until(() => observedDeliveries.includes(jobId), 'interruption reaches the original recipient');
+      assert.equal(ledger.get(jobId).result.outcome, 'interrupted');
+      assert.equal(observedDeliveries.filter(id => id === jobId).length, 1);
+      return;
+    }
     const effects = await until(async () => {
       const content = await readFile(join(cwd, 'probe-effects'), 'utf8').catch(() => '');
       return content.length >= 3 && content.length;
     }, 'new writes after confirmed stop', 2000);
     t.diagnostic(`snapshot confirmed, sibling still ready, ${effects} new writes after stop`);
-    if (ledger) {
-      await until(() => ledger.get(jobId).state === 'uncertain', 'stopped job marked for review');
-      assert.equal(ledger.get(jobId).result.outcome, 'interrupted');
-      assert.equal(ledger.activeExecution(worker.threadId).jobId, jobId);
 
-      const probePid = Number(await readFile(join(cwd, 'probe-started'), 'utf8'));
-      assert.ok(Number.isSafeInteger(probePid) && probePid > 0);
-      const reviewPath = join(root, 'review.json');
-      const review = { operatorId: 'probe-operator', outcome: 'failed', report: 'probe stopped after external writes',
-        evidence: `Verified probe child ${probePid} exited after releasing it` };
-      const operate = (...args) => promisify(execFile)(process.execPath,
-        ['scripts/coder-job-review.mjs', data, ...args], { timeout: 4000, windowsHide: true });
-      const shown = JSON.parse((await operate('show', jobId)).stdout);
-      assert.equal(shown.job.state, 'uncertain');
-      assert.equal(shown.slot.job.jobId, jobId);
-      await writeFile(reviewPath, JSON.stringify({ ...review, stopped: false }));
-      await assert.rejects(operate('resolve', jobId, reviewPath), error => error.code === 1 && error.stderr.includes('停稳'));
-      assert.equal(ledger.activeExecution(worker.threadId).jobId, jobId);
-
-      await writeFile(join(cwd, 'probe-release'), 'release');
-      await until(() => {
-        try { process.kill(probePid, 0); return false; }
-        catch (error) { if (error.code === 'ESRCH') return true; throw error; }
-      }, 'fixture child has exited', 3000);
-      await until(() => observedDeliveries.includes(jobId), 'interruption notification reaches the original recipient');
-      assert.equal(ledger.get(jobId).result.outcome, 'interrupted', 'the delivered result remains an interruption');
-      assert.equal(ledger.activeExecution(worker.threadId).jobId, jobId, 'the host never retries this execution');
-    }
   } catch (error) {
     t.diagnostic(stdout);
     throw error;

@@ -57,6 +57,8 @@ test('completion and interruption each publish one immutable result and use the 
         if (interrupted) {
           review();
           assert.equal(ledger.get(jobId).executionReview.outcome, 'failed');
+          assert.equal(ledger.claimNext(current), null, 'review does not prove exit');
+          assert.equal(ledger.confirmExecutionDrained({ ...target, executionId }), true);
         }
         assert.deepEqual(ledger.get(jobId).result, result);
         assert.equal(ledger.acceptPendingResults(binding), 0);

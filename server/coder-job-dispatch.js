@@ -15,8 +15,7 @@ const explanations = {
   workthread_not_found: '目标线程不存在，本次未受理。请核对线程 ID，不要重试同一目标。',
   invalid_coder_target: '目标不是 Coder 线程，本次未受理。',
   coder_self_dispatch: '不能向当前线程派发工单，本次未受理。',
-  coder_target_needs_review: '目标线程上一次执行已中断，不能确认是否完成，本次未接收新指令。请先查看原线程与已有结果，不要直接重发。',
-  coder_prior_job_unsettled: '原工单尚未发布终态。请先核对并结清原工单，不要重复施工。',
+  coder_prior_job_unsettled: '原工单尚未发布结果，暂不能关联它提交重做。',
   unknown_job: '当前线程没有这张工单；请核对 jobId。',
   cancellation_conflict: '已登记不同的取消请求，不会覆盖。请按原 jobId 查看状态。',
 };
@@ -125,6 +124,8 @@ export function createCoderJobDispatch({ ledger, core, archive, isCurrentRuntime
       // 已有回执时补写一次，正文与来源与首次受理相同，键由追加指令编号派生。
       const backfillSupplement = target => {
         const { supplementId, jobId } = submitted.appended;
+        // A receipt retry must not inject a missing supplement into a later job.
+        if (ledger.get(jobId)?.state !== 'running') return;
         const key = supplementCommandKey(supplementId);
         const commands = Array.isArray(target.commands) ? target.commands : [];
         // appendCommand 只对 pending / delivered 判重，同键指令已到终态时会

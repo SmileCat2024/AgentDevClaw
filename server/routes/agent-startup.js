@@ -148,6 +148,7 @@ export function createAgentStartupFns(deps) {
     readViewerJson,
     exitCallbacks,
     onCoderJobDispatch,
+    onCoderSessionExit,
     manualStop,
   } = deps;
 
@@ -643,9 +644,10 @@ export function createAgentStartupFns(deps) {
     releaseRuntimeSlot?.();
     // 语义事件消费面（执行后端翻译；本地 IPC 与容器注册协议 M6 共用同一消费
     // 面，tail 维护与消息翻译见 runtime-executor/local-backend.js）。
-    child.on('session-exited', ({ sessionId, persisted }) => {
+    child.on('session-exited', ({ sessionId, persisted, coderExecutionExits }) => {
       const retired = listRuntimesByProcess(child).find(rt => rt.selectedSessionId === sessionId);
       if (retired) {
+        if (retired.agentId === 'coder') onCoderSessionExit?.(retired, coderExecutionExits);
         retired.persistenceConfirmed = persisted === true;
         retired.stopped = true;
         manualStop?.retire(retired);

@@ -46,6 +46,60 @@ test('one missed inspection can recover; repeated misses publish an interruption
   } finally { ledger.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('an interruption admits new work, but only its original runtime can release the next grant', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'claw-job-drain-'));
+  let ledger = openCoderJobLedger(root);
+  const thread = { threadId: 'coder', workspaceId: 'coder', status: 'open', headSessionId: 'session' };
+  const runtime = {};
+  const starts = [];
+  let fact;
+  let drainedExecutionId;
+  let reportingRuntime = 'worker';
+  const host = () => createCoderJobExecutor({ ledger, core: { getThread: async () => thread, headGeneration: () => 1,
+    store: { update: async (_id, mutate) => mutate(thread) } }, archive: { isArchived: async () => false },
+    getRuntime: () => runtime, request: async (_child, msg) => {
+      if (msg.operation === 'start') { starts.push(msg); return { ok: true }; }
+      if (msg.acknowledgedExecutionId) fact = null;
+      return { ok: true, meta: { runtimeIdentity: reportingRuntime, threadId: 'coder', sessionId: 'session', headGeneration: 1,
+        idle: !fact, fact, drainedExecutionId } };
+    } });
+  const submit = (requestKey, extra) => ledger.submit({ targetThreadId: 'coder', recipientThreadId: 'origin',
+    requestKey, instruction: requestKey, ...extra });
+  try {
+    const first = submit('first');
+    let executor = host();
+    await executor.scan();
+    const { executionId } = starts[0];
+    fact = { jobId: first.jobId, executionId, kind: 'uncertain', reason: 'job_turn_did_not_complete' };
+    await executor.scan();
+    const oldResult = ledger.get(first.jobId).result;
+    assert.equal(oldResult.outcome, 'interrupted');
+    const next = submit('second', { priorJobId: first.jobId });
+    assert.equal(submit('first').jobId, first.jobId);
+    ledger.close();
+    ledger = openCoderJobLedger(root);
+    executor = host();
+    await executor.scan();
+    assert.equal(ledger.get(next.jobId).state, 'queued');
+    assert.equal(starts.length, 1);
+    drainedExecutionId = 'wrong-execution';
+    await executor.scan();
+    assert.equal(ledger.get(next.jobId).state, 'queued');
+    drainedExecutionId = executionId;
+    reportingRuntime = 'replacement';
+    await executor.scan();
+    assert.equal(ledger.get(next.jobId).state, 'queued', 'a replacement cannot attest to its predecessor');
+    assert.equal(ledger.confirmExecutionDrained({ targetThreadId: 'coder', runtimeIdentity: 'replacement', executionId }), false);
+    // A late proof from the original incarnation is still valid for the old
+    // execution, but must not let that retired runtime claim the next job.
+    assert.equal(ledger.confirmExecutionDrained({ targetThreadId: 'coder', runtimeIdentity: 'worker', executionId }), true);
+    await executor.scan();
+    assert.deepEqual(starts.map(item => item.jobId), [first.jobId, next.jobId]);
+    assert.deepEqual(ledger.get(first.jobId).result, oldResult);
+    assert.deepEqual(ledger.pendingAcceptance('origin').map(item => item.jobId), [first.jobId]);
+  } finally { ledger.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 // Model only the transport at the child-process seam. The host logic and both
 // SQLite connections are real. The oracle is the count of observed starts,
 // independent of either the host's receipt or the ledger's execution state.

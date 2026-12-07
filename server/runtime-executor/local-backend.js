@@ -71,7 +71,8 @@ export function startLocalRuntime({ argv, env, cwd, ipc = false }) {
       return;
     }
     if (message.type === 'session-exited') {
-      child.emit('session-exited', { sessionId: message.sessionId, persisted: message.persisted });
+      child.emit('session-exited', { sessionId: message.sessionId, persisted: message.persisted,
+        ...(message.coderExecutionExits ? { coderExecutionExits: message.coderExecutionExits } : {}) });
     }
   });
 

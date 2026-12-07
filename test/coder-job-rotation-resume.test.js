@@ -80,6 +80,7 @@ async function createRig(t) {
     runtime.arbiter = arbiter;
     const execution = createCoderJobExecution({ agent, arbiter,
       hasLiveBackground: () => world.liveBackground, persist: async () => {},
+      tracksProcesses: () => true,
       registerReport: report => host.registerReport(runtime, report) });
     // 包一层只为记录「宿主向这个会话要过检查点」，行为原样转给真实实现。
     runtime.execution = Object.freeze({ ...execution,
@@ -194,7 +195,9 @@ async function createRig(t) {
       const begun = await rig.beginHandoff(old);
       await host.retireRuntime(old, { forSuccession: true });
       runtimes.delete(old.sessionId);
+      old.execution.close();
       await withinBudget(old.arbiter.close('session retired').catch(() => {}));
+      host.confirmSessionExit(old, await old.execution.drainedOnClose());
       current = makeRuntime('second', headGeneration + 1);
       runtimes.set('second', current);
       await commitThreadHead({ core: env.core, board: env.board, agentId: 'coder', threadId,

@@ -77,7 +77,7 @@ test('queued cancellation and a replacement retain the original job and its rece
   await assert.rejects(host.submit(caller, { ...replacement, priorJobId: null }), { code: 'request_conflict' });
 }));
 
-test('execution requiring review blocks new admission but not receipt recovery', () => fixture(async env => {
+test('an interruption admits a new job without replacing the old receipt', () => fixture(async env => {
   const { caller, target, input, ledger, dispatch } = env;
   const host = dispatch();
   const { jobId } = await host.submit(caller, input);
@@ -86,7 +86,10 @@ test('execution requiring review blocks new admission but not receipt recovery',
   const { executionId } = ledger.claimNext(targetBinding);
   assert.equal((await host.cancel(caller, { jobId, reason: 'stop' })).state, 'running');
   ledger.markExecutionUncertain({ jobId, executionId, reason: 'lost runtime' });
-  await assert.rejects(host.submit(caller, { ...input, requestKey: 'new' }), { code: 'coder_target_needs_review' });
+  const next = await host.submit(caller, { ...input, requestKey: 'new' });
+  assert.notEqual(next.jobId, jobId);
+  assert.equal(ledger.get(next.jobId).state, 'queued');
+  assert.equal(ledger.claimNext(targetBinding), null);
   assert.deepEqual(await host.submit(caller, input), { jobId, duplicate: true });
 }));
 
@@ -226,6 +229,16 @@ test('local review requires a stop attestation and publishes a single audited re
   assert.equal(run('resolve', jobId, reviewPath).status, 0);
   assert.equal(ledger.get(jobId).executionReview.review.originalReason, 'runtime_lost');
   assert.equal(ledger.get(jobId).executionReview.review.evidence, review.evidence);
+  assert.deepEqual(ledger.pendingAcceptance(env.source.threadId).map(item => item.jobId), [jobId]);
+
+  const next = await env.dispatch().submit(caller, { ...input, requestKey: 'next' });
+  assert.equal(ledger.claimNext(identity), null, 'outcome review does not release the execution');
+  writeFileSync(reviewPath, JSON.stringify({ operatorId: review.operatorId, evidence: review.evidence, stopped: true }));
+  const attestation = run('attest-stopped', jobId, reviewPath);
+  assert.equal(attestation.status, 0, attestation.stderr);
+  assert.equal(run('attest-stopped', jobId, reviewPath).status, 0, 'same attestation can be retried');
+  assert.equal(ledger.claimNext(identity).job.jobId, next.jobId);
+  assert.equal(ledger.get(jobId).result.outcome, 'interrupted');
   assert.deepEqual(ledger.pendingAcceptance(env.source.threadId).map(item => item.jobId), [jobId]);
 }));
 
@@ -414,6 +427,22 @@ test('a retry backfills a supplement the ledger accepted but the thread never re
   assert.equal(ledger.listForPanel(source.threadId).length, 1, 'no second job was accepted');
 }));
 
+test('retrying a missing supplement after interruption returns only its receipt', () => fixture(async env => {
+  const { ledger, caller, source, target, input, dispatch, delivered } = env;
+  const host = dispatch();
+  const { jobId } = await host.submit(caller, input);
+  const binding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
+  ledger.admitExecutionTarget(binding);
+  const { executionId } = ledger.claimNext(binding);
+  const retry = { ...input, requestKey: 'more', instruction: 'also handle retries' };
+  const original = ledger.appendSupplement({ ...retry, recipientThreadId: source.threadId });
+  assert.equal(original.appended.jobId, jobId);
+  ledger.markExecutionUncertain({ jobId, executionId, reason: 'stopped' });
+  assert.deepEqual(await host.submit(caller, retry), { appended: { ...original.appended, duplicate: true } });
+  assert.deepEqual((await env.core.getThread(target.threadId)).commands, []);
+  assert.deepEqual(delivered, []);
+}));
+
 // 请求键可能正好落在框架给线程指令保留的 reissue- 前缀里：派生键让受理照常
 // 成功，指令照常进入线程记录。
 test('a request key using the reserved reissue- prefix still reaches the thread record', () => fixture(async env => {
@@ -503,7 +532,7 @@ test('a supplement to a queued job is batched and writes no thread command', () 
     { appended: { ...receipt.appended, duplicate: true } });
 }));
 
-test('priorJobId always accepts a new job, and review still refuses admission', () => fixture(async env => {
+test('explicit rework of a published interruption creates a new job without review', () => fixture(async env => {
   const { ledger, caller, target, input, dispatch } = env;
   const host = dispatch();
   const { jobId } = await host.submit(caller, input);
@@ -518,12 +547,15 @@ test('priorJobId always accepts a new job, and review still refuses admission', 
   assert.equal(replacement.duplicate, false);
   ledger.cancelQueued({ jobId: replacement.jobId, recipientThreadId: env.source.threadId, report: 'not needed' });
 
-  // A running job under review refuses new instructions before any appending.
+  // An interrupted job is already terminal for the purpose of linking rework.
   const reviewedBinding = { targetThreadId: target.threadId, runtimeIdentity: 'executor' };
   const { jobId: running } = await host.submit(caller, { ...input, requestKey: 'running' });
   const grant = ledger.claimNext(reviewedBinding);
   assert.equal(grant.job.jobId, running);
   ledger.markExecutionUncertain({ jobId: running, executionId: grant.executionId, reason: 'lost runtime' });
-  await assert.rejects(host.submit(caller, { ...input, requestKey: 'while-reviewing' }),
-    { code: 'coder_target_needs_review' });
+  const rework = await host.submit(caller, { ...input, requestKey: 'rework', priorJobId: running });
+  assert.equal(rework.appended, undefined);
+  assert.equal(ledger.get(rework.jobId).priorJobId, running);
+  assert.equal(ledger.get(running).result.outcome, 'interrupted');
+  assert.equal(ledger.claimNext(binding), null);
 }));
