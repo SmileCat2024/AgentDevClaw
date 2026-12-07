@@ -13,9 +13,16 @@ function makeAgent() {
 
 function makeArbiter() {
   const calls: string[] = [];
+  const causes: Array<string | null> = [];
   return {
     calls,
-    interruptActive(reason: string) { calls.push(`interruptActive:${reason}`); },
+    causes,
+    // 与真实仲裁器同契约：这次调用即向框架撤销本轮继续权，原因以首次申报为准，
+    // StepFinish 的 agent.interrupt 只是幂等补报。轮次结局的 interruptedBy 取决于这里。
+    interruptActive(reason: string, { cause }: { cause?: string } = {}) {
+      calls.push(`interruptActive:${reason}`);
+      causes.push(cause ?? null);
+    },
   };
 }
 
@@ -63,6 +70,8 @@ describe('ContextGuardFeature (interactive shell)', () => {
     // 工具调用执行完、结果落地后）才触发。
     assert.deepEqual(agent.calls, []);
     assert.equal(arbiter.calls.length, 1);
+    // interrupt 态是等待人工的暂停：不申报接续原因
+    assert.deepEqual(arbiter.causes, [null]);
 
     assert.equal(await feature.tripAtStepFinish({ toolCallsCount: 1 }), 'continue');
     assert.deepEqual(agent.calls, ['interrupt']);
@@ -158,6 +167,9 @@ describe('ContextGuardFeature (interactive shell)', () => {
     feature.setCallArbiter(arbiter);
 
     assert.equal(feature.observeUsage({ inputTokens: 800 }, agent), true);
+    // 接续原因在过界这一次调用里申报：仲裁器随即撤销本轮继续权且以首次申报为准，
+    // 轮次结局的 interruptedBy 取决于这里。漏传会让通知出口把接续当成普通取消。
+    assert.deepEqual(arbiter.causes, ['context_rotation']);
     // 接力窗口内机器唤醒仍被拦截（接力成功则 runtime 被换代，拦截自然终结）
     assert.equal(await feature.admitAfterTrip({ options: { kind: 'reminder' } }), 'deny');
     // 过界瞬间不上报：等本轮完全结束
@@ -165,8 +177,8 @@ describe('ContextGuardFeature (interactive shell)', () => {
     assert.equal(posted.length, 0);
 
     assert.equal(await feature.tripAtStepFinish({ toolCallsCount: 1 }), 'continue');
-    // rotate 态打断申报接续原因：轮次终态携带 interruptedBy 供通知出口分类
-    // （interrupt 态是等待人工的暂停，不申报——见首个用例的 ['interrupt'] 断言）
+    // StepFinish 的打断同样申报接续原因（幂等补报）；interrupt 态不申报——
+    // 见首个用例的 ['interrupt'] 断言
     assert.deepEqual(agent.calls, ['interrupt:context_rotation']);
 
     await feature.reportRotationOnCallFinish({});
@@ -515,9 +527,11 @@ describe('ContextRotationTriggerFeature (automation shell)', () => {
     feature.setCallArbiter(arbiter);
 
     assert.equal(feature.observeUsage({ inputTokens: 900 }, agent), true);
-    // 过界瞬间：只退回排队消息，不打断、不上报
+    // 过界瞬间：退回排队消息并申报接续原因（轮次结局的 interruptedBy 以这次申报为准），
+    // 不打断、不上报
     assert.deepEqual(agent.calls, []);
     assert.equal(arbiter.calls.length, 1);
+    assert.deepEqual(arbiter.causes, ['context_rotation']);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(posted.length, 0);
 

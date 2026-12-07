@@ -490,7 +490,11 @@ export class ContextGuardFeatureInner implements AgentFeature {
     });
     // 排队消息立即退回；打断延后到 StepFinish，避免把本轮已发出的工具调用
     // 中途 abort 成无结果调用。mode 不变：它只属于用户选择（badge 恒显示）。
-    this.callArbiter?.interruptActive?.(this.trip.reason);
+    // rotate 态在此申报接续原因：仲裁器这次调用即撤销本轮继续权，原因以首次申报
+    // 为准（StepFinish 的 interrupt 只是幂等补报），漏申报会让通知出口把接续当成
+    // 普通取消。interrupt 态不申报，理由见 tripAtStepFinish。
+    this.callArbiter?.interruptActive?.(this.trip.reason,
+      this.mode === 'rotate' ? { cause: CONTEXT_ROTATION_INTERRUPT_CAUSE } : undefined);
     this.pendingTripInterrupt = true;
     // rotate 态：本轮完全结束（CallFinish）后上报接续事件，服务端 thread-rotation
     // 执行线程接力（coder 的 ContextRotationTriggerFeature 同构时机）。
