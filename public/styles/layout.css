@@ -3456,8 +3456,26 @@ body[data-theme="light"] .settings-btn-secondary:hover {
 
 /* ── Proxy Overlay ─────────────────────────────────────────────────────────── */
 
+/* 面板主体。不沿用 .settings-tab-content：那是带悬浮按钮栏的设置页的滚动区
+   （底部预留 110px 给按钮栏），本面板没有按钮栏。 */
 #settings-proxy-container {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
   font-family: inherit;
+}
+
+/* 网络代理面板没有底部按钮栏，也不靠滚动呈现内容：关掉外壳默认的底部渐变
+   遮罩，否则它会压住面板最下面一行（外壳对带 .settings-footer 的窗口有同样的豁免）。 */
+.feature-detail-window.proxy-window::after {
+  display: none;
+}
+
+.proxy-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 .proxy-info-text {
@@ -3467,109 +3485,158 @@ body[data-theme="light"] .settings-btn-secondary:hover {
   font-weight: 400;
 }
 
-/* Detected proxy card */
-.proxy-detected-box {
+/* 状态条：常驻面板顶部，回答现在是否走代理、走哪个地址、是否全部进程已确认。
+   色调只由图标与底色承担，正文始终是 --text-primary。 */
+.proxy-state {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.proxy-state-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.proxy-state-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.proxy-state-url {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* 状态条里的重试 / 重新应用：沿用 settings-btn-secondary 配方，只收紧盒高与内距 */
+.proxy-state > .settings-btn {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 语义色向 --text-primary 掺一点：深色主题下提亮、浅色主题下压暗，
+   同一条规则在两套主题里都保持图标可辨 */
+.proxy-state-on {
+  border-color: color-mix(in srgb, var(--success-color) 30%, transparent);
+  background: color-mix(in srgb, var(--success-color) 10%, transparent);
+}
+
+.proxy-state-on .proxy-state-icon {
+  color: color-mix(in srgb, var(--success-color) 75%, var(--text-primary));
+}
+
+.proxy-state-warning {
+  border-color: color-mix(in srgb, var(--warning-color) 32%, transparent);
+  background: color-mix(in srgb, var(--warning-color) 10%, transparent);
+}
+
+.proxy-state-warning .proxy-state-icon {
+  color: color-mix(in srgb, var(--warning-color) 55%, var(--text-primary));
+}
+
+.proxy-state-error {
+  border-color: color-mix(in srgb, var(--error-color) 32%, transparent);
+  background: color-mix(in srgb, var(--error-color) 10%, transparent);
+}
+
+.proxy-state-error .proxy-state-icon {
+  color: color-mix(in srgb, var(--error-color) 70%, var(--text-primary));
+}
+
+.proxy-state-saving .proxy-state-icon svg,
+.proxy-hint-loading .proxy-hint-icon svg {
+  animation: proxy-spin 0.9s linear infinite;
+}
+
+@keyframes proxy-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proxy-state-saving .proxy-state-icon svg,
+  .proxy-hint-loading .proxy-hint-icon svg {
+    animation: none;
+  }
+}
+
+/* 系统代理建议行：整行是一个按钮，点一下即填入地址、打开开关并保存 */
+.proxy-detected {
+  display: flex;
+  align-items: center;
   gap: 12px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: rgba(255,255,255,0.04);
-  border: 1px solid rgba(255,255,255,0.08);
-}
-
-body[data-theme="light"] .proxy-detected-box {
-  background: rgba(0,0,0,0.03);
-  border-color: rgba(0,0,0,0.08);
-}
-
-.proxy-detected-none {
-  opacity: 0.6;
-}
-
-.proxy-detected-clickable {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
   transition: border-color 0.2s, background 0.2s;
 }
 
-.proxy-detected-clickable:hover {
+.proxy-detected:hover {
   border-color: rgba(99,145,255,0.4);
   background: rgba(99,145,255,0.06);
 }
 
-body[data-theme="light"] .proxy-detected-clickable:hover {
+body[data-theme="light"] .proxy-detected:hover {
   border-color: rgba(99,145,255,0.4);
   background: rgba(99,145,255,0.04);
 }
 
+/* 无通用工具类：显隐用成对声明（design-system §7.6） */
+.proxy-detected.hidden {
+  display: none;
+}
+
 .proxy-detected-icon {
-  font-size: 18px;
-  line-height: 1;
-  margin-top: 1px;
+  display: inline-flex;
+  flex-shrink: 0;
   color: var(--text-secondary);
 }
 
-.proxy-detected-info {
+.proxy-detected-text {
   flex: 1;
   min-width: 0;
 }
 
 .proxy-detected-label {
+  display: block;
   font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .proxy-detected-url {
+  display: block;
   margin-top: 2px;
-}
-
-.proxy-detected-url code {
-  font-family: inherit;
-  font-size: 13px;
-  color: var(--accent, #6391ff);
-  word-break: break-all;
-}
-
-/* Active status banner */
-.proxy-active-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: rgba(94,197,126,0.1);
-  border: 1px solid rgba(94,197,126,0.25);
-  font-size: 13px;
-}
-
-.proxy-active-pending {
-  background: rgba(255,181,71,0.1);
-  border-color: rgba(255,181,71,0.25);
-}
-
-.proxy-active-banner-icon {
-  font-size: 14px;
-  font-weight: 700;
-  color: #5ec57e;
-}
-
-.proxy-active-pending .proxy-active-banner-icon {
-  color: #ffb54d;
-}
-
-.proxy-active-banner-text {
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.proxy-active-banner-url {
-  font-family: inherit;
   font-size: 12px;
-  font-weight: 400;
-  color: var(--text-secondary);
-  word-break: break-all;
-  margin-left: auto;
+  color: var(--code-accent);
+  overflow-wrap: anywhere;
+}
+
+.proxy-detected-action {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--code-accent);
 }
 
 /* Toggle switch */
@@ -3583,6 +3650,11 @@ body[data-theme="light"] .proxy-detected-clickable:hover {
   font-size: 14px;
   font-weight: 500;
   color: var(--text-primary);
+}
+
+/* 作 <label for> 使用时，点文字与点开关等价 */
+label.proxy-toggle-label {
+  cursor: pointer;
 }
 
 .proxy-switch {
@@ -3633,12 +3705,74 @@ body[data-theme="light"] .proxy-switch-slider {
   transform: translateX(18px);
 }
 
-/* Button row */
-.proxy-btn-row {
+/* 开关的真实焦点落在不可见的 checkbox 上：键盘聚焦时把焦点环画到滑轨上 */
+.proxy-switch input:focus-visible + .proxy-switch-slider {
+  box-shadow: 0 0 0 3px rgba(99, 145, 255, 0.3);
+}
+
+/* 地址行：输入框占满剩余宽度，测试按钮贴右 */
+.proxy-url-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.proxy-url-row .settings-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.proxy-url-row .settings-btn {
+  flex-shrink: 0;
+}
+
+/* 测试进行中：按钮置灰（.settings-btn 配方没有 disabled 态） */
+.proxy-url-row .settings-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 地址框下方一行：固定占一行高，内容在说明 / 校验 / 测试结果之间切换时布局不跳 */
+.proxy-hint {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 18px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.proxy-hint-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.proxy-hint-text {
+  flex-shrink: 0;
+}
+
+.proxy-hint-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+
+/* 细节跟在标题后面，用间隔点相连（如「连接成功 (HTTP 200) · 412ms」） */
+.proxy-hint-detail::before {
+  content: '·';
+  margin-right: 6px;
+}
+
+.proxy-hint-error,
+.proxy-hint-error .proxy-hint-icon {
+  color: color-mix(in srgb, var(--error-color) 70%, var(--text-primary));
+}
+
+.proxy-hint-ok .proxy-hint-icon {
+  color: color-mix(in srgb, var(--success-color) 75%, var(--text-primary));
 }
 
 /* Status feedback */
