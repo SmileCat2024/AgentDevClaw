@@ -2,8 +2,8 @@
  * Runtime 退出与线程业务状态之间的语义边界。
  *
  * `runtime.stopped` 只说明执行载体已停止，不能单独证明用户放弃了当前工作。
- * 宿主整体关闭属于可恢复中断，必须保留 board=running；其他显式停止路径沿用
- * C1 的收敛语义。意外进程退出时 stopped 尚未置位，也保留 running。
+ * 宿主整体关闭和意外退出保留看板的最后一条轮次事实；单独显式停止会话
+ * 才将看板收敛到空闲。历史 running 记录不是重启时的执行授权。
  */
 
 export const RUNTIME_STOP_REASON = Object.freeze({

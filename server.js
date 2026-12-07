@@ -170,9 +170,7 @@ import {
   createThreadSuccessionService,
   createThreadRecoveryService,
 } from './server/thread-control/thread-succession.js';
-import { createThreadRestartResume } from './server/thread-control/thread-restart-resume.js';
 import { markRuntimeForHostShutdown } from './server/thread-control/runtime-stop-intent.js';
-import { submitUserTurn } from './server/shared/user-turn.js';
 import { initializeProxy } from './server/shared/proxy-manager.js';
 import {
   setupFeatureRepositoryRoutes,
@@ -233,6 +231,26 @@ const memorySampler = createMemorySampler({
 memorySampler.start();
 
 const app = express();
+
+// Time the first loopback workbench document only. In WebView2 the page-load
+// Started event means content has begun loading, not that the request was sent.
+let workbenchDocumentObserved = false;
+app.use((req, res, next) => {
+  if (!workbenchDocumentObserved && req.method === 'GET'
+    && (req.path === '/' || req.path === '/index.html')
+    && (req.socket.remoteAddress === '127.0.0.1' || req.socket.remoteAddress === '::ffff:127.0.0.1')) {
+    workbenchDocumentObserved = true;
+    const startMs = performance.now();
+    const observe = (name, fields = {}) => console.log('[startup-phase]', JSON.stringify({
+      pid: process.pid, name, atUnixMs: Date.now(), ...fields,
+    }));
+    observe('workbench-document-request');
+    const report = (name) => observe(name, { durationMs: Math.round((performance.now() - startMs) * 10) / 10 });
+    res.once('finish', () => report('workbench-document-response'));
+    res.once('close', () => { if (!res.writableFinished) report('workbench-document-aborted'); });
+  }
+  next();
+});
 // 不暴露 Express 指纹；所有响应统一携带安全头（含 CSP / 点击劫持防护）。
 app.disable('x-powered-by');
 // gzip 压缩挂在最前：同时覆盖直出 JSON、代理转发响应与静态资源。
@@ -636,7 +654,7 @@ setupThreadTranscriptRoute(app, {
     .then((result) => result.handoff)
     .catch(() => null),
 });
-setupThreadConversationSearchRoute(app, {
+const scheduleConversationSearchWarmup = setupThreadConversationSearchRoute(app, {
   discoverAgents: () => discoverAgents(AGENTS_ROOT),
   readSessionIndex: readSessionIndexShared,
   getAgentSessionDir: getPrebuiltAgentSessionDir,
@@ -860,7 +878,6 @@ setupUISurfaceRoutes(app, express);
 // 会 ready"的事件，而进程死亡后不会再有该事件——指令只会永久滞留。
 // commands 入箱前经此唤起 head runtime（复用 startManagedAgent 链路），
 // runtime-ready 钩子随后自动补投；调用方无需知道"要先激活会话"。
-// C2 重启自动恢复共用同一闸（commands 唤起与恢复拉起是同一条链路）。
 const ensureHeadRuntime = async (agentId, sessionId) => {
   if (isManagedRuntimeRunning(getAgentRuntime(agentId, sessionId))) {
     return { ok: true };
@@ -978,8 +995,7 @@ threadIntegration.setHeadIdentityAdopter(adoptHeadIdentity);
 // 读取器（setupThreadRoutes 注入），证据口径同一。
 threadIntegration.setRetiredSessionSnapshotLoader(loadSessionSnapshot);
 
-// C2 重启自动恢复：未完成事实判定（pending 指令 / 看板 running 残留）
-// → 拉起 +（后者）kind='resume' 空消息续跑。启动时挂接续收敛之后执行。
+// Coder 持久工单的换头授权由工单账本决定。
 const ownsDurableCoderExecution = (thread) => Boolean(coderJobLedger && (
   thread.workspaceId === 'coder' && (coderJobLedger.activeExecution(thread.threadId)
     || coderJobLedger.executionDrain(thread.threadId))
@@ -991,15 +1007,6 @@ const coderJobHeadGate = {
   abandonHeadCommit: (commit) => coderJobExecutor.abandonHeadCommit(commit),
 };
 threadIntegration.setCoderJobHandoff(coderJobHeadGate, ownsDurableCoderExecution);
-
-const threadRestartResume = createThreadRestartResume({
-  control: threadControl,
-  hasPendingInput: manualStop.commandJournal.hasPending,
-  suppressUnprovenResume: manualStop.suppressUnprovenResume,
-  ensureHeadRuntime,
-  submitUserTurn,
-  ownsDurableExecution: ownsDurableCoderExecution,
-});
 
 setupThreadRoutes(app, express, {
   control: threadControl,
@@ -1815,8 +1822,8 @@ const vendorMounts = {
 for (const [urlPath, packagePath] of Object.entries(vendorMounts)) {
   app.use(urlPath, express.static(path.join(__dirname, 'node_modules', packagePath), staticCacheHeaders));
 }
-// 首屏 modulepreload 注入（首屏加载专项）：按实时 import 图预取整张首屏模块图，
-// 消掉“逐层发现”的瀑布。只在根路径与 /index.html 生效；禁用（CLAW_MODULEPRELOAD=0）
+// 桌面发布包直接用预生成 HTML；源码版按实时 import 图生成 modulepreload。
+// 只在根路径与 /index.html 生效；禁用（CLAW_MODULEPRELOAD=0）
 // 或生成失败时静默回落 express.static 直出——preload 只是提示，落空不影响页面行为。
 const firstPaintIndex = createFirstPaintIndexRenderer({
   publicDir: path.join(__dirname, 'public'),
@@ -2015,7 +2022,8 @@ process.on('SIGTERM', () => void shutdown(0));
  * 启动分段计时（纯观测）。时基取 performance.now()：Node 中它相对进程启动，
  * 因此记录到的偏移就是「从进程启动算起」的偏移。入口偏移在构造时就地取一次
  * （本函数被 main() 开头调用，等价于模块加载完成、入口开始时的偏移），各阶段
- * 由 markPhase() 记录开始偏移与耗时，就绪时汇总输出一行 JSON。
+ * 由 markPhase() 记录开始偏移与耗时。逐段输出让桌面在服务未就绪时也能定位
+ * 最后完成的阶段，就绪时另输出汇总。
  *
  * 契约：只读时间，不改变启动顺序 / 并发 / 错误处理 / 返回值——record 不包
  * try/catch，阶段内的异常照原样抛出。
@@ -2028,7 +2036,9 @@ function createStartupTimer() {
   return {
     now: () => performance.now(),
     record(name, startedAt) {
-      phases.push({ name, startMs: round(startedAt), durationMs: round(performance.now() - startedAt) });
+      const phase = { name, startMs: round(startedAt), durationMs: round(performance.now() - startedAt) };
+      phases.push(phase);
+      console.log('[startup-phase]', JSON.stringify({ pid: process.pid, ...phase }));
     },
     summary() {
       return { entryMs: round(entryMs), readyMs: round(performance.now()), phases };
@@ -2039,6 +2049,7 @@ function createStartupTimer() {
 async function main() {
   const startup = createStartupTimer();
   let phaseStart = startup.now();
+  console.log('[startup-entry]', JSON.stringify({ pid: process.pid, entryMs: Math.round(phaseStart * 10) / 10, entryAtUnixMs: Date.now() }));
   // 结束当前阶段并开启下一段：名称需能对回下方代码位置。
   const markPhase = (name) => {
     startup.record(name, phaseStart);
@@ -2363,21 +2374,10 @@ async function main() {
 
   // The boot migrations may have run long enough for more inputs to expire.
   reconcileScheduledInputs({ deferRearm: true });
-  // Runtime registration and turn permits use the host HTTP listener. Run
-  // crash recovery only after it is reachable, even for a local child process.
-  try {
-    const report = await threadRestartResume.resumeInterruptedThreads();
-    if (report.resumed.length) console.log('[thread-recovery] resumed:', report.resumed);
-    if (report.failed.length) console.warn('[thread-recovery] failed to resume:', report.failed);
-  } catch (error) {
-    console.warn('[thread-recovery] startup resume scan failed:', error.message);
-  }
-  markPhase('interrupted-thread-resume');
-  // 本段覆盖：监听就绪后重跑一次调度输入对账（启动期迁移可能让更多输入
-  // 到期），以及依赖 HTTP 监听可用的中断线程恢复扫描——runtime 注册与轮次
-  // 许可都要经宿主 listener。到此启动序列结束，汇总输出各段耗时。
-  console.log('[startup-timing]', JSON.stringify(startup.summary()));
+  markPhase('scheduled-input-reconciliation');
   serviceLifecycle.markReady();
+  console.log('[startup-timing]', JSON.stringify({ pid: process.pid, readyAtUnixMs: Date.now(), ...startup.summary() }));
+  scheduleConversationSearchWarmup();
   if (coderJobExecutor) {
     let scanning = false;
     const scan = async () => {

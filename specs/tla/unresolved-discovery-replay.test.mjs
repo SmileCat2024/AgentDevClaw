@@ -8,7 +8,6 @@ import { Agent, FileSessionStore, HandoffSeedFeature, WorkThreadRuntimeBridge,
 import { ViewerWorker } from '@agentdevjs/viewer';
 import { createThreadControl, bridgeParamsToSubmitTurnArgs } from '../../server/thread-control/thread-controller.js';
 import { createThreadIntegration } from '../../server/thread-control/thread-integration.js';
-import { createThreadRestartResume } from '../../server/thread-control/thread-restart-resume.js';
 import { applyContinuityToolPolicy } from '../../server/context-continuity/feature-continuity.js';
 
 // All persistence is temporary; queue probes cannot reach the live service.
@@ -129,22 +128,14 @@ test('a dequeued machine notice is absent after Viewer recreation before a sessi
     limitation: 'same viewer id, reconstructed worker, no actual process kill or complete startup' }));
 });
 
-test('delivered notice absent from session is not recovered by a fresh startup scan', async t => {
+test('unresolved item survives reload when a delivered notice is absent from the session', async t => {
   const w = await world(t);
   assert.ok(middleInputs(w).some(p => p.text.includes(w.unresolvedId)));
   // An input received by transport but not consumed has no corresponding session message.
   const empty = await runAgent(w, 'middle', null, [{ text: 'Earlier unrelated work.' }]);
   assert.equal(includes(empty.snapshot.runtime.context.messages, w.unresolvedId), false);
   const control = createThreadControl({ rootDir: path.join(w.root, 'threads'), bridge: new WorkThreadRuntimeBridge({}) });
-  const wakes = [];
-  const recovery = createThreadRestartResume({ control: { ...control, resolveSessionViewerId: () => 'isolated-viewer' },
-    ensureHeadRuntime: async (...args) => { wakes.push(args); return { ok: true }; },
-    submitUserTurn: async () => { throw new Error('not expected'); } });
-  const report = await recovery.resumeInterruptedThreads();
   assert.equal((await control.core.listUnresolved(w.threadId))[0].unresolvedId, w.unresolvedId);
-  assert.equal(report.resumed.length, 0);
-  assert.equal(report.skipped[0].reason, 'board_missing');
-  assert.equal(wakes.length, 0);
-  console.log('OBSERVATION restart:', JSON.stringify({ openOnDisk: true, sessionHasNotice: false, wakes: 0,
-    limitation: 'Viewer transport acceptance is captured, not a full host crash; old Viewer queue recovery is not exercised' }));
+  console.log('OBSERVATION reload:', JSON.stringify({ openOnDisk: true, sessionHasNotice: false,
+    limitation: 'Viewer transport acceptance is captured, not a full host crash' }));
 });

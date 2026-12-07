@@ -157,11 +157,11 @@ board 执行状态、归档索引、pendingSuccession 挡板（经 §3 的收敛
 ### Runtime 退出与宿主关闭语义
 
 - `runtime.stopped` 是执行载体的生命周期事实，不代表用户取消了线程工作。
-- 用户显式停止当前会话：按 C1 将仍为 `running` 的线程看板收敛到 `idle`；重启扫描不得自动续跑。
-- ADV 宿主整体正常关闭：停止 runtime 前标记 `stopReason=host_shutdown`，退出回调保留看板 `running`；启动时按本节既有 C2 规则恢复。整机强杀没有退出回调，也保留 `running`，两种宿主中断共用同一恢复策略。
-- 有 `pending` 命令时先唤醒并由 runtime-ready 补投；无 pending 但 `running` 时唤醒并提交空 `kind='resume'` turn。不得把已 `delivered` 命令盲目改回 pending。
+- 用户显式停止当前会话：按 C1 将仍为 `running` 的线程看板收敛到 `idle`。
+- 宿主关闭和意外进程退出保留原有看板记录，供查看中断现场。启动不扫描这些记录来唤醒会话，也不提交空消息续跑；用户可以主动打开对话继续。
+- 已受理输入仍保留在原账本，沿既有投递链处理，不把已 `delivered` 命令改回 pending。接续和归档事务的收敛、持久 Coder 工单的调度与交付仍各自按其契约执行。
 
-回归矩阵见 `test/runtime-stop-intent.test.js`、`test/thread-lifecycle-e2e.test.js` D3/D5/D8/D9 和 `test/thread-restart-resume.test.js`。
+回归见 `test/runtime-stop-intent.test.js`、`test/thread-lifecycle-e2e.test.js` D3/D8 和 `test/t007-thread-restart-recovery.test.js`。
 
 ---
 

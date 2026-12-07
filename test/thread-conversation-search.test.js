@@ -574,7 +574,7 @@ test('date bound validation failures reach next() instead of returning a partial
   assert.ok(nextError instanceof TypeError);
 });
 
-test('index warmup is skipped at delay 0 and fires a background sync otherwise', async () => {
+test('search works before warmup; an explicit post-ready start schedules background indexing once', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thread-search-warmup-'));
   try {
     const sessionsRoot = path.join(root, 'sessions');
@@ -585,9 +585,11 @@ test('index warmup is skipped at delay 0 and fires a background sync otherwise',
       { role: 'user', turn: 1, content: 'warm needle' },
     ], enrichedMessages: [] } } }));
     let reads = 0;
+    const s1 = { id: 's1', fileMtimeMs: 1, fileSize: 10, title: 't', updatedAt: '2026-11-01' };
+    let sessionIndex = { revision: 1, sessions: [s1] };
     const deps = {
       discoverAgents: async () => [{ id: 'a' }],
-      readSessionIndex: async () => ({ revision: 1, sessions: [{ id: 's1', fileMtimeMs: 1, fileSize: 10, title: 't', updatedAt: '2026-11-01' }] }),
+      readSessionIndex: async () => sessionIndex,
       getAgentSessionDir: () => path.join(sessionsRoot, 'a'),
       threadsRoot,
       getSessionFilePath: (agentId, sessionId) => { reads += 1; return path.join(sessionsRoot, 'a', `${sessionId}.json`); },
@@ -595,8 +597,9 @@ test('index warmup is skipped at delay 0 and fires a background sync otherwise',
     };
     const buildRoutes = (options) => {
       const routes = new Map();
-      setupThreadConversationSearchRoute({ get: (route, handler) => routes.set(route, handler) }, deps, options);
-      return routes;
+      const scheduleIndexWarmup = setupThreadConversationSearchRoute(
+        { get: (route, handler) => routes.set(route, handler) }, deps, options);
+      return { routes, scheduleIndexWarmup };
     };
     const search = async (routes) => {
       let body;
@@ -608,28 +611,36 @@ test('index warmup is skipped at delay 0 and fires a background sync otherwise',
       return body;
     };
 
-    // warmupDelayMs: 0 → 不调度预热。
-    let scheduledAtZero = 0;
-    buildRoutes({ warmupDelayMs: 0, scheduleWarmup: () => { scheduledAtZero += 1; return null; } });
-    assert.equal(scheduledAtZero, 0);
-
-    // 非 0 → 按给定延迟调度一次，定时器要 unref（不拖住进程退出）。
     const scheduled = [];
     let unrefCalls = 0;
-    buildRoutes({
-      warmupDelayMs: 25,
-      scheduleWarmup: (fn, delay) => { scheduled.push({ fn, delay }); return { unref() { unrefCalls += 1; } }; },
-    });
+    const scheduleWarmup = (fn, delay) => {
+      scheduled.push({ fn, delay });
+      return { unref() { unrefCalls += 1; } };
+    };
+    const { routes, scheduleIndexWarmup } = buildRoutes({ warmupDelayMs: 25, scheduleWarmup });
+    assert.equal(scheduled.length, 0, 'registering routes must not start the warmup clock');
+    assert.equal(reads, 0);
+    assert.equal((await search(routes)).total, 1, 'an explicit search can index on demand before warmup');
+    assert.equal(reads, 1);
+    assert.equal(scheduled.length, 0);
+
+    const disabled = buildRoutes({ warmupDelayMs: 0, scheduleWarmup });
+    disabled.scheduleIndexWarmup();
+    assert.equal(scheduled.length, 0);
+
+    scheduleIndexWarmup();
+    scheduleIndexWarmup();
     assert.equal(scheduled.length, 1);
     assert.equal(scheduled[0].delay, 25);
     assert.equal(unrefCalls, 1);
 
-    // 预热的回调触发后对每个 agent 各做一次同步（这里通过后续搜索不再读会话文件证明）。
+    const secondPath = path.join(sessionsRoot, 'a', 's2.json');
+    await fs.writeFile(secondPath, await fs.readFile(path.join(sessionsRoot, 'a', 's1.json')));
+    sessionIndex = { revision: 2, sessions: [s1, { ...s1, id: 's2' }] };
     await scheduled[0].fn();
-    assert.equal(reads, 1, 'warmup reads the session file');
-    const warmed = await search(buildRoutes({ warmupDelayMs: 0 }));
-    assert.equal(reads, 1, 'warmed index serves the first search without rereading');
-    assert.equal(warmed.total, 1);
+    assert.equal(reads, 2, 'warmup indexes the new session without rereading the existing one');
+    assert.equal((await search(disabled.routes)).total, 2);
+    assert.equal(reads, 2, 'the query reuses both index entries');
   } finally {
     closeThreadConversationSearchStores();
     await fs.rm(root, { recursive: true, force: true });

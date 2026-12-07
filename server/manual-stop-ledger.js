@@ -191,12 +191,6 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
       return tx(() => run('UPDATE stop_domains SET sealed = ? WHERE scope = ? AND epoch = ? AND sealed = ?',
         Number(sealed), requireId(scope), expectedEpoch, Number(!sealed)).changes === 1);
     },
-    hasUnsettledConsumption(scope) {
-      return Boolean(get(`SELECT 1 FROM stop_turns t WHERE t.scope = ? AND t.outcome IS NULL
-        AND (t.first_stop IS NOT NULL OR EXISTS (SELECT 1 FROM stop_inputs i
-          WHERE i.scope = t.scope AND i.state = 'consumed' AND i.lease_epoch = t.epoch AND i.lease_turn = t.id)) LIMIT 1`,
-      requireId(scope)));
-    },
     listBindings() {
       return all(`SELECT d.scope, d.epoch, d.sealed, b.binding FROM stop_domains d
         JOIN stop_bindings b ON b.scope = d.scope AND b.epoch = d.epoch`)

@@ -12,6 +12,7 @@ import {
   injectPreloadLinks,
   renderPreloadLinks,
   toSiteHref,
+  writePackagedFirstPaintIndex,
 } from '../server/shared/modulepreload.js';
 
 function makeTempDir() {
@@ -113,6 +114,28 @@ test('createFirstPaintIndexRenderer：注入、缓存复用、图变化后重建
   assert.ok(second.includes('href="./src/b.js"'));
 
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('桌面发布树首个请求直接使用构建产物，不读取或检查前端模块', (t) => {
+  const dir = makeTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const publicDir = path.join(dir, 'public');
+  writeFile(publicDir, 'index.html', '<html><head></head><script type="module" src="./root.js"></script></html>');
+  writeFile(publicDir, 'root.js', "import './dep.js';");
+  writeFile(publicDir, 'dep.js', 'export const dep = 1;');
+  writePackagedFirstPaintIndex(dir);
+
+  const read = t.mock.method(fs, 'readFileSync', fs.readFileSync);
+  const stat = t.mock.method(fs, 'statSync', fs.statSync);
+  const renderer = createFirstPaintIndexRenderer({ publicDir, ttlMs: 0 });
+  for (const now of [1000, 2000]) {
+    assert.match(renderer.render(now), /<link rel="modulepreload" href="\.\/dep\.js">/);
+  }
+  const moduleReads = [...read.mock.calls, ...stat.mock.calls]
+    .map(call => call.arguments[0])
+    .filter(file => typeof file === 'string' && file.endsWith('.js'));
+  assert.deepEqual(moduleReads, [], 'do not read or revalidate the immutable frontend graph');
+  assert.equal(createFirstPaintIndexRenderer({ publicDir, enabled: false }).render(), null);
 });
 
 test('createFirstPaintIndexRenderer：禁用或 index 缺失时返回 null（回落 static）', () => {

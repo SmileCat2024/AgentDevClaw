@@ -9,10 +9,8 @@ import path from 'node:path';
  * 上一层的模块解析完才知道下一层要什么，远程部署下每层是一个 RTT。
  * `modulepreload` 让浏览器在解析 HTML 阶段就并行预取整张静态图。
  *
- * 为什么由 server 在响应时注入，而不是落一份清单文件：
- *   清单会随任何 import 边变化而失效（前端收敛批次仍在改 import），
- *   手写/提交清单会把“每次改图都要同步更新”变成持续摩擦。这里按实时的
- *   import 图生成，图变了清单自动跟随。
+ * 源码运行时按实时 import 图生成；桌面发布树在打包时用同一算法生成完整
+ * HTML，服务直接使用生成的文件，不在首个请求里遍历前端模块。
  *
  * 语义边界（重要）：modulepreload 只是预取提示。多列一个文件只浪费一次
  * 请求，少列一个文件只是退回逐层发现，都不会改变页面行为。因此本模块
@@ -105,6 +103,42 @@ export function injectPreloadLinks(html, linksHtml) {
   return html.slice(0, headClose) + linksHtml + html.slice(headClose);
 }
 
+// Outside the public directory: the server can still serve the original
+// document when CLAW_MODULEPRELOAD=0, and there is no extra public URL.
+function packagedIndexPath(publicDir) {
+  return path.join(publicDir, '..', 'index.preload.html');
+}
+
+function collectIndexGraph(publicDir, indexFile) {
+  const html = fs.readFileSync(indexFile, 'utf8');
+  const graph = buildModuleGraph({
+    indexHtml: html,
+    readFile: (file) => {
+      try {
+        return fs.readFileSync(file, 'utf8');
+      } catch {
+        return null;
+      }
+    },
+    resolve: (fromFile, spec) => {
+      if (!spec || !spec.startsWith('.')) return null;
+      const base = fromFile ? path.dirname(fromFile) : publicDir;
+      return path.resolve(base, spec);
+    },
+  });
+  return { html, files: graph.files.filter((file) => file.endsWith('.js')) };
+}
+
+function renderIndexWithLinks({ html, files }, publicDir) {
+  return injectPreloadLinks(html, renderPreloadLinks(files.map((file) => toSiteHref(publicDir, file))));
+}
+
+export function writePackagedFirstPaintIndex(stagingDir) {
+  const publicDir = path.join(stagingDir, 'public');
+  const index = collectIndexGraph(publicDir, path.join(publicDir, 'index.html'));
+  fs.writeFileSync(packagedIndexPath(publicDir), renderIndexWithLinks(index, publicDir), 'utf8');
+}
+
 /**
  * 带缓存的首屏 HTML 渲染器。
  *
@@ -120,6 +154,7 @@ export function createFirstPaintIndexRenderer({
   ttlMs = 2000,
 } = {}) {
   let cache = null; // { html, files, signature, checkedAt }
+  let packagedHtml; // undefined until the first request, null in a source checkout
 
   function statSignature(files) {
     let signature = '';
@@ -135,23 +170,7 @@ export function createFirstPaintIndexRenderer({
   }
 
   function build(now) {
-    const html = fs.readFileSync(indexFile, 'utf8');
-    const graph = buildModuleGraph({
-      indexHtml: html,
-      readFile: (file) => {
-        try {
-          return fs.readFileSync(file, 'utf8');
-        } catch {
-          return null;
-        }
-      },
-      resolve: (fromFile, spec) => {
-        if (!spec || !spec.startsWith('.')) return null;
-        const base = fromFile ? path.dirname(fromFile) : publicDir;
-        return path.resolve(base, spec);
-      },
-    });
-    const files = graph.files.filter((file) => file.endsWith('.js'));
+    const { html, files } = collectIndexGraph(publicDir, indexFile);
     return {
       html,
       files,
@@ -164,6 +183,15 @@ export function createFirstPaintIndexRenderer({
     /** @returns {string|null} null 表示“未启用/不可用”，调用方应回落到 static。 */
     render(now = Date.now()) {
       if (!enabled) return null;
+      if (packagedHtml === undefined) {
+        try {
+          packagedHtml = fs.readFileSync(packagedIndexPath(publicDir), 'utf8');
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          packagedHtml = null;
+        }
+      }
+      if (packagedHtml !== null) return packagedHtml;
       try {
         if (!cache) cache = build(now);
         else if (now - cache.checkedAt >= ttlMs) {

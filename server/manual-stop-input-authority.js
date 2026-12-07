@@ -58,9 +58,6 @@ export function createManualStopInputAuthority(ledger) {
     state(threadId, inputId) {
       return ledger.readInput(threadScope(threadId), inputId)?.state;
     },
-    hasPending(threadId) {
-      return ledger.pendingInputs(threadScope(threadId), 1).length > 0;
-    },
     needsReoffer(threadId, inputId) {
       const scope = threadScope(threadId);
       const binding = ledger.readBinding(scope);

@@ -67,7 +67,6 @@ export function createManualStopService(directory) {
 
   return {
     commandJournal: authority.commandJournal,
-    suppressUnprovenResume: threadId => ledger.hasUnsettledConsumption(`thread:${threadId}`),
     bind, retire,
     fenceRetiringHead({ threadId, sessionId, headGeneration }) {
       const scope = `thread:${threadId}`;

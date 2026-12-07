@@ -7,7 +7,6 @@ import { WorkThreadRuntimeBridge } from '@agentdevjs/core';
 import { createThreadControl } from '../../server/thread-control/thread-controller.js';
 import { setupThreadRoutes } from '../../server/thread-control/thread-routes.js';
 import { createThreadLifecycleService } from '../../server/thread-control/thread-lifecycle.js';
-import { createThreadRestartResume } from '../../server/thread-control/thread-restart-resume.js';
 
 async function setup(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'claw-unresolved-'));
@@ -150,21 +149,10 @@ test('closed thread rejects reissue but permits durable audit resolution', async
   assert.equal(record.commands.some(c => c.metadata?.reissueOf === w.command.commandId), false);
 });
 
-test('restart scan does not wake for open unresolved alone; pending notice is a positive control', async t => {
+test('delivering the pending notice does not settle the underlying unresolved item', async t => {
   const w = await setup(t);
-  await w.advance('old', 'new');
-  const wakes = [];
-  const recovery = createThreadRestartResume({ control: { ...w, resolveSessionViewerId: () => 'isolated-viewer' },
-    ensureHeadRuntime: async (...args) => { wakes.push(args); return { ok: true }; },
-    submitUserTurn: async () => { throw new Error('not expected'); } });
-  const before = await recovery.resumeInterruptedThreads();
-  assert.equal(before.resumed[0].action, 'wake_pending_commands');
-  assert.equal(wakes.length, 1);
+  const first = await w.advance('old', 'new');
   assert.equal((await w.core.deliverPendingCommands(w.threadId)).delivered, 1);
-  wakes.length = 0;
-  const after = await recovery.resumeInterruptedThreads();
-  assert.equal(after.resumed.length, 0);
-  assert.equal(after.skipped[0].reason, 'board_missing');
-  assert.equal(wakes.length, 0);
-  assert.equal((await w.core.listUnresolved(w.threadId)).length, 1);
+  const unresolved = await w.core.listUnresolved(w.threadId);
+  assert.deepEqual(unresolved.map(item => item.unresolvedId), [first.unresolved[0].unresolvedId]);
 });

@@ -8,7 +8,7 @@ import {
 
 const MAX_RESULTS = 50;
 const MAX_MATCHES_PER_THREAD = 12;
-// 路由装配后在后台预热索引（首次搜索通常就不用等全量建库）。
+// 服务就绪后延迟预热索引，避免慢启动时与必要初始化争用资源。
 const DEFAULT_WARMUP_DELAY_MS = 10_000;
 
 // 搜索域分流：搜对话正文还是工具调用，由调用方显式指定，不做隐式全搜。
@@ -244,8 +244,8 @@ async function syncAgentSearchIndex({ agentId, sessionDir, sessionIndex, deps, m
 }
 
 /**
- * 装配搜索路由。`warmupDelayMs: 0` 不设预热定时器（测试用）；预热在后台
- * 对每个 agent 触发一次同步，首次搜索通常因此不用等建库。
+ * 装配搜索路由，并返回由宿主在服务就绪后调用的一次性预热调度函数。
+ * 主动查询可按需同步索引，不依赖预热。`warmupDelayMs: 0` 禁用预热。
  */
 export function setupThreadConversationSearchRoute(app, deps, {
   warmupDelayMs = DEFAULT_WARMUP_DELAY_MS,
@@ -276,12 +276,6 @@ export function setupThreadConversationSearchRoute(app, deps, {
       console.warn(`[thread-conversation-search] index warmup skipped: ${error?.message || error}`);
     }
   };
-
-  if (warmupDelayMs > 0) {
-    // 回调返回这轮预热的 Promise：注入的调度器（测试）可以 await 它。
-    const timer = scheduleWarmup(() => warmUpIndexes(), warmupDelayMs);
-    if (timer && typeof timer.unref === 'function') timer.unref();
-  }
 
   app.get('/protoclaw/search_conversations', async (req, res, next) => {
     try {
@@ -362,4 +356,11 @@ export function setupThreadConversationSearchRoute(app, deps, {
       res.json({ ...payload, totalThreads: result.total, requestedLimit: result.requestedLimit, maxResults: MAX_RESULTS, limitCapped: result.limitCapped });
     } catch (error) { next(error); }
   });
+
+  let warmupScheduled = false;
+  return () => {
+    if (warmupScheduled || !(warmupDelayMs > 0)) return;
+    warmupScheduled = true;
+    scheduleWarmup(warmUpIndexes, warmupDelayMs)?.unref?.();
+  };
 }

@@ -699,11 +699,8 @@ export function createAgentStartupFns(deps) {
       // Mark ALL runtimes sharing this process as stopped
       const sharedRuntimes = listRuntimesByProcess(child);
       for (const rt of sharedRuntimes) {
-        // 人为/意外区分（C1）：宿主人为停止会先行标记 stopped=true；
-        // 崩溃 / 宿主被收割到达这里时尚为 false——保留看板 running 事实，
-        // 供重启恢复判定"未完成"。
-        // 宿主整体关机时也会先停 runtime，但这不是用户对会话的手动停止。
-        // 保留 running 看板供整机重启恢复；单独停止会话仍按 deliberate 收敛。
+        // 只有用户显式停止会话才按 deliberate 收敛；宿主关闭和意外退出
+        // 保留未收到轮次结束事件的看板记录，不把进程退出当作任务完成。
         const deliberate = shouldConvergeThreadAfterRuntimeExit(rt);
         rt.exitCode = code;
         rt.signalCode = signal || child.signalCode || null;

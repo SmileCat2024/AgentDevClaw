@@ -24,6 +24,9 @@
 // 副本，缺失时回退 PATH。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod startup_trace;
+
+use startup_trace::StartupTrace;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -258,11 +261,7 @@ fn service_ready_pid(port: u16) -> Option<u32> {
     ready_pid(port, status, &body)
 }
 
-fn service_is_ready(port: u16) -> bool {
-    service_ready_pid(port).is_some()
-}
-
-fn spawn_supervisor() -> std::io::Result<Child> {
+fn spawn_supervisor(trace: &StartupTrace) -> std::io::Result<Child> {
     let repo_root = repo_root();
     let node_path = repo_root
         .join("runtime")
@@ -284,33 +283,37 @@ fn spawn_supervisor() -> std::io::Result<Child> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn()?;
-    // 管道必须持续排空，否则缓冲写满会阻塞 supervisor
+    trace.number("supervisor-spawned", "supervisorPid", child.id());
+    // 管道必须持续排空，否则缓冲写满会阻塞 supervisor。
     if let Some(stdout) = child.stdout.take() {
-        drain_logs(stdout);
+        drain_logs(stdout, Some(trace.clone()));
     }
     if let Some(stderr) = child.stderr.take() {
-        drain_logs(stderr);
+        drain_logs(stderr, None);
     }
     Ok(child)
 }
 
-fn drain_logs<R: Read + Send + 'static>(stream: R) {
+fn drain_logs<R: Read + Send + 'static>(stream: R, trace: Option<StartupTrace>) {
     std::thread::spawn(move || {
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            if let Some(trace) = &trace {
+                trace.service_line(&line);
+            }
             eprintln!("[claw] {line}");
         }
     });
 }
 
-fn wait_service_ready(port: u16, timeout: Duration) -> bool {
+fn wait_service_ready(port: u16, timeout: Duration) -> Option<u32> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if service_is_ready(port) {
-            return true;
+        if let Some(pid) = service_ready_pid(port) {
+            return Some(pid);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    false
+    None
 }
 
 fn service_listener_is_open(port: u16) -> bool {
@@ -847,6 +850,7 @@ fn centered_position(
 }
 
 fn main() {
+    let startup_started = Instant::now();
     // .env 注入必须在任何 Tauri 初始化与线程创建之前完成：此刻进程仍是
     // 单线程，set_var 无并发风险；service_port() 的读取与 supervisor 子
     // 进程的环境继承都以注入后的状态为准。
@@ -932,6 +936,8 @@ fn main() {
                 })
                 .build(app)?;
             let port = service_port();
+            let trace = StartupTrace::new(claw_data_root().as_deref(), startup_started);
+            trace.number("desktop-setup", "port", port);
             app.manage(Mutex::new(DesktopService {
                 supervisor_exited: false,
                 exiting: false,
@@ -943,9 +949,13 @@ fn main() {
                 unavailable_since: None,
             }));
             let watcher = app.handle().clone();
+            let watcher_trace = trace.clone();
             std::thread::spawn(move || {
                 // 服务探测和子进程创建不占用 Tauri 事件循环，也不阻塞建窗。
                 let existing_pid = service_ready_pid(port);
+                if let Some(pid) = existing_pid {
+                    watcher_trace.health_ready(pid);
+                }
                 {
                     let state = watcher.state::<Mutex<DesktopService>>();
                     let mut guard = state.lock().unwrap();
@@ -959,9 +969,13 @@ fn main() {
                         guard.service_ready_seen = true;
                         guard.service_pid = Some(pid);
                     } else {
-                        match spawn_supervisor() {
+                        watcher_trace.mark("supervisor-spawn-started");
+                        match spawn_supervisor(&watcher_trace) {
                             Ok(child) => guard.supervisor = Some(child),
-                            Err(err) => eprintln!("[claw-desktop] spawn supervisor failed: {err}"),
+                            Err(err) => {
+                                watcher_trace.mark("supervisor-spawn-failed");
+                                eprintln!("[claw-desktop] spawn supervisor failed: {err}");
+                            }
                         }
                     }
                     guard.supervisor_exited = guard.supervisor.is_none();
@@ -969,6 +983,9 @@ fn main() {
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
                     let ready_pid = service_ready_pid(port);
+                    if let Some(pid) = ready_pid {
+                        watcher_trace.health_ready(pid);
+                    }
                     let ready = ready_pid.is_some();
                     let listener_open = service_listener_is_open(port);
                     let state = watcher.state::<Mutex<DesktopService>>();
@@ -1064,7 +1081,11 @@ fn main() {
                 //   ShowWindow 的防闪烁守卫，见 window_state.rs apply_diff）。
                 let shown = Arc::new(AtomicBool::new(false));
                 let shown_on_load = Arc::clone(&shown);
-                let mut builder = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(startup_page_url()))
+                let page_trace = trace.clone();
+                let startup_url = startup_page_url();
+                let workbench_started = AtomicBool::new(false);
+                let workbench_finished = AtomicBool::new(false);
+                let mut builder = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(startup_url.clone()))
                     .title("Agent 工作台")
                     .inner_size(width, height)
                     .min_inner_size(MAIN_MIN_INNER.0, MAIN_MIN_INNER.1)
@@ -1073,6 +1094,20 @@ fn main() {
                     .background_color(MAIN_WINDOW_BG)
                     .disable_drag_drop_handler()
                     .on_page_load(move |window, payload| {
+                        use tauri::webview::PageLoadEvent;
+                        if payload.url() == &startup_url && matches!(payload.event(), PageLoadEvent::Finished) {
+                            page_trace.mark("startup-page-loaded");
+                        } else if is_service_origin(payload.url()) {
+                            match payload.event() {
+                                PageLoadEvent::Started if !workbench_started.swap(true, Ordering::Relaxed) => {
+                                    page_trace.mark("workbench-load-started");
+                                }
+                                PageLoadEvent::Finished if !workbench_finished.swap(true, Ordering::Relaxed) => {
+                                    page_trace.mark("workbench-load-finished");
+                                }
+                                _ => {}
+                            }
+                        }
                         // 只在首次整页加载完成时显示并聚焦；后续整页导航
                         // （如用户刷新）不再抢焦点。show 幂等，但 set_focus
                         // 会打断用户在其他窗口的输入，必须只做一次。
@@ -1089,6 +1124,7 @@ fn main() {
                     let (x, y) = centered_position((origin_x, origin_y), (work_w, work_h), (width, height));
                     builder = builder.position(x, y);
                 }
+                trace.mark("webview-build-started");
                 let result = builder.build();
                 match result {
                     Ok(_) => {
@@ -1110,18 +1146,31 @@ fn main() {
                         state.lock().unwrap().window_created = true;
                         // 此处已在建窗线程中，等待不会占用 Tauri 事件循环。
                         // 超时仍导航，让启动故障留在窗口里可见。
-                        if !wait_service_ready(port, Duration::from_secs(15)) {
+                        trace.mark("health-wait-started");
+                        if let Some(pid) = wait_service_ready(port, Duration::from_secs(15)) {
+                            trace.health_ready(pid);
+                            trace.number("health-wait-succeeded", "servicePid", pid);
+                        } else {
+                            trace.mark("health-wait-timed-out");
                             eprintln!(
                                 "[claw-desktop] Claw service not ready on port {port} after 15s; opening the workbench so the startup problem remains visible"
                             );
                         }
                         if let Some(window) = handle.get_webview_window("main") {
-                            if let Err(err) = window.navigate(service_url) {
-                                eprintln!("[claw-desktop] failed to open the workbench: {err}");
+                            trace.mark("workbench-navigation-requested");
+                            match window.navigate(service_url) {
+                                Ok(()) => trace.mark("workbench-navigation-dispatched"),
+                                Err(err) => {
+                                    trace.mark("workbench-navigation-failed");
+                                    eprintln!("[claw-desktop] failed to open the workbench: {err}");
+                                }
                             }
                         }
                     }
-                    Err(err) => eprintln!("[claw-desktop] failed to create main window: {err}"),
+                    Err(err) => {
+                        trace.mark("webview-build-failed");
+                        eprintln!("[claw-desktop] failed to create main window: {err}");
+                    }
                 }
             });
             Ok(())

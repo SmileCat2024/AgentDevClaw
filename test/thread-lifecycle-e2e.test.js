@@ -2,15 +2,15 @@
  * 线程生命周期端到端语义矩阵（thread-lifecycle-e2e）
  *
  * 全部使用真实模块组合（框架 WorkThread/Board/文件存储 + Claw 服务层
- * lifecycle/delete/C1 收敛/C2 恢复/lifeState 投影），仅在进程与投递边界
- * （stopSession / ensureHeadRuntime / submitUserTurn / removeSessions）
+ * lifecycle/delete/C1 收敛/lifeState 投影），仅在进程与投递边界
+ * （stopSession / removeSessions）
  * 注入记录型 stub——不实机运行，逻辑链路保真。
  *
  * 覆盖分区：
  * A. 看板转换矩阵（真实事件流驱动，含 F1 turn.cancelled → idle）
  * B. 锚点 × 指令域（closed 取消、幂等、终态裁剪）
  * C. 守卫与事务（hold 投递闸、归档 seal/unarchive 往返、删除事务 closed 不残留）
- * D. 全生命周期场景链（主循环 / 用户停止 / 宿主关闭 / C2 恢复 / 交接中断收敛）
+ * D. 全生命周期场景链（主循环 / 用户停止 / 宿主关闭 / 交接中断收敛）
  * E. lifeState 投影合成矩阵
  */
 
@@ -24,7 +24,6 @@ import { WorkThreadRuntimeBridge } from '@agentdevjs/core';
 import { createThreadControl } from '../server/thread-control/thread-controller.js';
 import { createThreadLifecycleService } from '../server/thread-control/thread-lifecycle.js';
 import { createThreadDeleteService } from '../server/thread-control/thread-delete.js';
-import { createThreadRestartResume } from '../server/thread-control/thread-restart-resume.js';
 import { convergeThreadBoardOnDeliberateStop } from '../server/thread-control/deliberate-stop-convergence.js';
 import { createThreadRecoveryService } from '../server/thread-control/thread-succession.js';
 import { synthesizeThreadLifeState } from '../server/thread-control/thread-life-state.js';
@@ -49,19 +48,7 @@ async function makeEnv() {
     // drain 轮询压缩到 1-2ms：真实定时器语义，墙钟预算不膨胀
     timers: { setTimeout: (fn, ms) => globalThis.setTimeout(fn, Math.min(Number(ms) || 1, 2)) },
   });
-  const calls = { wake: [], submit: [] };
-  // 寻址缝：生产 resolveSessionViewerId 扫描真实 runtime 表；测试按会话注入，
-  // 断言续跑投递走 viewerAgentId（与 bridge 同口径），而非裸 agentId。
-  const viewerIdBySession = new Map();
-  const moduleControl = {
-    ...control,
-    resolveSessionViewerId: (agentId, sessionId) => viewerIdBySession.get(sessionId) ?? null,
-  };
-  const resume = createThreadRestartResume({
-    control: moduleControl,
-    ensureHeadRuntime: async (agentId, sessionId) => { calls.wake.push({ agentId, sessionId }); return { ok: true }; },
-    submitUserTurn: async (params) => { calls.submit.push(params); },
-  });
+
   const recovery = createThreadRecoveryService({ threadControl: control });
 
   async function startThread(agentId, sessionId) {
@@ -93,7 +80,7 @@ async function makeEnv() {
     await fs.rm(root, { recursive: true, force: true });
   }
 
-  return { root, control, lifecycle, deleteService, resume, recovery, stops, removedSessions, calls, viewerIdBySession, startThread, emit, life, cleanup };
+  return { root, control, lifecycle, deleteService, recovery, stops, removedSessions, startThread, emit, life, cleanup };
 }
 
 // ── A. 看板转换矩阵（真实事件流）──────────────────────────────────
@@ -340,11 +327,10 @@ describe('D. 场景链', () => {
       assert.equal((await env.life(t.threadId)).lifeState, 'idle');
       await env.lifecycle.archiveThread(t.threadId);
       assert.equal((await env.life(t.threadId)).lifeState, 'archived');
-      assert.equal(env.calls.wake.length, 0, '主循环全程无需恢复拉起');
     } finally { await env.cleanup(); }
   });
 
-  test('D2 手动中断链（F1）：running→cancelled→idle，无红点，重启恢复不触发', async () => {
+  test('D2 手动中断链（F1）：running→cancelled→idle，无红点', async () => {
     const env = await makeEnv();
     try {
       const t = await env.startThread('e2e-d2', 's-d2');
@@ -353,8 +339,6 @@ describe('D. 场景链', () => {
       const life = await env.life(t.threadId);
       assert.equal(life.lifeState, 'idle');
       assert.equal(life.failed, false);
-      const report = await env.resume.resumeInterruptedThreads();
-      assert.equal(report.resumed.length, 0, '手动中断后重启不拉起（用户意志不续作）');
     } finally { await env.cleanup(); }
   });
 
@@ -366,7 +350,6 @@ describe('D. 场景链', () => {
       assert.equal(await convergeThreadBoardOnDeliberateStop('e2e-d3', 's-d3', env.control), true);
       assert.equal((await env.control.board.getState(t.threadId)).status, 'idle');
       assert.equal(await convergeThreadBoardOnDeliberateStop('e2e-d3', 's-d3', env.control), false, '幂等 no-op');
-      assert.equal(env.calls.wake.length, 0, '重启恢复也不触发');
     } finally { await env.cleanup(); }
   });
 
@@ -382,21 +365,7 @@ describe('D. 场景链', () => {
     } finally { await env.cleanup(); }
   });
 
-  test('D5 崩溃恢复链（C2+F2）：turn.started 无收尾 → 重启扫描 → kind=resume 空消息续跑', async () => {
-    const env = await makeEnv();
-    try {
-      const t = await env.startThread('e2e-d5', 's-d5');
-      await env.emit(t, 'turn.started'); // 崩溃：无收尾事件，看板停留 running
-      env.viewerIdBySession.set('s-d5', 'agent-d5-p1');
-      const report = await env.resume.resumeInterruptedThreads();
-      assert.equal(report.resumed.length, 1);
-      assert.equal(report.resumed[0].action, 'resume_interrupted_turn');
-      assert.deepEqual(env.calls.submit.map((s) => ({ kind: s.kind, text: s.text, agentId: s.agentId })),
-        [{ kind: 'resume', text: '', agentId: 'agent-d5-p1' }]);
-    } finally { await env.cleanup(); }
-  });
-
-  test('D8 整机正常关闭链：保留 running → 重启唤醒并续跑已 delivered 的回合', async () => {
+  test('D8 宿主关闭保留中断前的看板事实和已投递指令', async () => {
     const env = await makeEnv();
     try {
       const t = await env.startThread('e2e-d8', 's-d8');
@@ -417,41 +386,19 @@ describe('D. 场景链', () => {
       }
 
       assert.equal((await env.control.board.getState(t.threadId)).status, 'running', '宿主关机不应伪造用户停止');
-      env.viewerIdBySession.set(t.headSessionId, 'agent-d8-p1');
-      const report = await env.resume.resumeInterruptedThreads();
-      assert.deepEqual(report.resumed, [{ threadId: t.threadId, action: 'resume_interrupted_turn' }]);
-      assert.deepEqual(env.calls.wake, [{ agentId: t.agentId, sessionId: t.headSessionId }]);
-      assert.deepEqual(env.calls.submit.map(({ agentId, text, kind, source }) => ({ agentId, text, kind, source })), [{
-        agentId: 'agent-d8-p1', text: '', kind: 'resume', source: 'thread-recovery',
-      }]);
+      const record = await env.control.core.getThread(t.threadId);
+      assert.equal(record.commands.find(item => item.commandId === command.commandId).status, 'delivered');
     } finally { await env.cleanup(); }
   });
 
-  test('D9 整机关闭时仍有 pending 命令：唤醒补投，不额外合成空续跑', async () => {
-    const env = await makeEnv();
-    try {
-      const t = await env.startThread('e2e-d9', 's-d9');
-      await env.control.core.appendCommand({ threadId: t.threadId, text: '待投递输入' });
-      const runtime = { stopped: false };
-      markRuntimeForHostShutdown(runtime);
-      assert.equal(shouldConvergeThreadAfterRuntimeExit(runtime), false);
-
-      const report = await env.resume.resumeInterruptedThreads();
-      assert.deepEqual(report.resumed.map((entry) => entry.action), ['wake_pending_commands']);
-      assert.equal(env.calls.wake.length, 1);
-      assert.equal(env.calls.submit.length, 0, 'pending 会由 runtime-ready 补投，不再叠加空 resume turn');
-    } finally { await env.cleanup(); }
-  });
-
-  test('D10 崩溃 + 归档并发语义：归档打断收纳后重启恢复跳过（archived 压倒一切）', async () => {
+  test('D10 归档正在执行的线程，终止看板并保留归档标记', async () => {
     const env = await makeEnv();
     try {
       const t = await env.startThread('e2e-d6', 's-d6');
       await env.emit(t, 'turn.started');
-      await env.lifecycle.archiveThread(t.threadId); // 执行中归档：打断收纳
-      const report = await env.resume.resumeInterruptedThreads();
-      assert.equal(report.resumed.length, 0);
-      assert.equal(report.skipped[0].reason, 'archived');
+      await env.lifecycle.archiveThread(t.threadId);
+      assert.equal((await env.control.board.getState(t.threadId)).status, 'closed');
+      assert.equal((await env.life(t.threadId)).lifeState, 'archived');
     } finally { await env.cleanup(); }
   });
 
@@ -477,25 +424,6 @@ describe('D. 场景链', () => {
     } finally { await env.cleanup(); }
   });
 
-  test('D12 deleting 窗口：恢复扫描跳过（deleting 期间不得拉起）；独立线程验证删除事务收敛', async () => {
-    const env = await makeEnv();
-    try {
-      // 段一：running 现场被删除事务标记 → 恢复扫描必须跳过
-      const t = await env.startThread('e2e-d8', 's-d8');
-      await env.emit(t, 'turn.started');
-      await env.control.core.store.update(t.threadId, (draft) => { draft.deleting = true; return draft; });
-      const report = await env.resume.resumeInterruptedThreads();
-      assert.equal(report.resumed.length, 0);
-      assert.equal(env.calls.wake.length, 0);
-      assert.ok(report.skipped.some((s) => s.threadId === t.threadId));
-
-      // 段二：删除事务收敛（idle 现场，无 drain 等待）
-      const t2 = await env.startThread('e2e-d8b', 's-d8b');
-      const result = await env.deleteService.deleteThread(t2.threadId, { reason: 'e2e' });
-      assert.equal(result.status, 'complete');
-      assert.equal(await env.control.core.getThread(t2.threadId), null);
-    } finally { await env.cleanup(); }
-  });
 });
 
 // ── E. lifeState 投影合成矩阵 ─────────────────────────────────────
@@ -564,8 +492,6 @@ describe('E. lifeState 投影矩阵', () => {
       const life = await env.life(t.threadId);
       assert.equal(life.failed, true);
       assert.equal(life.lifeState, 'idle', '失败后看板 failed，非执行态');
-      const report = await env.resume.resumeInterruptedThreads();
-      assert.equal(report.resumed.length, 0);
     } finally { await env.cleanup(); }
   });
 });

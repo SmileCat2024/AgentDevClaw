@@ -22,8 +22,8 @@ test('server applies the outbound proxy before startup recovery can spawn runtim
   assert.notEqual(apply, -1, 'main() must apply the proxy');
   assert.ok(apply < body.indexOf('await viewerWorker.start();'),
     'proxy must be applied before Viewer startup');
-  assert.ok(apply < body.indexOf('threadRestartResume.resumeInterruptedThreads();'),
-    'proxy must be applied before thread recovery can spawn a runtime');
+  assert.ok(apply < body.indexOf('await runStartupConvergence();'),
+    'proxy must be applied before interrupted session handoffs are reconciled');
   assert.ok(apply < body.indexOf('fireBootSchedules();'),
     'proxy must be applied before on-boot schedules can spawn a runtime');
   assert.equal((body.match(/\binitializeProxy\(\);/g) || []).length, 1,

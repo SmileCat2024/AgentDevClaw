@@ -27,6 +27,7 @@ import { createServer } from 'net';
 import { fileURLToPath } from 'url';
 import { FEATURE_DIRS } from './prebuilt-feature-dirs.mjs';
 import { killProcessTree } from '../server/shared/process-tree.js';
+import { writePackagedFirstPaintIndex } from '../server/shared/modulepreload.js';
 import { PACKAGE_DIR_OVERRIDES, tgzFileName, gunzipFileToBuffer, untarBufferToDir, sha256File } from './pack-tgz-lib.mjs';
 
 const root = resolve(fileURLToPath(import.meta.url), '..', '..');
@@ -130,6 +131,7 @@ async function main() {
   mkdirSync(stagingDir, { recursive: true });
   log(`staging: ${stagingDir}`);
   timeSync('staging 源码树导出', () => exportWorkingTree(stagingDir));
+  timeSync('生成首屏预加载 HTML', () => writePackagedFirstPaintIndex(stagingDir));
 
   // 3. 依赖清单（来自 staging 的根声明，与开发树同源）
   const stagingPkgPath = join(stagingDir, 'package.json');
@@ -381,6 +383,15 @@ async function smoke(staging, nodeBin) {
     }
     if (!ready) throw new Error(`health 未就绪\n--- supervisor 输出（尾 2000 字）---\n${out.slice(-2000)}`);
     log('health ready');
+
+    if (process.env.CLAW_MODULEPRELOAD !== '0') {
+      const doc = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(15_000) });
+      const expected = readFileSync(join(staging, 'index.preload.html'), 'utf8');
+      if (!doc.ok || !expected.includes('rel="modulepreload"') || await doc.text() !== expected) {
+        throw new Error('首屏冒烟失败：工作台没有返回打包生成的预加载 HTML');
+      }
+      log('首屏预加载 HTML 冒烟通过');
+    }
 
     await fetch(`http://127.0.0.1:${port}/protoclaw/shutdown`, {
       method: 'POST',
