@@ -78,11 +78,11 @@ describe('PH home in-place volatile updates (工单 002)', () => {
 
       // 当前 DOM = 第一轮投影的解析树；记录卡节点身份（重建会换新节点）。
       const container = parseFragment(html1);
-      const cardBefore = findCardNode(container, 's-prj-1');
+      const cardBefore = findCardNode(container, 's-dir-2');
       assert.ok(cardBefore, 'card exists in the parsed surface');
 
       // 后台对话落盘：仅改一条会话的预览（易变字段）。
-      const session = agent.workspace_sessions.sessions.find((s) => s.id === 's-prj-1');
+      const session = agent.workspace_sessions.sessions.find((s) => s.id === 's-dir-2');
       session.preview = '后台落盘的新预览文本';
 
       const html2 = renderOnce(listMod, agent);
@@ -94,7 +94,7 @@ describe('PH home in-place volatile updates (工单 002)', () => {
       // 缓存推进为新 HTML（app-ui 去重从此拦截相同内容）。
       assert.equal(stateMod.lastRenderedWorkspaceHtml, html2);
       // 卡节点身份不变（就地换尾部，不是整页重建）。
-      const cardAfter = findCardNode(container, 's-prj-1');
+      const cardAfter = findCardNode(container, 's-dir-2');
       assert.equal(cardAfter, cardBefore, 'card node identity must survive an in-place update');
       assert.ok(cardAfter.textContent.includes('后台落盘的新预览文本'), 'fresh preview rendered');
       assert.ok(!cardAfter.textContent.includes('preview-two'), 'stale preview replaced');
@@ -131,7 +131,7 @@ describe('PH home in-place volatile updates (工单 002)', () => {
       // 即便绕过去重强行裁决：diff 为空 → 拒绝就地更新、容器零触碰。
       assert.equal(liveMod.tryPhHomeVolatileUpdate(agent, html2, container), false,
         'empty diff must refuse the in-place update');
-      assert.ok(container.querySelector('[data-prebuilt-session-id="s-prj-1"]'),
+      assert.ok(container.querySelector('[data-prebuilt-session-id="s-dir-2"]'),
         'container untouched');
 
       // diff 纯函数的负例矩阵。
@@ -439,7 +439,7 @@ describe('PH home in-place volatile updates (工单 002)', () => {
 
       // 阶段 B：主题数据变了（面板已由链路重绘，缓存还没跟上）+ 另一条预览更新
       await loadTopics([topic('g-a', '主题 A 已更新'), topic('g-b', '主题 B'), topic('g-c', '主题 C')]);
-      bumpPreview('s-prj-1', '又一次落盘预览');
+      bumpPreview('s-dir-2', '又一次落盘预览');
       const html3 = renderOnce(listMod, agent);
       assert.equal(
         liveMod.tryPhHomeVolatileUpdate(agent, html3, container), true,
@@ -530,12 +530,14 @@ describe('PH home in-place volatile updates (工单 002)', () => {
     // 「我的对话」，页签按钮却仍停在「主题」；主题面板也被一并改写。
     const agent = makePhAgent();
     agent.workspace_sessions.sessionTotal = 3; // 还有一页可加载
+    agent.workspace_sessions.sessionProjectDir = '/w/alpha';
     const { options, document } = buildPhHomeCaseOptions({
       agent,
       fetchTable: {
         '/protoclaw/prebuilt_sessions': () => ({
           revision: 2,
           sessionOffset: 2,
+          sessionProjectDir: '/w/alpha',
           sessions: [{
             id: 's-dir-3', title: 'dir three', openDirectory: '/w/alpha',
             createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', preview: 'preview-three',

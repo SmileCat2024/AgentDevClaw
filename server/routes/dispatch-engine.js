@@ -118,6 +118,10 @@ async function fireSingleTarget(s, target) {
       let createOpts = { sessionType };
       const adapter = getProjectAdapter(agentId);
       const projectId = target.projectId || s.projectId;
+      // A scheduled create must not inherit the browser's legacy landing directory.
+      if (agentId === 'programming-helper' && !String(projectId || '').startsWith('dir:')) {
+        return reject('编程小助手的新建对话调度必须指定目标目录');
+      }
 
       if (adapter) {
         let projectConfig = null;

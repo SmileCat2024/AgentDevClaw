@@ -276,7 +276,7 @@ test('real session creation persists, restores, derives and projects the binding
     readWorkspaceState: async () => ({ forms: {}, openDirectory: '' }),
     writeWorkspaceState: async () => {},
   });
-  const create = (options) => api.createPrebuiltSession(metadata.id, { returnSummary: false, ...options });
+  const create = (options) => api.createPrebuiltSession(metadata.id, { returnSummary: false, openDirectory: root, ...options });
   const first = await create({ workspaceAgentId: 'reviewer' });
   const second = await create({});
   const derived = await create({ sourceSessionId: first.id });

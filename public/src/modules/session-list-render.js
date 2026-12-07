@@ -99,13 +99,11 @@ import {
   getPhDirectoryNavigationList,
   getPhCurrentDirectoryContext,
   getPhProjectsInDirectory,
-  getPhProjectBoundDirectoryBucket,
   getProgrammingHelperProjects,
   getProgrammingHelperProjectDisplayName,
   getFeatureCreatorProjects,
   getAgentCreatorProjects,
   ensurePhProjectEntitiesLoaded,
-  getAgentWorkspaceState,
   getPhBrowsingTarget,
 } from './project-data.js';
 import { localizeWorkspaceValue } from './format-utils.js';
@@ -625,8 +623,6 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
   // 轮询自然刷新 surface，项目组随下次渲染出现（避免渲染-加载循环）。
   ensurePhProjectEntitiesLoaded();
   const projects = getProgrammingHelperProjects(agent);
-  const wsState = getAgentWorkspaceState(agent);
-  const currentOpenDir = String(wsState?.openDirectory || '').trim();
   const isZh = getCurrentLanguage() === 'zh';
   const agentName = isZh ? '智能编码空间' : 'Intelligent Coding Space';
 
@@ -635,8 +631,15 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
   // 轮询刷新的 workspace_state 不会覆盖显式选择；项目元数据未加载完时
   // 保持项目待定态（projectPending），不退回目录。
   const browsingTarget = getPhBrowsingTarget(agent);
-  let normCurrentDir = currentOpenDir.replace(/\\/g, '/').toLowerCase();
-  let currentProject = null;
+  let currentProject = browsingTarget?.type === 'dir'
+    ? projects.find((p) => p.id === browsingTarget.id) || {
+      id: browsingTarget.id,
+      type: 'directory',
+      openDirectory: browsingTarget.openDirectory,
+      name: getProgrammingHelperProjectDisplayName(browsingTarget),
+      sessions: [],
+    }
+    : null;
   let projectPending = false;
   if (browsingTarget?.type === 'project') {
     if (browsingTarget.project) {
@@ -649,27 +652,6 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
       });
     }
   }
-  if (!currentProject && !projectPending) {
-    // 显式目录目标优先于 workspace_state.openDirectory（两者通常一致；
-    // 不一致时以用户显式选择为准）
-    currentProject = (browsingTarget?.type === 'dir')
-      ? projects.find(p => p.id === browsingTarget.id) || null
-      : null;
-    // 项目绑定目录（非注册目录桶）：合成目录呈现桶——只驱动 surface 视图
-    // 与目录切片，不进目录注册表、不写 workspace_state。
-    if (!currentProject && browsingTarget?.type === 'dir') {
-      const boundBucket = getPhProjectBoundDirectoryBucket(agent);
-      if (boundBucket) {
-        currentProject = { ...boundBucket, sessions: getWorkspaceSessions(agent) };
-      }
-    }
-  }
-  if (!currentProject && !projectPending) {
-    currentProject = currentOpenDir
-      ? projects.find(p => p.id === ('dir:' + normCurrentDir)) || null
-      : (projects.length > 0 ? projects[0] : null);
-  }
-
   // 远程独有项目视图覆盖（ADR-0012 决策 1）：view-only 选中优先于工作区目录；
   // 项目消失（断线 / 目录历史清空）时自动回落到工作区目录并清除覆盖。
   const overrideProjectId = getPhSurfaceViewProjectId() || '';

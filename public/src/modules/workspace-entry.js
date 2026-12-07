@@ -3,6 +3,7 @@
 export function createWorkspaceEntry(host) {
   async function handlePrebuiltAgentClick(agentId) {
     host.bumpNavigationGuard();
+    const epoch = host.navigationEpoch();
     host.closeContextMenu();
     const agent = host.findWorkspace(agentId);
     if (!agent) return;
@@ -13,6 +14,7 @@ export function createWorkspaceEntry(host) {
       if (!host.hasDetail(agentId)) host.showLoading();
       await host.loadDetail(agentId);
       host.markDetailLoaded(agentId);
+      if (epoch !== host.navigationEpoch()) return false;
       host.persistEntry(agentId);
       host.selectWorkspace(agent.id, { skipFeaturePanel: true });
       return;
@@ -22,6 +24,7 @@ export function createWorkspaceEntry(host) {
       host.renderAgents();
       if (!host.hasDetail(agentId)) host.showLoading();
       await host.loadDetail(agent.id);
+      if (epoch !== host.navigationEpoch()) return false;
       host.selectWorkspace(agent.id, { skipFeaturePanel: true });
       return;
     }
@@ -30,7 +33,6 @@ export function createWorkspaceEntry(host) {
     if (host.isPending(agentId)) return;
     host.markPending(agentId);
     host.renderAgents();
-    const epoch = host.navigationEpoch();
     try {
       await host.startAgent(agentId);
       const started = await host.waitRuntime(agentId);

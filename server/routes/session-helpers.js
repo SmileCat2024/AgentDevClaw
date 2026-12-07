@@ -26,7 +26,7 @@ import { recordSidebarDiagnosticEvent } from '../shared/sidebar-diagnostics.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { resolveNewSessionAgent } from '../shared/workspace-agents.js';
 import { supportsSessionRuntimeMode } from '../shared/coder-runtime-policy.js';
-import { getPhProject, getPhSessionGateInfo } from './ph-projects.js';
+import { getPhProject, getPhSessionGateInfo, resolvePhProjectDirectory } from './ph-projects.js';
 import { getSessionProjectId } from '../shared/session-project.js';
 
 import {
@@ -461,10 +461,10 @@ async function listPrebuiltSessions(agentId, options = {}) {
 async function createPrebuiltSession(agentId, options = {}) {
   const normalizedAgentId = sanitizeSessionFragment(agentId);
   const sessionMetadata = normalizeSessionMetadata(options.metadata);
-  const currentState = isWorkspaceSessionAgent(agentId)
+  const isPhStyleWorkspace = PH_STYLE_WORKSPACE_AGENT_IDS.has(normalizedAgentId);
+  const currentState = !isPhStyleWorkspace && isWorkspaceSessionAgent(agentId)
     ? await readWorkspaceState(agentId)
     : null;
-  const isPhStyleWorkspace = PH_STYLE_WORKSPACE_AGENT_IDS.has(normalizedAgentId);
   const requestedFormId = cleanSessionText(options.formId) || (isPhStyleWorkspace ? '' : 'startup-form');
   const startupForm = isPhStyleWorkspace ? {} : (currentState?.forms?.['startup-form'] || {});
   const sourceForm = currentState?.forms?.[requestedFormId] || startupForm;
@@ -513,9 +513,23 @@ async function createPrebuiltSession(agentId, options = {}) {
   const nextProjectId = requestedProjectId || inheritedProjectId;
   // 项目会话的运行/记录目录来自项目表当前记录；显式项目身份无效或未知直接
   // 报错（400/404/500 由 getPhProject 语义决定），不退回目录路径。
-  const projectWorkDirectory = nextProjectId
-    ? (await getPhProject(nextProjectId)).workDirectory
-    : '';
+  const requestedDirectory = cleanSessionText(options.openDirectory);
+  let phDirectory;
+  if (isPhStyleWorkspace) {
+    if (!nextProjectId && sourceSession && requestedDirectory
+      && path.relative(requestedDirectory, sourceSession.openDirectory || '') !== '') {
+      throw Object.assign(new Error('A derived session must retain its source directory'), { statusCode: 400 });
+    }
+    const project = nextProjectId ? await getPhProject(nextProjectId) : null;
+    if (project?.archived && !sourceSession) {
+      throw Object.assign(new Error(`PH project is archived: ${nextProjectId}`), { statusCode: 409 });
+    }
+    const directory = project ? project.workDirectory : (sourceSession ? sourceSession.openDirectory : requestedDirectory);
+    if (!cleanSessionText(directory) || !path.isAbsolute(directory)) {
+      throw Object.assign(new Error('新建编程小助手对话需要明确的项目或绝对工作目录'), { statusCode: 400 });
+    }
+    phDirectory = await resolvePhProjectDirectory(directory);
+  }
   const createdAt = new Date().toISOString();
   const sessionId = `session-${Date.now()}-${randomUUID().slice(0, 6)}`;
   const nextFeatureName =
@@ -534,20 +548,11 @@ async function createPrebuiltSession(agentId, options = {}) {
     || cleanSessionText(sourceForm.env_dir)
     || cleanSessionText(assemblyForm.env_dir)
     || (requestedFormId === 'assembly-form' && nextAgentName ? getAssemblyWorkspaceDir(nextAgentName) : '');
-  const nextOpenDirectory =
-    await normalizePathCasing(
-      // 项目会话（显式或派生继承）：目录以项目表当前记录为权威，
-      // options.openDirectory / 来源旧记录 / 工作空间当前目录都不参与。
-      nextProjectId
-        ? projectWorkDirectory
-        : (requestedFormId === 'assembly-form'
-          ? nextAssemblyEnvDir
-          : (
-            cleanSessionText(options.openDirectory)
-            || cleanSessionText(sourceSession?.openDirectory)
-            || (normalizedAgentId === 'agent-studio' ? '' : cleanSessionText(currentState?.openDirectory))
-          ))
-    );
+  const nextOpenDirectory = phDirectory ?? await normalizePathCasing(
+    requestedFormId === 'assembly-form' ? nextAssemblyEnvDir
+      : requestedDirectory || cleanSessionText(sourceSession?.openDirectory)
+        || (normalizedAgentId === 'agent-studio' ? '' : cleanSessionText(currentState?.openDirectory)),
+  );
   if (normalizedAgentId === 'agent-studio') {
     if (!nextOpenDirectory || !path.isAbsolute(nextOpenDirectory)) {
       throw new Error('Agent Studio 需要先选择项目目录。');
@@ -752,18 +757,7 @@ async function createPrebuiltSession(agentId, options = {}) {
     // ADR-0022：不再把 openDirectory 写进 workspace state——那是跨会话共享的
     // 最近目录，任何一次会话创建都会改写它，制造目录漂移。会话目录以会话
     // 自身 openDirectory 为唯一权威（创建时显式指定或继承来源会话）。
-  } else if (normalizedAgentId === 'programming-helper') {
-    // 项目会话不触碰 workspace state：openDirectory 是目录对话的当前选择，
-    // 项目路径由项目表权威持有，不得借会话创建写回旧目录状态（041 契约）。
-    if (!nextProjectId) {
-      const openDirectory = nextOpenDirectory || cleanSessionText(currentState.openDirectory);
-      const cleanedForms = { ...currentState.forms };
-      delete cleanedForms['startup-form'];
-      await writeWorkspaceState(agentId, {
-        forms: cleanedForms,
-        openDirectory,
-      });
-    }
+
   }
 
   // 响应就是索引记录本身（ADR-0062 决策 1/2）：写入点已经把派生字段写全，
@@ -861,19 +855,7 @@ async function activatePrebuiltSession(agentId, sessionId) {
       forms: currentState.forms,
       openDirectory,
     });
-  } else if (PH_STYLE_WORKSPACE_AGENT_IDS.has(sanitizeSessionFragment(agentId))) {
-    // 项目会话（ticket 042）：Session 保存的旧目录记录不得写回目录选择——
-    // openDirectory state 是目录对话的当前选择，项目目录由项目表权威持有。
-    if (!cleanSessionText(existing?.projectId)) {
-      const currentState = await readWorkspaceState(agentId);
-      const openDirectory = cleanSessionText(existing.openDirectory) || cleanSessionText(currentState.openDirectory);
-      const cleanedForms = { ...currentState.forms };
-      delete cleanedForms['startup-form'];
-      await writeWorkspaceState(agentId, {
-        forms: cleanedForms,
-        openDirectory,
-      });
-    }
+
   }
 
   return Object.assign(buildLightPrebuiltSessionRecord(agentId, existing), { indexRevision: Number(updatedIndex.revision) || 0 });

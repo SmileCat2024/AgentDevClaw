@@ -322,6 +322,9 @@ export function getAgentProjectDisplayName(project) {
 // 草稿的键风格），不进 app-core 全局状态区。
 window.ClawFW = window.ClawFW || {};
 
+// Storage is read once per workspace. Live selections work even without storage.
+const phBrowsingTargets = new Map();
+
 function _phBrowsingTargetStorageKey(agentId) {
   return `protoclaw:ph-browsing-target:${agentId}`;
 }
@@ -397,15 +400,19 @@ export function ensurePhProjectEntitiesLoaded(force = false) {
 export function getPhBrowsingTarget(agent = window.getCurrentAgentRecord()) {
   const workspaceState = getAgentWorkspaceState(agent);
   const openDirectory = String(workspaceState?.openDirectory || '').trim();
-  const normDirId = (dir) => `dir:${String(dir).replace(/\\/g, '/').toLowerCase()}`;
+  const normDirId = phDirIdOf;
   const dirProjects = (Array.isArray(workspaceState?.phProjects) ? workspaceState.phProjects : [])
     .map((p) => String(p?.openDirectory || '').trim())
     .filter(Boolean);
 
-  let stored = null;
-  try {
-    stored = JSON.parse(localStorage.getItem(_phBrowsingTargetStorageKey(agent?.id || '')) || 'null');
-  } catch { stored = null; }
+  const agentId = agent?.id;
+  if (!agentId) return null;
+  if (!phBrowsingTargets.has(agentId)) {
+    let restored = null;
+    try { restored = JSON.parse(localStorage.getItem(_phBrowsingTargetStorageKey(agentId)) || 'null'); } catch { /* no restore */ }
+    phBrowsingTargets.set(agentId, restored);
+  }
+  const stored = phBrowsingTargets.get(agentId);
   if (stored && stored.type === 'project' && String(stored.id || '').startsWith('prj_')) {
     const entity = (phProjectEntities.projects || [])
       .find((p) => p.id === stored.id);
@@ -418,10 +425,13 @@ export function getPhBrowsingTarget(agent = window.getCurrentAgentRecord()) {
       return { type: 'project', id: stored.id, project: null };
     }
     // 已加载但项目不在列（被删除）：清掉过期目标，走目录回退
-    try { localStorage.removeItem(_phBrowsingTargetStorageKey(agent?.id || '')); } catch { /* ignore */ }
+    clearPhBrowsingTarget(agentId);
   }
   if (stored && stored.type === 'dir' && String(stored.id || '').startsWith('dir:')) {
-    const match = dirProjects.find((dir) => normDirId(dir) === stored.id);
+    if (stored.openDirectory) return { type: 'dir', id: stored.id, openDirectory: stored.openDirectory };
+    const match = dirProjects.find((dir) => normDirId(dir) === stored.id)
+      || (normDirId(openDirectory) === stored.id ? openDirectory : '')
+      || getWorkspaceSessions(agent).find((session) => !session.projectId && normDirId(session.openDirectory) === stored.id)?.openDirectory;
     if (match) return { type: 'dir', id: stored.id, openDirectory: match };
     // 项目绑定目录（含托管）也是合法目录目标：目录清单收录项目绑定目录，
     // 但这类目录不写 workspace_state / 目录注册表——目标凭项目实体解析。
@@ -436,16 +446,19 @@ export function getPhBrowsingTarget(agent = window.getCurrentAgentRecord()) {
       if (remoteBucket) return { type: 'dir', id: stored.id, openDirectory: remoteBucket.openDirectory, remote: true };
     }
   }
-  // 目录回退：当前工作区目录 → 首个目录桶（旧版行为）
-  if (openDirectory) return { type: 'dir', id: normDirId(openDirectory), openDirectory };
-  if (dirProjects.length > 0) return { type: 'dir', id: normDirId(dirProjects[0]), openDirectory: dirProjects[0] };
-  return null;
+  // Legacy workspace state seeds a selection; it does not drive live navigation.
+  const initialDirectory = openDirectory || dirProjects[0];
+  if (!initialDirectory) return null;
+  const target = { type: 'dir', id: normDirId(initialDirectory), openDirectory: initialDirectory };
+  // A remembered project-bound directory may need the project catalog to resolve.
+  if (!stored || phProjectEntities.loaded) phBrowsingTargets.set(agentId, target);
+  return target;
 }
 
 /**
  * ── 顶部双选择器数据（目录决定位置，项目决定组织）────────────────────
  */
-function phDirIdOf(directory) {
+export function phDirIdOf(directory) {
   return 'dir:' + String(directory || '').replace(/\\/g, '/').toLowerCase();
 }
 
@@ -621,15 +634,19 @@ export function getPhProjectBoundDirectoryBucket(agent = window.getCurrentAgentR
 /** 显式设置浏览目标（selector 选择 / 新建项目后进入）。 */
 export function setPhBrowsingTarget(agentId, target) {
   if (!agentId || !target?.type) return;
+  const remembered = {
+    type: target.type,
+    id: String(target.id || ''),
+    ...(target.type === 'dir' && target.openDirectory ? { openDirectory: target.openDirectory } : {}),
+  };
+  phBrowsingTargets.set(agentId, remembered);
   try {
-    localStorage.setItem(_phBrowsingTargetStorageKey(agentId), JSON.stringify({
-      type: target.type,
-      id: String(target.id || ''),
-    }));
-  } catch { /* localStorage 不可用时仅内存态（下次渲染回退目录模式） */ }
+    localStorage.setItem(_phBrowsingTargetStorageKey(agentId), JSON.stringify(remembered));
+  } catch { /* navigation does not depend on storage */ }
 }
 
 export function clearPhBrowsingTarget(agentId) {
+  phBrowsingTargets.set(agentId, null);
   try { localStorage.removeItem(_phBrowsingTargetStorageKey(agentId)); } catch { /* ignore */ }
 }
 
@@ -713,6 +730,9 @@ export function getProgrammingHelperProjects(agent = window.getCurrentAgentRecor
 
   sessions
     .forEach((session) => {
+      // A project slice can still be cached when navigation has already
+      // selected the default collection. It never supplies directory rows.
+      if (String(session.projectId || '').trim()) return;
       const project = upsertProject({
         openDirectory: session.openDirectory,
         updatedAt: session.updatedAt,

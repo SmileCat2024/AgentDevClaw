@@ -91,7 +91,7 @@ async function readRecord(sessionId) {
 }
 
 async function createSession(helpers, extra = {}) {
-  return helpers.createPrebuiltSession(AGENT_ID, { returnSummary: false, ...extra });
+  return helpers.createPrebuiltSession(AGENT_ID, { returnSummary: false, openDirectory: DATA_ROOT, ...extra });
 }
 
 describe('标题状态：创建路径写入来源', () => {

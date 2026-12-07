@@ -68,14 +68,16 @@ export function createAgentLoader(host) {
       if (agent) {
         const { workspace_sessions: freshSessions, ...otherDetail } = detail || {};
         Object.assign(agent, otherDetail);
-        if (freshSessions) {
+        const snapshotCurrent = !sidebarSnapshotToken || host.isSidebarSnapshotTokenCurrent(sidebarSnapshotToken);
+        if (freshSessions && (agentId !== 'programming-helper' || snapshotCurrent)) {
           agent.workspace_sessions = typeof host.mergeWorkspaceSessionSnapshots === 'function'
             ? host.mergeWorkspaceSessionSnapshots(agent.workspace_sessions || {}, freshSessions, agentId)
             : freshSessions;
         }
-        if (sidebarSnapshotToken && !host.isSidebarSnapshotTokenCurrent(sidebarSnapshotToken)) {
+        if (!snapshotCurrent) {
           host.info('[SIDEBAR_OPERATION]', {
-            operation: 'agent_detail', phase: 'stale_snapshot_merged', agentId,
+            operation: 'agent_detail',
+            phase: agentId === 'programming-helper' ? 'stale_session_slice_ignored' : 'stale_snapshot_merged', agentId,
           });
         }
       }

@@ -243,59 +243,15 @@ describe('phSwitchProject capability guard migration (remoteOnly → capabilityF
     });
   });
 
-  it('local project switches the local workspace when the host write capability is available', async () => {
-    await withGuard(async ({ c, actions, sessionList, requests, capabilities }) => {
+  it('local directory navigation reads its slice without writing workspace state', async () => {
+    await withGuard(async ({ c, actions, data, sessionList, requests, capabilities }) => {
       await refreshRemoteHistory(c);
-      stubCapability(c, capabilities, true);
-
+      stubCapability(c, capabilities, false);
       await actions.phSwitchProject(LOCAL_PROJECT_ID);
-
-      const calls = switchCalls(requests);
-      assert.equal(calls.length, 1, 'exactly one local workspace switch');
-      assert.equal(calls[0].init.method, 'POST');
-      assert.deepEqual(JSON.parse(calls[0].init.body), {
-        agentId: 'programming-helper',
-        projectId: LOCAL_PROJECT_ID,
-      });
-      assert.equal(sessionList.getPhSurfaceViewProjectId(), null, 'no view override for local project');
-      // 门控查询按契约签名走本地宿主身份。
-      assert.deepEqual(capabilities, [{ agentId: 'programming-helper', action: 'write' }]);
-      // 切片请求观察：目录切换后必须按 projectDir 拉首屏切片——该请求被
-      // phLoadProjectSessions 的 catch 吞掉曾是静默失败（沙箱缺
-      // URLSearchParams 时的假阳性），在此显式锚定。（日志里还混有远程历史
-      // 刷新的 prebuilt_sessions 请求，按归属参数区分。）
-      const sliceCalls = requests.filter((r) => r.url.includes('projectDir=D%3A%2Fproj-a'));
-      assert.ok(sliceCalls.length >= 1, 'slice request must actually fire after directory switch');
-      assert.match(sliceCalls[0].url, /agentId=programming-helper/);
-      assert.doesNotMatch(sliceCalls[0].url, /projectId=/);
-    });
-  });
-
-  it('legacy parity: without RemoteConnections.capabilityFor local switching still works and remoteOnly stays view-only', async () => {
-    await withGuard(async ({ c, actions, sessionList, requests }) => {
-      await refreshRemoteHistory(c);
-      // 不 stub capabilityFor（集成期前模块未提供该函数）。
-
-      await actions.phSwitchProject(LOCAL_PROJECT_ID);
-      assert.equal(switchCalls(requests).length, 1, 'local project keeps switching locally');
-
-      await actions.phSwitchProject(REMOTE_ONLY_PROJECT_ID);
-      assert.equal(switchCalls(requests).length, 1, 'remote-only bucket never reaches the local switch');
-      assert.equal(sessionList.getPhSurfaceViewProjectId(), REMOTE_ONLY_PROJECT_ID);
-    });
-  });
-
-  it('unknown project id keeps the legacy fall-through to the local switch endpoint', async () => {
-    await withGuard(async ({ c, actions, sessionList, requests, capabilities }) => {
-      await refreshRemoteHistory(c);
-      stubCapability(c, capabilities, true);
-
-      await actions.phSwitchProject('dir:/nowhere');
-
-      const calls = switchCalls(requests);
-      assert.equal(calls.length, 1, 'unknown id falls through to the switch endpoint (server rejects)');
-      assert.equal(JSON.parse(calls[0].init.body).projectId, 'dir:/nowhere');
+      assert.equal(switchCalls(requests).length, 0);
       assert.equal(sessionList.getPhSurfaceViewProjectId(), null);
+      assert.equal(data.getPhBrowsingTarget().id, LOCAL_PROJECT_ID);
+      assert.ok(requests.some((r) => r.url.includes('projectDir=D%3A%2Fproj-a')));
     });
   });
 });

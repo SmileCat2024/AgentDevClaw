@@ -37,6 +37,18 @@ test('workspace host publishes loading then opens home without launching a runti
   assert.deepEqual(f.calls.slice(2), [['loaded', 'memo'], ['persist', 'memo'], ['surface', 'memo', { skipFeaturePanel: true }]]);
 });
 
+test('a late workspace detail response does not open an abandoned workspace', async () => {
+  const detail = deferred();
+  const f = fixture({ isWorkspaceHost: () => true, loadDetail: id => id === 'programming-helper' ? detail.promise : Promise.resolve() });
+  const first = f.handlePrebuiltAgentClick('programming-helper');
+  await f.handlePrebuiltAgentClick('memo');
+  detail.resolve();
+  assert.equal(await first, false);
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'persist' || kind === 'surface'), [
+    ['persist', 'memo'], ['surface', 'memo', { skipFeaturePanel: true }],
+  ]);
+});
+
 test('existing plain runtime switches without starting another instance', async () => {
   const f = fixture({ findWorkspace: id => ({ id, runtime_session_id: 'live' }) });
   await f.handlePrebuiltAgentClick('plain');

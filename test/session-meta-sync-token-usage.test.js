@@ -154,7 +154,7 @@ async function damageRecordToThreeKeyShape(sessionId, filePath) {
 test('实时同步请求体不带用量，索引里已有的非零用量保持不变', async () => {
   const helpers = makeHelpers();
   const metaSync = captureMetaSyncHandler(helpers);
-  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false });
+  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false, openDirectory: DATA_ROOT });
   writeSessionSnapshot(session.id, 6, FILE_USAGE);
 
   // ① 轮末全量上报（run-prebuilt-agent.js callFinished 的 metaPayload 形态，带 usage / 模型字段）。
@@ -187,7 +187,7 @@ test('实时同步请求体不带用量，索引里已有的非零用量保持�
 test('轮末上报带规范用量，写入索引', async () => {
   const helpers = makeHelpers();
   const metaSync = captureMetaSyncHandler(helpers);
-  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false });
+  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false, openDirectory: DATA_ROOT });
   writeSessionSnapshot(session.id, 6, FILE_USAGE);
 
   const res = await call(metaSync, { body: {
@@ -201,7 +201,7 @@ test('轮末上报带规范用量，写入索引', async () => {
 test('上报体带三键用量，索引里写成四键（lastRequestUsage: null），数值保留', async () => {
   const helpers = makeHelpers();
   const metaSync = captureMetaSyncHandler(helpers);
-  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false });
+  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false, openDirectory: DATA_ROOT });
   writeSessionSnapshot(session.id, 6, FILE_USAGE);
 
   // 历史调用方可能仍上报旧的三键形状：写入前统一规范化，凡写回必为新格式
@@ -219,7 +219,7 @@ test('上报体带三键用量，索引里写成四键（lastRequestUsage: null�
 
 test('新建会话的索引记录用量为四键规范形状', async () => {
   const helpers = makeHelpers();
-  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false });
+  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false, openDirectory: DATA_ROOT });
   const record = await readRecord(session.id);
   assert.deepEqual(
     record.tokenUsage,
@@ -230,7 +230,7 @@ test('新建会话的索引记录用量为四键规范形状', async () => {
 
 test('存量三键零用量记录：列表读取不写索引、不降级，数值原样', async () => {
   const helpers = makeHelpers();
-  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false });
+  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false, openDirectory: DATA_ROOT });
   const filePath = writeSessionSnapshot(session.id, 6, FILE_USAGE);
   await damageRecordToThreeKeyShape(session.id, filePath);
 
@@ -257,7 +257,7 @@ test('存量三键零用量记录：列表读取不写索引、不降级，数�
 
 test('存量三键记录在文件未变时，列表读取不读会话文件（索引原值透出）', async () => {
   const helpers = makeHelpers();
-  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false });
+  const session = await helpers.createPrebuiltSession(AGENT, { returnSummary: false, openDirectory: DATA_ROOT });
   const filePath = writeSessionSnapshot(session.id, 6, FILE_USAGE);
   await damageRecordToThreeKeyShape(session.id, filePath);
 

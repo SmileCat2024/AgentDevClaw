@@ -4,8 +4,8 @@
  * 行为契约（docs/tickets/042 + 2026-10-22-ph-project-coexistence.md）：
  * - 创建：D 目录对话与同路径 A/B 项目对话三组独立创建，索引归属正确
  *   （项目会话带 projectId + openDirectory=项目当前目录；目录会话不带非空
- *   projectId）；无项目参数保持旧目录语义（回退 state.openDirectory），
- *   不查找同路径项目；显式非法/未知项目报错不退回目录路径；其他 agent
+ *   projectId）；目录对话必须指定有效目录，不查找同路径项目；缺失或
+ *   失效目标在落盘前拒绝；显式非法/未知项目不退回目录路径；其他 agent
  *   不接受 PH 项目身份；项目下的"新对话N"编号独立。
  * - 派生：branch（直接构造索引的路径）与 compacted successor
  *   （createPrebuiltSession sourceSessionId 继承）都从来源索引继承 projectId
@@ -197,18 +197,20 @@ describe('042 创建：三组独立归属', () => {
     assert.equal(byId[bSession.id].projectId, projectB.id);
   });
 
-  test('无项目参数保持目录语义：回退 workspace state 当前目录，不查找同路径项目', async () => {
-    const { helpers, dirD, projectA } = await setupCoexistenceFixture();
-    assert.ok(projectA, '同路径项目存在但不参与无参创建的归属');
-
-    const session = await helpers.createPrebuiltSession('programming-helper', {
-      returnSummary: false,
-    });
-    assert.equal(getSessionProjectId(session), '');
-    assert.equal(
-      session.openDirectory.replace(/\\/g, '/').toLowerCase(),
-      dirD.replace(/\\/g, '/').toLowerCase(),
-    );
+  test('无目标或失效目录不能借用导航存档，也不提交会话', async () => {
+    const { helpers, dirD } = await setupCoexistenceFixture();
+    const { readSessionIndex } = await import('../server/shared/session-access.js');
+    const before = await readSessionIndex('programming-helper');
+    await assert.rejects(helpers.createPrebuiltSession('programming-helper', { returnSummary: false }), { statusCode: 400 });
+    const missing = join(dirD, 'not-a-directory');
+    await assert.rejects(helpers.createPrebuiltSession('programming-helper', { openDirectory: missing }), { statusCode: 400 });
+    const workDirectory = makeExternalDir('claw-ph-removed-');
+    const project = await createPhProject({ name: 'Vanished', workDirectory });
+    rmSync(workDirectory, { recursive: true });
+    await assert.rejects(helpers.createPrebuiltSession('programming-helper', { projectId: project.id }), { statusCode: 400 });
+    const after = await readSessionIndex('programming-helper');
+    assert.equal(after.revision, before.revision);
+    assert.equal(after.activeSessionId, before.activeSessionId);
   });
 
   test('显式非法/未知项目报错不退回目录路径；其他 agent 不接受 PH 项目身份', async () => {
@@ -304,7 +306,7 @@ describe('042 创建：三组独立归属', () => {
     assert.equal(computeNextSessionNumber(sessions, '/proj', { projectId: 'prj_cccccccccccc' }), 1);
   });
 
-  test('创建项目会话不把项目目录写回目录选择 state（目录会话仍写回）', async () => {
+  test('创建和激活不改写导航默认目录', async () => {
     const { helpers, dirD, projectA } = await setupCoexistenceFixture();
     const dirBefore = (await readWorkspaceState('programming-helper')).openDirectory;
 
@@ -323,8 +325,8 @@ describe('042 创建：三组独立归属', () => {
     });
     assert.equal(
       (await readWorkspaceState('programming-helper')).openDirectory.replace(/\\/g, '/').toLowerCase(),
-      otherDir.replace(/\\/g, '/').toLowerCase(),
-      '目录会话创建写回当前目录（原行为回归）',
+      dirBefore.replace(/\\/g, '/').toLowerCase(),
+      '目录会话创建不得改写导航默认目录',
     );
   });
 });
@@ -440,7 +442,7 @@ describe('042 派生：分支与接续继承来源归属', () => {
 // ── 3. 激活、保存与重启恢复 ─────────────────────────────────────────────
 
 describe('042 激活与保存：归属保留', () => {
-  test('激活项目会话不把旧目录写回目录选择；目录会话激活保持原写回', async () => {
+  test('创建和激活不改写导航默认目录', async () => {
     const { helpers, dirD, projectA } = await setupCoexistenceFixture();
     const otherDir = makeExternalDir('claw-ph-dirF-');
     const stateBefore = await readWorkspaceState('programming-helper');
@@ -462,8 +464,8 @@ describe('042 激活与保存：归属保留', () => {
     await helpers.activatePrebuiltSession('programming-helper', dirSession.id, { returnSummary: false });
     assert.equal(
       (await readWorkspaceState('programming-helper')).openDirectory.replace(/\\/g, '/').toLowerCase(),
-      dirD.replace(/\\/g, '/').toLowerCase(),
-      '目录会话激活写回会话目录（原行为回归）',
+      otherDir.replace(/\\/g, '/').toLowerCase(),
+      '目录会话激活不得改写导航默认目录',
     );
   });
 

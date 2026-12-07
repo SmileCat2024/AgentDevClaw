@@ -5,7 +5,7 @@
  *  - 纯目录无回归（左目录选择器 + 右归属默认项 / 新对话 openDirectory / 无 projectId）
  *  - 同目录 D/A/B：左目录树二级项目、右归属只列同目录项目、切片隔离、动作显式 projectId
  *  - phSwitchProject 前端项目切换（同目录无 ph_project/switch）、未知项目拒绝
- *  - 跨目录项目（左树二级）：目录位置跟随（switch）+ 项目目标，一次切换两者
+ *  - 跨目录项目按绑定目录呈现，不依赖服务端切换
  *  - 项目绑定目录（含托管）：清单收录、纯视图导航（不写 workspace_state/不 switch）
  *  - 目录本体点击进默认集合（不恢复上次项目）
  *  - 新建项目对话框：默认当前目录 / 显式托管 / 浏览其他目录 / 无当前目录不无声指定
@@ -636,17 +636,12 @@ describe('双选择器 — 同目录 D/A/B', () => {
     });
   });
 
-  it('跨目录项目（左树二级）：目录位置跟随（switch）+ 项目目标，一次切换两者', async () => {
+  it('跨目录项目直接切换浏览归属，不改服务端默认目录', async () => {
     await withSetup({ ...base, target: { type: 'project', id: 'prj_A' },
       sessionsMeta: { sessions: [], sessionProjectId: 'prj_A', sessionTotal: 0, mainTotal: 0, archivedTotal: 0 } }, async (s) => {
       const switched = s.ctx.run('window.phSwitchProject("prj_C")');
       await flush();
-      // 1) 目录位置切换：switch 调用（registry 目录 d:/other）
-      const switchReq = s.fetchLog.find((f) => f.url.includes('/protoclaw/ph_project/switch'));
-      assert.ok(switchReq, 'cross-dir project must switch the workspace directory');
-      assert.deepEqual(JSON.parse(switchReq.opts.body), { agentId: 'programming-helper', projectId: 'dir:d:/other' });
-      await resolve(s.requests[0], { state: { openDirectory: 'D:/other', phProjects: [{ openDirectory: 'D:/shared' }, { openDirectory: 'D:/other' }] } });
-      // 2) 项目切片（projectId）
+      assert.ok(!s.fetchLog.some((f) => f.url.includes('/protoclaw/ph_project/switch')), 'navigation never writes workspace state');
       const req = s.fetchLog.find((f) => f.url.includes('/protocloud') || f.url.includes('/protoclaw/prebuilt_sessions'));
       assert.match(req.url, /projectId=prj_C/);
       await resolve(s.requests.at(-1), { sessions: [], sessionProjectId: 'prj_C', sessionTotal: 0, mainTotal: 0, archivedTotal: 0 });
@@ -660,13 +655,64 @@ describe('双选择器 — 同目录 D/A/B', () => {
     });
   });
 
+  it('目录和项目列表乱序返回，标题、新建对话、存档和列表仍指向最后一次选择', async () => {
+    await withSetup({ ...base, target: { type: 'project', id: 'prj_A' } }, async (s) => {
+      const first = s.phActions.phSwitchProject('prj_C');
+      const last = s.phActions.phSwitchProject('dir:d:/shared');
+      await flush();
+      assert.match(s.requests[0].url, /projectId=prj_C/);
+      assert.match(s.requests[1].url, /projectDir=D%3A%2Fshared/);
+      const action = /data-workspace-action="([^"]+)"/.exec(s.render())[1];
+      assert.equal(JSON.parse(action.replace(/&quot;/g, '"')).openDirectory, 'D:/shared');
+      await resolve(s.requests[1], { sessionProjectDir: 'D:/shared', sessions: [{ id: 'last', openDirectory: 'D:/shared' }] });
+      await last;
+      await resolve(s.requests[0], { sessionProjectId: 'prj_C', sessions: [{ id: 'late', projectId: 'prj_C' }] });
+      await first;
+      assert.deepEqual(Array.from(s.currentAgent().workspace_sessions.sessions, (entry) => entry.id), ['last']);
+      const remembered = JSON.parse(s.ctx.run(`localStorage.getItem('protoclaw:ph-browsing-target:programming-helper')`));
+      assert.equal(remembered.id, 'dir:d:/shared');
+      assert.match(s.render(), /ph-dir-item active" data-dir-id="dir:d:\/shared"/);
+    });
+  });
+
+  it('打开目录的登记回执晚于下一次导航时，不抢回页面或存档', async () => {
+    await withSetup({ ...base, target: { type: 'project', id: 'prj_A' } }, async (s) => {
+      const opening = s.phActions.phOpenProjectDirectory('D:/new');
+      const switching = s.phActions.phSwitchProject('prj_C');
+      await flush();
+      const registration = s.requests.find((req) => req.url === '/protoclaw/ph_project/open');
+      const slice = s.requests.find((req) => req.url.includes('projectId=prj_C'));
+      await resolve(slice, { sessionProjectId: 'prj_C', sessions: [] });
+      await switching;
+      await resolve(registration, { ok: true, openDirectory: 'D:/new', state: { openDirectory: 'D:/shared', phProjects: [{ openDirectory: 'D:/new' }] } });
+      await opening;
+      assert.equal(s.currentAgent().workspace_sessions.sessionProjectId, 'prj_C');
+      assert.match(s.render(), /ph-org-item active" data-project-id="prj_C"/);
+      const remembered = JSON.parse(s.ctx.run(`localStorage.getItem('protoclaw:ph-browsing-target:programming-helper')`));
+      assert.equal(remembered.id, 'prj_C');
+      assert.ok(!s.fetchLog.some((req) => req.url.includes('projectDir=D%3A%2Fnew')));
+    });
+  });
+
+  it('侧栏本地目录不在当前列表时，仍按侧栏给出的实际路径进入', async () => {
+    await withSetup({ ...base, target: { type: 'project', id: 'prj_A' } }, async (s) => {
+      const switching = s.phActions.phSwitchProject('dir:d:/outside', 'D:/Outside');
+      await flush();
+      const slice = s.requests.find((req) => req.url.includes('projectDir=D%3A%2FOutside'));
+      assert.ok(slice);
+      await resolve(slice, { sessionProjectDir: 'D:/Outside', sessions: [] });
+      await switching;
+      const action = /data-workspace-action="([^"]+)"/.exec(s.render())[1];
+      assert.equal(JSON.parse(action.replace(/&quot;/g, '"')).openDirectory, 'D:/Outside');
+    });
+  });
+
   it('目录本体点击进默认集合：不恢复上次项目', async () => {
     await withSetup({ ...base, target: { type: 'project', id: 'prj_A' },
       sessionsMeta: { sessions: [], sessionProjectId: 'prj_A', sessionTotal: 0, mainTotal: 0, archivedTotal: 0 } }, async (s) => {
       const switched = s.ctx.run('window.phSwitchProject("dir:d:/shared")');
       await flush();
-      assert.ok(s.fetchLog.some((f) => f.url.includes('/protoclaw/ph_project/switch')));
-      await resolve(s.requests[0], { state: { openDirectory: 'D:/shared', phProjects: [{ openDirectory: 'D:/shared' }, { openDirectory: 'D:/other' }] } });
+      assert.ok(!s.fetchLog.some((f) => f.url.includes('/protoclaw/ph_project/switch')), 'navigation never writes workspace state');
       await resolve(s.requests.at(-1), { sessions: [{ id: 'sD2', title: 'Back to dir', updatedAt: '2026-10-22T10:00:00Z', openDirectory: 'D:/shared', messageCount: 1 }], sessionProjectId: '', sessionTotal: 1, mainTotal: 1, archivedTotal: 0 });
       await switched;
       const stored = s.ctx.run(`localStorage.getItem('protoclaw:ph-browsing-target:programming-helper')`);
@@ -915,7 +961,7 @@ describe('双选择器 — 项目绑定目录（含托管）', () => {
     });
   });
 
-  it('未知目录 id（既非注册桶也非项目绑定目录）：走旧 fall-through，服务端显式拒绝', async () => {
+  it('未知目录在导航处报错，不改选择也不请求列表', async () => {
     await withSetup({
       entities,
       openDirectory: 'D:/shared',
@@ -924,11 +970,9 @@ describe('双选择器 — 项目绑定目录（含托管）', () => {
     }, async (s) => {
       const switched = s.ctx.run('window.phSwitchProject("dir:/nowhere")');
       await flush();
-      const switchReq = s.fetchLog.find((f) => f.url.includes('/protoclaw/ph_project/switch'));
-      assert.ok(switchReq, 'unknown dir falls through to the switch endpoint');
-      await resolve(s.requests[0], 'unknown directory', false);
       await switched;
-      assert.ok(s.alerts.some((m) => String(m).includes('切换项目失败') || String(m).includes('Failed')), 'server rejection surfaces visibly');
+      assert.equal(s.fetchLog.length, 0);
+      assert.ok(s.alerts.some((m) => String(m).includes('dir:/nowhere')));
     });
   });
 });
@@ -1083,11 +1127,7 @@ describe('双选择器 — 名称相同 ID 独立', () => {
       assert.doesNotMatch(orgSeg, /prj_2/);
       const switched = s.ctx.run('window.phSwitchProject("prj_2")');
       await flush();
-      // prj_2 跨目录（D:/y，registry）：先目录位置跟随，再项目切片
-      const switchReq = s.fetchLog.find((f) => f.url.includes('/protoclaw/ph_project/switch'));
-      assert.ok(switchReq, 'cross-dir project switches the workspace directory first');
-      assert.deepEqual(JSON.parse(switchReq.opts.body), { agentId: 'programming-helper', projectId: 'dir:d:/y' });
-      await resolve(s.requests[0], { state: { openDirectory: 'D:/y', phProjects: [{ openDirectory: 'D:/x' }, { openDirectory: 'D:/y' }] } });
+      assert.ok(!s.fetchLog.some((f) => f.url.includes('/protoclaw/ph_project/switch')), 'navigation never writes workspace state');
       const req = s.fetchLog.filter((f) => f.url.includes('/protoclaw/prebuilt_sessions')).at(-1);
       assert.match(req.url, /projectId=prj_2/);
       await resolve(s.requests.at(-1), { sessions: [], sessionProjectId: 'prj_2', sessionTotal: 0, mainTotal: 0, archivedTotal: 0 });

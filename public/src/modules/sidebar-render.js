@@ -340,11 +340,12 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
     const canEnter = group.items.length > 0 && (!!group.projectDir || (ownerAgentId === 'programming-helper' && !!group.projectId));
     const enterType = group.projectId ? 'ph-project' : 'ph';
     const enterTarget = group.projectId || group.projectDir || label;
+    const localDirectory = !group.projectId && group.items.some((entry) => entry.source !== 'remote') ? group.projectDir : '';
     return `<div class="agent-runtime-project-group${collapsed ? ' collapsed' : ''}" data-project-key="${escapeHtml(projectKey)}">` +
       `<div class="agent-runtime-project-header" title="${escapeHtml(group.projectDir || label)}">` +
         `<span class="project-collapse-arrow"></span>` +
         `<span class="project-collapse-label">${escapeHtml(label)}</span>` +
-        (canEnter ? `<button class="project-enter-btn" data-enter-type="${enterType}" data-enter-target="${escapeHtml(enterTarget)}" title="${escapeHtml(enterLabel)}">${escapeHtml(enterLabel)}</button>` : '') +
+        (canEnter ? `<button class="project-enter-btn" data-enter-type="${enterType}" data-enter-target="${escapeHtml(enterTarget)}" data-local-directory="${escapeHtml(localDirectory)}" title="${escapeHtml(enterLabel)}">${escapeHtml(enterLabel)}</button>` : '') +
       `</div>` +
       `<div class="agent-runtime-project-items">${group.items.map(renderItem).join('')}</div>` +
     `</div>`;
@@ -826,15 +827,15 @@ domRefs.agentList.addEventListener('click', async (event) => {
   if (enterBtn) {
     const enterType = enterBtn.dataset.enterType;
     const enterTarget = enterBtn.dataset.enterTarget;
-if (enterType === 'ph' || enterType === 'ph-project') {
-      // Navigate to programming-helper workspace, then switch the selected directory/project.
+    if (enterType === 'ph' || enterType === 'ph-project') {
+      // Navigate to programming-helper workspace, then select the directory/project.
       const target = enterTarget || '';
-      await window.handlePrebuiltAgentClick('programming-helper');
+      if (await window.handlePrebuiltAgentClick('programming-helper') === false) return;
       if (target && typeof window.phSwitchProject === 'function') {
         const targetId = enterType === 'ph-project'
           ? target
           : 'dir:' + target.replace(/\\/g, '/').toLowerCase();
-        await window.phSwitchProject(targetId);
+        await window.phSwitchProject(targetId, enterBtn.dataset.localDirectory);
       }
     }
     return;
@@ -870,7 +871,7 @@ if (enterType === 'ph' || enterType === 'ph-project') {
   if (item.dataset.agentDisabled === 'true') return;
 
   if (item.dataset.agentPrebuilt === 'true') {
-    await window.handlePrebuiltAgentClick(agentId);
+    if (await window.handlePrebuiltAgentClick(agentId) === false) return;
     // Re-entering the programming-helper workspace must load the persisted
     // browsing slice explicitly. Its cached workspace_sessions may still hold
     // another ownership's slice (default directory vs. the project the user

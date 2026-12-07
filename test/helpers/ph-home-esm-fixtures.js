@@ -284,7 +284,7 @@ export function makePhAgent(overrides = {}) {
       sessionProjectId: '',
       sessions: [
         { id: 's-dir-1', title: 'dir one', openDirectory: '/w/alpha', createdAt: '2026-11-10T00:00:00Z', updatedAt: '2026-11-17T00:00:00Z', preview: 'preview-one' },
-        { id: 's-prj-1', title: 'prj one', projectId: 'prj_1', openDirectory: '/w/alpha', createdAt: '2026-11-10T00:00:00Z', updatedAt: '2026-11-16T00:00:00Z', preview: 'preview-two' },
+        { id: 's-dir-2', title: 'dir two', openDirectory: '/w/alpha', createdAt: '2026-11-10T00:00:00Z', updatedAt: '2026-11-16T00:00:00Z', preview: 'preview-two' },
       ],
       phActivity: { directories: { 'dir:/w/alpha': '2026-11-17T00:00:00Z' } },
     },

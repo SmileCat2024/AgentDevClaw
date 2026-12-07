@@ -53,7 +53,7 @@ let _queuedOpenRequest = null;
 async function runOpenRequest(request) {
   if (typeof window.handlePrebuiltAgentClick !== 'function') return;
   try {
-    await window.handlePrebuiltAgentClick('programming-helper');
+    if (await window.handlePrebuiltAgentClick('programming-helper') === false) return;
     if (request.action === 'new-chat') {
       await window.runWorkspaceAction(JSON.stringify({
         type: 'create_session',

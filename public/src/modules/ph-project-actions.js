@@ -33,7 +33,8 @@
 import { escapeHtml } from './markdown-utils.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { getClawModelPresets, setClawModelPresets } from './model-preset-cache.js';
-import { mergeWorkspaceSessionSnapshots } from './sidebar-operations.js';
+import { markSidebarAuthoritativeMutation, mergeWorkspaceSessionSnapshots } from './sidebar-operations.js';
+import { _navigationGuardEpoch } from './orchestration-state.js';
 import { setLastRenderedWorkspaceHtml } from './render-entry-state.js';
 import { adoptPhHomeRenderRecord } from './ph-home-projection-record.js';
 import { ClawToast } from './toast-notify.js';
@@ -46,15 +47,15 @@ import {
   setPhBrowsingTarget,
   clearPhBrowsingTarget,
   getProgrammingHelperProjects,
-  getProjectLocalHostAgentId,
-  getAgentWorkspaceState,
+  getPhDirectoryNavigationList,
+  phDirIdOf,
   getPhCurrentDirectoryContext,
   getPhSessionOwnershipParams,
   phFetchSessionsWithOwnership,
   updateAgentWorkspaceState,
   updateAgentRecord,
 } from './project-data.js';
-import { phSearchResetState, setPhSurfaceViewProjectId } from './ph-session-list.js';
+import { getPhSurfaceViewProjectId, phSearchResetState, setPhSurfaceViewProjectId } from './ph-session-list.js';
 import { enhance as enhanceClawSelect } from './claw-select.js';
 import { getThinkingEffortOptions } from './input-model-switcher.js';
 import { phSessionMoveReset } from './ph-session-move.js';
@@ -229,14 +230,17 @@ export const phOpenProject = async () => {
     return;
   }
 
+  const isCurrent = beginPhNavigation(currentAgent.id);
   try {
     const result = await invoke('select_directory');
+    if (!isCurrent()) return;
     const chosenPath = Array.isArray(result?.paths) ? String(result.paths[0] || '').trim() : (typeof result?.path === 'string' ? result.path.trim() : '');
     if (!chosenPath) {
       return;
     }
     await phOpenProjectDirectory(chosenPath);
   } catch (error) {
+    if (!isCurrent()) return;
     console.error('Failed to open project:', error);
     window.alert((getCurrentLanguage() === 'zh' ? '打开目录失败：' : 'Failed to open directory: ') + (error?.message || error));
     setLastRenderedWorkspaceHtml('');
@@ -244,217 +248,90 @@ export const phOpenProject = async () => {
   }
 };
 
-// 以给定目录打开（加入目录列表并设为当前目录，ph_project/open 一次完成），
-// 随后按目录切片拉取会话首屏。目录来源由调用方决定：工具栏「打开目录」按钮
-// 先弹目录选择器；桌面右键「在编程小助手中打开」由壳直接给定
-// （modules/desktop-open.js）。
-export const phOpenProjectDirectory = async (chosenPath) => {
-  const currentAgent = window.getCurrentAgentRecord();
-  if (!currentAgent || !window.isPhStyleWorkspaceAgent(currentAgent) || !chosenPath) {
-    return;
-  }
+// Existing targets are navigation, not workspace mutations. Only opening a
+// previously unregistered directory needs a server-side catalog operation.
+let phNavigationIntent = 0;
+let phSessionPageRequest = 0;
 
+function beginPhNavigation(agentId) {
+  window.bumpNavigationGuard?.();
+  const intent = ++phNavigationIntent;
+  const epoch = _navigationGuardEpoch;
+  return () => intent === phNavigationIntent && epoch === _navigationGuardEpoch
+    && window.getCurrentAgentRecord()?.id === agentId;
+}
+
+function resetPhNavigationControls() {
+  document.querySelectorAll('.ph-project-dropdown.open').forEach((item) => item.classList.remove('open'));
+  _phCloseDirectorySubmenus();
+  phSessionMoveReset();
+  phSessionUi.phSearchQuery = '';
+  if (phSessionUi._phSearchTimer) { clearTimeout(phSessionUi._phSearchTimer); phSessionUi._phSearchTimer = null; }
+  phSearchResetState();
+}
+
+function enterPhTarget(agent, target) {
+  setPhSurfaceViewProjectId(null);
+  setPhBrowsingTarget(agent.id, target);
+  markSidebarAuthoritativeMutation(); // Invalidate in-flight catalog snapshots for the old slice.
+  resetPhNavigationControls();
+  window.renderCurrentMainView();
+  return phLoadProjectSessions(target.type === 'project'
+    ? { projectId: target.id } : { projectDir: target.openDirectory });
+}
+
+export const phOpenProjectDirectory = async (chosenPath) => {
+  const agent = window.getCurrentAgentRecord();
+  if (!agent || !window.isPhStyleWorkspaceAgent(agent) || !chosenPath) return;
+  const isCurrent = beginPhNavigation(agent.id);
   try {
-    // Open project: add + set as active in one call
-    const openRes = await fetch('/protoclaw/ph_project/open', {
+    const response = await fetch('/protoclaw/ph_project/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agentId: currentAgent.id, openDirectory: chosenPath }),
+      body: JSON.stringify({ agentId: agent.id, openDirectory: chosenPath }),
     });
-    if (!openRes.ok) {
-      throw new Error(await openRes.text().catch(() => 'Failed to open project'));
-    }
-
-    const openResult = await openRes.json();
-    // Use returned state directly — no extra fetch
-    const freshState = openResult.state || await (await fetch('/protoclaw/workspace_state?agentId=' + encodeURIComponent(currentAgent.id))).json();
-    updateAgentWorkspaceState(currentAgent.id, freshState);
-    // 「打开目录」是显式目录选择：回到目录默认集合（清除可能的项目目标）
-    setPhBrowsingTarget(currentAgent.id, {
-      type: 'dir',
-      id: 'dir:' + String(chosenPath).replace(/\\/g, '/').toLowerCase(),
+    const result = await response.json();
+    if (!response.ok || !result?.openDirectory) throw new Error(result?.error || 'Failed to register directory');
+    if (!isCurrent()) return;
+    updateAgentWorkspaceState(agent.id, result.state);
+    return enterPhTarget(agent, {
+      type: 'dir', id: phDirIdOf(result.openDirectory), openDirectory: result.openDirectory,
     });
-    // 多选状态随导航作废（状态不跨目录/归属泄漏）
-    phSessionMoveReset();
-
-    // 目录会话列表首屏（按目录切片拉取）
-    const loaded = await phLoadProjectSessions(chosenPath);
-    if (!loaded) {
-      setLastRenderedWorkspaceHtml('');
-      window.renderCurrentMainView();
-    }
   } catch (error) {
-    console.error('Failed to open project:', error);
-    window.alert((getCurrentLanguage() === 'zh' ? '打开目录失败：' : 'Failed to open directory: ') + (error?.message || error));
-    setLastRenderedWorkspaceHtml('');
-    window.renderCurrentMainView();
+    if (isCurrent()) window.alert((getCurrentLanguage() === 'zh' ? '打开目录失败：' : 'Failed to open directory: ') + (error?.message || error));
   }
 };
 
-export const phSwitchProject = async (projectId) => {
-  const currentAgent = window.getCurrentAgentRecord();
-  if (!currentAgent || !window.isPhStyleWorkspaceAgent(currentAgent)) {
-    return;
-  }
-
-  // 选中即收起菜单与子菜单：切换是异步的（fetch + 重渲染），不能依赖
-  // 悬停超时/点击兜底——浮动面板在重渲染窗口内可见会闪现（见
-  // _phCloseDirectorySubmenus 的顺序说明）。
+export const phSwitchProject = async (projectId, sidebarDirectory = '') => {
+  const agent = window.getCurrentAgentRecord();
+  if (!agent || !window.isPhStyleWorkspaceAgent(agent)) return;
+  const isCurrent = beginPhNavigation(agent.id);
+  // Close immediately, including when resolving a target requires a read.
   document.querySelectorAll('.ph-project-dropdown.open').forEach((item) => item.classList.remove('open'));
   _phCloseDirectorySubmenus();
 
-  // 项目目标（ticket 045，prj_* 稳定身份）：纯前端浏览目标切换 + 按项目
-  // 过滤拉取会话切片。不调用 ph_project/switch（那是目录身份的 workspace
-  // 目录切换），也不改变 workspace_state.openDirectory——项目选择不被
-  // 目录轮询覆盖，靠 typed target 持久化保证。
   if (String(projectId || '').startsWith('prj_')) {
-    const entity = (phProjectEntities.projects || [])
-      .find((p) => p.id === projectId) || null;
-    // 元数据未加载完：不退回另一个目标（契约），先补拉实体再继续
-    if (!entity) {
-      await ensurePhProjectEntitiesLoaded();
-    }
-    const resolved = (phProjectEntities.projects || [])
-      .find((p) => p.id === projectId) || null;
-    if (!resolved) {
-      window.alert((getCurrentLanguage() === 'zh' ? '项目不存在：' : 'Project not found: ') + projectId);
+    if (!phProjectEntities.loaded) await ensurePhProjectEntitiesLoaded();
+    if (!isCurrent()) return;
+    const project = phProjectEntities.projects.find((p) => p.id === projectId && !p.archived);
+    if (project) return enterPhTarget(agent, { type: 'project', id: projectId });
+  } else {
+    const bucket = getProgrammingHelperProjects(agent).find((p) => p.id === projectId);
+    if (bucket?.remoteOnly && !sidebarDirectory) {
+      // A remote history bucket is a temporary view, not a local directory.
+      setPhSurfaceViewProjectId(projectId);
+      markSidebarAuthoritativeMutation();
+      resetPhNavigationControls();
+      window.renderCurrentMainView();
       return;
     }
-    // 目录决定位置：跨目录项目（左侧目录树二级进入）先把工作区目录切到
-    // 项目绑定目录——仅当该目录已在目录注册表（workspace phProjects）里；
-    // 项目绑定目录（含托管）不写目录注册表，位置随项目目标视图寻址。
-    const wsStateNow = getAgentWorkspaceState(currentAgent) || {};
-    const normDir = (dir) => String(dir || '').replace(/\\/g, '/').toLowerCase();
-    const entityDirNorm = normDir(resolved.openDirectory);
-    const wsDirNorm = normDir(wsStateNow.openDirectory);
-    const registryDirs = (Array.isArray(wsStateNow.phProjects) ? wsStateNow.phProjects : [])
-      .map((p) => normDir(p?.openDirectory)).filter(Boolean);
-    if (entityDirNorm && entityDirNorm !== wsDirNorm && registryDirs.includes(entityDirNorm)) {
-      try {
-        const dirSwitchRes = await fetch('/protoclaw/ph_project/switch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId: currentAgent.id, projectId: 'dir:' + entityDirNorm }),
-        });
-        if (!dirSwitchRes.ok) {
-          throw new Error(await dirSwitchRes.text().catch(() => 'Failed to switch directory'));
-        }
-        const dirSwitchResult = await dirSwitchRes.json();
-        const freshDirState = dirSwitchResult.state
-          || await (await fetch('/protoclaw/workspace_state?agentId=' + encodeURIComponent(currentAgent.id))).json();
-        updateAgentWorkspaceState(currentAgent.id, freshDirState);
-      } catch (error) {
-        console.error('Failed to switch directory for project:', error);
-        window.alert((getCurrentLanguage() === 'zh' ? '切换目录失败：' : 'Failed to switch directory: ') + (error?.message || error));
-        return;
-      }
-    }
-    setPhBrowsingTarget(currentAgent.id, { type: 'project', id: projectId });
-    setPhSurfaceViewProjectId(null);
-    // 多选状态随归属切换作废（状态不跨目录/归属泄漏）
-    phSessionMoveReset();
-    phSessionUi.phSearchQuery = '';
-    if (phSessionUi._phSearchTimer) { clearTimeout(phSessionUi._phSearchTimer); phSessionUi._phSearchTimer = null; }
-    if (typeof phSearchResetState === 'function') phSearchResetState();
-    const loaded = await phLoadProjectSessions({ projectId });
-    if (!loaded) {
-      setLastRenderedWorkspaceHtml('');
-      window.renderCurrentMainView();
-    }
-    return;
+    const directory = getPhDirectoryNavigationList(agent).find((d) => d.id === projectId);
+    // A live local sidebar group can refer to a directory outside the loaded slice.
+    const openDirectory = sidebarDirectory && phDirIdOf(sidebarDirectory) === projectId
+      ? sidebarDirectory : directory?.openDirectory;
+    if (openDirectory) return enterPhTarget(agent, { type: 'dir', id: projectId, openDirectory });
   }
-
-  // 远程独有项目（ADR-0012 决策 1）：仅切换 surface 视图，不改变本地工作区
-  // 目录——本地 ph_project/switch 会把工作区切到远程路径，属错误语义。
-  // 守卫迁移（能力驱动）：门控问题从「这是远程桶吗」改为「本地工作区切换
-  // 这个动作的能力可用吗」——按项目本地宿主身份查询能力矩阵（本地身份恒
-  // 可用；能力不可用即保持视图切换路由）。remoteOnly 桶的目录仅存在于
-  // 远程主机、没有本地宿主：这是真本地事实而非能力位（原则：不造伪能力
-  // 位），桶标记仅作数据描述保留，经数据层 getProjectLocalHostAgentId
-  // 解析（见 project-data.js），与能力不可用同样走视图切换。
-  // 视图覆盖标记（phSurfaceViewProjectId）属纯视图逻辑，不属能力语义，照旧设置。
-  const projects = getProgrammingHelperProjects(currentAgent);
-  const targetProject = projects.find((p) => p.id === projectId) || null;
-  const localHostAgentId = getProjectLocalHostAgentId(targetProject, currentAgent.id);
-  const canSwitchLocalWorkspace = localHostAgentId !== ''
-    && window.RemoteConnections?.capabilityFor?.(localHostAgentId, 'write') !== false;
-  if (targetProject && !canSwitchLocalWorkspace) {
-    setPhSurfaceViewProjectId(projectId);
-    phSessionUi.phSearchQuery = '';
-    if (phSessionUi._phSearchTimer) { clearTimeout(phSessionUi._phSearchTimer); phSessionUi._phSearchTimer = null; }
-    // 搜索结果/范围/分页等模块状态一并作废（身份已随项目切换漂移）
-    if (typeof phSearchResetState === 'function') phSearchResetState();
-    setLastRenderedWorkspaceHtml('');
-    window.renderCurrentMainView();
-    return;
-  }
-  setPhSurfaceViewProjectId(null);
-
-  // 项目绑定目录（含托管，不在目录注册表）：纯视图导航——目录清单收录项目
-  // 绑定目录，但选择它不写 workspace_state、不进目录注册表、不触发
-  // ph_project/switch（switch 会把目录 upsert 进旧目录 state / docset 同步）。
-  // 目录会话仍按 projectDir 切片正常呈现。
-  if (!targetProject) {
-    const normDirId = (dir) => 'dir:' + String(dir || '').replace(/\\/g, '/').toLowerCase();
-    const boundEntity = (phProjectEntities.projects || [])
-      .find((p) => !p.archived && p.openDirectory && normDirId(p.openDirectory) === projectId);
-    if (boundEntity) {
-      setPhBrowsingTarget(currentAgent.id, { type: 'dir', id: projectId });
-      phSessionUi.phSearchQuery = '';
-      if (phSessionUi._phSearchTimer) { clearTimeout(phSessionUi._phSearchTimer); phSessionUi._phSearchTimer = null; }
-      if (typeof phSearchResetState === 'function') phSearchResetState();
-      phSessionMoveReset();
-      const loaded = await phLoadProjectSessions({ projectDir: boundEntity.openDirectory });
-      if (!loaded) {
-        setLastRenderedWorkspaceHtml('');
-        window.renderCurrentMainView();
-      }
-      return;
-    }
-    // 未知目录 id（既非注册目录桶也非项目绑定目录）：落入下方旧路径，
-    // 服务端显式拒绝（alert），不静默 fallback。
-  }
-
-  try {
-    const switchRes = await fetch('/protoclaw/ph_project/switch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agentId: currentAgent.id, projectId }),
-    });
-    if (!switchRes.ok) {
-      throw new Error(await switchRes.text().catch(() => 'Failed to switch project'));
-    }
-
-    const switchResult = await switchRes.json();
-    // Use returned state directly — no extra fetch
-    const freshState = switchResult.state || await (await fetch('/protoclaw/workspace_state?agentId=' + encodeURIComponent(currentAgent.id))).json();
-    updateAgentWorkspaceState(currentAgent.id, freshState);
-    // 目录切换也是显式选择：记录 typed target（ticket 045），轮询的
-    // workspace_state 更新不再反向改写浏览目标。
-    setPhBrowsingTarget(currentAgent.id, { type: 'dir', id: projectId });
-
-    // Close dropdown（双选择器并存：收起全部打开的下拉）
-      document.querySelectorAll('.ph-project-dropdown.open').forEach((item) => item.classList.remove('open'));
-      _phCloseDirectorySubmenus();
-
-      // Clear search state on project switch
-    phSessionUi.phSearchQuery = '';
-    if (phSessionUi._phSearchTimer) { clearTimeout(phSessionUi._phSearchTimer); phSessionUi._phSearchTimer = null; }
-    // 搜索结果/范围/分页等模块状态一并作废（身份已随项目切换漂移）
-    if (typeof phSearchResetState === 'function') phSearchResetState();
-    // 多选状态随目录切换作废（状态不跨目录/归属泄漏）
-    phSessionMoveReset();
-
-    // 会话列表按项目分页：切换后拉取新项目首屏（替换旧项目切片）
-    const switched = await phLoadProjectSessions(targetProject?.openDirectory || freshState?.openDirectory || '');
-    if (!switched) {
-      setLastRenderedWorkspaceHtml('');
-      window.renderCurrentMainView();
-    }
-  } catch (error) {
-    console.error('Failed to switch project:', error);
-    window.alert((getCurrentLanguage() === 'zh' ? '切换项目失败：' : 'Failed to switch project: ') + (error?.message || error));
-  }
+  window.alert((getCurrentLanguage() === 'zh' ? '目录或项目不存在：' : 'Directory or project not found: ') + projectId);
 };
 
 // ── 会话列表分页加载（项目切片）────────────────────────────────────
@@ -490,6 +367,11 @@ function _phBrowsingOwnershipParams(agent) {
   return getPhSessionOwnershipParams(agent);
 }
 
+function samePhOwnership(a, b) {
+  if (a.projectId || b.projectId) return a.projectId === b.projectId;
+  return phDirIdOf(a.projectDir) === phDirIdOf(b.projectDir);
+}
+
 export async function phLoadProjectSessions(target) {
   const agent = window.getCurrentAgentRecord();
   if (!agent || typeof window.isPhStyleWorkspaceAgent !== 'function' || !window.isPhStyleWorkspaceAgent(agent)) return false;
@@ -497,8 +379,17 @@ export async function phLoadProjectSessions(target) {
   const ownership = typeof target === 'string'
     ? { projectDir: target }
     : { projectId: String(target?.projectId || '').trim(), projectDir: String(target?.projectDir || '').trim() };
+  if (!(ownership.projectId || ownership.projectDir) || getPhSurfaceViewProjectId()
+    || !samePhOwnership(ownership, _phBrowsingOwnershipParams(agent))) return false;
+  const request = ++phSessionPageRequest;
+  const epoch = _navigationGuardEpoch;
+  const isCurrent = () => request === phSessionPageRequest && epoch === _navigationGuardEpoch
+    && window.getCurrentAgentRecord()?.id === agent.id
+    && !getPhSurfaceViewProjectId()
+    && samePhOwnership(ownership, _phBrowsingOwnershipParams(window.getCurrentAgentRecord()));
   try {
     const fresh = await phFetchSessionsPage(agent.id, { ...ownership, offset: 0, limit: 60 });
+    if (!isCurrent()) return false;
     // unchanged 短路响应不带切片内容，不能据此替换 membership
     if (fresh && fresh.unchanged !== true) {
       // 项目/目录切换 = membership 全量替换：不保留旧归属的乐观条目与已加载段
@@ -589,6 +480,12 @@ export const phLoadMoreSessions = async () => {
   const agent = window.getCurrentAgentRecord();
   if (!agent || typeof window.isPhStyleWorkspaceAgent !== 'function' || !window.isPhStyleWorkspaceAgent(agent)) return;
   const ws = agent.workspace_sessions;
+  const ownership = _phBrowsingOwnershipParams(agent);
+  if (getPhSurfaceViewProjectId() || !samePhOwnership(ownership, {
+    projectId: ws?.sessionProjectId || '', projectDir: ws?.sessionProjectDir || '',
+  })) return;
+  const epoch = _navigationGuardEpoch;
+  const request = phSessionPageRequest;
   const loadedCount = Array.isArray(ws?.sessions) ? ws.sessions.length : 0;
   const total = Number(ws?.sessionTotal);
   if (Number.isFinite(total) && loadedCount >= total) return;
@@ -602,12 +499,15 @@ export const phLoadMoreSessions = async () => {
   try {
     // 加载更多沿用当前浏览目标的归属过滤（项目切片 / 目录切片，045）
     const fresh = await phFetchSessionsPage(agent.id, {
-      ..._phBrowsingOwnershipParams(agent),
+      ...ownership,
       offset: loadedCount,
       limit: 60,
     });
+    const current = window.getCurrentAgentRecord();
+    if (epoch !== _navigationGuardEpoch || request !== phSessionPageRequest || current?.id !== agent.id
+      || getPhSurfaceViewProjectId() || !samePhOwnership(ownership, _phBrowsingOwnershipParams(current))) return;
     if (fresh && fresh.unchanged !== true) {
-      const merged = mergeWorkspaceSessionSnapshots(ws, fresh, agent.id);
+      const merged = mergeWorkspaceSessionSnapshots(current.workspace_sessions, fresh, agent.id);
       updateAgentRecord(agent.id, { workspace_sessions: merged });
       // 原地同步列表区：surface 骨架（目录切换下拉 / 子菜单浮窗 / 搜索
       // 输入态）不重建；同步失败回退既有全量渲染路径。
@@ -999,6 +899,7 @@ export const phOpenNewProjectDialog = () => {
       return;
     }
     submitBtn.disabled = true;
+    const isCurrent = beginPhNavigation(currentAgent.id);
     try {
       const response = await fetch('/protoclaw/ph_project/project_create', {
         method: 'POST',
@@ -1016,14 +917,8 @@ export const phOpenNewProjectDialog = () => {
       // 创建即显式进入该项目：刷新实体缓存 → typed target → 项目会话切片。
       // 目标项目隐含其绑定目录，两个选择器随之同步。
       await ensurePhProjectEntitiesLoaded(true);
-      setPhBrowsingTarget(currentAgent.id, { type: 'project', id: payload.project.id });
-      phSessionMoveReset();
       close();
-      const loaded = await phLoadProjectSessions({ projectId: payload.project.id });
-      if (!loaded) {
-        setLastRenderedWorkspaceHtml('');
-        window.renderCurrentMainView();
-      }
+      if (isCurrent()) await enterPhTarget(currentAgent, { type: 'project', id: payload.project.id });
     } catch (error) {
       submitBtn.disabled = false;
       errorEl.textContent = (isZh ? '创建失败：' : 'Failed to create: ') + (error?.message || error);
@@ -1148,7 +1043,9 @@ export const phSetProcessMode = async (processMode) => {
 // - 删除：同归档的目标回退，另有影响预览 + 二次明确确认（输入项目名）。
 
 async function _phManageRefreshViews(affectedProjectId, { browsingInvalidated = false } = {}) {
+  const epoch = _navigationGuardEpoch;
   await ensurePhProjectEntitiesLoaded(true);
+  if (epoch !== _navigationGuardEpoch) return;
   const agent = window.getCurrentAgentRecord();
   if (!agent) {
     setLastRenderedWorkspaceHtml('');

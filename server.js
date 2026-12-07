@@ -1274,81 +1274,23 @@ app.post('/protoclaw/assembly_runtime/stop', express.json(), async (req, res, ne
 });
 
 
-app.post('/protoclaw/ph_project/open', express.json(), async (req, res, next) => {
+// Directory registration, not navigation. Serialize catalog updates so two
+// concurrent opens can both register without overwriting each other's entries.
+let phDirectoryRegistration = Promise.resolve();
+app.post(['/protoclaw/ph_project/open', '/protoclaw/ph_project/add'], express.json(), async (req, res, next) => {
   try {
     const agentId = typeof req.body?.agentId === 'string' ? req.body.agentId.trim() : 'programming-helper';
     if (!PH_STYLE_WORKSPACE_AGENT_IDS.has(agentId)) {
       return res.status(400).json({ error: `agentId is not supported for ph_project: ${agentId}` });
     }
-    const rawDirectory = typeof req.body?.openDirectory === 'string' ? req.body.openDirectory.trim() : '';
-    if (!rawDirectory) {
-      return res.status(400).json({ error: 'openDirectory is required' });
-    }
-    // Resolve actual filesystem casing so display matches the real directory name.
-    // On Windows the directory picker may return a lowercased path.
-    const openDirectory = await resolvePhProjectDirectory(rawDirectory);
-    const timestamp = new Date().toISOString();
-    const state = await readWorkspaceState(agentId);
-    // Add to phProjects if not already there
-    const nextState = upsertWorkspacePhProject(state, { openDirectory }, timestamp);
-    // Set as active project
-    nextState.openDirectory = openDirectory;
-    await writeWorkspaceState(agentId, nextState);
-    res.json({ ok: true, state: nextState });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post('/protoclaw/ph_project/switch', express.json(), async (req, res, next) => {
-  try {
-    const agentId = typeof req.body?.agentId === 'string' ? req.body.agentId.trim() : 'programming-helper';
-    if (!PH_STYLE_WORKSPACE_AGENT_IDS.has(agentId)) {
-      return res.status(400).json({ error: `agentId is not supported for ph_project: ${agentId}` });
-    }
-    const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
-    if (!projectId || !projectId.startsWith('dir:')) {
-      return res.status(400).json({ error: 'Valid projectId (dir:...) is required' });
-    }
-    const rawDirectory = projectId.slice(4);
-    const timestamp = new Date().toISOString();
-    const state = await readWorkspaceState(agentId);
-    // Prefer the stored openDirectory (preserves original casing) over the
-    // ID-derived path (which is always lowercased).
-    const stored = Array.isArray(state.phProjects)
-      ? state.phProjects.find((p) => p?.id === projectId)
-      : null;
-    let openDirectory = stored?.openDirectory || rawDirectory;
-    // Resolve actual filesystem casing for paths that were stored lowercased;
-    // reject paths that no longer exist (the switch fallback is id-derived and
-    // lowercased — never invent a project directory that is not on disk).
-    openDirectory = await resolvePhProjectDirectory(openDirectory);
-    // Ensure the project exists in phProjects
-    const nextState = upsertWorkspacePhProject(state, { openDirectory }, timestamp);
-    nextState.openDirectory = openDirectory;
-    await writeWorkspaceState(agentId, nextState);
-    res.json({ ok: true, state: nextState });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post('/protoclaw/ph_project/add', express.json(), async (req, res, next) => {
-  try {
-    const agentId = typeof req.body?.agentId === 'string' ? req.body.agentId.trim() : 'programming-helper';
-    if (!PH_STYLE_WORKSPACE_AGENT_IDS.has(agentId)) {
-      return res.status(400).json({ error: `agentId is not supported for ph_project: ${agentId}` });
-    }
-    const rawDirectory = typeof req.body?.openDirectory === 'string' ? req.body.openDirectory.trim() : '';
-    if (!rawDirectory) {
-      return res.status(400).json({ error: 'openDirectory is required' });
-    }
-    const openDirectory = await resolvePhProjectDirectory(rawDirectory);
-    const timestamp = new Date().toISOString();
-    const state = await readWorkspaceState(agentId);
-    const nextState = upsertWorkspacePhProject(state, { openDirectory }, timestamp);
-    await writeWorkspaceState(agentId, nextState);
-    res.json({ ok: true });
+    const openDirectory = await resolvePhProjectDirectory(req.body?.openDirectory);
+    const registration = phDirectoryRegistration.then(async () => {
+      const state = await readWorkspaceState(agentId);
+      const { phProjects } = upsertWorkspacePhProject(state, { openDirectory }, new Date().toISOString());
+      return writeWorkspaceState(agentId, { phProjects });
+    });
+    phDirectoryRegistration = registration.catch(() => {});
+    res.json({ ok: true, openDirectory, state: await registration });
   } catch (error) {
     next(error);
   }

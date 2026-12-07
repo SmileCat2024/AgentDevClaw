@@ -370,8 +370,8 @@ test('时序证据与兼容桥面：classic 相零触达，模块执行后逐键
     const dirBucket = buckets.find((bucket) => bucket.id === 'dir:/w/alpha');
     assert.ok(dirBucket, '目录桶存在');
     assert.equal(dirBucket.type, 'directory');
-    assert.deepEqual(dirBucket.sessions.map((s) => s.id), ['s-dir-1', 's-prj-1']);
-    assert.equal(dirBucket.conversationCount, 2);
+    assert.deepEqual(dirBucket.sessions.map((s) => s.id), ['s-dir-1'], '项目会话不进入目录集合');
+    assert.equal(dirBucket.conversationCount, 1);
     assert.equal(buckets.some((bucket) => bucket.id === 'prj_1'), false, '实体未加载无项目桶');
   });
 });
@@ -420,7 +420,7 @@ test('project-data：浏览目标、目录导航、归属参数与记录写入�
     // updateAgentWorkspaceState 的桥已注销（ESM 消费方改 import）：直接经命名导出写
     data.updateAgentWorkspaceState('programming-helper', { openDirectory: '/w/delta', forms: {}, updatedAt: null });
     assert.equal(c.read('allAgents[0].workspace_state.openDirectory'), '/w/delta');
-    assert.equal(data.getPhBrowsingTarget(c.read('allAgents[0]')).openDirectory, '/w/delta');
+    assert.equal(data.getPhBrowsingTarget(c.read('allAgents[0]')).openDirectory, '/w/alpha', 'workspace state updates do not pick a new browsing target');
   });
 });
 

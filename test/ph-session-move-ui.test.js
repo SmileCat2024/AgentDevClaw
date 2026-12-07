@@ -598,8 +598,7 @@ describe('移动 — 多选状态生命周期', () => {
       assert.equal(s.move.phSessionMove.selected.size, 1);
       const switched = s.actions.phSwitchProject('dir:d:/shared');
       await flush();
-      const switchReq = s.requests.find((r) => r.url === '/protoclaw/ph_project/switch');
-      await resolveAt(s, switchReq, { state: { openDirectory: 'D:/shared', phProjects: [{ openDirectory: 'D:/shared' }] } });
+      assert.ok(!s.requests.some((r) => r.url === '/protoclaw/ph_project/switch'));
       const sliceReq = s.requests.find((r) => r.url.includes('/protoclaw/prebuilt_sessions'));
       await resolveAt(s, sliceReq, DIR_SLICE(['s1', 's2']));
       await switched;
