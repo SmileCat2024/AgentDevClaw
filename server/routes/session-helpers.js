@@ -15,7 +15,7 @@ import {
   getPrebuiltSessionFilePath,
   normalizeSessionMetadata, computeNextSessionNumber,
   findPrebuiltSessionRecordShared,
-  SESSION_TITLE_STATE, normalizeSessionTitleState, isPlaceholderTitledSession,
+  SESSION_TITLE_STATE, normalizeSessionTitleState,
 } from '../shared/session-access.js';
 import { getAgentRuntime, isManagedRuntimeRunning } from '../shared/agent-access.js';
 import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
@@ -36,8 +36,6 @@ import {
   resolveSessionModelFromRecord,
   buildFeatureSessionTitle,
   buildNamedSessionTitle,
-  selectEmptySessions,
-  resolvePostCleanupState,
   searchInTextPure,
   extractToolCallLabel,
   buildSessionTrimPreview,
@@ -69,8 +67,6 @@ export {
   extractTokenUsage,
   extractLastMessagePreview,
   resolveSessionModelFromRecord,
-  selectEmptySessions,
-  resolvePostCleanupState,
   searchInTextPure,
   extractToolCallLabel,
   buildSessionTrimPreview,
@@ -225,54 +221,6 @@ async function readSessionSnapshotForContinuity(agentId, sessionId) {
   } catch {
     return null;
   }
-}
-
-async function cleanupEmptySessions(agentId, { preserveInput = () => false } = {}) {
-  const index = await readSessionIndex(agentId);
-
-  // Build message count map for sessions still in the placeholder title state
-  const sessionMessageCounts = new Map();
-  for (const record of index.sessions) {
-    if (!isPlaceholderTitledSession(record)) continue;
-    const sessionPath = getPrebuiltSessionFilePath(agentId, record.id);
-    try {
-      const parsed = await readSessionSnapshotFile(sessionPath);
-      const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
-      sessionMessageCounts.set(record.id, { messageCount: messages.length, fileExists: true });
-    } catch {
-      // File missing or corrupt — leave out of map; selectEmptySessions will mark it
-    }
-  }
-
-  const candidates = selectEmptySessions(index.sessions, sessionMessageCounts).filter(id => !preserveInput(id));
-  if (candidates.length === 0) return 0;
-  const toDelete = [];
-  for (const id of candidates) {
-    if (!assertSessionDeletable) {
-      toDelete.push(id);
-      continue;
-    }
-    try {
-      await assertSessionDeletable(agentId, id);
-      toDelete.push(id);
-    } catch (error) {
-      console.warn(`[sessions] session deletion guard failed for ${id}:`, error?.message || error);
-    }
-  }
-  if (toDelete.length === 0) return 0;
-
-  await updateSessionIndex(agentId, (current) => {
-    const currentIds = new Set(current.sessions.map((session) => session.id));
-    const stillPresent = toDelete.filter((id) => currentIds.has(id));
-    return stillPresent.length > 0 ? resolvePostCleanupState(current, stillPresent) : current;
-  });
-
-  for (const id of toDelete) {
-    await fs.rm(getPrebuiltSessionFilePath(agentId, id), { force: true }).catch(e => console.warn(e));
-  }
-
-  console.log(`[sessions] cleaned up ${toDelete.length} empty session(s) for ${agentId}: ${toDelete.join(', ')}`);
-  return toDelete.length;
 }
 
 // 侧栏投影缓存：PH 索引可达数千会话，秒级轮询（get_connected_agents 与
@@ -1175,7 +1123,6 @@ async function resolveContextLength(agentId) {
     ensureSearchIndex,
     searchInText,
     searchSessionsContent,
-    cleanupEmptySessions,
     listPrebuiltSessions,
     updateSessionIndex,
     createPrebuiltSession,

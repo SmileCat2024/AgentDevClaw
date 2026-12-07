@@ -442,10 +442,6 @@ const sessionHelpers = createSessionHelpers({
   enrichAgent,
   startManagedAgent,
   waitForManagedRuntimeReady,
-  // 启动期空会话清理的线程收口：head 会话被清理时关闭其线程（与 delete
-  // 路由的 onSessionDeleted 同一事实；thread-integration 内部判定非 head /
-  // 无线程为 no-op，纯会话零影响）
-  onSessionDeleted: (agentId, sessionId) => getThreadIntegration().onSessionDeleted(agentId, sessionId),
   getInflightDeleteSessionIds,
   // 启动后首次读取触发的一次性回填（ADR-0062 决策 2/4）。
   ensureAgentListReady: (agentId) => sessionReconcile.ensureAgentListReady(agentId),
@@ -457,7 +453,7 @@ const {
   buildSessionTrimPreview,
   getSearchIndexPath, loadPersistentSearchIndex, savePersistentSearchIndex,
   extractSessionSearchText, ensureSearchIndex, searchInText, searchSessionsContent,
-  cleanupEmptySessions, listPrebuiltSessions,
+  listPrebuiltSessions,
   createPrebuiltSession, activatePrebuiltSession, deletePrebuiltSession,
   archivePrebuiltSession, tagPrebuiltSessionTodo, requirePrebuiltSessionRecord,
   findPrebuiltSessionRecordShared,
@@ -2282,17 +2278,6 @@ async function main() {
   prepareScheduledInputsOnBoot();
   // 启动期归档对账 + legacy 输入接管 + 到期调度输入取消合并为一段。
   markPhase('startup-archive-and-legacy-input');
-
-  // One-time cleanup of stale empty sessions from previous runs.
-  // Only runs at startup — never during normal operation.
-  for (const agentId of WORKSPACE_SESSION_AGENT_IDS) {
-    try {
-      await cleanupEmptySessions(agentId, { preserveInput: sessionId => manualStop.hasPendingSessionInput(agentId, sessionId) });
-    } catch (err) {
-      console.warn(`[sessions] startup cleanup failed for ${agentId}:`, err.message);
-    }
-  }
-  markPhase('empty-session-cleanup');
 
   // 初始化 crash recovery 缓存：读取上次异常关闭时的 open-sessions → 内存，然后清空文件
   for (const agentId of WORKSPACE_SESSION_AGENT_IDS) {

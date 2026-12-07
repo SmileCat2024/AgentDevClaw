@@ -17,7 +17,6 @@
  * - runtime 不在 → 唤起被调用，唤起成功后指令投递
  * - 唤起失败 → 指令仍入箱（幂等语义不变），响应带 runtimeWake 失败详情
  * - ensureHeadRuntime 未注入 → 旧行为（不唤起），向后兼容
- * - cleanupEmptySessions 线程收口：head 会话被启动清理删除时关闭线程
  */
 
 import { test, describe, before, after } from 'node:test';
@@ -328,26 +327,5 @@ describe('deliver 端点 — runtime_not_accepting 恢复闸', () => {
     assert.equal(getDeliverCalls(), 1);
     assert.equal(res.body.reason, 'runtime_not_accepting');
     assert.equal(res.body.runtimeWake, undefined);
-  });
-});
-
-describe('cleanupEmptySessions — 线程收口钩子', () => {
-  // cleanupEmptySessions 直接 fs.rm 删文件，历史上绕过删除前置守卫，
-  // 制造过孤儿线程（head 已删、线程 open、pending 指令永久滞留）。
-  // 这里验证 ctx.assertSessionDeletable 在每个被删会话上被调用。
-  test('每个被清理的空会话都触发线程收口钩子', async () => {
-    // 直接验证依赖注入契约：ctx.assertSessionDeletable 存在时按会话调用
-    const { createSessionHelpers } = await import('../server/routes/session-helpers.js');
-    assert.ok(createSessionHelpers, 'createSessionHelpers exportable');
-    // 模块级单测：ctx 不传 assertSessionDeletable 时不炸（向后兼容）
-    const harness = createSessionHelpers({
-      readWorkspaceState: async () => ({}),
-      writeWorkspaceState: async () => ({}),
-      discoverAgents: async () => [],
-      enrichAgent: async (x) => x,
-      startManagedAgent: async () => ({}),
-      waitForManagedRuntimeReady: async () => null,
-    });
-    assert.ok(harness.cleanupEmptySessions);
   });
 });

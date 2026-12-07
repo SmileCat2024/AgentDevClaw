@@ -117,7 +117,7 @@ const EXPECTED_HELPER_KEYS = [
   'buildSessionTrimPreview', 'buildSessionTrimMessagePreview', 'estimatePreambleCharCount',
   'getSearchIndexPath', 'loadPersistentSearchIndex', 'savePersistentSearchIndex',
   'extractSessionSearchText', 'ensureSearchIndex', 'searchInText', 'searchSessionsContent',
-  'cleanupEmptySessions', 'listPrebuiltSessions',
+  'listPrebuiltSessions',
   'createPrebuiltSession', 'activatePrebuiltSession', 'deletePrebuiltSession',
   'archivePrebuiltSession', 'tagPrebuiltSessionTodo', 'setSessionHasSummary', 'requirePrebuiltSessionRecord',
   'resolvePrebuiltSessionOwner', 'requirePrebuiltAgentForRuntime',

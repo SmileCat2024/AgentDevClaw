@@ -11,7 +11,6 @@ import { DEFAULT_COMPRESS_RATIO } from '../shared/constants.js';
 import {
   normalizeSessionMetadata,
   getPrebuiltSessionFilePath,
-  isPlaceholderTitledSession,
   normalizeSessionTitleState,
   buildSessionTitle,
 } from '../shared/session-access.js';
@@ -171,58 +170,6 @@ export function resolveSessionModelFromRecord(record, modelInfoMap) {
     contextLength: persistedCL || fallbackModelInfo.contextLength || null,
     compressRatio: persistedCR || fallbackModelInfo.compressRatio || DEFAULT_COMPRESS_RATIO,
   };
-}
-
-/**
- * Determine which sessions are eligible for cleanup.
- *
- * Only targets sessions still in the placeholder title state that have zero
- * messages or whose session file is missing/corrupt. The state comes from the
- * structured `titleState` field (ADR-0041) — the placeholder text itself is
- * display-only and never a business condition.
- *
- * Extracted from cleanupEmptySessions for testability.
- *
- * @param {Array} sessions - session index records
- * @param {Map} sessionMessageCounts - Map<sessionId, {messageCount, fileExists}>
- *   Sessions not in the map are treated as "file missing" and selected for deletion.
- * @returns {string[]} session IDs to delete
- */
-export function selectEmptySessions(sessions, sessionMessageCounts) {
-  const toDelete = [];
-  for (const record of sessions) {
-    if (!isPlaceholderTitledSession(record)) continue;
-    const info = sessionMessageCounts.get(record.id);
-    if (!info) {
-      toDelete.push(record.id);
-      continue;
-    }
-    if (info.messageCount === 0) {
-      toDelete.push(record.id);
-    }
-  }
-  return toDelete;
-}
-
-/**
- * Compute the updated index state after removing sessions.
- * If the active session is deleted, shifts to the first remaining session.
- *
- * Extracted from cleanupEmptySessions for testability.
- *
- * @param {object} index - { activeSessionId, sessions }
- * @param {string[]} toDelete - session IDs to remove
- * @returns {object} updated { activeSessionId, sessions }
- */
-export function resolvePostCleanupState(index, toDelete) {
-  if (toDelete.length === 0) return index;
-  const deleteSet = new Set(toDelete);
-  let nextActiveId = index.activeSessionId;
-  const remaining = index.sessions.filter((s) => !deleteSet.has(s.id));
-  if (deleteSet.has(nextActiveId)) {
-    nextActiveId = remaining[0]?.id ?? null;
-  }
-  return { activeSessionId: nextActiveId, sessions: remaining };
 }
 
 // ── searchInText (pure function, exported for testing) ────────────

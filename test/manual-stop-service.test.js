@@ -37,7 +37,6 @@ test('startup imports owned unleased legacy input once and does not execute ambi
     await next.importLegacyInputs(options);
     assert.equal(await readFile(path, 'utf8'), old);
     assert.match(warnings[0][1], /2 input\(s\)/);
-    assert.equal(next.hasPendingSessionInput('app', 's'), true);
     const binding = next.bind(runtime('s'), 'replacement');
     const box = next.mailbox(binding.viewerId, identity(binding));
     assert.deepEqual(box.list().map(row => row.text), ['safe']);
@@ -46,7 +45,6 @@ test('startup imports owned unleased legacy input once and does not execute ambi
     assert.equal(box.confirm(input.inputLease), true);
     await next.importLegacyInputs(options);
     assert.deepEqual(box.list(), []);
-    assert.equal(next.hasPendingSessionInput('app', 's'), false);
     const payload = { text: 'retry', idempotencyKey: 'stable-key' };
     assert.equal(box.submit(payload).delivery, 'queued');
     assert.equal(box.submit(payload).duplicate, true);

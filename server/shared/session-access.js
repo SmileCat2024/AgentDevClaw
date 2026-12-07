@@ -1164,9 +1164,8 @@ export function normalizeSessionTitleState(value) {
  *
  * 缺 `titleState` 的历史记录一律返回 false（来源未知）：它们的标题可能是旧版
  * 系统写入的占位文案，也可能是用户改过的名字，靠文本无法区分，因此不参与
- * 自动生成、不参与占位编号分配、不进入空会话清理。代价是升级前的遗留空会话
- * 不会被自动清理、目录内编号可能从 1 重新开始；这是"不猜"的确定代价，好过
- * 误删或误改用户的标题。
+ * 自动生成、不参与占位编号分配。目录内编号可能从 1 重新开始；这是"不猜"
+ * 的确定代价，好过误改用户的标题。
  */
 export function isPlaceholderTitledSession(record) {
   return normalizeSessionTitleState(record?.titleState) === SESSION_TITLE_STATE.PLACEHOLDER;
