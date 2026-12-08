@@ -310,6 +310,10 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
 
 `npm run check:frontend-globals`（[scripts/check-frontend-globals.mjs](scripts/check-frontend-globals.mjs)，挂在 `pretest:core` 自动执行）：扫描 public/ 下 classic script 的全局暴露面，与 [.frontend-globals-baseline.json](.frontend-globals-baseline.json) 对比。暴露键分两层——**state**（顶层 var/let/const 声明、`window._*` 赋值）新增直接 exit 1，是「全局状态区只减不增」纪律的机器化；**behavior**（顶层 function/class、非下划线 `window.*` 赋值）进台账提示不阻塞，随各域 ESM 化/注册表化从基线消退。两层新增都需显式 `--update-baseline` 固化并在提交说明写明理由；存量收敛后应修剪基线。`window.ClawFW` 下划线键直写仍由 ESLint 规则治理（owner 模块 + ratchet 清单），两者分工不重叠。
 
+## Lint 警告棘轮（ratchet）
+
+`npm run check:lint`（[scripts/check-lint-warnings.mjs](scripts/check-lint-warnings.mjs)，不挂前置钩子，提交前手动跑）：按 `eslint.config.js` 跑全仓 lint，错误必须为 0；警告按**规则**分别与 [.lint-warnings-baseline.json](.lint-warnings-baseline.json) 对比，任一规则的警告数超过基线、或基线里没有的规则出现警告，exit 1。按规则而不是只看总数封顶：总数不变可以是「清掉一类、新进另一类」换出来的。警告减少后用 `--update-baseline` 固化新水位（存在错误时拒绝更新）；要放宽某条规则的水位同样走显式更新，并在提交说明写明理由。与 `npm run lint` 的分工：后者只报告、不拦截，看报错细节用；前者是门禁。
+
 事件委托分发器（[modules/action-dispatcher.js](public/src/modules/action-dispatcher.js)，`window.ClawFW.actions`）：模板以 `data-action="域.动作"` + `data-args`（JSON 数组）声明行为，处理函数经注册表按名分发（click/change/input/dblclick/keydown 默认绑定），替代内联 `onclick="fn()"` 的全局函数依赖；`data-event` 属性限定元素响应的事件类型，避免 click 与 dblclick 双触发。新代码优先用分发器注册处理器；存量内联处理器随各域改造收编。与内联 `return false` 的语义差异：分发器层只做 preventDefault（stopPropagation 在 document 委托层无意义），头注有完整协议。
 
 前端插件宿主（[modules/claw-host.js](public/src/modules/claw-host.js)，`window.ClawHost`）：APP 界面以 ES 模块插件形式按需装载，不再依赖 index.html 静态标签。

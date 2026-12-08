@@ -1,0 +1,11 @@
+{
+  "(unused-directive)": 2,
+  "@typescript-eslint/no-unused-vars": 7,
+  "no-console": 36,
+  "no-empty": 68,
+  "no-restricted-syntax": 2,
+  "no-unused-vars": 299,
+  "no-useless-assignment": 48,
+  "no-var": 403,
+  "preserve-caught-error": 12
+}
