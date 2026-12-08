@@ -39,6 +39,8 @@ claw-desktop.exe（Tauri 主进程）
 
 发布形态从安装目录 `app/` 加载服务资源，优先使用随包 Node；开发形态从仓库加载，Node 缺失时取 PATH。桌面发布包在组装时生成带 `modulepreload` 的工作台 HTML，收到首个页面请求时直接读取该文件，不扫描前端模块。源码版仍按实时导入关系生成预加载提示；两种形态均可用 `CLAW_MODULEPRELOAD=0` 返回原始页面。端口沿用 `PORT`/`AGENTDEV_VIEWER_PORT`（默认 14200/2026）；动态端口分配尚未实现，见“边界与非目标”。
 
+`npm run pack:desktop` 在发布树内合并 `server.js` 及可静态解析的依赖，再用随包 Node 验证服务就绪、首屏响应和有序退出。框架包、网络代理依赖、Docker 和可选原生依赖保留为独立模块；动态发现的 Agent 与插件仍按原路径加载。合包只作用于桌面发布树，源码启动仍直接加载仓库里的 `server.js`。
+
 ## 状态
 
 | 状态 | 含义 |

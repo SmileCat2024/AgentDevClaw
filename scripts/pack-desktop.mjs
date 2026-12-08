@@ -11,7 +11,7 @@
 //   不需要的仓库目录）→ 18 包 tgz + 声明改写（根 dependencies 与
 //   features/* 子包的 core devDep）→ 干净 install → 构建 local-features /
 //   features → 无损瘦身（剥离构建期依赖与 node_modules 装饰文件）→ 拷贝
-//   node.exe → 隔离端口冒烟（health ready → POST shutdown → 进程退出）。
+//   node.exe → 合并发布树的服务端入口 → 隔离端口冒烟（health ready → POST shutdown → 进程退出）。
 //
 // staging 必须位于本仓库内部深层目录：features 构建的 linkLocalCore 与
 // check-agentdev-local 都按 <root>/../AgentDev 探测相邻框架仓库，staging
@@ -28,6 +28,7 @@ import { fileURLToPath } from 'url';
 import { FEATURE_DIRS } from './prebuilt-feature-dirs.mjs';
 import { killProcessTree } from '../server/shared/process-tree.js';
 import { writePackagedFirstPaintIndex } from '../server/shared/modulepreload.js';
+import { bundleDesktopServer } from './bundle-desktop-server.mjs';
 import { PACKAGE_DIR_OVERRIDES, tgzFileName, gunzipFileToBuffer, untarBufferToDir, sha256File } from './pack-tgz-lib.mjs';
 
 const root = resolve(fileURLToPath(import.meta.url), '..', '..');
@@ -235,7 +236,11 @@ async function main() {
   const nodeBin = await provisionPinnedNode(runtimeDir);
   await provisionPinnedNpm(runtimeDir);
 
-  // 11. 隔离端口冒烟：bundled node 直启 supervisor → health ready → shutdown → 退出
+  // 11. 仅替换发布树入口，宿主与子进程继续使用原有路径。
+  const { inputs, bytes, externalImports } = await timeAsync('服务端合包', () => bundleDesktopServer(stagingDir));
+  log(`server.js 合包: ${inputs} 个输入，${bytes} 字节；静态包外导入: ${externalImports.join(', ')}`);
+
+  // 12. 隔离端口冒烟：bundled node 直启 supervisor → health ready → shutdown → 退出
   await timeAsync('隔离端口冒烟', () => smoke(stagingDir, nodeBin));
 
   log('staging 组装完成');
