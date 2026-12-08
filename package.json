@@ -28,6 +28,7 @@
     "lint": "eslint .",
     "check:lint": "node scripts/check-lint-warnings.mjs",
     "check:cycles": "node scripts/check-import-cycles.mjs",
+    "audit:frontend-bridge": "node scripts/frontend-bridge-audit.mjs",
     "adv-docs:sync": "node scripts/sync-adv-docs.mjs",
     "build": "node scripts/build-all.mjs",
     "check:frontend-globals": "node scripts/check-frontend-globals.mjs",
