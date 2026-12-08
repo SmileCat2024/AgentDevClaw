@@ -8,9 +8,9 @@
  *
  * ## 相位：本文件必须最早求值（除了一个叶子状态模块）
  *
- * 41 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
+ * 40 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
  * agent-store / orchestration / session-view-storage / render-entry /
- * panel-layout-state / i18n-environment / call-interrupt）。kernel-state 契约里
+ * i18n-environment / call-interrupt）。kernel-state 契约里
  * 「域已认领时 defineKey 把初值经 impl.set 写进域状态」，因此注册相位必须早于
  * 那些域的 claim。迁入模块相后，这条时序由「本文件是最早求值的 module 入口」表达。
  *
@@ -136,7 +136,6 @@ window.KernelState.defineKey('render-entry', 'currentWorkspaceDocsetDetail', nul
 window.KernelState.defineKey('render-entry', 'currentProjectDocsetOpen', false);
 window.KernelState.defineKey('render-entry', 'currentProjectRequirementEdit', null);
 window.KernelState.defineKey('render-entry', 'currentProjectDocsetPage', 'requirement');
-window.KernelState.defineKey('panel-layout-state', 'featurePanelWidth', 460);
 window.KernelState.defineKey('i18n-environment', 'currentLanguage', localStorage.getItem('agentdev-language') || 'zh');
 const CHAT_PROCESS_VISIBILITY_KEY = 'agentdev-chat-show-process';
 function loadChatProcessVisibility() {

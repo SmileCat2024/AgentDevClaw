@@ -313,6 +313,12 @@ export const ESM_STATE_DOMAINS = {
       currentTheme: { read: 'getCurrentTheme', write: 'setCurrentTheme', readKind: 'getter' },
     },
   },
+  'panel-layout-state': {
+    module: 'public/src/modules/panel-layout-state.js',
+    keys: {
+      featurePanelWidth: { read: 'getFeaturePanelWidth', write: 'setFeaturePanelWidth', readKind: 'getter' },
+    },
+  },
 };
 
 /** 域状态键的模块信息；域或键缺席直接抛错（拼错的名字不会退化成 undefined）。 */
