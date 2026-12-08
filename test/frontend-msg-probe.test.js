@@ -238,6 +238,9 @@ async function withPollHarness({ initialMessages = [], overview = {}, messagesRe
     c.window.__poll = c.window.poll;
 
     c.window.__caseSeed = { initialMessages };
+    // 列表刷新时刻的 owner 是 agent-store 模块（已撤桥）：经集中注入入口写入，
+    // 不是 sandbox 里造一个同名普通全局。
+    await c.injectState('agent-store', 'lastAgentListRefreshAt', Date.now());
     c.read(`
       prebuiltSessionSwitchInFlight = false;
       _switchEpoch = 1;
@@ -261,7 +264,6 @@ async function withPollHarness({ initialMessages = [], overview = {}, messagesRe
       selectedFeatureName = null;
       activeFeaturePanel = null;
       logPanelScope = 'current';
-      lastAgentListRefreshAt = Date.now();
       allAgents = [];
       _partialCompactInFlight = false;
       _partialCompactRuntimeId = null;

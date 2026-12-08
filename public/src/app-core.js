@@ -8,7 +8,7 @@
  *
  * ## 相位：本文件必须最早求值（除了一个叶子状态模块）
  *
- * 46 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
+ * 42 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
  * agent-store / orchestration / session-view-storage / render-entry /
  * panel-layout-state / i18n-environment / call-interrupt）。kernel-state 契约里
  * 「域已认领时 defineKey 把初值经 impl.set 写进域状态」，因此注册相位必须早于
@@ -90,7 +90,6 @@ export const restartingRuntimeIds = new Set();
 window.KernelState.defineKey('agent-store', 'focusedAgentId', null);
 window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
 window.KernelState.defineKey('agent-store', 'readOnlyMode', false);
-window.KernelState.defineKey('agent-store', 'loadAgentsInFlight', null);
 export const workspaceSurfaceModePreferences = {};
 window.KernelState.defineKey('agent-store', 'allAgents', []);
 // 追踪每个 agent 的 call 运行状态（实时更新，比 3s 轮询更快）
@@ -128,7 +127,6 @@ window.KernelState.defineKey('render-entry', 'activeFeaturePanel', null);
 window.KernelState.defineKey('render-entry', 'currentWorkspaceTab', null);
 window.KernelState.defineKey('render-entry', 'shouldAnimateWorkspaceSurface', true);
 let assemblyDraftRenderTimer = null;
-window.KernelState.defineKey('agent-store', 'expandedProjectIds', new Set());
 let savedPhTabState = {};
 let assemblyLaunchInProgress = false;
 let assemblyControlPanelOpen = false;
@@ -203,8 +201,6 @@ let currentLogsSignature = '';
 let currentLogsTruncation = null;
 let currentMcpInfo = null;
 let lastFeatureTemplateReloadAt = 0;
-window.KernelState.defineKey('agent-store', 'lastAgentListRefreshAt', 0);
-window.KernelState.defineKey('agent-store', 'lastCallStateRefreshAt', 0);
 let templateWarmupToken = 0;
 let qqbotConfigState = {
   data: null,

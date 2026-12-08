@@ -5,10 +5,15 @@ import { createFrontendSandbox } from './helpers/frontend-vm.js';
 
 const DOMAIN = 'agent-store';
 const MODULE = 'public/src/modules/agent-store-state.js';
-const INITIAL = {
+// 仍在桥上的三个键：初值来自 app-core 的注册行，claim 吸收 classic 相的早写。
+const BRIDGED = {
   allAgents: [],
   focusedAgentId: null,
   readOnlyMode: false,
+};
+// 已撤桥的四个键：初值写在 owner 模块的声明里，
+// 不再经 defineKey 注册，也不能从 window 读写。
+const MODULE_OWNED = {
   loadAgentsInFlight: null,
   lastAgentListRefreshAt: 0,
   lastCallStateRefreshAt: 0,
@@ -18,27 +23,24 @@ const INITIAL = {
 async function setup() {
   const cleanup = installBrowserStubs();
   await loadModuleOnce('public/src/modules/kernel-state.js', { installGlobals: false });
-  for (const [key, value] of Object.entries(INITIAL)) window.KernelState.defineKey(DOMAIN, key, value);
+  for (const [key, value] of Object.entries(BRIDGED)) window.KernelState.defineKey(DOMAIN, key, value);
   return { cleanup };
 }
 
 function cleanupKeys() {
-  for (const key of Object.keys(INITIAL)) delete window[key];
+  for (const key of Object.keys(BRIDGED)) delete window[key];
   delete window.KernelState;
 }
 
-test('agent-store claim absorbs early bridge values without copying list or Set references', async () => {
+test('agent-store claim absorbs early bridge values without copying list references', async () => {
   const { cleanup } = await setup();
   try {
     const agents = [{ id: 'early-agent' }];
-    const expanded = new Set(['project-early']);
     window.allAgents = agents;
-    window.expandedProjectIds = expanded;
     window.focusedAgentId = 'early-agent';
 
     const { module } = await loadModuleOnce(MODULE, { installGlobals: false });
     assert.strictEqual(module.allAgents, agents);
-    assert.strictEqual(module.expandedProjectIds, expanded);
     assert.equal(module.focusedAgentId, 'early-agent');
   } finally {
     cleanupKeys();
@@ -46,29 +48,54 @@ test('agent-store claim absorbs early bridge values without copying list or Set 
   }
 });
 
-test('agent-store bridge preserves classic writes, ESM setters, live bindings and object handles', async () => {
+test('agent-store module-owning keys keep declared initials and never appear on the bridge', async () => {
+  const { cleanup } = await setup();
+  try {
+    // 撤桥后这四个键没有 window 访问器：写 window 同名属性只是造一个普通属性，
+    // 模块状态不受影响（原先「夹具写 window 经 setter 进入模块」的通道已失效）。
+    for (const key of Object.keys(MODULE_OWNED)) {
+      assert.equal(key in window, false, `${key} 不应再经 defineKey 注册`);
+    }
+    const { module } = await loadModuleOnce(MODULE, { installGlobals: false });
+    assert.equal(module.loadAgentsInFlight, null);
+    assert.equal(module.lastAgentListRefreshAt, 0);
+    assert.equal(module.lastCallStateRefreshAt, 0);
+    assert.ok(module.expandedProjectIds instanceof Set);
+    assert.equal(module.expandedProjectIds.size, 0);
+  } finally {
+    cleanupKeys();
+    cleanup();
+  }
+});
+
+test('agent-store bridge preserves classic writes for bridged keys and module setters for the rest', async () => {
   const { cleanup } = await setup();
   try {
     const { module } = await loadModuleOnce(MODULE, { installGlobals: false });
+    // 仍在桥上的键：classic 写 → 模块可变绑定。
     const replacement = [{ id: 'classic-agent' }];
     window.allAgents = replacement;
     assert.strictEqual(module.allAgents, replacement);
-
-    const promise = Promise.resolve('in-flight');
-    window.loadAgentsInFlight = promise;
-    assert.strictEqual(module.loadAgentsInFlight, promise);
-
-    const expanded = new Set(['p1']);
-    module.setExpandedProjectIds(expanded);
-    assert.strictEqual(window.expandedProjectIds, expanded);
-    assert.strictEqual(module.expandedProjectIds, expanded);
-
-    module.setLastAgentListRefreshAt(123);
-    assert.equal(window.lastAgentListRefreshAt, 123);
     window.readOnlyMode = true;
     assert.equal(module.readOnlyMode, true);
     window.focusedAgentId = 'focus-2';
     assert.equal(module.focusedAgentId, 'focus-2');
+
+    // 已撤桥的键：只经 owner 模块的导出读写。
+    const promise = Promise.resolve('in-flight');
+    module.setLoadAgentsInFlight(promise);
+    assert.strictEqual(module.loadAgentsInFlight, promise);
+
+    const expanded = new Set(['p1']);
+    module.setExpandedProjectIds(expanded);
+    assert.strictEqual(module.expandedProjectIds, expanded);
+
+    module.setLastAgentListRefreshAt(123);
+    assert.equal(module.lastAgentListRefreshAt, 123);
+    module.setLastCallStateRefreshAt(456);
+    assert.equal(module.lastCallStateRefreshAt, 456);
+    // 模块写不会在窗口上造出同名属性（撤桥后没有镜像面）。
+    assert.equal('loadAgentsInFlight' in window, false);
   } finally {
     cleanupKeys();
     cleanup();
@@ -125,15 +152,17 @@ test('real loadAgents reuses an in-flight request across owner claim and release
     // 且导入发生在 globalThis.window 指向本沙箱之后（模块求值期读 window.KernelState）。
     await import(new URL('../public/src/app-core.js', import.meta.url).href);
     await import(new URL('../public/src/modules/agent-snapshot-loader-host.js', import.meta.url).href);
+    // 同一份 owner 实例：图内 agent-snapshot-loader-host 静态 import 的正是它。
+    const store = await import(new URL('../public/src/modules/agent-store-state.js', import.meta.url).href);
     ctx.invoke = async () => { calls += 1; await pending; throw new Error('controlled read failure'); };
     const first = ctx.run('loadAgents()');
     const second = ctx.run('loadAgents()');
     assert.equal(calls, 1, 'concurrent reads must share the existing request');
-    // 在读的是同一个 owner（agent-store 桥键），不是第二份模块实例
-    assert.ok(ctx.run('loadAgentsInFlight'), '在飞请求登记在 agent-store owner 上');
+    // 在读的是同一个 owner（agent-store 模块的可变绑定），不是第二份模块实例
+    assert.ok(store.loadAgentsInFlight, '在飞请求登记在 agent-store owner 上');
     release();
     await Promise.all([first, second]);
-    assert.equal(ctx.run('loadAgentsInFlight'), null, 'a failed read must release the mutex');
+    assert.equal(store.loadAgentsInFlight, null, 'a failed read must release the mutex');
     await ctx.run('loadAgents()');
     assert.equal(calls, 2, 'a later request must not remain stuck behind the settled promise');
   } finally {

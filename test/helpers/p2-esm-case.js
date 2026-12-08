@@ -46,7 +46,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { pathToFileURL } from 'node:url';
 import { createFrontendSandbox } from './frontend-vm.js';
 import { beginCaseGraph, endCaseGraph } from './p2-esm-graph.js';
-import { captureSandboxDataProps, consumePendingClassicPrep } from '../p2-classic-hosts.js';
+import {
+  captureSandboxDataProps,
+  consumePendingClassicPrep,
+  readDomainState,
+  resolveStateDomain,
+  writeDomainState,
+} from '../p2-classic-hosts.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const caseStorage = new AsyncLocalStorage();
@@ -242,6 +248,44 @@ export async function withP2EsmCase(options, fn) {
       assertActive();
       sandbox[name] = value;
       return value;
+    },
+
+    /**
+     * 经 owner 模块注入一个域状态键（替代撤桥后的 `window.键 = 值`）。
+     *
+     * 域 / 键不在装载表里、模块没有对应 setter，一律抛错——拼错的名字不会静默失效。
+     * 「模块此刻装载了没有」由本方法统一处理：按需 `load` 本 case 的模块实例，
+     * 与用例之后 `c.load(...)` 拿到的是同一份（case 内模块缓存），因此用例不必
+     * 判断「现在写还是等装载后写」，也不存在第二次写入的时序差。
+     *
+     * @param {string} domain 域（`ESM_STATE_DOMAINS` 的键，如 'agent-store'）
+     * @param {string} key 键名（`export let` 的可变绑定名）
+     * @param {*} value 要写入的值
+     * @returns {Promise<void>} 刻意不返回写入值（它会是被 await 掉，见体内注释）
+     */
+    async injectState(domain, key, value) {
+      assertActive();
+      const resolved = resolveStateDomain(domain, key);
+      const namespace = await loadModuleInCase(resolved.module);
+      writeDomainState(namespace, domain, key, value);
+      // 不回传注入值：写进这个键的正是「在飞请求」这类 promise，async 方法
+      // 返回它会把它 await 掉——用例本来就要自己控制它何时结算。
+      return undefined;
+    },
+
+    /**
+     * 经 owner 模块读取一个域状态键（可变绑定，读到的是当前值）。
+     * 读取前同样按需装载；域 / 键 / 导出名缺席都抛错。
+     *
+     * @param {string} domain 域
+     * @param {string} key 键名
+     * @returns {Promise<*>}
+     */
+    async readState(domain, key) {
+      assertActive();
+      const resolved = resolveStateDomain(domain, key);
+      const namespace = await loadModuleInCase(resolved.module);
+      return readDomainState(namespace, domain, key);
     },
 
     /** 本 case 尚未触发的计时器数量（隔离证据/诊断用）。 */

@@ -73,7 +73,7 @@ test('snapshot ESM host coalesces reads, preserves source identity, rejects stal
     await Promise.all([first, second]);
     assert.equal(c.window.allAgents[0].name, 'Authoritative name', 'Viewer data must not overwrite identity');
     assert.equal(c.window.allAgents[0].message_count, 4);
-    assert.equal(c.window.loadAgentsInFlight, null);
+    assert.equal(await c.readState('agent-store', 'loadAgentsInFlight'), null);
     assert.deepEqual(errors, [], 'a successful refresh must finish its downstream call-state reconciliation');
     const confirmed = c.window.allAgents;
     const stale = loadAgents();
@@ -89,7 +89,7 @@ test('snapshot ESM host coalesces reads, preserves source identity, rejects stal
     await loadAgents();
     assert.equal(errors.length, 1, 'a rejected request keeps the original failure observable');
     assert.strictEqual(c.window.allAgents, confirmed);
-    assert.equal(c.window.loadAgentsInFlight, null);
+    assert.equal(await c.readState('agent-store', 'loadAgentsInFlight'), null);
     fail = false;
     const empty = loadAgents();
     release([]);

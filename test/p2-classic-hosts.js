@@ -285,6 +285,81 @@ export function captureSandboxDataProps(sandbox) {
 }
 
 /**
+ * 域状态注入表：把「测试想写的状态键」映射到 owner 模块的导出名。
+ *
+ * 为什么有这张表：状态键撤桥后，测试原先的 `window.键 = 值` 不再到达模块（也不报错）。
+ * 逐用例自己 `import` owner 模块、自己判断「装了没有」，会让装载顺序散落在每个用例里，
+ * 而且读一个拼错的名字只会得到 `undefined`。这里把域 → 模块 → 键 → 读写导出名集中成
+ * 一张表，注入 / 读取都经 {@link writeDomainState} / {@link readDomainState}：
+ * 域或键不在表里、owner 模块没有对应导出，一律抛错，不静默跳过。
+ *
+ * 新增条目时以 owner 模块的导出为准（`export let` + 导出的 setter 是既有写法）；
+ * 表只是名字映射，不持有任何状态。
+ */
+export const ESM_STATE_DOMAINS = {
+  'agent-store': {
+    module: 'public/src/modules/agent-store-state.js',
+    keys: {
+      expandedProjectIds: { read: 'expandedProjectIds', write: 'setExpandedProjectIds' },
+      lastAgentListRefreshAt: { read: 'lastAgentListRefreshAt', write: 'setLastAgentListRefreshAt' },
+      lastCallStateRefreshAt: { read: 'lastCallStateRefreshAt', write: 'setLastCallStateRefreshAt' },
+      loadAgentsInFlight: { read: 'loadAgentsInFlight', write: 'setLoadAgentsInFlight' },
+    },
+  },
+};
+
+/** 域状态键的模块信息；域或键缺席直接抛错（拼错的名字不会退化成 undefined）。 */
+export function resolveStateDomain(domain, key) {
+  const spec = ESM_STATE_DOMAINS[domain];
+  if (!spec) {
+    throw new Error(
+      `p2-classic-hosts: 未知状态域 ${JSON.stringify(domain)}（已登记：${Object.keys(ESM_STATE_DOMAINS).join(', ')}）`,
+    );
+  }
+  const slot = spec.keys[key];
+  if (!slot) {
+    throw new Error(
+      `p2-classic-hosts: 域 ${domain} 没有状态键 ${JSON.stringify(key)}（已登记：${Object.keys(spec.keys).join(', ')}）`,
+    );
+  }
+  return { module: spec.module, slot };
+}
+
+/**
+ * 经 owner 模块写入一个状态键（模块命名空间由调用方给出，通常是 `c.load(...)` 的结果）。
+ *
+ * 写走模块导出的 setter：setter 缺席（模块改了导出名）直接抛错，而不是写进一个
+ * 刚好存在的同名窗口属性。
+ */
+export function writeDomainState(moduleNamespace, domain, key, value) {
+  const { slot } = resolveStateDomain(domain, key);
+  const setter = moduleNamespace?.[slot.write];
+  if (typeof setter !== 'function') {
+    throw new Error(
+      `p2-classic-hosts: 域 ${domain} 的模块没有导出 setter ${slot.write}（键 ${key}）`,
+    );
+  }
+  setter(value);
+  return value;
+}
+
+/**
+ * 经 owner 模块读取一个状态键（可变绑定，读到的是当前值）。
+ *
+ * 读按导出名是否存在判定：名字不在模块导出面上就抛错——`export let x` 的当前值本身
+ * 可能是 `undefined`，不能拿值判断「导出丢了」。
+ */
+export function readDomainState(moduleNamespace, domain, key) {
+  const { slot } = resolveStateDomain(domain, key);
+  if (!moduleNamespace || !(slot.read in moduleNamespace)) {
+    throw new Error(
+      `p2-classic-hosts: 域 ${domain} 的模块没有导出 ${slot.read}（键 ${key}）`,
+    );
+  }
+  return moduleNamespace[slot.read];
+}
+
+/**
  * 把已装载的域模块挂到沙箱上（投影 + `__esmDomain` 出口）。两条装载路线共用：
  *   - withP2EsmCase 用例 → `consumePendingClassicPrep()`（模块经 `sandbox.loadEsm` 装；
  *     对已在装载时机的 classic 回调用「登记 → 消费」两步）；
