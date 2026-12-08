@@ -1,11 +1,9 @@
 // ESM owner for orchestration mutable slots. Existing switch/navigation
 // functions remain classic and keep using the window accessors until migrated.
 //
-// 初值归属（ESM 收敛步骤 2）：_chatLoadingSession / _navigationGuardEpoch /
-// _pendingSessionNavigation / _restoredScrollTop / pendingSwitchSerial /
-// pendingSwitchTarget 已无生产消费方经桥读写，app-core 的注册行已删除，它们也
-// 不再出现在下方 claim 的分支里——初值写在这里，与撤桥前注册行逐个一致。
-// 仍上桥的两键（currentRuntimeAgentId / _switchEpoch）初值来自 app-core 的注册行。
+// 初值分两类：currentRuntimeAgentId / _switchEpoch 仍在桥上，初值来自 app-core.js
+// 的注册行，claim 吸收 classic 相的早写；其余状态键是纯模块状态，不经桥读写，
+// 初值写在本文件的声明里。
 // _chatLoadingTimeout 更早即为 ESM 唯一持有，从未上桥。
 export let currentRuntimeAgentId;
 export let _switchEpoch;

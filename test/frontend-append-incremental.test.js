@@ -587,7 +587,7 @@ test('appendNewMessages forwards the DOM row start to the incremental process-st
     // 迁移后该调用是模块内部导入（不能再用 window 同名包装记录 fromIndex），
     // 改为观测结果：既有行零重扫（其子树 querySelectorAll 计数保持 0），
     // 新行独立参与同步。
-    // currentMessages 已撤桥：从 owner 取出要追加的那条，再经沙箱调用追加函数。
+    // currentMessages 的真源是 owner 模块：从它取出要追加的那条，再经沙箱调用追加函数。
     h.c.window.__appendTail = [h.storage.currentMessages[2]];
     h.c.read('appendNewMessages(__appendTail, 2)');
 

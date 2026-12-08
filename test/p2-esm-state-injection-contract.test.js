@@ -1,7 +1,7 @@
 /**
  * 状态注入入口的错误契约（纯函数，不需要沙箱）。
  *
- * `test/p2-classic-hosts.js` 的 ESM_STATE_DOMAINS 表 + 三个解析 / 读写函数是撤桥后
+ * `test/p2-classic-hosts.js` 的 ESM_STATE_DOMAINS 表 + 三个解析 / 读写函数是
  * 测试注入状态的唯一通道。它们的价值全在"拼错就报错"：名字错了若退化成 undefined，
  * 用例会继续跑在模块初值上，断言看起来仍然通过（试点前踩过这条静默失败）。
  *

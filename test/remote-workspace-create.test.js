@@ -343,7 +343,7 @@ async function createSandbox({
       // 内核桥键的 classic 侧（生产由 app-core 的 defineKey 注册初值、ESM 装载时
       // claim 吸收）：列表与焦点是 workspace-agents 读取的状态 owner。
       // pendingSwitchTarget / pendingSwitchSerial / _navigationGuardEpoch /
-      // _restoredScrollTop 已按 ESM 收敛步骤 2 撤桥，初值在 orchestration-state 的
+      // _restoredScrollTop 初值在 orchestration-state 的
       // 声明里——不再在这里复刻注册（否则等于为一个生产已不注册的键造访问器）。
       sandbox.KernelState.defineKey('agent-store', 'allAgents', []);
       sandbox.KernelState.defineKey('agent-store', 'focusedAgentId', null);

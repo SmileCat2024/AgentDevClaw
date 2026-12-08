@@ -229,8 +229,8 @@ export async function withP2EsmCase(options, fn) {
   // 装载前写（早写，需要absorbed 进模块），也可能在装载后才第一次写（那时若没有
   // 访问器，裸写就落到普通属性上，静默分叉——正是要避免的那种失败）。
   //
-  // 于是沙箱上会出现这些名字，但它们不是产品桥：断言「撤桥后窗口上没有该键」的
-  // 用例要用 `isStateAccessorBound` 区分（该函数只认本通道装的访问器）。
+  // 于是沙箱上会出现这些名字，但它们不是产品桥：断言「窗口上没有产品桥访问器」
+  // 的用例要用 `hasBridgeAccessor` 区分（它按 `isStateAccessorBound` 排除本通道）。
   const boundStateDomains = new Set();
   let binding = false;
 
@@ -307,7 +307,7 @@ export async function withP2EsmCase(options, fn) {
     },
 
     /**
-     * 经 owner 模块注入一个域状态键（替代撤桥后的 `window.键 = 值`）。
+     * 经 owner 模块注入一个域状态键（用例侧的 `window.键 = 值` 不再到达模块）。
      *
      * 域 / 键不在装载表里、模块没有对应 setter，一律抛错——拼错的名字不会静默失效。
      * 「模块此刻装载了没有」由本方法统一处理：按需 `load` 本 case 的模块实例，

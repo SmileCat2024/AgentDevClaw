@@ -385,7 +385,7 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
     c.window.__poll = c.window.poll;
 
     c.window.__seedPayloads = payloads;
-    // 列表刷新时刻的 owner 是 agent-store 模块（已撤桥）：经集中注入入口写入，
+    // 列表刷新时刻的 owner 是 agent-store 模块：经集中注入入口写入，
     // 不是 sandbox 里造一个同名普通全局。
     await c.injectState('agent-store', 'lastAgentListRefreshAt', Date.now());
     c.read(`

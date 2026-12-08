@@ -60,7 +60,7 @@ async function withEnvironment({ language = 'zh', theme = 'dark', run }) {
     globals: { document: doc },
     classic: (sandbox) => {
       // currentLanguage 仍由 app-core 在 classic 相注册、域模块 claim 时吸收；
-      // currentTheme 已撤桥（ESM 收敛步骤 2），初值写在 owner 模块声明里，读的是
+      // currentTheme 的初值写在 owner 模块声明里，读的是
       // localStorage 持久值——localStorage 必须在 classic 相就位，模块求值期才读得到。
       sandbox.localStorage = { items: new Map(), setItem(k, v) { this.items.set(k, v); }, getItem(k) { return this.items.get(k) ?? null; } };
       sandbox.localStorage.setItem('agentdev-theme', theme);

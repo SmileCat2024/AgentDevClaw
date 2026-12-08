@@ -52,8 +52,8 @@ before(async () => {
     },
   });
   await loadModuleOnce('public/src/modules/kernel-state.js', { installGlobals: false });
-  // classic 相注册、ESM 相 claim 的状态域键（本批 import 链的真实依赖）
-  // currentTheme 已撤桥（ESM 收敛步骤 2），初值在 owner 模块声明里，不再需要注册。
+  // classic 相注册、ESM 相 claim 的状态域键（本批 import 链的真实依赖）。
+  // currentTheme 初值在 owner 模块声明里，不经桥注册。
   window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
   window.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
   proxyOverlayModule = (await loadModuleOnce(MODULES.proxyOverlay, { installGlobals: false })).module;

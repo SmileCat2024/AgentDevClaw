@@ -62,15 +62,15 @@ test('app-core registers persisted language before ESM claim; classic writes sur
     const language = { module: await c.load('public/src/modules/i18n-environment-state.js') };
     const panel = { module: await c.load('public/src/modules/panel-layout-state.js') };
     assert.equal(language.module.getCurrentLanguage(), 'fr');
-    // 撤桥后主题初值由 owner 模块声明决定：读的正是 classic 相写进 localStorage 的持久值。
+    // 主题初值由 owner 模块声明决定：读的正是 classic 相写进 localStorage 的持久值。
     assert.equal(language.module.getCurrentTheme(), 'light', '主题初值取 localStorage 持久值');
-    // 面板宽度初值同样是 owner 模块声明里的 460（与撤桥前注册行一致）。
+    // 面板宽度初值是 owner 模块声明里的 460。
     assert.equal(panel.module.getFeaturePanelWidth(), 460, '面板宽度初值为 460');
 
     ctx.run("currentLanguage = 'zh';");
     assert.equal(language.module.getCurrentLanguage(), 'zh');
 
-    // 两个撤桥键都只经 owner 模块读写；模块写不会在窗口上造出同名属性。
+    // 两个键都只经 owner 模块读写；模块写不会在窗口上造出同名属性。
     await c.injectState('i18n-environment', 'currentTheme', 'dark');
     assert.equal(await c.readState('i18n-environment', 'currentTheme'), 'dark');
     await c.injectState('panel-layout-state', 'featurePanelWidth', 510);
@@ -83,7 +83,7 @@ test('app-core registers persisted language before ESM claim; classic writes sur
   });
 });
 
-test('主题初值的 fallback：没有持久值时为 dark（与撤桥前注册行逐字一致）', async () => {
+test('主题初值的 fallback：没有持久值时为 dark', async () => {
   await withCore({ stored: {}, persistTheme: false }, async ({ c }) => {
     const language = await c.load('public/src/modules/i18n-environment-state.js');
     assert.equal(language.getCurrentTheme(), 'dark', '无持久值时初值为 dark');

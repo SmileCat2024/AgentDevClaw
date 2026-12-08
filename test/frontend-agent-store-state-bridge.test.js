@@ -11,8 +11,8 @@ const BRIDGED = {
   focusedAgentId: null,
   readOnlyMode: false,
 };
-// 已撤桥的四个键：初值写在 owner 模块的声明里，
-// 不再经 defineKey 注册，也不能从 window 读写。
+// 纯模块状态的四个键：初值写在 owner 模块的声明里，
+// 不经 defineKey 注册，也不能从 window 读写。
 const MODULE_OWNED = {
   loadAgentsInFlight: null,
   lastAgentListRefreshAt: 0,
@@ -81,7 +81,7 @@ test('agent-store bridge preserves classic writes for bridged keys and module se
     window.focusedAgentId = 'focus-2';
     assert.equal(module.focusedAgentId, 'focus-2');
 
-    // 已撤桥的键：只经 owner 模块的导出读写。
+    // 纯模块状态：只经 owner 模块的导出读写。
     const promise = Promise.resolve('in-flight');
     module.setLoadAgentsInFlight(promise);
     assert.strictEqual(module.loadAgentsInFlight, promise);

@@ -109,7 +109,7 @@ function buildCoreClassicContext() {
   ).replace(/^export /gm, '');
   vm.runInContext(identityBlock, context);
   // app-core 自 P4 T5 起是 ESM：切片去掉 export 前缀，仍按 classic 等价面装载。
-  // _restoredScrollTop 已按 ESM 收敛步骤 2 撤桥（初值在 orchestration-state 的声明
+  // _restoredScrollTop 的初值在 orchestration-state 的声明
   // 里）。runtime-view-cache 的宿主仍要一个 setRestoredScrollTop，这里指向真实模块的
   // 导出 setter——不再经桥键造一个生产已不存在的访问器。
   context.setRestoredScrollTop = (value) => {

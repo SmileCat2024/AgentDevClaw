@@ -119,7 +119,7 @@ test('chat loading timeout is owned by the ESM module only, with null initial va
     assert.equal('_chatLoadingTimeout' in window, false, 'classic 相不再注册该桥键');
     const { module } = await loadModuleOnce(MODULE, { installGlobals: false });
     assert.equal('_chatLoadingTimeout' in window, false, 'claim 不重建已注销的桥');
-    assert.strictEqual(module._chatLoadingTimeout, null, '初值与撤桥前一致');
+    assert.strictEqual(module._chatLoadingTimeout, null, '初值为 null');
 
     const timer = setTimeout(() => {}, 10000);
     try {
@@ -147,7 +147,7 @@ test('orchestration bridge preserves classic writes for bridged keys and module 
     module.setSwitchEpoch(module._switchEpoch + 1);
     assert.equal(window._switchEpoch, 2);
 
-    // 已撤桥的键：只经 owner 模块的导出读写，窗口上不再有同名属性。
+    // 纯模块状态：只经 owner 模块的导出读写，窗口上没有同名属性。
     module.setNavigationGuardEpoch(module._navigationGuardEpoch + 1);
     assert.equal(module._navigationGuardEpoch, 1);
     assert.equal('_navigationGuardEpoch' in window, false);

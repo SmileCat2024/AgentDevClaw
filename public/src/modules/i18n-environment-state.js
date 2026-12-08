@@ -26,7 +26,7 @@
 import { t } from '../i18n.js';
 
 /**
- * 主题初值：持久值优先，缺省 dark——与撤桥前 app-core 那条注册行同义。
+ * 主题初值：持久值优先，缺省 dark。
  *
  * 用 try/catch 而不是裸读，理由与 app-core 的 loadChatProcessVisibility 一致：
  * 本模块在**求值期**取值，而 Node 里装载它的测试宿主（vm 沙箱 / installBrowserStubs）
@@ -41,10 +41,9 @@ function readPersistedTheme() {
   }
 }
 
+// 初值分两类：currentLanguage 仍在桥上，初值来自 app-core.js 的注册行，claim
+// 吸收 classic 相的早写；currentTheme 是纯模块状态，不经桥读写，初值写在这里。
 const state = {
-  // 初值归属（ESM 收敛步骤 2）：currentTheme 已无生产消费方经桥读写，app-core 的
-  // 注册行已删除，初值写在这里。currentLanguage 仍上桥，初值来自 app-core 的
-  // 注册行，claim 吸收。
   currentTheme: readPersistedTheme(),
   currentLanguage: undefined,
 };
@@ -196,8 +195,7 @@ export function bindStaticToggleButtons() {
 // window 取用。收敛条件：消费面 grep 归零后注销。
 //
 // 域状态键与函数桥键同域，因此只有一个 impl：认领时把哑存储里的状态键吸收进
-// `state`，函数键走 `bridgeKeys`。currentTheme 已按 ESM 收敛步骤 2 搬走初值并
-// 注销注册行，因此现在只有 currentLanguage 还会被吸收。
+// `state`，函数键走 `bridgeKeys`。状态键只有 currentLanguage 还在桥上。
 const bridgeKeys = { applyTheme, applyLanguage, showAgentStartError };
 window.KernelState.defineKey('i18n-environment', 'applyTheme', bridgeKeys.applyTheme);
 window.KernelState.defineKey('i18n-environment', 'applyLanguage', bridgeKeys.applyLanguage);

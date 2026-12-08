@@ -410,7 +410,7 @@ before(async () => {
   win._syncPersistentActionButton = () => { calls.syncActionButton += 1; };
   win.__clawAuthReady = authReadyForSse;
   // 场景值写回（app-core 注册桥键时用的是默认初值）。
-  // currentTheme 已撤桥（ESM 收敛步骤 2）：只能经 owner 模块 setter 写入。
+  // currentTheme 的真源是 owner 模块，只能经它的 setter 写入。
   win.currentRuntimeAgentId = 'rt-focus';
   win.currentLanguage = 'zh';
   i18nState.setCurrentTheme('dark');

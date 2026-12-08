@@ -34,7 +34,7 @@ const STORAGE_KEYS = [
   'currentTodoPlanSignature',
 ];
 
-/** 已按 ESM 收敛步骤 2 撤桥的 6 键：初值在 owner 声明里，窗口上不再有访问器。 */
+/** 纯模块状态的 6 键：初值在 owner 声明里，窗口上没有产品桥访问器。 */
 const REMOVED_KEYS = [
   'currentMessages',
   'currentInputRequests',
@@ -85,10 +85,9 @@ test('real session patch preserves early data through claim and rejects stale co
   });
 });
 
-test('session-view-storage 撤桥键的初值写在 owner 声明里，且登记为导出名', async () => {
-  // 原用例验证「认领把认领前的 window 写入按引用吸收」。这 6 个键撤桥后没有认领
-  // 相位，也不再有 window 访问器，该相位不复存在。等价的事实变成两条：
-  //   1. 初值来自 owner 声明（不再是 app-core 注册行），类型与撤桥前一致；
+test('session-view-storage 纯模块状态键的初值写在 owner 声明里，且登记为导出名', async () => {
+  // 这 6 个键不在桥上，没有认领相位。要钉的事实有两条：
+  //   1. 初值来自 owner 声明，类型与生产约定一致；
   //   2. 它们仍是活绑定导出，模块内的 setter 与外部读的是同一个槽。
   await withP2EsmCase({ classic: loadClassicBootstrap, globals: VENDOR_STUBS }, async (c) => {
     const storage = await c.load(SESSION_VIEW_STORAGE);
@@ -117,10 +116,9 @@ test('session-view-storage 撤桥键的初值写在 owner 声明里，且登记�
   });
 });
 
-test('session-view-storage 撤桥键只经模块读写，不产生 window 镜像', async () => {
-  // 原用例验证「claim 后 classic 访问器与命名活绑定双向一致」。撤桥后访问器不再
-  // 存在，可验证的事实变成：真实 classic 提交器（经具名 import）与 ESM setter
-  // 写的是同一槽，且都不在 window 上造镜像。
+test('session-view-storage 纯模块状态键只经模块读写，不产生 window 镜像', async () => {
+  // 要钉的事实：真实 classic 提交器（经具名 import）与 ESM setter 写的是同一槽，
+  // 且都不在 window 上造镜像。
   await withP2EsmCase({ classic: loadClassicBootstrap, globals: VENDOR_STUBS }, async (c) => {
     const storage = await c.load(SESSION_VIEW_STORAGE);
 
@@ -137,7 +135,7 @@ test('session-view-storage 撤桥键只经模块读写，不产生 window 镜像
       assert.ok(Object.prototype.hasOwnProperty.call(storage, key), `${key} is a named export`);
     }
     for (const key of REMOVED_KEYS) {
-      assert.equal(hasBridgeAccessor(c.window, key), false, `${key} 撤桥后没有 window 镜像`);
+      assert.equal(hasBridgeAccessor(c.window, key), false, `${key} 没有 window 镜像`);
     }
   });
 });
@@ -145,7 +143,7 @@ test('session-view-storage 撤桥键只经模块读写，不产生 window 镜像
 test('storage bridge and real setters keep overview/todo snapshot-signature pairs across claim', async () => {
   await withP2EsmCase({ classic: loadClassicBootstrap, globals: VENDOR_STUBS }, async (c) => {
     // ── 初始相：hook 与两个签名仍在桥上，初始值来自 app-core 注册行；overview /
-    //    todo 两个快照已撤桥（ESM 收敛步骤 2），初值来自 owner 声明（空快照）。
+    //    todo 两个快照的初值来自 owner 声明（空快照）。
     const seed = {};
     c.window.__seed = seed;
     c.read(`
@@ -177,7 +175,7 @@ test('storage bridge and real setters keep overview/todo snapshot-signature pair
     assert.strictEqual(storage.currentHookInspector, initial.hook);
     assert.equal(storage.currentHookInspectorSignature, initial.hookSignature);
     assert.equal(storage.currentOverviewSignature, initial.overviewSignature);
-    // 撤桥的两个快照：初值就是 owner 声明里的空快照，窗口上没有访问器。
+    // 两个快照的初值在 owner 声明里（空快照），窗口上没有产品桥访问器。
     assert.equal(storage.currentOverviewSnapshot.updatedAt, 0);
     assert.equal(storage.currentTodoPlan.feature, 'todo');
     assert.equal(hasBridgeAccessor(c.window, 'currentOverviewSnapshot'), false);

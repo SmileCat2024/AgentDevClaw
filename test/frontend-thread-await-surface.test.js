@@ -71,7 +71,7 @@ async function withThreadCase({ threads = [], fetchImpl = async () => ({ ok: fal
     c.window.renderAgentList = () => { calls.renderAgentList += 1; };
     const domain = await c.load(DOMAIN);
     const view = await c.load(VIEW_STORAGE);
-    // orchestration owner：撤桥后 _chatLoadingSession 只经模块导出可见，且用例要在
+    // orchestration owner：_chatLoadingSession 只经模块导出可见，且用例要在
     // 「同步断言点」读它（见调用处注释），故在这里提前拿到命名空间。
     const orch = await c.load('public/src/modules/orchestration-state.js');
     // ESM 图求值期 toast-notify 会装自己的 window.ClawToast；观察记录必须在其后
@@ -103,15 +103,14 @@ test('等待分支：挂 awaitSurface 身份并拉上一棒消息渲染（与 vi
     assert.equal(selected.sessionId, 'sess-head');
     assert.equal(c.read('currentWorkspaceTab'), 'chat',
       '等待表面落在聊天表面（工作空间首页会显示 home）');
-    // 加载态是同步置上、异步清除的：读它必须**同步**。经桥访问器读（撤桥前）本来就
-    // 是同步的；改走模块后若在这里 await（如 await c.readState），fetch 的 then 链
-    // 会抢先清掉再断言，断言的就不再是同一时点。夹具已提前装载 owner，直接读其
-    // 可变绑定这一同步通道。
+    // 加载态是同步置上、异步清除的：读它必须**同步**。若在这里 await（如
+    // await c.readState），fetch 的 then 链会抢先清掉再断言，断言的就不再是同一
+    // 时点。夹具已提前装载 owner，直接读其可变绑定这一同步通道。
     assert.equal(orch._chatLoadingSession, true, '等待表面进入聊天加载态（不落工作空间首页）');
 
     // fetch 异步链 flush 后注入
     await new Promise((resolve) => setImmediate(resolve));
-    // currentMessages 已按 ESM 收敛步骤 2 撤桥：读真实 owner 模块。
+    // currentMessages 的真源是 owner 模块：读它的可变绑定。
     const injected = view.currentMessages;
     assert.equal(injected.length, 2, '上一棒消息注入 currentMessages');
     assert.equal(injected[1].content, '上一棒指令');

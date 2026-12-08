@@ -744,7 +744,7 @@ describe('ClawHost floats：与界面语言切换的衔接', () => {
       globals: { document },
       classic: (sandbox) => {
         // 生产里 currentLanguage 由 app-core 在 classic 相注册、域模块认领时吸收；
-        // currentTheme 已撤桥（ESM 收敛步骤 2），初值在 owner 模块声明（读 localStorage）。
+        // currentTheme 初值在 owner 模块声明（读 localStorage），不经桥。
         sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
         sandbox.loadSource('public/src/modules/claw-host.js');
         sandbox.renderAgentList = () => {};

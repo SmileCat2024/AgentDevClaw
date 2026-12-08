@@ -287,7 +287,7 @@ export function captureSandboxDataProps(sandbox) {
 /**
  * 域状态注入表：把「测试想写的状态键」映射到 owner 模块的导出名。
  *
- * 为什么有这张表：状态键撤桥后，测试原先的 `window.键 = 值` 不再到达模块（也不报错）。
+ * 为什么有这张表：状态键不在桥上时，测试的 `window.键 = 值` 不会到达模块（也不报错）。
  * 逐用例自己 `import` owner 模块、自己判断「装了没有」，会让装载顺序散落在每个用例里，
  * 而且读一个拼错的名字只会得到 `undefined`。这里把域 → 模块 → 键 → 读写导出名集中成
  * 一张表，注入 / 读取都经 {@link writeDomainState} / {@link readDomainState}：
@@ -742,7 +742,7 @@ export function isStateAccessorBound(target, key) {
 /**
  * 窗口上还有没有**产品**桥访问器：`defineKey` 造的 get/set 描述符。
  *
- * 撤桥类断言用这个而不是 `key in window`：状态域接入测试通道后，沙箱上会出现
+ * 「窗口上没有产品桥访问器」这类断言用这个而不是 `key in window`：状态域接入测试通道后，沙箱上会出现
  * 同名属性（测试侧访问器），那不代表产品还注册着这个键。
  */
 export function hasBridgeAccessor(target, key) {
