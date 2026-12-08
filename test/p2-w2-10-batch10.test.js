@@ -66,8 +66,8 @@ const STATE_MODULES = {
 
 /**
  * 本批桥面声明清单（穷举）。逐键来源见各模块末尾的「兼容桥」注释：
- *   - assembly-actions 11 键 / assembly-data 3 键：app-ui 的 assembly.* 与
- *     workspace 动作注册、workspace-actions 的动作分派；
+ *   - assembly-actions 11 键 / assembly-data 3 键 / workspace-blocks 3 键：
+ *     app-ui 的 assembly.* 与 workspace 动作注册、workspace-actions 的动作分派；
  *   - fw-config-panel 13 键 = 12 个 fw* 入口 + renderProjectListBlock；
  *   - workspace-docset 2 键（overlay 开关与内容渲染的 classic 转调）；
  *     feature-config 1 键（FW 详情配置区）。
@@ -82,14 +82,7 @@ const BRIDGE_SURFACE = {
     'renderProjectDocsetContent', 'toggleProjectDocsetOverlay',
   ],
   'workspace-blocks': [
-    'shouldRenderBlock', 'renderWorkspaceHero', 'renderWorkspaceActionGroup',
-    'renderWorkspaceLauncherGrid', 'renderWorkspaceForm', 'renderFlowEditorBlock',
-    'renderWorkspaceStatusGrid', 'getFeatureRepositoryData', 'getRepoLocaleText',
-    'parseWorkspaceListField', 'getAssemblyPresetLabel', 'getAssemblyPresetDescription',
-    'ASSEMBLY_PRESET_FEATURES', 'ASSEMBLY_BUNDLE_FEATURES', 'applyAssemblyPreset',
-    'setBundleFilter', 'getAssemblyStageLabel', 'getAssemblyFeatureLabel',
-    'buildAssemblyGeneratedPrompt', 'getAssemblyPromptValue', 'getFeatureTypeLabel',
-    'renderFeatureRepositoryBlock', 'renderAssemblyWorkbenchBlock',
+    'getFeatureRepositoryData', 'applyAssemblyPreset', 'setBundleFilter',
   ],
   'assembly-data': [
     // 消费方（app-ui 的装配工作台渲染、assembly-actions、workspace-actions、
@@ -118,6 +111,19 @@ const BRIDGE_SURFACE = {
  */
 const IMPORT_ONLY_KEYS = {
   'workspace-docset': ['renderWorkspaceArtifactsBlock', 'renderProjectDocsetBlock'],
+  'workspace-blocks': [
+    // 消费方（app-ui 的块渲染与 ClawHost.blocks 注册、fw-config-panel、
+    // ctx-menu-handlers、assembly-data / assembly-actions / feature-config）全部
+    // 直接 import。
+    'shouldRenderBlock', 'renderWorkspaceHero', 'renderWorkspaceActionGroup',
+    'renderWorkspaceLauncherGrid', 'renderWorkspaceForm', 'renderFlowEditorBlock',
+    'renderWorkspaceStatusGrid', 'getRepoLocaleText',
+    'parseWorkspaceListField', 'getAssemblyPresetLabel', 'getAssemblyPresetDescription',
+    'ASSEMBLY_PRESET_FEATURES', 'ASSEMBLY_BUNDLE_FEATURES',
+    'getAssemblyStageLabel', 'getAssemblyFeatureLabel',
+    'buildAssemblyGeneratedPrompt', 'getAssemblyPromptValue', 'getFeatureTypeLabel',
+    'renderFeatureRepositoryBlock', 'renderAssemblyWorkbenchBlock',
+  ],
   'assembly-actions': [
     'applyWorkspaceBundle',
     // 消费方全部直接 import：app-ui 的装配区块渲染、ctx-menu-handlers 的删除确认、
@@ -638,9 +644,10 @@ test('仍有 classic 消费方的键经桥暴露：注册全集与命名导出�
     }
 
     // 2b) 仅 ESM import 消费的键：命名导出仍在真实命名空间，window 侧完全缺席
+    // （导出形态按键的性质不同——函数与预设表常量都算命名导出）
     for (const [domain, keys] of Object.entries(IMPORT_ONLY_KEYS)) {
       for (const key of keys) {
-        assert.equal(typeof mods[domain][key], 'function',
+        assert.notEqual(mods[domain][key], undefined,
           `${domain}:${key} 应仍是命名导出（消费方直接 import）`);
         assert.equal(Object.prototype.hasOwnProperty.call(c.window, key), false,
           `${key} 的桥已注销，window 上不得再有该键`);
