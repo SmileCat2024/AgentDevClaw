@@ -40,6 +40,7 @@
 - 接缝原样转发参数。`renderCurrentMainView` 的调用写法只有三种：120 处不传参，2 处转发参数，1 处传一个参数。
 - 没有登记就调用会直接抛错，不会静默跳过。
 - 测试经 `registerMainViewRenderer(替身)` 注入，不再写 `window.renderCurrentMainView = ...`。
+- `window.renderCurrentMainView` 本身在步骤 3 结束时仍要保留。调度界面的普通脚本 `dispatch-ui.js`（点开才加载）有 3 处把它写在按钮的内联事件属性里，这类调用没法改成 import，只认 `window` 上的这个名字。`app-ui.js` 登记进接缝的那个函数要同时留在这个键上。
 
 接缝和桥的区别有三点：依赖写在 import 里，循环检查能扫到；一个接缝只管一件事；没登记时报错。它是计划书步骤 3c 列过的「由上层把宿主工厂传进来」的一种写法。
 

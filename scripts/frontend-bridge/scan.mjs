@@ -29,13 +29,35 @@ function kernelProperty(node) {
 
 const bump = (bag, k) => { bag[k] = (bag[k] || 0) + 1; };
 
-// 内联事件属性值里的裸调用（字符串/模板字面量中的 onclick="fn()" 等）
-function scanInlineHandlers(text, bag) {
-  const attrRe = /\bon[a-z]+\s*=\s*(?:\\?["'])([\s\S]*?)\1/g;
+// 模板字面量各段静态文本之间的占位符。属性值可能跨过插值（onclick="fn(${id})"），
+// 逐段扫会漏掉，所以把各段接成一段再扫。
+const INTERPOLATION = '${}';
+
+// 一段文本里的内联事件属性（onclick="fn()" 等），把属性值里调用的名字记进 bag。
+// 引号必须先进捕获组，反向引用才指向引号；放进非捕获组时 \1 指向属性值自身，
+// 属性值恒为空串，整条通道等于关闭。弯引号写的属性不被识别，这是对的：浏览器同样不把它当属性。
+export function scanInlineHandlers(text, bag) {
+  const attrRe = /\bon[a-z]+\s*=\s*(\\?["'])([\s\S]*?)\1/g;
   let m;
   while ((m = attrRe.exec(text))) {
-    for (const mm of m[1].matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) bump(bag, mm[1]);
-    for (const mm of m[1].matchAll(/(?:window|globalThis)\.([A-Za-z_$][\w$]*)/g)) bump(bag, mm[1]);
+    const body = m[2];
+    // 同一个属性值里，裸调用与 window. 前缀两种写法指向同一个名字时只记一次
+    const names = new Set();
+    for (const mm of body.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) names.add(mm[1]);
+    for (const mm of body.matchAll(/(?:window|globalThis)\.([A-Za-z_$][\w$]*)/g)) names.add(mm[1]);
+    for (const name of names) bump(bag, name);
+  }
+}
+
+// 字符串字面量与模板字面量里的内联事件属性
+export function collectInlineEvent(node, bag) {
+  if (node.type === 'Literal') {
+    if (typeof node.value === 'string' && /\bon[a-z]+\s*=/.test(node.value)) scanInlineHandlers(node.value, bag);
+    return;
+  }
+  if (node.type === 'TemplateLiteral') {
+    const text = node.quasis.map((q) => (q.value && typeof q.value.cooked === 'string' ? q.value.cooked : '')).join(INTERPOLATION);
+    if (/\bon[a-z]+\s*=/.test(text)) scanInlineHandlers(text, bag);
   }
 }
 
@@ -99,12 +121,7 @@ function scanFile(file, regs) {
       info.windowRefs.push({ name, kind, line: n.loc.start.line });
       return;
     }
-    if (n.type === 'Literal' && typeof n.value === 'string' && /\bon[a-z]+\s*=/.test(n.value)) {
-      scanInlineHandlers(n.value, info.inlineEvent);
-    }
-    if (n.type === 'TemplateElement' && n.value && typeof n.value.cooked === 'string' && /\bon[a-z]+\s*=/.test(n.value.cooked)) {
-      scanInlineHandlers(n.value.cooked, info.inlineEvent);
-    }
+    collectInlineEvent(n, info.inlineEvent);
   });
 
   const sm = eslintScope.analyze(ast, {
