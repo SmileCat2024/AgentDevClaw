@@ -260,7 +260,6 @@ function installClassicHosts(sandbox, calls) {
     activateCollapse: () => {},
     contextKey: () => '',
     restoreCache: () => null,
-    setPendingScroll: () => {},
     render: () => {},
     renderPanel: () => {},
     patch: () => {},

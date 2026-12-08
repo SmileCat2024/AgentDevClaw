@@ -661,7 +661,6 @@ async function withRemoteActionsCase({ bumpEpochDuringWait = false } = {}, probe
         state: {
           pendingSwitchTarget: null, pendingSwitchSerial: 0, navigationEpoch: 0, switchEpoch: 0,
           focusedAgentId: null, runtimeId: null, readOnlyMode: false, lastRenderedWorkspaceHtml: '',
-          followLatest: false, restoredScrollTop: 0,
         },
         switchAgent: async (runtimeId) => { onSwitch(String(runtimeId)); },
         setTimeout: (callback, delay) => sandbox.window.setTimeout(callback, delay),
@@ -675,7 +674,7 @@ async function withRemoteActionsCase({ bumpEpochDuringWait = false } = {}, probe
         logicalId: (agent) => agent?.id || '', normalize: (value) => String(value || ''),
         clearFinished: noop, deriveSession: () => '', bindSession: noop, updateThreadIndicators: noop,
         browseOnly: falsy, resetSurface: noop, resetScroll: noop, resetStatus: noop,
-        activateCollapse: noop, contextKey: () => '', restoreCache: () => null, setPendingScroll: noop,
+        activateCollapse: noop, contextKey: () => '', restoreCache: () => null,
         // 阅读位置的两个导航动作（ADR-0064）：owner 是 chat-viewport，本链不装载视口。
         commitReadingPosition: noop, openReadingPosition: noop,
         render: noop, renderPanel: noop, patch: noop,

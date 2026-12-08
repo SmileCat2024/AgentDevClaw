@@ -517,15 +517,13 @@ async function reloadRuntimeForSessionSwitch(runtimeId) {
 
 每次进入一个会话（无论是 `switchAgent`、同 runtime 切换、还是点击 Chat 标签），都必须：
 
-1. `setFollowLatest(true)` — 强制启用自动跟随
+1. `openChatReadingPosition(sessionId)` — 决定跟随模式并交出待恢复锚点（没有有效记录时开启自动跟随）
 2. 清除 `_lastRenderedChatSig` — 确保渲染不被去重跳过
-3. 不恢复 `_restoredScrollTop` — 旧的滚动位置不代表用户意图
+3. 不在视图缓存里保存阅读位置 — 阅读位置只有视口模块的一份记录（见 ADR-0064 实施注记）
 
-### 为什么不用缓存中的 `followLatest` 值
+### 为什么缓存不再决定跟随模式
 
-`restoreRuntimeFromCache` 会恢复 `followLatestEnabled = cached.followLatest`。如果用户在上次浏览此会话时向上滚动了（导致 follow 被禁用），切换回来后会保持禁用状态，视口不会滚到底部。
-
-用户预期：**每次点击一个会话，都自动滚到最下面**。因此 `setFollowLatest(true)` 必须在 `restoreRuntimeFromCache` **之后**调用，覆盖缓存值。
+阅读位置与跟随状态都由 `chat-viewport` 按对话键持有：上翻离开会留下记录，回来时恢复同一行并退出跟随；跟随时离开不留记录，回来进入跟随并落底。视图缓存只承载会话正文，不再保存 `followLatest` / `scrollAnchor` / `scrollTop`，因此不存在「缓存值覆盖当前意图」的问题。
 
 ---
 

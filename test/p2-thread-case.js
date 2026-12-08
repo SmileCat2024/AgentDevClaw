@@ -50,7 +50,6 @@ export const THREAD_HOST_STUBS = {
   hasPendingSessionNavigation: () => false,
   resetRuntimeBackedSurfaceState: () => {},
   setPendingChatViewportAnchor: () => {},
-  setPendingChatScrollRestore: () => {},
   getReadOnlySessionTarget: () => null,
   closeReadOnlySession: () => {},
   activateUserCollapseStateForContext: () => {},

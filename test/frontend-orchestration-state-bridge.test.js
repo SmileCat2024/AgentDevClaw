@@ -14,7 +14,6 @@ const INITIAL = {
   _navigationGuardEpoch: 0,
   _pendingSessionNavigation: null,
   _chatLoadingSession: false,
-  _restoredScrollTop: null,
   // _chatLoadingTimeout 不在此列：其桥已注销，状态唯一 owner 是 ESM 域模块。
 };
 
@@ -126,8 +125,9 @@ test('orchestration bridge preserves classic writes, ESM writes, increments and 
       assert.equal('_chatLoadingTimeout' in window, false, '桥已注销：window 上无该访问器');
       module.setPendingSwitchTarget(promise);
       assert.strictEqual(window.pendingSwitchTarget, promise);
-      window._restoredScrollTop = 37;
-      assert.equal(module._restoredScrollTop, 37);
+      // 阅读位置的像素传递槽已删除（ADR-0064）：orchestration 域不再有该成员。
+      assert.equal('_restoredScrollTop' in module, false);
+      assert.equal('setRestoredScrollTop' in module, false);
     } finally {
       clearTimeout(timer);
     }

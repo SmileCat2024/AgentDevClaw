@@ -18,7 +18,6 @@ Object.defineProperties(state, {
   focusedAgentId: { get: () => agents.focusedAgentId, set: agents.setFocusedAgentId },
   readOnlyMode: { get: () => agents.readOnlyMode, set: agents.setReadOnlyMode },
   lastRenderedWorkspaceHtml: { get: () => view.lastRenderedWorkspaceHtml, set: view.setLastRenderedWorkspaceHtml },
-  restoredScrollTop: { get: () => navigation._restoredScrollTop, set: navigation.setRestoredScrollTop },
 });
 const transaction = createRuntimeSwitch({
   ...host,

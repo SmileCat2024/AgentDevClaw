@@ -43,16 +43,11 @@ function installHostFactories() {
     signatures: () => ({}),
     todoSignature: (plan) => JSON.stringify(plan || {}),
     emptyTodo: () => ({}),
-    followLatest: () => false,
-    captureAnchor: () => null,
-    scrollTop: () => 0,
     activeCollapseContext: () => '',
     forgetContext() {},
     activateCollapse() {},
     normalizeIdentity: (identity) => identity,
     patch: (patch) => { calls.applied.push(patch); },
-    setRestoredScrollTop() {},
-    restoreAnchor() {},
     updatePlanBadge() {},
   });
 }

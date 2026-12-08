@@ -219,10 +219,10 @@ function createBootstrapHosts(sandbox) {
     }),
     createRuntimeViewCacheHost: () => ({
       cache: new Map(), capacity: 20, contextKey: () => '', readView: () => ({}), signatures: () => ({}),
-      todoSignature: (plan) => JSON.stringify(plan || {}), emptyTodo: () => ({}), followLatest: () => false,
-      captureAnchor: () => null, scrollTop: () => 0, activeCollapseContext: () => '',
+      todoSignature: (plan) => JSON.stringify(plan || {}), emptyTodo: () => ({}),
+      activeCollapseContext: () => '',
       forgetContext() {}, activateCollapse() {}, normalizeIdentity: (identity) => identity, patch() {},
-      setRestoredScrollTop() {}, restoreAnchor() {}, updatePlanBadge() {},
+      updatePlanBadge() {},
     }),
     createAgentCallStatesHost: () => ({
       calling: new Map(), suspended: new Set(), interrupting: new Map(), finished: new Set(),
@@ -352,7 +352,6 @@ async function createSandbox({
       sandbox.KernelState.defineKey('orchestration', 'pendingSwitchSerial', 0);
       sandbox.KernelState.defineKey('orchestration', '_switchEpoch', 0);
       sandbox.KernelState.defineKey('orchestration', '_navigationGuardEpoch', 0);
-      sandbox.KernelState.defineKey('orchestration', '_restoredScrollTop', null);
       sandbox.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceHtml', '');
       // 语言初值与生产同源（app-core 在 classic 相 defineKey，ESM i18n owner
       // 认领时吸收）：本文件断言中文动作文案。

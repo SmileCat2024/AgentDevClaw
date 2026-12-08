@@ -29,7 +29,6 @@ const MODULE_SCOPE_SHIM = `
   var setCurrentRuntimeAgentId = (v) => { currentRuntimeAgentId = v; };
   var setReadOnlyMode = (v) => { readOnlyMode = v; };
   var setLastRenderedWorkspaceHtml = (v) => { lastRenderedWorkspaceHtml = v; };
-  var setRestoredScrollTop = (v) => { _restoredScrollTop = v; };
   var setCurrentWorkspaceArtifactDetail = (v) => { currentWorkspaceArtifactDetail = v; };
   var setCurrentWorkspaceDocsetDetail = (v) => { currentWorkspaceDocsetDetail = v; };
   var setCurrentProjectDocsetOpen = (v) => { currentProjectDocsetOpen = v; };

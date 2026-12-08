@@ -67,7 +67,6 @@ function installSeamFactories(sandbox) {
     state: {
       pendingSwitchTarget: null, pendingSwitchSerial: 0, navigationEpoch: 0, switchEpoch: 0,
       focusedAgentId: null, runtimeId: null, readOnlyMode: false, lastRenderedWorkspaceHtml: '',
-      followLatest: false, restoredScrollTop: 0,
     },
     switchAgent: async () => {},
     setTimeout: (callback, delay) => sandbox.setTimeout(callback, delay),
@@ -79,7 +78,7 @@ function installSeamFactories(sandbox) {
     logicalId: (agent) => agent?.id || '', normalize: (value) => value ?? '',
     clearFinished: noop, deriveSession: nil, bindSession: noop, updateThreadIndicators: noop,
     browseOnly: falsy, resetSurface: noop, resetScroll: noop, resetStatus: noop,
-    activateCollapse: noop, contextKey: nil, restoreCache: noop, setPendingScroll: noop,
+    activateCollapse: noop, contextKey: nil, restoreCache: noop,
     render: noop, renderPanel: noop, patch: noop,
     emptyOverview: () => ({}), emptyTodo: () => ({}),
     setFollowLatest: noop, beginFollowWindows: noop, renderAgents: noop,

@@ -473,20 +473,6 @@ const chatReadingPositionByContext = new Map();
 // 与视图缓存容量（app-core 的 MAX_CACHED_RUNTIME_VIEWS）对应：阅读位置与正文视图
 // 按同一量级保留，保持既有行为。
 const MAX_CHAT_READING_POSITIONS = 4;
-// 旧锚点存储（提交一阶段仍在：滚动停顿保存与换头在模块内部使用）。
-const chatViewportAnchorByContext = new Map();
-// 像素传递槽（提交一阶段仍在：chat-renderer 仍是它的消费方）。
-let pendingChatScrollRestoreTop = null;
-
-function setPendingChatScrollRestore(top) {
-  pendingChatScrollRestoreTop = Number.isFinite(top) ? top : null;
-}
-
-function consumePendingChatScrollRestore() {
-  const value = pendingChatScrollRestoreTop;
-  pendingChatScrollRestoreTop = null;
-  return value;
-}
 // 当前展示的会话号（展示代次）：恢复动作设定，换头更新。记录的 generation 取自它，
 // 用来在恢复时拒绝跨代沿用（换头前后是两代正文）。
 let chatDisplayedGeneration = null;
@@ -584,10 +570,8 @@ export function openChatReadingPosition(sessionId) {
 export function prepareChatViewportForNewBaseline(sessionId = null) {
   chatBaselineRevision += 1;
   interruptFollowLatest('programmatic');
-  pendingChatScrollRestoreTop = null;
   pendingChatViewportAnchor = null;
   forgetChatReadingPosition(getChatViewportContextKey());
-  forgetChatViewportAnchorForContext(getChatViewportContextKey());
   if (chatViewportAnchorSaveTimer !== null) {
     clearTimeout(chatViewportAnchorSaveTimer);
     chatViewportAnchorSaveTimer = null;
@@ -635,30 +619,6 @@ function getChatViewportContextKey() {
 // in this module so all viewport persistence paths use the same key.
 function getChatScrollContextKey() {
   return getChatViewportContextKey();
-}
-
-// 旧锚点存储的模块内读写面（提交一阶段保留：滚动停顿保存与换头仍经它）。
-function rememberChatViewportAnchorForContext(contextKey = getChatViewportContextKey()) {
-  if (!contextKey) return null;
-  const anchor = captureChatViewportAnchor();
-  const serialized = serializeChatViewportAnchor(anchor);
-  if (serialized && serialized.mode !== 'follow') {
-    chatViewportAnchorByContext.set(contextKey, serialized);
-    return serialized;
-  }
-  // A session switch can save while the workspace surface is currently mounted;
-  // keep the last semantic anchor instead of replacing it with a null snapshot.
-  return chatViewportAnchorByContext.get(contextKey) || null;
-}
-
-function getRememberedChatViewportAnchorForContext(contextKey = getChatViewportContextKey()) {
-  if (!contextKey) return null;
-  return chatViewportAnchorByContext.get(contextKey) || null;
-}
-
-function forgetChatViewportAnchorForContext(contextKey) {
-  if (!contextKey) return;
-  chatViewportAnchorByContext.delete(contextKey);
 }
 
 /**
@@ -1074,11 +1034,6 @@ export {
   isFollowLatestEntryWindowActive,
   cancelChatScrollSettlement,
   notifyChatViewportMutation,
-  setPendingChatScrollRestore,
-  consumePendingChatScrollRestore,
-  rememberChatViewportAnchorForContext,
-  getRememberedChatViewportAnchorForContext,
-  forgetChatViewportAnchorForContext,
   serializeChatViewportAnchor,
   setPendingChatViewportAnchor,
   consumePendingChatViewportAnchor,
@@ -1162,11 +1117,6 @@ const bridged = {
   getChatViewportContextKey,
   commitChatReadingPosition,
   openChatReadingPosition,
-  setPendingChatScrollRestore,
-  consumePendingChatScrollRestore,
-  rememberChatViewportAnchorForContext,
-  getRememberedChatViewportAnchorForContext,
-  forgetChatViewportAnchorForContext,
   setPendingChatViewportAnchor,
   consumePendingChatViewportAnchor,
   getChatScrollContextKey,
@@ -1196,11 +1146,6 @@ window.KernelState.defineKey('chat-viewport', 'applyChatViewportAnchor', bridged
 window.KernelState.defineKey('chat-viewport', 'getChatViewportContextKey', bridged.getChatViewportContextKey);
 window.KernelState.defineKey('chat-viewport', 'commitChatReadingPosition', bridged.commitChatReadingPosition);
 window.KernelState.defineKey('chat-viewport', 'openChatReadingPosition', bridged.openChatReadingPosition);
-window.KernelState.defineKey('chat-viewport', 'setPendingChatScrollRestore', bridged.setPendingChatScrollRestore);
-window.KernelState.defineKey('chat-viewport', 'consumePendingChatScrollRestore', bridged.consumePendingChatScrollRestore);
-window.KernelState.defineKey('chat-viewport', 'rememberChatViewportAnchorForContext', bridged.rememberChatViewportAnchorForContext);
-window.KernelState.defineKey('chat-viewport', 'getRememberedChatViewportAnchorForContext', bridged.getRememberedChatViewportAnchorForContext);
-window.KernelState.defineKey('chat-viewport', 'forgetChatViewportAnchorForContext', bridged.forgetChatViewportAnchorForContext);
 window.KernelState.defineKey('chat-viewport', 'setPendingChatViewportAnchor', bridged.setPendingChatViewportAnchor);
 window.KernelState.defineKey('chat-viewport', 'consumePendingChatViewportAnchor', bridged.consumePendingChatViewportAnchor);
 window.KernelState.defineKey('chat-viewport', 'getChatScrollContextKey', bridged.getChatScrollContextKey);

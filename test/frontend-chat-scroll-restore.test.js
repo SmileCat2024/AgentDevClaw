@@ -10,7 +10,8 @@
  *
  * 这里钉住的行为：上翻后离开再回来恢复到同一行与偏移、跟随时离开不留记录、
  * 代次不一致视为无效、迟到的保存被拒绝、记录容量上限与淘汰、缓存未命中不泄漏
- * 待恢复值，以及渲染端消费待恢复锚点并在替换内容之后立即摆位。
+ * 待恢复值，以及渲染端消费待恢复锚点并在替换内容之后立即摆位。同一对话内的
+ * 标签往返（app-ui 的 setPreferredUnitMode）走同样两个动作。
  *
  * 装载路线（P4 T2 批次）：chat-viewport 已迁 ESM，经 withP2EsmCase 的 `c.load`
  * 真实 import；classic 相仍装真实 switchAgent 宿主（app-main 的
@@ -21,11 +22,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { installRuntimeSwitch } from './helpers/runtime-switch.js';
 
 const mainSource = fs.readFileSync(new URL('../public/src/app-main.js', import.meta.url), 'utf8');
+const appUiSource = fs.readFileSync(new URL('../public/src/app-ui.js', import.meta.url), 'utf8');
 const rendererSource = fs.readFileSync(new URL('../public/src/modules/chat-renderer.js', import.meta.url), 'utf8');
 const CHAT_VIEWPORT = 'public/src/modules/chat-viewport.js';
 const CONVERSATION_VISIT = 'public/src/modules/conversation-visit.js';
@@ -380,6 +383,33 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
   });
 }
 
+/**
+ * app-ui 的 setPreferredUnitMode 是标签切换的入口（同一对话内换标签）。取其真实
+ * 函数体切片放进沙箱：阅读位置两个动作与状态写入经参数注入，对应生产里的模块
+ * 导入与状态槽；currentWorkspaceTab 仍是沙箱全局，读写同一处。
+ */
+function loadSetPreferredUnitMode(sandbox, viewport) {
+  const start = appUiSource.indexOf('function setPreferredUnitMode(');
+  const end = appUiSource.indexOf('\nexport function refreshVisibleWorkspacePanelData(', start);
+  assert.ok(start > 0 && end > start, 'setPreferredUnitMode must exist in app-ui.js');
+  const factory = vm.runInContext([
+    '(function (commitChatReadingPosition, openChatReadingPosition, getUnitPreferenceKey,',
+    '  setCurrentWorkspaceTab, unitModePreferences, appUiState, refreshVisibleWorkspacePanelData) {',
+    appUiSource.slice(start, end),
+    'return setPreferredUnitMode;',
+    '})',
+  ].join('\n'), sandbox);
+  return factory(
+    viewport.commitChatReadingPosition,
+    viewport.openChatReadingPosition,
+    () => null,
+    (mode) => { sandbox.currentWorkspaceTab = mode; },
+    {},
+    {},
+    () => {},
+  );
+}
+
 test('a scroll pause captures once, and the position survives leaving and coming back', async () => {
   const cache = {
     A: { messages: Array.from({ length: 30 }, (_, i) => `a${i}`) },
@@ -435,6 +465,36 @@ test('leaving while following latest leaves no record, so coming back lands at t
     assert.equal(h.sandbox.followLatestEnabled, true, 'no record means follow latest');
     assert.equal(h.container.scrollTop, bottomTop(h.container), 'sits at the bottom');
     assert.deepEqual(topVisibleRow(h.container), { rowIdx: 26, offset: 0 });
+  });
+});
+
+test('inside one conversation, a tab round trip restores the reading position', async () => {
+  const cache = { A: { messages: Array.from({ length: 30 }, (_, i) => `a${i}`) } };
+  await withHandoffHarness({ cache }, async (h) => {
+    await h.settleViewport(h.switchAgent('A'));
+    const switchTab = loadSetPreferredUnitMode(h.sandbox, h.viewport);
+
+    // 上翻到第 10 行、行内偏移 40px，然后离开聊天标签：这次离开自己提交阅读位置。
+    h.scrollUpTo(10 * ROW_HEIGHT + 40);
+    switchTab('overview', null);
+    assert.equal(h.sandbox.currentWorkspaceTab, 'overview');
+    // 离开期间聊天正文被替换，容器回到顶部。
+    h.container.scrollTop = 0;
+
+    // 回到聊天标签：按记录恢复同一行与偏移。
+    switchTab('chat', null);
+    h.renderChatFromMessages();
+    await h.settleViewport();
+    assert.equal(h.sandbox.followLatestEnabled, false, 'a recorded position leaves follow mode');
+    assert.deepEqual(topVisibleRow(h.container), { rowIdx: 10, offset: 40 });
+
+    // 回到底部（跟随最新）后再往返：不留记录，回来仍落在底部。
+    h.viewport.setFollowLatest(true, { behavior: 'auto' });
+    h.container.scrollTop = bottomTop(h.container);
+    switchTab('overview', null);
+    switchTab('chat', null);
+    assert.equal(h.sandbox.followLatestEnabled, true, 'no record means follow latest');
+    assert.equal(h.viewport.consumePendingChatViewportAnchor(), null, 'nothing is left to restore');
   });
 });
 

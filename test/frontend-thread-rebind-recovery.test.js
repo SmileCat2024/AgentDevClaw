@@ -67,7 +67,6 @@ async function withRebindRecoveryCase({ allAgents, fetchImpl }, probe) {
       saveCurrentRuntimeToCache() {},
       _storeVisibleSessionInputDraft() {},
       resetRuntimeStatusForSwitch() {},
-      setPendingChatScrollRestore() {},
       renderAgentList() {},
       renderCurrentMainView() {},
       _lastRenderedChatSig: '',

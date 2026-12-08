@@ -96,10 +96,7 @@ function buildCoreClassicContext() {
     '// ── classic 兼容桥',
   ).replace(/^export /gm, '');
   vm.runInContext(identityBlock, context);
-  // app-core 自 P4 T5 起是 ESM：切片去掉 export 前缀，仍按 classic 等价面装载；
-  // 切片里对 orchestration 域 setter 的调用改为裸写同一桥键（等价面）。
-  context.KernelState.defineKey('orchestration', '_restoredScrollTop', null);
-  vm.runInContext('const setRestoredScrollTop = (value) => { window._restoredScrollTop = value; };', context);
+  // app-core 自 P4 T5 起是 ESM：切片去掉 export 前缀，仍按 classic 等价面装载。
   const cacheBlock = sourceBetween(
     coreSource,
     'const MAX_CACHED_RUNTIME_VIEWS = 4;',

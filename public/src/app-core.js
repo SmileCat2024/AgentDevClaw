@@ -15,7 +15,7 @@
  * 那些域的 claim。迁入模块相后，这条时序由「本文件是最早求值的 module 入口」表达。
  *
  * 唯一静态依赖是 `./modules/orchestration-state.js`（纯状态 owner，无自身依赖）：
- * 本文件要写 `_pendingSessionNavigation` / `_restoredScrollTop` 并读活绑定，若走
+ * 本文件要写 `_pendingSessionNavigation` 并读活绑定，若走
  * `window.X =` 会新增全局状态台账。代价是 orchestration 域的 claim 提前到本文件的
  * 注册行之前——defineKey 随后把同一批初值经 impl.set 推进域状态，**终态与迁移前
  * 逐键相同**（注册初值本身就是迁移前的初值；中间没有其它写方）。
@@ -62,7 +62,6 @@ import {
   currentRuntimeAgentId,
   setNavigationGuardEpoch,
   setPendingSessionNavigation,
-  setRestoredScrollTop,
 } from './modules/orchestration-state.js';
 
 // The const Set remains the unique classic reference until its consumers migrate.
@@ -273,7 +272,6 @@ window.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceScrollKey', '
 const workspaceSurfaceScrollCache = new Map();
 window.KernelState.defineKey('render-entry', 'workspaceSurfaceScrollSaveRaf', 0);
 window.KernelState.defineKey('render-entry', '_lastRenderedChatSig', '');
-window.KernelState.defineKey('orchestration', '_restoredScrollTop', null);    // set by restoreRuntimeFromCache, consumed by switchAgent
 window.KernelState.defineKey('orchestration', '_chatLoadingSession', false);  // true while waiting for a just-opened session's messages to arrive
 // _chatLoadingTimeout 桥已注销：该槽无 classic 消费方，状态唯一 owner 是
 // orchestration-state.js（ESM，初值 null），生产读写经 chat-loading-host 的工厂注入。

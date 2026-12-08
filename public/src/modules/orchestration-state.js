@@ -10,7 +10,6 @@ export let _chatLoadingSession;
 // 唯一 owner（桥已注销：无 classic 消费方）。初值 null 与撤桥前 defineKey 初值一致，
 // 计时句柄语义（同引用经 setChatLoadingTimeout 传入、清理后回 null）原样保留。
 export let _chatLoadingTimeout = null;
-export let _restoredScrollTop;
 
 window.KernelState.claim('orchestration', {
   get(key) {
@@ -22,7 +21,6 @@ window.KernelState.claim('orchestration', {
       case '_navigationGuardEpoch': return _navigationGuardEpoch;
       case '_pendingSessionNavigation': return _pendingSessionNavigation;
       case '_chatLoadingSession': return _chatLoadingSession;
-      case '_restoredScrollTop': return _restoredScrollTop;
     }
   },
   set(key, value) {
@@ -34,7 +32,6 @@ window.KernelState.claim('orchestration', {
       case '_navigationGuardEpoch': _navigationGuardEpoch = value; break;
       case '_pendingSessionNavigation': _pendingSessionNavigation = value; break;
       case '_chatLoadingSession': _chatLoadingSession = value; break;
-      case '_restoredScrollTop': _restoredScrollTop = value; break;
     }
   },
 });
@@ -47,4 +44,3 @@ export const setNavigationGuardEpoch = (value) => { _navigationGuardEpoch = valu
 export const setPendingSessionNavigation = (value) => { _pendingSessionNavigation = value; };
 export const setChatLoadingSession = (value) => { _chatLoadingSession = value; };
 export const setChatLoadingTimeout = (value) => { _chatLoadingTimeout = value; };
-export const setRestoredScrollTop = (value) => { _restoredScrollTop = value; };

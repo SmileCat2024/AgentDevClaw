@@ -253,7 +253,6 @@ async function withChatCase(fn) {
       ClawToast: { show() {} },
       // 视口 / 工作区表面 / 跟随最新按钮：UI 落点，按既有注入面提供（原用例同款）
       runWithSuppressedChatViewportObservers: (fn) => fn(),
-      consumePendingChatScrollRestore: () => null,
       clearProcessDistance: () => {},
       shouldRenderWorkspaceSurface: () => false,
       updateFollowLatestButton: () => {},

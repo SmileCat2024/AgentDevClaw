@@ -77,7 +77,7 @@ import { chatSurface } from './p2-bootstrap-chat-surface.js';
 import {
   runWithSuppressedChatViewportObservers, notifyChatViewportMutation,
   cancelChatScrollSettlement, updateFollowLatestButton, getToggleButtonLabel,
-  consumePendingChatScrollRestore, consumePendingChatViewportAnchor,
+  consumePendingChatViewportAnchor,
   captureChatViewportAnchor, applyChatViewportAnchor, lockChatViewportToBottomNow,
   getChatScrollContextKey, scheduleFollowLatestSettlePass,
 } from './chat-viewport.js';
@@ -1675,7 +1675,6 @@ function render(messages, { followNewBaseline = false } = {}) {
     ? captureChatViewportAnchor()
     : null;
   const renderAnchor = savedScrollAnchor || rebuildAnchor;
-  const legacyScrollTop = consumePendingChatScrollRestore() ?? container.scrollTop;
   runWithSuppressedChatViewportObservers(() => {
     container.innerHTML = html;
     for (const node of pendingEchoNodes) {
@@ -1734,9 +1733,10 @@ function render(messages, { followNewBaseline = false } = {}) {
     reason: 'render-full',
     shouldFollow: shouldFollowAfterMutation,
     preserveAnchor: renderAnchor,
-    preserveTop: shouldFollowAfterMutation
-      ? null
-      : (renderAnchor ? container.scrollTop : legacyScrollTop),
+    // An anchored rebuild re-asserts the row position applied above; without
+    // an anchor the placement this render must keep is already on screen, so
+    // no value is registered (there is no second pixel channel).
+    preserveTop: shouldFollowAfterMutation || !renderAnchor ? null : container.scrollTop,
     forceSnap: shouldFollowAfterMutation,
     allowChase: false,
   });
