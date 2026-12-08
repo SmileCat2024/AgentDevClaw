@@ -163,7 +163,7 @@ node scripts/isolated-claw.mjs stop --data-dir C:/Users/<you>/AppData/Local/Temp
 - 状态读取 `window.state` 改成从状态模块 `import { state }`（可变绑定，读到的总是当前值）；写入调用该模块导出的 setter。
 - 提供方没导出的先导出：34 个补 `export`；39 个定义在闭包或宿主对象里的（多是宿主对象的方法），导出该函数或宿主对象。逐个名单在清单第 5 节「引用形态与提供方的导出情况」。
 
-分三段做：
+分三段。施工顺序是先 3c、后 3a，3b 随每一批一起做。先做 3c，是因为它包含结构性改动（新建接缝、把函数搬到别的模块），做完以后有一部分原本会成环的调用会变成安全的，并入 3a；反过来先做 3a 的话，同一个文件要改两遍。
 
 **3a. 不碰循环的部分：435 条、1,755 处、321 个键。** 129 个消费方文件里有 79 个的全部调用关系都在这一类。按「引用处多、提供方已导出」的键先做。两种顺序的贪心都把这 435 条全部接受，说明它们大体可以按任意顺序改；每批仍以当批的检查结果为准。
 
@@ -174,7 +174,20 @@ node scripts/isolated-claw.mjs stop --data-dir C:/Users/<you>/AppData/Local/Temp
 - 现有的回放机制 `replayProviderOverrides` 靠桥的 setter 把夹具赋值写回模块。键一旦离开桥它就失效，而且不报错，这是静默失败的主要来源。
 - 第一批（不超过 30 处）的任务是把这套做法跑通并写成一页操作说明，后面各批照做。替身最多的测试文件：`p2-w1-4-session-dialogs.test.js`（44 处）、`frontend-panel-lifecycle.test.js`（37）、`frontend-input-convergence.test.js`（24）、`frontend-ph-search-locate.test.js`（22）。
 
-**3c. 会成环的部分：85 条、349 处、79 个键。** 逐条决定方向。29 条会造出全新的循环，其余会让现有的某个循环变大。处数最多的 7 个消费方文件占 201 处：`sidebar-render.js` 63 处、`ctx-menu-items.js` 37、`chat-viewport.js` 27、`runtime-status.js` 25、`assembly-actions.js` 21、`i18n-environment-state.js` 14、`ph-project-actions.js` 14；其余 148 处分散在 43 个文件。其中 44 条（226 处）的目标是上层枢纽 `app-ui.js`（206 处）或 `app-main.js`（20 处），例如 `renderCurrentMainView`：这类无论循环规则怎么定都要重排，否则枢纽的整张依赖图会被拖进 42 个调用方模块和它们的测试。其余 41 条（123 处）同样重新安排方向。处理手法沿用 P4：把函数下沉到更底层的模块；第一次调用时才取用；由上层把宿主工厂传给下层。逐条名单在清单第 5 节。个别重排明显不自然的，按步骤 1 的例外登记方式处理。
+**3c. 会成环的部分：85 条、349 处、79 个键。** 29 条会造出全新的循环，其余会让现有的某个循环变大。处数最多的 7 个消费方文件占 201 处：`sidebar-render.js` 63 处、`ctx-menu-items.js` 37、`chat-viewport.js` 27、`runtime-status.js` 25、`assembly-actions.js` 21、`i18n-environment-state.js` 14、`ph-project-actions.js` 14；其余 148 处分散在 43 个文件。其中 44 条（226 处）的目标是上层枢纽 `app-ui.js`（206 处）或 `app-main.js`（20 处），例如 `renderCurrentMainView`。这类必须重新安排方向，否则枢纽的整张依赖图会被拖进 42 个调用方模块和它们的测试。其余 41 条（123 处）同样要重新安排方向。
+
+这 349 处不需要逐条重新设计：228 处落在六组函数上，每组一个办法，剩下 121 处按簇处理。
+
+| 组 | 被调用的函数（处数） | 办法 |
+| --- | --- | --- |
+| 请求重画 | `renderCurrentMainView`（98） | 接缝 |
+| 界面模式 | `isChatSurfaceActive`（30）、`shouldRenderWorkspaceSurface`（16）、`setPreferredUnitMode`（10）、`ensureUnitMode`（1） | 下沉 |
+| Agent 记录 | `getCurrentAgentRecord`、`upsertConnectedAgent`、`toEpochMs` 等 10 个（27） | 下沉 |
+| 右键菜单 | `closeCtxMenu`（24）、`showCtxMenu`（3） | 下沉 |
+| 动作分发 | `runWorkspaceAction`（15） | 接缝 |
+| 日志筛选 | `updateLogFilter`（4） | 下沉 |
+
+两种办法都沿用 P4 的手法。下沉是把函数连同它依赖的状态搬到下层模块，枢纽文件和原来的调用方都从新模块引用。接缝是「由上层把宿主工厂传给下层」的一种写法：一个不引用任何项目模块的小模块，上层求值时把自己的函数登记进去，调用方改为引用接缝导出的函数；没有登记就调用会报错。接缝和桥的区别是依赖写在 `import` 里、循环检查能扫到，一个接缝只管一件事。剩下 121 处里最大的一簇是 `sidebar-render.js` 的 54 处，要先解开 `agent-snapshot-loader-host.js` 对它的反向引用。每组要留意的地方、各簇的处理思路见配套文档[会成环的调用怎么处理](2026-12-08-frontend-esm-step3-unsafe-calls.md)，逐条名单在清单第 5 节。个别重排明显不自然的，按步骤 1 的例外登记方式处理。
 
 三类特殊引用：
 
@@ -182,13 +195,15 @@ node scripts/isolated-claw.mjs stop --data-dir C:/Users/<you>/AppData/Local/Temp
 - **守卫式引用 366 处**（清单第 7 节）。改完后逐处判断守卫的原因：提供方是懒加载的 classic 脚本（IM、调度界面）就保留守卫和桥调用；只是防加载顺序就去掉守卫。每批检索确认没有留下 `typeof window.<已撤的键>`。
 - **22 个键不按常规批次处理**（清单第 9 节）。19 个只被 classic 脚本引用，留给已停用的功能域和保留项，不动；3 个只被注册文件自己调用，各自在文件内改成直接引用，单独提交。
 
-每批不超过 30 处、独立提交，3a 约 59 批。单批流程：
+3c 的六组各一个工单，每个做三件事：建接缝或新模块并搬函数；把这一组的调用全部改成 `import`；把测试里对应的替身改成经接缝或新模块注入。六组做完后处理剩下的 121 处，然后 3a 按批做，每批不超过 30 处、独立提交，约 59 批。单批流程：
 
 1. 从清单取一批，全部属于「单独改安全」，记下涉及的键、提供方和测试文件。
 2. 改之前跑这些测试文件，记下通过数。
 3. 改提供方（补 `export`）→ 改消费方 → 改测试替身。
-4. 按下一节验收。
+4. 按「每批验收」一节验收。
 5. 提交说明写明：批次号、涉及的键、处数、替身改了几处、循环检查结果。
+
+3c 的工单另有两条验收：每建一个接缝或新模块，用 `npm run check:cycles` 确认它没有带来新循环，提交说明写明它只依赖哪些模块；对接缝做一次变异抽查，删掉登记那一步，确认有测试变红。
 
 ### 步骤 4：`app-core.js` 剩余的跨域注册搬回各域
 
