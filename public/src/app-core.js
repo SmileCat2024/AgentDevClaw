@@ -8,7 +8,7 @@
  *
  * ## 相位：本文件必须最早求值（除了一个叶子状态模块）
  *
- * 28 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
+ * 16 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
  * agent-store / orchestration / session-view-storage / render-entry /
  * i18n-environment / call-interrupt）。kernel-state 契约里
  * 「域已认领时 defineKey 把初值经 impl.set 写进域状态」，因此注册相位必须早于
@@ -121,18 +121,11 @@ let contextMenuProjectAgentId = null;
 let contextMenuProjectId = null;
 let contextMenuFeatureRepoPackageId = null;
 window.KernelState.defineKey('render-entry', 'activeFeaturePanel', null);
-window.KernelState.defineKey('render-entry', 'currentWorkspaceTab', null);
-window.KernelState.defineKey('render-entry', 'shouldAnimateWorkspaceSurface', true);
 let assemblyDraftRenderTimer = null;
 let savedPhTabState = {};
 let assemblyLaunchInProgress = false;
 let assemblyControlPanelOpen = false;
 let assemblySideRailRevealTimer = null;
-window.KernelState.defineKey('render-entry', 'currentWorkspaceArtifactDetail', null);
-window.KernelState.defineKey('render-entry', 'currentWorkspaceDocsetDetail', null);
-window.KernelState.defineKey('render-entry', 'currentProjectDocsetOpen', false);
-window.KernelState.defineKey('render-entry', 'currentProjectRequirementEdit', null);
-window.KernelState.defineKey('render-entry', 'currentProjectDocsetPage', 'requirement');
 window.KernelState.defineKey('i18n-environment', 'currentLanguage', localStorage.getItem('agentdev-language') || 'zh');
 const CHAT_PROCESS_VISIBILITY_KEY = 'agentdev-chat-show-process';
 function loadChatProcessVisibility() {
@@ -230,12 +223,7 @@ let chatViewportFollowTransition = 'locked';
 let prebuiltSessionSwitchInFlight = false;
 // 工单 037：lastRenderedInputSignature / lastRenderedInputMode 已内化到
 // input-render.js（渲染器私有去重状态），手动 reset 协议退役。
-window.KernelState.defineKey('render-entry', 'unitModePreferences', {});
-window.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceHtml', '');
-window.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceScrollKey', '');
 const workspaceSurfaceScrollCache = new Map();
-window.KernelState.defineKey('render-entry', 'workspaceSurfaceScrollSaveRaf', 0);
-window.KernelState.defineKey('render-entry', '_lastRenderedChatSig', '');
 // _chatLoadingTimeout 桥已注销：该槽无 classic 消费方，状态唯一 owner 是
 // orchestration-state.js（ESM，初值 null），生产读写经 chat-loading-host 的工厂注入。
 window.KernelState.defineKey('orchestration', '_switchEpoch', 0);             // monotonically increasing; used to guard stale async work from rapid switches

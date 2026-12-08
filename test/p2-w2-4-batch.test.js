@@ -38,6 +38,8 @@ const MODULES = {
   identity: 'public/src/modules/identity.js',
   // 会话视图存储域：用例要复位 / 写 TOOL_NAMES 等状态，只能经它的导出读写。
   sessionViewStorage: 'public/src/modules/session-view-storage.js',
+  // 渲染入口状态（工作空间 tab / 渲染签名等）：同样只经模块导出读写。
+  renderEntry: 'public/src/modules/render-entry-state.js',
 };
 const BATCH_ENTRY = 'public/src/modules/p2-w2-4-title-timeline-bootstrap.js';
 
@@ -126,7 +128,7 @@ function resetCase() {
   window.currentRuntimeAgentId = null;
   // 会话视图与渲染入口状态的真源是各自的 owner 模块：复位经它们的真实 setter。
   env.modules.sessionViewStorage.setCurrentMessages([]);
-  window._lastRenderedChatSig = '';
+  env.modules.renderEntry.setLastRenderedChatSig('');
   env.modules.sessionViewStorage.setToolNames({});
   // classic 顶层 let：只能经沙箱全局词法环境读写（window 属性看不到它）。
   env.ctx.run('selectedFeatureName = null');
@@ -456,7 +458,7 @@ describe('P2-4 异步过期：后台模板预热的代次与焦点校验', () =>
     window.currentRuntimeAgentId = 'runtime-a';
     // 会话视图与渲染签名都写在各自 owner 模块（与生产同一槽）。
     env.modules.sessionViewStorage.setCurrentMessages([{ role: 'tool', content: 'result' }]);
-    window._lastRenderedChatSig = 'rendered';
+    env.modules.renderEntry.setLastRenderedChatSig('rendered');
   };
 
   // 三个内置模板名各用一次：内置模板装载后即进缓存，重复使用会让 warmup 提前返回。
@@ -466,7 +468,7 @@ describe('P2-4 异步过期：后台模板预热的代次与焦点校验', () =>
     await tick();
     await tick();
     assert.deepEqual(env.renders, ['render']);
-    assert.equal(window._lastRenderedChatSig, '');
+    assert.equal(env.modules.renderEntry._lastRenderedChatSig, '');
   });
 
   it('预热代次被切换推进后，晚到的预热结果不重绘', async () => {
@@ -476,7 +478,7 @@ describe('P2-4 异步过期：后台模板预热的代次与焦点校验', () =>
     await tick();
     await tick();
     assert.deepEqual(env.renders, []);
-    assert.equal(window._lastRenderedChatSig, 'rendered');
+    assert.equal(env.modules.renderEntry._lastRenderedChatSig, 'rendered');
   });
 
   it('焦点 runtime 已切走时，晚到的预热结果不重绘', async () => {
@@ -486,7 +488,7 @@ describe('P2-4 异步过期：后台模板预热的代次与焦点校验', () =>
     await tick();
     await tick();
     assert.deepEqual(env.renders, []);
-    assert.equal(window._lastRenderedChatSig, 'rendered');
+    assert.equal(env.modules.renderEntry._lastRenderedChatSig, 'rendered');
   });
 });
 

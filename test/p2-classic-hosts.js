@@ -341,6 +341,23 @@ export const ESM_STATE_DOMAINS = {
       currentTodoPlan: { read: 'currentTodoPlan', write: 'setCurrentTodoPlan' },
     },
   },
+  'render-entry': {
+    module: 'public/src/modules/render-entry-state.js',
+    keys: {
+      _lastRenderedChatSig: { read: '_lastRenderedChatSig', write: 'setLastRenderedChatSig' },
+      currentProjectDocsetOpen: { read: 'currentProjectDocsetOpen', write: 'setCurrentProjectDocsetOpen' },
+      currentProjectDocsetPage: { read: 'currentProjectDocsetPage', write: 'setCurrentProjectDocsetPage' },
+      currentProjectRequirementEdit: { read: 'currentProjectRequirementEdit', write: 'setCurrentProjectRequirementEdit' },
+      currentWorkspaceArtifactDetail: { read: 'currentWorkspaceArtifactDetail', write: 'setCurrentWorkspaceArtifactDetail' },
+      currentWorkspaceDocsetDetail: { read: 'currentWorkspaceDocsetDetail', write: 'setCurrentWorkspaceDocsetDetail' },
+      currentWorkspaceTab: { read: 'currentWorkspaceTab', write: 'setCurrentWorkspaceTab' },
+      lastRenderedWorkspaceHtml: { read: 'lastRenderedWorkspaceHtml', write: 'setLastRenderedWorkspaceHtml' },
+      lastRenderedWorkspaceScrollKey: { read: 'lastRenderedWorkspaceScrollKey', write: 'setLastRenderedWorkspaceScrollKey' },
+      shouldAnimateWorkspaceSurface: { read: 'shouldAnimateWorkspaceSurface', write: 'setShouldAnimateWorkspaceSurface' },
+      unitModePreferences: { read: 'unitModePreferences', write: 'setUnitModePreferences' },
+      workspaceSurfaceScrollSaveRaf: { read: 'workspaceSurfaceScrollSaveRaf', write: 'setWorkspaceSurfaceScrollSaveRaf' },
+    },
+  },
 };
 
 /** 域状态键的模块信息；域或键缺席直接抛错（拼错的名字不会退化成 undefined）。 */

@@ -221,12 +221,14 @@ async function withHarness({ messages } = {}, fn) {
     // 会话视图状态的真源是 session-view-storage 模块；夹具按裸名读写的那些名字
     // 由测试基座接成模块访问器，这里只把现场值写进模块。
     const storage = await c.load('public/src/modules/session-view-storage.js');
+    // 渲染签名（chat-renderer 的去重状态）owner 在 render-entry-state 模块。
+    const renderEntry = await c.load('public/src/modules/render-entry-state.js');
     await c.injectState('session-view-storage', 'currentMessages', messages || []);
     live.readMessages = () => storage.currentMessages;
     c.window.allAgents = [];
     await c.injectState('session-view-storage', 'toolRenderConfigs', {});
     await c.injectState('session-view-storage', 'currentInputRequests', []);
-    c.window._lastRenderedChatSig = '';
+    await c.injectState('render-entry', '_lastRenderedChatSig', '');
     // 真实 i18n 已装载（上面的 classic 序）；本文件的断言对象是 i18n key 本身，
     // 故把 t 显式覆写为恒等桩，避免断言被译文改动牵动。这是测试观测选择，
     // 不改变生产装配。
@@ -242,7 +244,8 @@ async function withHarness({ messages } = {}, fn) {
       renderer,
       formatTimestamp: timeline.formatChatTimestamp,
       messages: () => storage.currentMessages,
-      resetSignature: () => { c.window._lastRenderedChatSig = ''; },
+      // 清签名是同步动作（紧随其后就是 render），故直调模块 setter 而不经异步注入。
+      resetSignature: () => { renderEntry.setLastRenderedChatSig(''); },
       render: () => c.read('render(currentMessages)'),
       append: (messageIndex, startIndex) => c.read(`appendNewMessages([currentMessages[${messageIndex}]], ${startIndex})`),
       updateLast: (index) => c.read(`updateLastMessage(currentMessages[${index}])`),

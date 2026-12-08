@@ -391,7 +391,7 @@ async function withHarness(fn) {
     c.window.allAgents = [];
     await c.injectState('session-view-storage', 'toolRenderConfigs', {});
     await c.injectState('session-view-storage', 'currentInputRequests', []);
-    c.window._lastRenderedChatSig = '';
+    await c.injectState('render-entry', '_lastRenderedChatSig', '');
     await c.load('public/src/modules/p2-w2-1-chat-windowing-host.js');
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
     await c.load('public/src/modules/input-actions.js');

@@ -367,7 +367,7 @@ async function withHarness(options, fn) {
     c.window.allAgents = [];
     storage.setToolRenderConfigs({});
     storage.setCurrentInputRequests([]);
-    c.window._lastRenderedChatSig = '';
+    await c.injectState('render-entry', '_lastRenderedChatSig', '');
     // 生产兼容桥 + ESM 域（窗口函数与整行实测窗口）。
     await c.load(WINDOWING_HOST);
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
