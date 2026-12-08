@@ -110,6 +110,34 @@ await c.readState('agent-store', 'loadAgentsInFlight');            // 读：取�
 
 新增域时只改 `ESM_STATE_DOMAINS` 一处，用例侧不引入新 API。
 
+### 初值若依赖浏览器全局，必须容错（i18n-environment 实测）
+
+`currentTheme` 撤桥前由 app-core 注册：
+
+```js
+window.KernelState.defineKey('i18n-environment', 'currentTheme', localStorage.getItem('agentdev-theme') || 'dark');
+```
+
+初值搬进 owner 模块时若照抄成 `export let` / `state.x = localStorage.getItem(...)`，模块就多了一条**求值期**的浏览器全局依赖。生产里没问题（浏览器恒有 localStorage），但 Node 测试里主 realm 未必有——`loadModuleOnce(..., { installGlobals: false })` 这类宿主只绑 `window` / `document`，模块一求值就抛 `ReferenceError: localStorage is not defined`，整条 import 链连同依赖它的用例一起挂掉。
+
+本批实测影响面：34 个装载 `i18n-environment-state.js` 的测试文件全部失败（`frontend-feature-ui-registry` 26 例、`p2-w1-2-panel-bootstrap` 8 例等），`test:core` 从全绿变成 25 失败。
+
+**做法**：按 `app-core.js` 里 `loadChatProcessVisibility()` 的既有模式包一层 try/catch 再取值。
+
+```js
+function readPersistedTheme() {
+  try {
+    return localStorage.getItem('agentdev-theme') || 'dark';
+  } catch (error) {
+    return 'dark';
+  }
+}
+```
+
+`ReferenceError` 在模块作用域下是可捕获的运行时异常（`localStorage` 解析失败即抛），所以同一段代码同时覆盖「主 realm 没有这个全局」和「浏览器禁用存储导致访问抛错」两种情况，二者都退到默认值——与撤桥前 app-core 在同类环境下会崩相比，这是**更强**的行为，不是削弱。
+
+后续各批检查清单加一条：**搬初值时先看表达式里有没有浏览器全局**（`localStorage` / `sessionStorage` / `document` / `window.xxx`）。有的话，要么走上面的容错取值，要么初值是纯字面量（对象 / 数组 / 数字 / null 这类，本批其余 25 个键都属于此类，无此问题）。
+
 ### 第 7 条的实测发现（第二批补充）
 
 做完第 7 条的变异抽查后，有两类"注入不改也能通过"的情况反复出现，判断时按这两类归档：

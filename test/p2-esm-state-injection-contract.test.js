@@ -102,3 +102,30 @@ test('readDomainState：导出存在时返回当前值', () => {
   const value = { marker: true };
   assert.equal(readDomainState({ [readName]: value }, KNOWN_DOMAIN, KNOWN_KEY), value);
 });
+
+test('readDomainState：getter 形态的读导出（readKind= getter）调用后取值', () => {
+  // i18n-environment 的 owner 用 state 对象 + get/set 函数，没有可变绑定可读。
+  const getterDomain = Object.keys(ESM_STATE_DOMAINS)
+    .find((domain) => Object.values(ESM_STATE_DOMAINS[domain].keys).some((slot) => slot.readKind === 'getter'));
+  if (!getterDomain) return; // 尚无 getter 形态的域时跳过（表形状随批次演进）
+  const key = Object.keys(ESM_STATE_DOMAINS[getterDomain].keys)
+    .find((name) => ESM_STATE_DOMAINS[getterDomain].keys[name].readKind === 'getter');
+  const readName = ESM_STATE_DOMAINS[getterDomain].keys[key].read;
+  let called = 0;
+  const namespace = { [readName]: () => { called += 1; return 'from-getter'; } };
+  assert.equal(readDomainState(namespace, getterDomain, key), 'from-getter');
+  assert.equal(called, 1);
+});
+
+test('readDomainState：声明 getter 形态但导出不是函数时抛错', () => {
+  const getterDomain = Object.keys(ESM_STATE_DOMAINS)
+    .find((domain) => Object.values(ESM_STATE_DOMAINS[domain].keys).some((slot) => slot.readKind === 'getter'));
+  if (!getterDomain) return;
+  const key = Object.keys(ESM_STATE_DOMAINS[getterDomain].keys)
+    .find((name) => ESM_STATE_DOMAINS[getterDomain].keys[name].readKind === 'getter');
+  const readName = ESM_STATE_DOMAINS[getterDomain].keys[key].read;
+  assert.throws(
+    () => readDomainState({ [readName]: 'not-a-function' }, getterDomain, key),
+    (error) => error instanceof Error && error.message.includes(readName),
+  );
+});

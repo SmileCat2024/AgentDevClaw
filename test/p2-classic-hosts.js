@@ -306,6 +306,13 @@ export const ESM_STATE_DOMAINS = {
       loadAgentsInFlight: { read: 'loadAgentsInFlight', write: 'setLoadAgentsInFlight' },
     },
   },
+  'i18n-environment': {
+    module: 'public/src/modules/i18n-environment-state.js',
+    keys: {
+      // owner 模块用 state 对象 + get/set 函数（不是 export let），读走 getter。
+      currentTheme: { read: 'getCurrentTheme', write: 'setCurrentTheme', readKind: 'getter' },
+    },
+  },
 };
 
 /** 域状态键的模块信息；域或键缺席直接抛错（拼错的名字不会退化成 undefined）。 */
@@ -344,7 +351,12 @@ export function writeDomainState(moduleNamespace, domain, key, value) {
 }
 
 /**
- * 经 owner 模块读取一个状态键（可变绑定，读到的是当前值）。
+ * 经 owner 模块读取一个状态键。
+ *
+ * 两种读形态，由表里的 `readKind` 显式声明（不靠猜导出类型）：
+ *   - `'binding'`（缺省）：`export let x`，读出的是可变绑定的当前值；
+ *   - `'getter'`：`export function getX()`，读出的是调用结果（i18n-environment 的
+ *     owner 用 state 对象 + get/set 函数，没有可变绑定可读）。
  *
  * 读按导出名是否存在判定：名字不在模块导出面上就抛错——`export let x` 的当前值本身
  * 可能是 `undefined`，不能拿值判断「导出丢了」。
@@ -355,6 +367,15 @@ export function readDomainState(moduleNamespace, domain, key) {
     throw new Error(
       `p2-classic-hosts: 域 ${domain} 的模块没有导出 ${slot.read}（键 ${key}）`,
     );
+  }
+  if (slot.readKind === 'getter') {
+    const getter = moduleNamespace[slot.read];
+    if (typeof getter !== 'function') {
+      throw new Error(
+        `p2-classic-hosts: 域 ${domain} 的读导出 ${slot.read} 应为 getter 函数（键 ${key}）`,
+      );
+    }
+    return getter();
   }
   return moduleNamespace[slot.read];
 }

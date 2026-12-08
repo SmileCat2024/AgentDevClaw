@@ -137,7 +137,7 @@ before(async () => {
   });
   await loadModuleOnce('public/src/modules/kernel-state.js', { installGlobals: false });
   window.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
-  window.KernelState.defineKey('i18n-environment', 'currentTheme', 'dark');
+  // currentTheme 已撤桥（ESM 收敛步骤 2），初值在 owner 模块声明里，不再需要注册。
 });
 
 after(() => {

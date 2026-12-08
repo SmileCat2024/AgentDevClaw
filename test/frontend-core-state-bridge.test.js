@@ -10,7 +10,7 @@ import { withP2EsmCase } from './helpers/p2-esm-case.js';
  * 表达——本用例显式先装 app-core，再装被验的域，与生产 index.html 的 module 标签
  * 序同构（生产顺序见 p2-classic-hosts 的 APP_CORE_DOMAIN 注释）。
  */
-async function withCore({ stored = {}, beforeDomain } = {}, callback) {
+async function withCore({ stored = {}, beforeDomain, persistTheme = true } = {}, callback) {
   const elements = new Map();
   const queries = [];
   const listeners = [];
@@ -34,7 +34,9 @@ async function withCore({ stored = {}, beforeDomain } = {}, callback) {
   return withP2EsmCase({
     globals: { document },
     classic: (sandbox) => {
-      sandbox.localStorage.setItem('agentdev-theme', stored.theme || 'dark');
+      // persistTheme: false 用于覆盖「浏览器里没有持久主题」的首次访问路径，
+      // 此时 owner 模块声明里的 fallback 才算数。
+      if (persistTheme) sandbox.localStorage.setItem('agentdev-theme', stored.theme || 'dark');
       sandbox.localStorage.setItem('agentdev-language', stored.language || 'zh');
     },
   }, async (c) => {
@@ -44,34 +46,45 @@ async function withCore({ stored = {}, beforeDomain } = {}, callback) {
   });
 }
 
-test('app-core registers persisted language/theme and panel width before ESM claim; classic writes survive claim', async () => {
+test('app-core registers persisted language and panel width before ESM claim; classic writes survive claim; theme initial lives in owner module', async () => {
   await withCore({ stored: { language: 'en', theme: 'light' }, beforeDomain(c) {
     // app-core 已注册桥键、目标域尚未 claim：此时 classic 写方经访问器落进哑存储，
     // 随后被 claim 吸收（与迁移前「注册相位 → claim」的先后完全一致）。
     assert.equal(c.read('currentLanguage'), 'en');
-    assert.equal(c.read('currentTheme'), 'light');
-    c.read("currentLanguage = 'fr'; currentTheme = 'dark'; featurePanelWidth = 510;");
+    c.read("currentLanguage = 'fr'; featurePanelWidth = 510;");
     assert.equal(c.read('currentLanguage'), 'fr');
-    assert.equal(c.read('currentTheme'), 'dark');
     assert.equal(c.read('featurePanelWidth'), 510);
+    // currentTheme 已撤桥（ESM 收敛步骤 2）：既没有访问器可读，classic 写也无处可去。
+    assert.equal('currentTheme' in c.window, false, 'currentTheme 不再经 defineKey 注册');
   } }, async ({ ctx, c }) => {
     const language = { module: await c.load('public/src/modules/i18n-environment-state.js') };
     const panel = { module: await c.load('public/src/modules/panel-layout-state.js') };
     assert.equal(language.module.getCurrentLanguage(), 'fr');
-    assert.equal(language.module.getCurrentTheme(), 'dark');
+    // 撤桥后主题初值由 owner 模块声明决定：读的正是 classic 相写进 localStorage 的持久值。
+    assert.equal(language.module.getCurrentTheme(), 'light', '主题初值取 localStorage 持久值');
     assert.equal(panel.module.getFeaturePanelWidth(), 510);
 
-    ctx.run("currentLanguage = 'zh'; currentTheme = 'light'; featurePanelWidth = 640;");
+    ctx.run("currentLanguage = 'zh'; featurePanelWidth = 640;");
     assert.equal(language.module.getCurrentLanguage(), 'zh');
-    assert.equal(language.module.getCurrentTheme(), 'light');
     assert.equal(panel.module.getFeaturePanelWidth(), 640);
 
     language.module.setCurrentLanguage('en');
-    language.module.setCurrentTheme('dark');
     panel.module.setFeaturePanelWidth(470);
     assert.equal(ctx.run('currentLanguage'), 'en');
-    assert.equal(ctx.run('currentTheme'), 'dark');
     assert.equal(ctx.run('featurePanelWidth'), 470);
+
+    // 主题只能经 owner 模块读写；模块写不会在窗口上造出同名属性。
+    await c.injectState('i18n-environment', 'currentTheme', 'dark');
+    assert.equal(await c.readState('i18n-environment', 'currentTheme'), 'dark');
+    assert.equal('currentTheme' in ctx, false, '撤桥后没有镜像面');
+  });
+});
+
+test('主题初值的 fallback：没有持久值时为 dark（与撤桥前注册行逐字一致）', async () => {
+  await withCore({ stored: {}, persistTheme: false }, async ({ c }) => {
+    const language = await c.load('public/src/modules/i18n-environment-state.js');
+    assert.equal(language.getCurrentTheme(), 'dark', '无持久值时初值为 dark');
+    assert.equal(c.window.localStorage.getItem('agentdev-theme'), null, '本用例确实没有持久主题');
   });
 });
 

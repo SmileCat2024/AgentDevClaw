@@ -58,17 +58,20 @@ async function withEnvironment({ language = 'zh', theme = 'dark', run }) {
   await withP2EsmCase({
     globals: { document: doc },
     classic: (sandbox) => {
-      // 生产由 app-core 在原声明位置注册这两个状态键（classic 相），域模块 claim
-      // 时吸收。这里按同一形态注册，才对得上真实初始化顺序。
-      sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', language);
-      sandbox.KernelState.defineKey('i18n-environment', 'currentTheme', theme);
+      // currentLanguage 仍由 app-core 在 classic 相注册、域模块 claim 时吸收；
+      // currentTheme 已撤桥（ESM 收敛步骤 2），初值写在 owner 模块声明里，读的是
+      // localStorage 持久值——localStorage 必须在 classic 相就位，模块求值期才读得到。
       sandbox.localStorage = { items: new Map(), setItem(k, v) { this.items.set(k, v); }, getItem(k) { return this.items.get(k) ?? null; } };
+      sandbox.localStorage.setItem('agentdev-theme', theme);
+      sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', language);
       sandbox.renderAgentList = () => calls.push('renderAgentList');
       sandbox.renderFeaturePanel = () => calls.push('renderFeaturePanel');
       sandbox.renderCurrentMainView = () => calls.push('renderCurrentMainView');
     },
   }, async (c) => {
     const mod = await c.load(MODULE);
+    // currentTheme 的初值由 localStorage 决定：显式对齐场景值，不依赖声明期读取。
+    await c.injectState('i18n-environment', 'currentTheme', theme);
     await run({ mod, doc, calls, c });
   });
 }
@@ -139,8 +142,10 @@ test('桥键与命名导出同源；classic 侧对该域的写入经 claim 转�
       assert.equal(typeof c.window.showAgentStartError, 'function', 'showAgentStartError 桥键已注册');
       c.read('currentLanguage = "en"');
       assert.equal(mod.getCurrentLanguage(), 'en', 'classic 写方经 setter 落进域状态');
-      c.read('currentTheme = "light"');
-      assert.equal(mod.getCurrentTheme(), 'light');
+      // currentTheme 已撤桥：window 上没有同名访问器，classic 裸写只会在沙箱上建普通属性。
+      assert.equal('currentTheme' in c.window, false, 'currentTheme 不再经 defineKey 注册');
+      await c.injectState('i18n-environment', 'currentTheme', 'light');
+      assert.equal(mod.getCurrentTheme(), 'light', '经 owner 模块 setter 写入');
     },
   });
 });

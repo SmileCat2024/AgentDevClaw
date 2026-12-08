@@ -25,8 +25,27 @@
  */
 import { t } from '../i18n.js';
 
+/**
+ * 主题初值：持久值优先，缺省 dark——与撤桥前 app-core 那条注册行同义。
+ *
+ * 用 try/catch 而不是裸读，理由与 app-core 的 loadChatProcessVisibility 一致：
+ * 本模块在**求值期**取值，而 Node 里装载它的测试宿主（vm 沙箱 / installBrowserStubs）
+ * 未必把 localStorage 放进主 realm，裸读会抛 ReferenceError 打断整条 import 链。
+ * 浏览器里 localStorage 恒在，且禁用时访问本身会抛（隐私模式），包一层是既有写法。
+ */
+function readPersistedTheme() {
+  try {
+    return localStorage.getItem('agentdev-theme') || 'dark';
+  } catch (error) {
+    return 'dark';
+  }
+}
+
 const state = {
-  currentTheme: undefined,
+  // 初值归属（ESM 收敛步骤 2）：currentTheme 已无生产消费方经桥读写，app-core 的
+  // 注册行已删除，初值写在这里。currentLanguage 仍上桥，初值来自 app-core 的
+  // 注册行，claim 吸收。
+  currentTheme: readPersistedTheme(),
   currentLanguage: undefined,
 };
 
@@ -176,8 +195,9 @@ export function bindStaticToggleButtons() {
 // 桥接期：仍未迁移的 classic 消费方（app-main 的 showStartError 宿主等）经
 // window 取用。收敛条件：消费面 grep 归零后注销。
 //
-// 域状态键（currentTheme / currentLanguage）与函数桥键同域，因此只有一个 impl：
-// 认领时把哑存储里的两个状态键吸收进 `state`，函数键走 `bridgeKeys`。
+// 域状态键与函数桥键同域，因此只有一个 impl：认领时把哑存储里的状态键吸收进
+// `state`，函数键走 `bridgeKeys`。currentTheme 已按 ESM 收敛步骤 2 搬走初值并
+// 注销注册行，因此现在只有 currentLanguage 还会被吸收。
 const bridgeKeys = { applyTheme, applyLanguage, showAgentStartError };
 window.KernelState.defineKey('i18n-environment', 'applyTheme', bridgeKeys.applyTheme);
 window.KernelState.defineKey('i18n-environment', 'applyLanguage', bridgeKeys.applyLanguage);
