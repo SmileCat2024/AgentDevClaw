@@ -19,7 +19,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import Docker from 'dockerode';
+import { createDockerClient } from '../shared/docker-client.js';
 import { cleanSessionText } from '../shared/string-helpers.js';
 import { AGENTS_ROOT, HIDDEN_PREBUILT_AGENT_IDS } from '../shared/constants.js';
 import { discoverAgents } from './agent-discovery.js';
@@ -32,12 +32,6 @@ const HOST_INFO_TTL_MS = 5_000;
 const BUILD_TAIL_CHARS = 16_000;
 
 const execFileAsync = promisify(execFile);
-
-function defaultDockerFactory() {
-  return () => new Docker(process.env.CLAW_DOCKER_SOCKET
-    ? { socketPath: process.env.CLAW_DOCKER_SOCKET }
-    : undefined);
-}
 
 async function readDockerStatus(dockerFactory) {
   try {
@@ -197,7 +191,7 @@ export function setupContainerImagesRoutes(app, express, options = {}) {
   void express;
   const repoRoot = options.repoRoot || process.cwd();
   const agentsRoot = options.agentsRoot || AGENTS_ROOT;
-  const dockerFactory = options.dockerFactory || defaultDockerFactory();
+  const dockerFactory = options.dockerFactory || createDockerClient;
   // 注意：`|| async (...) =>` 在该位置会按 async(...) 调用解析，箭头须加括号成组
   const execGit = options.execGit
     || (async (args, cwd) => execFileAsync('git', args, { cwd }));

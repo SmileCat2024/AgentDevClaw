@@ -22,7 +22,7 @@ import { EventEmitter } from 'events';
 import { Writable } from 'stream';
 import { existsSync, mkdirSync } from 'fs';
 import { basename, join } from 'path';
-import Docker from 'dockerode';
+import { createDockerClient } from '../shared/docker-client.js';
 import { USER_DATA_ROOT } from '../shared/constants.js';
 import { REMOTE_MODEL_CONNECTION_DIR } from '../shared/model-relay-config.js';
 import { isSessionBundleAgent, resolveSessionStoreDir } from '../shared/session-storage.js';
@@ -194,38 +194,34 @@ export function startContainerRuntime({ argv, env, cwd, ipc }) {
   // 覆盖（调试副 tag 等）。镜像缺失由 docker create 报错，不静默回退。
   const image = cleanSessionText(process.env.CLAW_RUNTIME_CONTAINER_IMAGE)
     || `agentdev-claw-runtime:${agentId}`;
-  const docker = new Docker(process.env.CLAW_DOCKER_SOCKET
-    ? { socketPath: process.env.CLAW_DOCKER_SOCKET }
-    : undefined);
   const name = `claw-rt-${agentId}-${sessionId || 'nosession'}`;
 
   const handle = new ContainerRuntimeHandle(null, name);
   handle.__containerImage = image;
 
-  // ticket 先于容器创建签发（要进容器 env）；handle 失败后的迟到注册在
-  // onRegister 里被拒（exitCode 已非 null），ticket 本身一次性消费。
-  const ticket = issueManagedSpawnTicket({
-    agentId,
-    sessionId,
-    onRegister: (viewerAgentId, runtimeInstanceId) => {
-      if (handle.exitCode !== null) {
-        throw new Error('container runtime exited before registration');
-      }
-      let accepted = false;
-      let stopBinding;
-      handle.emit('identity', {
-        agentId,
-        sessionId: sessionId || null,
-        viewerAgentId,
-        runtimeInstanceId,
-        accept: (binding) => { accepted = true; stopBinding = binding; },
-      });
-      if (!accepted) throw new Error('Managed runtime identity was not accepted');
-      return stopBinding;
-    },
-  });
-
   (async () => {
+    const docker = createDockerClient();
+    // 加载成功后、创建容器前签发一次性 ticket；失败后的迟到注册会被拒绝。
+    const ticket = issueManagedSpawnTicket({
+      agentId,
+      sessionId,
+      onRegister: (viewerAgentId, runtimeInstanceId) => {
+        if (handle.exitCode !== null) {
+          throw new Error('container runtime exited before registration');
+        }
+        let accepted = false;
+        let stopBinding;
+        handle.emit('identity', {
+          agentId,
+          sessionId: sessionId || null,
+          viewerAgentId,
+          runtimeInstanceId,
+          accept: (binding) => { accepted = true; stopBinding = binding; },
+        });
+        if (!accepted) throw new Error('Managed runtime identity was not accepted');
+        return stopBinding;
+      },
+    });
     // 同名残留容器（上次崩溃未收敛）：强制移除后重建
     await docker.getContainer(name).remove({ force: true }).catch(() => {});
     const { binds, envOverrides } = buildDataMounts(agentId, env);
