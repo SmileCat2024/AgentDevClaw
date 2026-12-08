@@ -66,11 +66,11 @@ const STATE_MODULES = {
 
 /**
  * 本批桥面声明清单（穷举）。逐键来源见各模块末尾的「兼容桥」注释：
- *   - workspace-blocks 23 键 / assembly-data 15 键 / assembly-actions 19 键：
- *     app-ui 的块渲染、assembly.* 与 workspace 动作、ctx-menu-handlers 的删除确认；
- *   - fw-config-panel 19 键 = 13 个 fw* 入口 + renderProjectListBlock + 5 个 app-ui 渲染器（补充漏兼容）；
- *   - feature-config 1 键（FW 详情配置区）；workspace-docset 4 键（块渲染 +
- *     classic 首屏 updateProjectDocsetChrome 的转调）。
+ *   - assembly-actions 11 键 / assembly-data 3 键：app-ui 的 assembly.* 与
+ *     workspace 动作注册、workspace-actions 的动作分派；
+ *   - fw-config-panel 19 键 = 13 个 fw* 入口 + renderProjectListBlock + 5 个 app-ui 渲染器；
+ *   - workspace-docset 2 键（块渲染）；feature-config 1 键（FW 详情配置区）。
+ * 其余键的消费方已全部改直接 import，见 IMPORT_ONLY_KEYS。
  * 多注册（造无消费桥）、少注册（漏兼容）、重复注册都会让穷举用例变红。
  */
 const BRIDGE_SURFACE = {
@@ -92,15 +92,10 @@ const BRIDGE_SURFACE = {
     'renderFeatureRepositoryBlock', 'renderAssemblyWorkbenchBlock',
   ],
   'assembly-data': [
-    // buildWorkspaceProjectKey 的桥已注销（project-data 直接 import），仍作命名导出。
-    // normalizeWorkspaceStartupDraft / saveWorkspaceFormDraft 同属已注销桥（见 IMPORT_ONLY_KEYS）。
-    'isAssemblySession', 'isAssemblySessionRunning', 'getAssemblySessionStatus',
-    'normalizeAssemblyDraft',
-    'getAssemblyDisplayName', 'getAssemblyEnvironmentState',
-    'getAssemblyEnvironmentStatusLabel', 'getAssemblyEnvironmentStatusTone',
-    'renderAssemblyStatusChip', 'getAssemblySavedConfigSummary', 'getAssemblyEditorMode',
-    'getWorkspaceFormDraft', 'updateAssemblyDraftField',
-    'commitAssemblyDraftField', 'toggleAssemblyStage',
+    // 消费方（app-ui 的装配工作台渲染、assembly-actions、workspace-actions、
+    // session-list-render、ctx-menu-items、fw-config-panel、feature-config、
+    // workspace-blocks、project-data）全部直接 import，桥已注销，见 IMPORT_ONLY_KEYS。
+    'updateAssemblyDraftField', 'commitAssemblyDraftField', 'toggleAssemblyStage',
   ],
   'fw-config-panel': [
     'fwSwitchSection', 'fwOpenPromptEditor', 'fwOpenProjectPicker', 'fwBackToList',
@@ -131,7 +126,14 @@ const IMPORT_ONLY_KEYS = {
     'getSavedAssemblyConfigs', 'deleteSavedAssemblyConfig', 'loadSavedAssemblyConfig',
     'resetAssemblyDraft', 'launchAssemblyConfig', 'launchSavedAssemblyRun',
   ],
-  'assembly-data': ['normalizeWorkspaceStartupDraft', 'saveWorkspaceFormDraft'],
+  'assembly-data': [
+    'normalizeWorkspaceStartupDraft', 'saveWorkspaceFormDraft',
+    'isAssemblySession', 'isAssemblySessionRunning', 'getAssemblySessionStatus',
+    'normalizeAssemblyDraft', 'getAssemblyDisplayName', 'getAssemblyEnvironmentState',
+    'getAssemblyEnvironmentStatusLabel', 'getAssemblyEnvironmentStatusTone',
+    'renderAssemblyStatusChip', 'getAssemblySavedConfigSummary', 'getAssemblyEditorMode',
+    'getWorkspaceFormDraft',
+  ],
   'fw-config-panel': ['maybeWarnAssemblySessionDrift'],
 };
 

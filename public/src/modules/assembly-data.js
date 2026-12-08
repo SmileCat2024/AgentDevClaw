@@ -620,38 +620,23 @@ function toggleAssemblyStage(formId, stageKey) {
 }
 
 // ── 兼容桥（classic 消费方收敛后注销）────────────────────────────────
-// 消费面按当前树实测分类（grep public/src，排除本批文件；[classic]=仍需访问器，
-// [ESM-import]=已直接 import 本模块、不经桥）：
-//   isAssemblySession —— app-ui / workspace-actions [classic]；
-//     session-list-render / ctx-menu-items [ESM-import]（已不消费桥）
-//   isAssemblySessionRunning —— app-ui / workspace-actions [classic]
-//   getAssemblySessionStatus / getAssemblySavedConfigSummary /
-//     getAssemblyEditorMode / renderAssemblyStatusChip /
-//     getAssemblyEnvironmentStatus{Label,Tone} / getAssemblyEnvironmentState /
-//     getAssemblyDisplayName / normalizeAssemblyDraft / getWorkspaceFormDraft
-//     —— app-ui [classic]（FW 列表/详情与装配工作台渲染）
-//   buildWorkspaceProjectKey —— 已由 project-data [ESM-import] 直接 import，桥注销
-//   getWorkspaceFormDraft —— app-ui / flow-editor [classic]
-//   normalizeWorkspaceStartupDraft / saveWorkspaceFormDraft —— 消费方（assembly-actions /
-//     fw-config-panel / feature-config / workspace-actions / workspace-blocks /
-//     p2-w2-10-workspace-docset）全部 [ESM-import]，桥注销、仍作命名导出
+// 消费面（grep public/src，排除本文件）：
 //   updateAssemblyDraftField / commitAssemblyDraftField / toggleAssemblyStage
-//     —— app-ui 的 assembly.* 动作注册 [classic]
-// 已改 direct import 的同批/已交付消费方：assembly-actions / feature-config /
-// fw-config-panel / workspace-blocks / p2-w2-10-workspace-docset / session-ui（反向）。
+//     —— app-ui 的装配动作注册（窗口转调）
+// 不上桥（消费方全部直接 import 本模块的命名导出）：
+//   isAssemblySession / isAssemblySessionRunning / getAssemblySessionStatus /
+//   normalizeAssemblyDraft / getAssemblyDisplayName / getAssemblyEnvironmentState /
+//   getAssemblyEnvironmentStatus{Label,Tone} / renderAssemblyStatusChip /
+//   getAssemblySavedConfigSummary / getAssemblyEditorMode / getWorkspaceFormDraft
+//   —— app-ui 的 FW 列表/详情与装配工作台渲染、assembly-actions /
+//   workspace-actions / session-list-render / ctx-menu-items / fw-config-panel /
+//   feature-config / workspace-blocks / p2-w2-10-workspace-docset；
+//   getWorkspaceFormDraft 另经注入对象交给 flow-editor；
+//   buildWorkspaceProjectKey —— project-data；
+//   normalizeWorkspaceStartupDraft / saveWorkspaceFormDraft —— assembly-actions /
+//   fw-config-panel / feature-config / workspace-actions / workspace-blocks /
+//   p2-w2-10-workspace-docset。
 const bridgeState = {
-  isAssemblySession,
-  isAssemblySessionRunning,
-  getAssemblySessionStatus,
-  normalizeAssemblyDraft,
-  getAssemblyDisplayName,
-  getAssemblyEnvironmentState,
-  getAssemblyEnvironmentStatusLabel,
-  getAssemblyEnvironmentStatusTone,
-  renderAssemblyStatusChip,
-  getAssemblySavedConfigSummary,
-  getAssemblyEditorMode,
-  getWorkspaceFormDraft,
   updateAssemblyDraftField,
   commitAssemblyDraftField,
   toggleAssemblyStage,
