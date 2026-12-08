@@ -8,7 +8,7 @@
  *
  * ## 相位：本文件必须最早求值（除了一个叶子状态模块）
  *
- * 40 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
+ * 34 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
  * agent-store / orchestration / session-view-storage / render-entry /
  * i18n-environment / call-interrupt）。kernel-state 契约里
  * 「域已认领时 defineKey 把初值经 impl.set 写进域状态」，因此注册相位必须早于
@@ -257,8 +257,6 @@ let chatViewportFollowRaf = 0;
 let chatViewportFollowToken = 0;
 let chatViewportFollowTransition = 'locked';
 let prebuiltSessionSwitchInFlight = false;
-window.KernelState.defineKey('orchestration', 'pendingSwitchTarget', null);   // { runtimeId, serial, source, navEpoch }
-window.KernelState.defineKey('orchestration', 'pendingSwitchSerial', 0);      // monotonically increasing
 // 工单 037：lastRenderedInputSignature / lastRenderedInputMode 已内化到
 // input-render.js（渲染器私有去重状态），手动 reset 协议退役。
 window.KernelState.defineKey('render-entry', 'unitModePreferences', {});
@@ -267,8 +265,6 @@ window.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceScrollKey', '
 const workspaceSurfaceScrollCache = new Map();
 window.KernelState.defineKey('render-entry', 'workspaceSurfaceScrollSaveRaf', 0);
 window.KernelState.defineKey('render-entry', '_lastRenderedChatSig', '');
-window.KernelState.defineKey('orchestration', '_restoredScrollTop', null);    // set by restoreRuntimeFromCache, consumed by switchAgent
-window.KernelState.defineKey('orchestration', '_chatLoadingSession', false);  // true while waiting for a just-opened session's messages to arrive
 // _chatLoadingTimeout 桥已注销：该槽无 classic 消费方，状态唯一 owner 是
 // orchestration-state.js（ESM，初值 null），生产读写经 chat-loading-host 的工厂注入。
 window.KernelState.defineKey('orchestration', '_switchEpoch', 0);             // monotonically increasing; used to guard stale async work from rapid switches
@@ -276,7 +272,6 @@ window.KernelState.defineKey('orchestration', '_switchEpoch', 0);             //
 // A committed session can be the user's navigation target before its runtime
 // exists. Keep that intent separate from currentRuntimeAgentId so the tabless
 // workspace can show the chat loading surface without inventing a sidebar leaf.
-window.KernelState.defineKey('orchestration', '_pendingSessionNavigation', null);
 
 // 状态 owner 是 orchestration-state（domain orchestration，本文件只注册它的访问器）：
 // 读经具名 import 的活绑定、写经该域的 setter——同一份绑定，不经 window 转发。
@@ -321,7 +316,6 @@ export function hasPendingSessionNavigation(agent = null) {
 // epoch at start and check it before executing the deferred navigation.
 // If the user navigated away in the meantime, the stale operation aborts
 // silently instead of yanking the user back.
-window.KernelState.defineKey('orchestration', '_navigationGuardEpoch', 0);
 
 export function bumpNavigationGuard() {
   setNavigationGuardEpoch(_navigationGuardEpoch + 1);

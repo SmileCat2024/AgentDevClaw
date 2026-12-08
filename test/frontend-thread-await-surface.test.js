@@ -71,13 +71,16 @@ async function withThreadCase({ threads = [], fetchImpl = async () => ({ ok: fal
     c.window.renderAgentList = () => { calls.renderAgentList += 1; };
     const domain = await c.load(DOMAIN);
     const view = await c.load(VIEW_STORAGE);
+    // orchestration owner：撤桥后 _chatLoadingSession 只经模块导出可见，且用例要在
+    // 「同步断言点」读它（见调用处注释），故在这里提前拿到命名空间。
+    const orch = await c.load('public/src/modules/orchestration-state.js');
     // ESM 图求值期 toast-notify 会装自己的 window.ClawToast；观察记录必须在其后
     // 覆盖，否则接续失败提示记不到用例观察面。
     c.window.ClawToast = {
       show: (toast) => { calls.toasts.push(toast); },
       dismiss: () => {},
     };
-    return fn({ c, domain, view, calls });
+    return fn({ c, domain, view, orch, calls });
   });
 }
 
@@ -90,7 +93,7 @@ test('等待分支：挂 awaitSurface 身份并拉上一棒消息渲染（与 vi
   await withThreadCase({
     threads: [thread],
     fetchImpl: async () => okJson({ ok: true, messages: HANDOFF_MSGS, messageCount: HANDOFF_MSGS.length }),
-  }, async ({ c, domain, calls }) => {
+  }, async ({ c, domain, orch, calls }) => {
     const result = await domain.openConversationTarget({ threadId: 'wt-1' });
     assert.equal(result.ok, true);
 
@@ -100,7 +103,11 @@ test('等待分支：挂 awaitSurface 身份并拉上一棒消息渲染（与 vi
     assert.equal(selected.sessionId, 'sess-head');
     assert.equal(c.read('currentWorkspaceTab'), 'chat',
       '等待表面落在聊天表面（工作空间首页会显示 home）');
-    assert.equal(c.read('_chatLoadingSession'), true, '等待表面进入聊天加载态（不落工作空间首页）');
+    // 加载态是同步置上、异步清除的：读它必须**同步**。经桥访问器读（撤桥前）本来就
+    // 是同步的；改走模块后若在这里 await（如 await c.readState），fetch 的 then 链
+    // 会抢先清掉再断言，断言的就不再是同一时点。夹具已提前装载 owner，直接读其
+    // 可变绑定这一同步通道。
+    assert.equal(orch._chatLoadingSession, true, '等待表面进入聊天加载态（不落工作空间首页）');
 
     // fetch 异步链 flush 后注入
     await new Promise((resolve) => setImmediate(resolve));
@@ -108,7 +115,7 @@ test('等待分支：挂 awaitSurface 身份并拉上一棒消息渲染（与 vi
     assert.equal(injected.length, 2, '上一棒消息注入 currentMessages');
     assert.equal(injected[1].content, '上一棒指令');
     assert.equal(c.read('readCurrentSessionViewState().identity.sessionId'), 'sess-head');
-    assert.equal(c.read('_chatLoadingSession'), false, '有消息时解除加载 spinner');
+    assert.equal(orch._chatLoadingSession, false, '有消息时解除加载 spinner');
     assert.ok(calls.reRender >= 1, '触发重渲');
   });
 });

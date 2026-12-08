@@ -319,6 +319,17 @@ export const ESM_STATE_DOMAINS = {
       featurePanelWidth: { read: 'getFeaturePanelWidth', write: 'setFeaturePanelWidth', readKind: 'getter' },
     },
   },
+  orchestration: {
+    module: 'public/src/modules/orchestration-state.js',
+    keys: {
+      _chatLoadingSession: { read: '_chatLoadingSession', write: 'setChatLoadingSession' },
+      _navigationGuardEpoch: { read: '_navigationGuardEpoch', write: 'setNavigationGuardEpoch' },
+      _pendingSessionNavigation: { read: '_pendingSessionNavigation', write: 'setPendingSessionNavigation' },
+      _restoredScrollTop: { read: '_restoredScrollTop', write: 'setRestoredScrollTop' },
+      pendingSwitchSerial: { read: 'pendingSwitchSerial', write: 'setPendingSwitchSerial' },
+      pendingSwitchTarget: { read: 'pendingSwitchTarget', write: 'setPendingSwitchTarget' },
+    },
+  },
 };
 
 /** 域状态键的模块信息；域或键缺席直接抛错（拼错的名字不会退化成 undefined）。 */

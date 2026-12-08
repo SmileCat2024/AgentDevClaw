@@ -18,6 +18,8 @@ const uiSource = fs.readFileSync(new URL('../public/src/app-ui.js', import.meta.
 // 身份解析域（P4 T1 从 app-core 抽出）：裸 vm 夹具按真实源码装载该域（去 export）。
 const identitySource = fs.readFileSync(new URL('../public/src/modules/identity.js', import.meta.url), 'utf8');
 let caseSeq = 0;
+/** 当前 case 的 orchestration owner 实例（withCoreContext 装载后填入）。 */
+const orchestrationStateRef = { current: null };
 // 工单 036：会话草稿缓存已从 voice-input.js 迁至 input-composer.js
 const inputComposerSource = fs.readFileSync(
   new URL('../public/src/modules/input-composer.js', import.meta.url),
@@ -96,10 +98,13 @@ function buildCoreClassicContext() {
     '// ── classic 兼容桥',
   ).replace(/^export /gm, '');
   vm.runInContext(identityBlock, context);
-  // app-core 自 P4 T5 起是 ESM：切片去掉 export 前缀，仍按 classic 等价面装载；
-  // 切片里对 orchestration 域 setter 的调用改为裸写同一桥键（等价面）。
-  context.KernelState.defineKey('orchestration', '_restoredScrollTop', null);
-  vm.runInContext('const setRestoredScrollTop = (value) => { window._restoredScrollTop = value; };', context);
+  // app-core 自 P4 T5 起是 ESM：切片去掉 export 前缀，仍按 classic 等价面装载。
+  // _restoredScrollTop 已按 ESM 收敛步骤 2 撤桥（初值在 orchestration-state 的声明
+  // 里）。runtime-view-cache 的宿主仍要一个 setRestoredScrollTop，这里指向真实模块的
+  // 导出 setter——不再经桥键造一个生产已不存在的访问器。
+  context.setRestoredScrollTop = (value) => {
+    orchestrationStateRef.current?.setRestoredScrollTop(value);
+  };
   const cacheBlock = sourceBetween(
     coreSource,
     'const MAX_CACHED_RUNTIME_VIEWS = 4;',
@@ -136,6 +141,9 @@ async function withCoreContext(fn) {
   beginCaseGraph(caseId);
   try {
     await import(`../public/src/modules/session-view-commit-host.js?${caseId}`);
+    // 真实 orchestration owner（经桥的 claim 走本 context 的 KernelState）：
+    // setRestoredScrollTop 的宿主端点转发到它的导出 setter。
+    orchestrationStateRef.current = await import('../public/src/modules/orchestration-state.js');
   } finally {
     endCaseGraph(caseId);
   }

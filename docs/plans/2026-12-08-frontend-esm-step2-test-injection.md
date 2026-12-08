@@ -147,6 +147,14 @@ function readPersistedTheme() {
 
 另外，`readDomainState` 用 `'x' in namespace` 而不是判值，这一点值得单独钉住：`export let x` 在第一次赋值前就是 `undefined`，判值会把它误报成"导出丢了"。这条契约现在由 `test/p2-esm-state-injection-contract.test.js` 覆盖。
 
+### 读「同步置上、异步清除」的状态不能在断言点 await（orchestration 实测）
+
+撤桥前 `c.read('键')` 走 window 访问器，**同步**取当前值；`readState` 则是 `async`（内部要先 `await loadModuleInCase`）。把原来的同步读直接换成 `await c.readState(...)`，会给事件循环让出一个微任务——如果被测代码在同一段同步路径里先置值、再由 fetch 的 `.then` 清除它，清除就会插在 `await` 与断言之间，断言读到的已不是原先那个时点。
+
+`_chatLoadingSession` 正是这种形状：`selectWorkspaceSurface` 同步 `beginLoading()` 置 `true`，`_loadAwaitSurfaceMessages` 的 `.then` 里 `clearChatLoadingSession()` 清成 `false`。把它改成 `await c.readState` 后断言变红，但这是**测试时点漂移**，不是产品回归。
+
+做法：需要在同步断言点读时，在用例开头 `await c.load(owner 模块)` 拿到命名空间，之后**直接读可变绑定**（`orch._chatLoadingSession`）。这仍是真实模块的同一个实例，只是绕开了 `readState` 内部的 await。判断某个读能不能改成 `readState` 的提问方式是：**这个值在断言点之后还会被异步改动吗？** 会，就必须同步读；不会（配置、快照、初值），`readState` 更清楚。
+
 ## 已知边界
 
 - 表里只登记**状态键**（`export let` + setter 的写法）。函数型替身（`window.fn = 假函数`）不走这条通道，处理办法见计划书步骤 3b：让真实函数跑、改用宿主工厂注入，或删掉所测行为已不存在的用例。
