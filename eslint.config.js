@@ -8,8 +8,16 @@ export default [
     ignores: [
       'node_modules/**',
       'local-features/dist/**',
+      // features/ 子包的构建产物：不入库，由 build:features 现场构建
+      'features/*/dist/**',
       'dist/**',
+      // React 面板的 esbuild 产物（入库），由 build:react-panels 重新生成
+      'public/src/react-panels-dist/**',
       'desktop/target/**',
+      // 已悬置的 local-feature：不在 local-features/tsconfig.json 的 include 内，
+      // 带 project 的 TS 解析器对它们直接报 parsing error
+      'local-features/flow/**',
+      'local-features/feature-dev/**',
       'resources/**',
       'docs/**',
       '*.tgz',
@@ -140,7 +148,7 @@ export default [
 
   // ── Test files ───────────────────────────────────────────────
   {
-    files: ['test/**/*.js'],
+    files: ['test/**/*.{js,mjs}'],
     languageOptions: {
       globals: {
         ...globals.node,
@@ -152,6 +160,11 @@ export default [
         varsIgnorePattern: '^_',
         caughtErrors: 'none',
       }],
+      // 前端测试直接使用 window / document，以及在浏览器或沙箱上下文里求值的
+      // classic script 全局——它们由测试桩在运行期安装，ESLint 看不见。与
+      // public/** 同理关闭：测试会被实际执行，被执行路径上的未定义变量在
+      // 运行期直接抛 ReferenceError。
+      'no-undef': 'off',
     },
   },
 

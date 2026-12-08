@@ -35,7 +35,6 @@ const cases = [
     name: 'allgreen-stall-pre-fix',
     spec: 'Spec', invariant: 'NotStalledHealthy', expect: 'violation',
     note: '新：全绿滞留可达——runtime 在位绑定 head、身份对齐、退避已过、无待消费信号，',
-    // eslint-disable-next-line @stylistic/max-len -- 场景注记
     note2: '修复前触发面上没有任何 action 对滞留指令负责（wt-1ab8a75b 09:52→11:24 静默窗口的精确形状）',
     constants: { EnableReconcile: false, EnableHandoff: false, EnableCrash: false, InjectAdoptFail: false,
       AdoptFailForever: false, SpawnInjectsIdentity: false, EnableReadyDrop: false, EnableBindDrift: false,
@@ -110,7 +109,6 @@ const cases = [
     name: 'starve-drift-storm',
     spec: 'LiveSpec', property: 'PendingLeadsToDelivered', expect: 'violation',
     note: '新（D12-3）：无限绑定漂移风暴饿死对账——janitor 两拍收敛结构下，每次扫描都撞 foreign 走唤醒分支，',
-    // eslint-disable-next-line @stylistic/max-len -- 场景注记
     note2: '对账拍永不发生；WF(JanitorActs) 被 Wake 分支无限代偿满足。生产对应物：shared-by-project 机器速度借用 / 高频会话切换',
     constants: { EnableReconcile: true, EnableHandoff: false, EnableCrash: false, InjectAdoptFail: false,
       AdoptFailForever: false, SpawnInjectsIdentity: true, EnableReadyDrop: false, EnableBindDrift: true,
@@ -121,7 +119,6 @@ const cases = [
     name: 'adopt-repeat-starve',
     spec: 'LiveSpec', property: 'PendingLeadsToDelivered', expect: 'violation',
     note: '新：采纳反复失败饥饿——runtime 活着、绑定 head，但永不采纳身份：janitor 对账每轮都失败，',
-    // eslint-disable-next-line @stylistic/max-len -- 场景注记
     note2: '修复后活性仍失守。投递活性隐含依赖「采纳最终成功或 runtime 重启」，这是 D12 之外第三条饥饿轴',
     constants: { EnableReconcile: true, EnableHandoff: false, EnableCrash: false, InjectAdoptFail: false,
       AdoptFailForever: true, SpawnInjectsIdentity: false, EnableReadyDrop: false, EnableBindDrift: false,
@@ -132,7 +129,6 @@ const cases = [
     name: 'ready-drop-starve',
     spec: 'LiveSpec', property: 'PendingLeadsToDelivered', expect: 'violation',
     note: '新：ready 信号丢失饥饿（11-16 迟到就绪补偿之前的语义，wt-a258c93b 事故类）——',
-    // eslint-disable-next-line @stylistic/max-len -- 场景注记
     note2: '就绪信号被丢后一切健康但永久静默',
     constants: { EnableReconcile: false, EnableHandoff: false, EnableCrash: false, InjectAdoptFail: false,
       AdoptFailForever: false, SpawnInjectsIdentity: true, EnableReadyDrop: true, EnableBindDrift: false,
