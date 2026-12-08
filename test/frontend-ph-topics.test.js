@@ -221,7 +221,7 @@ describe('programming-helper Topic board', () => {
       const recentCard = cardHtml('relation_recent', 'relation-third');
       assert.match(recentCard, /ph-topic-card-count/);
       // 对话数 = 气泡线稿 + 数字 + 单位（与详情页头同一套标记）
-      assert.match(recentCard, /<div class=\"ph-topic-card-count\"><svg[^>]*aria-hidden=\"true\"[^>]*>.*?<\/svg><strong>2<\/strong><span>个对话<\/span><\/div>/);
+      assert.match(recentCard, /<div class="ph-topic-card-count"><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><strong>2<\/strong><span>个对话<\/span><\/div>/);
       assert.doesNotMatch(recentCard, /参考文档|相关提交|对话列表|最近主题/);
       assert.match(cardHtml('relation-older', 'relation-fourth'), /<strong>1<\/strong><span>个对话<\/span>/);
     });

@@ -42,7 +42,7 @@ test('classic script 模块不得用 window 赋值覆盖同名顶层函数（自
       const [, name, rhs] = match;
       if (!declared.has(name)) continue;
       // 导出别名（右边就是同名标识符本身）是既有写法，不在防护范围。
-      if (new RegExp(`^${name.replace(/\$/g, '\$')}\s*;?$`).test(rhs.trim())) continue;
+      if (new RegExp(`^${name.replace(/\$/g, '\\$')}\\s*;?$`).test(rhs.trim())) continue;
       violations.push(`${path.relative(ROOT, file)}: window.${name} 覆盖了同名顶层函数`);
     }
   }

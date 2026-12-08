@@ -22,18 +22,18 @@ function escapeHtml(text) {
 const renderer = new marked.Renderer();
 function renderMarkdownLink(href, title, label, options = {}) {
   const url = String(href || '');
-  const titleAttr = title ? ' title=\"' + escapeHtml(title) + '\"' : '';
+  const titleAttr = title ? ' title="' + escapeHtml(title) + '"' : '';
   if (options.fileLinks === true && isExternalMarkdownLink(url)) {
-    return '<a href=\"' + escapeHtml(url) + '\"' + titleAttr + ' target=\"_blank\" rel=\"noopener noreferrer\">' + label + '</a>';
+    return '<a href="' + escapeHtml(url) + '"' + titleAttr + ' target="_blank" rel="noopener noreferrer">' + label + '</a>';
   }
   if (options.fileLinks === true && isMarkdownFileLink(url)) {
     const parsed = splitFileLink(url);
     if (parsed.path) {
-      return '<a href=\"#\" data-file-link=\"true\" data-file-path=\"' + escapeHtml(parsed.path) + '\"'
-        + (parsed.line ? ' data-file-line=\"' + parsed.line + '\"' : '') + '>' + label + '</a>';
+      return '<a href="#" data-file-link="true" data-file-path="' + escapeHtml(parsed.path) + '"'
+        + (parsed.line ? ' data-file-line="' + parsed.line + '"' : '') + '>' + label + '</a>';
     }
   }
-  return '<a href=\"' + escapeHtml(url) + '\"' + titleAttr + '>' + label + '</a>';
+  return '<a href="' + escapeHtml(url) + '"' + titleAttr + '>' + label + '</a>';
 }
 
 renderer.link = function(link) {

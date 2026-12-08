@@ -406,7 +406,7 @@ describe('topic detail page', () => {
     await setup({}, ({ detail, time }) => {
       const html = detail.renderTopicDetailHtml(GROUP, { scope: SCOPE, lang: 'zh' });
       // 5 个成员各一个带定位的节点，其中 2 个范围外
-      assert.equal(count(html, /<button type="button" class="ph-topic-node( is-outside)?\" style=\"left:[\d.]+px;top:[\d.]+px;width:\d+px;height:\d+px\" data-node-id=\"/g), 5, 'one positioned node per member');
+      assert.equal(count(html, /<button type="button" class="ph-topic-node( is-outside)?" style="left:[\d.]+px;top:[\d.]+px;width:\d+px;height:\d+px" data-node-id="/g), 5, 'one positioned node per member');
       assert.equal(count(html, /class="ph-topic-node is-outside" /g), 2, 'out-of-scope members are drawn and dimmed');
       // 范围外的原因写在节点上：别的目录给目录名，同目录的别的工作空间给工作空间名
       const graphHtml = html.slice(html.indexOf('ph-topic-graph-scroll'), html.indexOf('section-title">对话列表'));
@@ -434,7 +434,7 @@ describe('topic detail page', () => {
       const nodeX = elementHtml(graphHtml, 'data-node-id="wt-x"', '</button>');
       assert.equal(nodeTooltip(nodeX), '孤立的对话 &lt;X&gt; · ' + time.formatWorkspaceDate('2026-11-11T10:00:00Z'), 'node tooltip escapes the free-text title');
       // 4 条引用各一条连线；A↔B 互引的回指边（B→A，指向左列）是虚线
-      assert.equal(count(html, /<path class="ph-topic-edge( is-backward)?\" /g), 4, 'one edge per reference');
+      assert.equal(count(html, /<path class="ph-topic-edge( is-backward)?" /g), 4, 'one edge per reference');
       assert.equal(count(html, /class="ph-topic-edge is-backward" data-source="wt-b" data-target="wt-a"/g), 1, 'the return edge of a mutual reference is dashed');
       assert.equal(count(html, /ph-topic-edge is-backward/g), 1, 'only the return edge is dashed');
       // 连线悬停说明：谁引用谁、几次（次数只进悬停说明，图面上不计数）
@@ -518,7 +518,7 @@ describe('topic detail page', () => {
       return {
         canvasWidth: Number(canvas[1]),
         nodeTops: [...html.matchAll(/style="left:[\d.]+px;top:([\d.]+)px;/g)].map((match) => Number(match[1])),
-        nodeWidths: [...new Set([...html.matchAll(/class="ph-topic-node[^\"]*" style=\"left:[\d.]+px;top:[\d.]+px;width:(\d+)px;height:\d+px\"/g)].map((match) => Number(match[1])))],
+        nodeWidths: [...new Set([...html.matchAll(/class="ph-topic-node[^"]*" style="left:[\d.]+px;top:[\d.]+px;width:(\d+)px;height:\d+px"/g)].map((match) => Number(match[1])))],
         nodes: count(html, /class="ph-topic-node(?: |")/g),
         edges: count(html, /<path class="ph-topic-edge/g),
       };
@@ -527,7 +527,7 @@ describe('topic detail page', () => {
     it('redraws the whole graph to fit when the default canvas would be cut off by the graph area', async () => {
       await setup({}, ({ document, detail }) => {
         const html = openAndShowGraph(document, detail, 800);
-        assert.doesNotMatch(html, /style="[^\"]*(?:transform|zoom)/, 'nothing is scaled to make the graph fit — text keeps its size');
+        assert.doesNotMatch(html, /style="[^"]*(?:transform|zoom)/, 'nothing is scaled to make the graph fit — text keeps its size');
         const shape = graphShape(html);
         assert.equal(shape.nodes, 5, 'every conversation is still a node');
         assert.equal(shape.edges, 4, 'every reference is still an edge');
@@ -594,7 +594,7 @@ describe('topic detail page', () => {
     await setup({}, ({ detail }) => {
       const html = detail.renderTopicDetailHtml(GROUP, { scope: SCOPE, lang: 'zh' });
       const listHtml = html.slice(html.indexOf('ph-topic-detail-list'));
-      assert.equal(count(listHtml, /<div class="ph-topic-detail-row( is-outside)?\" data-node-id=\"/g), 5, 'one row per member');
+      assert.equal(count(listHtml, /<div class="ph-topic-detail-row( is-outside)?" data-node-id="/g), 5, 'one row per member');
       assert.equal(count(listHtml, /data-open-session="s-[abcx]"/g), 4, 'in-scope conversations can be opened');
       assert.doesNotMatch(listHtml, /data-open-session="s-d"/, 'a thread of another workspace is shown but not openable');
       assert.equal(count(listHtml, /class="ph-topic-detail-row is-outside" /g), 2, 'out-of-scope members are marked in the list too');

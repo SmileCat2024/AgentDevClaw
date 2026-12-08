@@ -554,7 +554,7 @@ describe('coder_shell new-session 动词（ticket 035A）', () => {
       },
     ]);
     const adapters = createThreadsAdapters({ serverOrigin: 'http://test', fetchImpl });
-    const r = await runCapabilityShellPipeline(POLICY, `new-session coder \"${tmpdir()}\" --runtime-mode=container`, { adapters });
+    const r = await runCapabilityShellPipeline(POLICY, `new-session coder "${tmpdir()}" --runtime-mode=container`, { adapters });
     assert.equal(r.ok, true, r.output);
     const post = requests.find((req) => req.url.endsWith('/protoclaw/prebuilt_sessions') && req.init?.method === 'POST');
     assert.ok(post, '应创建 Coder 会话');
@@ -591,7 +591,7 @@ describe('coder_shell new-session 动词（ticket 035A）', () => {
       { match: (u) => u.endsWith('/protoclaw/workspace_settings'), body: { workspaceVisibility: {}, resourcePolicy: {}, liveRuntimes: {} } },
     ]);
     const adapters = createThreadsAdapters({ serverOrigin: 'http://test', fetchImpl });
-    const r = await runCapabilityShellPipeline(POLICY, `new-session coder \"${tmpdir()}\" --runtime-mode=container`, { adapters });
+    const r = await runCapabilityShellPipeline(POLICY, `new-session coder "${tmpdir()}" --runtime-mode=container`, { adapters });
     assert.equal(r.ok, false, r.output);
     assert.ok(r.output.includes('用户固定模式为 standard'), r.output);
     assert.equal(requests.some((req) => req.url.endsWith('/protoclaw/prebuilt_sessions') && req.init?.method === 'POST'), false);

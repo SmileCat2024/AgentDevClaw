@@ -1482,7 +1482,6 @@ function render(messages, { followNewBaseline = false } = {}) {
           target: { path: link.dataset.filePath || '' },
           params: Number.isInteger(line) && line > 0 ? { line } : undefined,
         });
-        return;
       }
       // 外链已由 renderMarkdown 标记为安全的新窗口链接，保留浏览器默认导航。
       // 不要 preventDefault：那会让 target=_blank 的链接点击完全无效。

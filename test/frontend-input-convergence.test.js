@@ -332,7 +332,6 @@ function createSseGraphHostStubs({ container, pollState } = {}) {
   return {
     createAgentCallStatesHost: () => ({}),
     createMetadataCommitHost: () => ({}),
-    createAgentSnapshotLoaderHost: () => ({}),
     createRuntimeNotFoundHost: () => ({}),
     // 轮询协调器宿主（生产由 app-main 提供）：input-actions / choice-input 已改为
     // 直接 import poll-coordinator-host，本文件按该 seam 提供最小可用宿主，
@@ -376,12 +375,9 @@ function createSseGraphHostStubs({ container, pollState } = {}) {
     // SSE / 列表快照 / 元数据提交等已迁 ESM 域的装载期宿主 seam（生产分别由
     // sidebar-render / session-view-state / app-main 交出）：本文件不驱动这些域。
     createP2BootstrapSidebarRenderHost: () => ({}),
-    createAgentCallStatesHost: () => ({}),
     createAgentSnapshotLoaderHost: () => ({ state: { suppressRender: true } }),
-    createMetadataCommitHost: () => ({}),
     createSessionDataLoaderHost: () => ({}),
     createRuntimeStatusLoaderHost: () => ({}),
-    createRuntimeNotFoundHost: () => ({}),
     createP2BootstrapPhSessionHost: () => ({}),
     createP2BootstrapDebugPanelHost: () => ({}),
     createRuntimePollHost: () => ({}),

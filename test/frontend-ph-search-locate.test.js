@@ -329,6 +329,7 @@ async function withLocate(probe) {
       try {
         locate.phSearchLocateBack();
       } catch (cleanupError) {
+        // eslint-disable-next-line no-unsafe-finally -- 有意设计：用例通过时清理失败计为失败；上方 primaryError 守卫保证不替换原断言错误
         if (!primaryError) throw cleanupError;
         if (primaryError && typeof primaryError === 'object') primaryError.cleanupError = cleanupError;
       }

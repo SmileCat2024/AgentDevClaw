@@ -122,7 +122,6 @@ function createElementStub(id = '') {
     clientHeight: 0,
     scrollTop: 0,
     scrollHeight: 0,
-    clientHeight: 0,
     classList: {
       add(name) { classes.add(name); },
       remove(name) { classes.delete(name); },

@@ -200,11 +200,8 @@ before(async () => {
       }),
       // 本文件不驱动 messages / connection 帧；工厂只需可构造（形状同
       // test/p2-w1-3-batch3-esm-compat.test.js 的生产形态最小桩）
-      createAgentSnapshotLoaderHost: () => ({ state: { suppressRender: true } }),
       createAgentLoaderHost: () => ({ state: {}, detail: {}, render: () => {} }),
       AgentLoaderHost: { loadedAgentDetailIds: new Set() },
-      createSessionDataLoaderHost: () => ({ state: {}, ui: {}, render: () => {} }),
-      createRuntimeStatusLoaderHost: () => ({ state: {}, ui: {}, render: () => {} }),
       createCommittedViewRenderer: () => ({}),
       createRuntimeNotFoundHost: () => ({}),
       // 排队投影（sse-client 的双向环对端）静态图取的 classic 侧栏宿主工厂：
@@ -224,7 +221,6 @@ before(async () => {
         externalCount: LOAD_TIME_DOM_ELEMENTS.get('external-count') || createElementStub(),
         currentAgentTitle: LOAD_TIME_DOM_ELEMENTS.get('current-agent-name') || createElementStub(),
       }),
-      createPollCoordinatorHost: () => ({}),
       createSessionDataLoaderHost: () => ({}),
       createRuntimeStatusLoaderHost: () => ({}),
       createAgentSnapshotLoaderHost: () => ({ state: { suppressRender: true } }),

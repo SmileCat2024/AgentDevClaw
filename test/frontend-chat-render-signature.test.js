@@ -197,7 +197,7 @@ test('external Markdown links retain browser navigation after chat click delegat
     renderer.render([]); // production render installs the delegated click listener
     const externalLink = {
       closest(selector) {
-        return selector === 'a[target="_blank"][rel~=\"noopener\"]' ? this : null;
+        return selector === 'a[target="_blank"][rel~="noopener"]' ? this : null;
       },
     };
     const event = {

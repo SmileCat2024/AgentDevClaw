@@ -234,10 +234,6 @@ function childWithClasses(classes, textContent = '') {
   return { classList: makeClassList(classes), textContent };
 }
 
-function runBirth(sandbox, row) {
-  return vm.runInContext('markAssistantBirthProcessState', sandbox)(row);
-}
-
 test('hide mode: empty assistant row is born hidden', async () => {
   await withCollapseCase((h) => {
     h.surface.showChatProcess = false;
