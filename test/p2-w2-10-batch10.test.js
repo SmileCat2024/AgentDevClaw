@@ -68,7 +68,7 @@ const STATE_MODULES = {
  * 本批桥面声明清单（穷举）。逐键来源见各模块末尾的「兼容桥」注释：
  *   - assembly-actions 11 键 / assembly-data 3 键：app-ui 的 assembly.* 与
  *     workspace 动作注册、workspace-actions 的动作分派；
- *   - fw-config-panel 19 键 = 13 个 fw* 入口 + renderProjectListBlock + 5 个 app-ui 渲染器；
+ *   - fw-config-panel 13 键 = 12 个 fw* 入口 + renderProjectListBlock；
  *   - workspace-docset 2 键（块渲染）；feature-config 1 键（FW 详情配置区）。
  * 其余键的消费方已全部改直接 import，见 IMPORT_ONLY_KEYS。
  * 多注册（造无消费桥）、少注册（漏兼容）、重复注册都会让穷举用例变红。
@@ -100,10 +100,8 @@ const BRIDGE_SURFACE = {
   'fw-config-panel': [
     'fwSwitchSection', 'fwOpenPromptEditor', 'fwOpenProjectPicker', 'fwBackToList',
     'fwToggleFeature', 'fwSetFeatureFilter', 'fwOpenFeatureImport', 'fwSetFeatureQuery',
-    'fwCommitFeatureQuery', 'fwGetFeatureQuery', 'fwRerender', 'fwCreateNewAgent',
+    'fwCommitFeatureQuery', 'fwGetFeatureQuery', 'fwCreateNewAgent',
     'fwOpenProjectDetail', 'renderProjectListBlock',
-    'renderFWCreateDialog', 'renderFWConfirmDialog', 'renderFWPromptDialog',
-    'renderFWSwitchProjectDialog', 'renderFWFeatureImportDialog',
   ],
   'assembly-actions': [
     'updateWorkspaceFormDraft', 'toggleWorkspaceSelection',
@@ -134,7 +132,13 @@ const IMPORT_ONLY_KEYS = {
     'renderAssemblyStatusChip', 'getAssemblySavedConfigSummary', 'getAssemblyEditorMode',
     'getWorkspaceFormDraft',
   ],
-  'fw-config-panel': ['maybeWarnAssemblySessionDrift'],
+  'fw-config-panel': [
+    'maybeWarnAssemblySessionDrift',
+    // app-ui 的 renderFWList / renderFWDetail 与 ctx-menu-handlers 已直接 import。
+    'fwRerender',
+    'renderFWCreateDialog', 'renderFWConfirmDialog', 'renderFWPromptDialog',
+    'renderFWSwitchProjectDialog', 'renderFWFeatureImportDialog',
+  ],
 };
 
 /** 零消费 / 模块私有 helper：一律不得造桥（穷举已覆盖，这里给失败时更直白的诊断）。 */
