@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
-import { isStateAccessorBound } from './p2-classic-hosts.js';
+import { hasBridgeAccessor, isStateAccessorBound } from './p2-classic-hosts.js';
 
 const OWNER = 'public/src/modules/session-view-storage.js';
 
@@ -45,6 +45,34 @@ test('沙箱裸写与裸读经由访问器落在 owner 模块的真实状态上'
 
     // 通道装的确实是访问器，且不是产品桥（KernelState 注册面）。
     assert.equal(isStateAccessorBound(c.window, 'currentMessages'), true);
+  });
+});
+
+test('接入通道不会掩盖产品桥访问器：接入前已注册的键仍判为有桥', async () => {
+  // 「窗口上没有产品桥访问器」这类断言必须能看见**通道覆盖之前**的事实。若有人把该键
+  // 的 defineKey 注册加回去，通道一覆盖描述符，只看当前描述符就永远判不出产品桥。
+  await withP2EsmCase({
+    classic: (sandbox) => {
+      sandbox.KernelState.defineKey('session-view-storage', 'currentMessages', []);
+    },
+  }, async (c) => {
+    assert.equal(hasBridgeAccessor(c.window, 'currentMessages'), true, '注册面就在窗口上');
+    // 装载 owner 的同时通道接管同名属性（覆盖掉产品访问器）。
+    await c.load(OWNER);
+    assert.equal(isStateAccessorBound(c.window, 'currentMessages'), true, '通道已接管');
+    assert.equal(hasBridgeAccessor(c.window, 'currentMessages'), true,
+      '接入前是产品访问器，接入后仍判为有桥');
+  });
+});
+
+test('通道接管的普通数据属性不算产品桥', async () => {
+  // 反向钉住：接入前只是普通数据属性（例如夹具写入或沙箱预置值）时，接入后仍判为没有桥。
+  await withP2EsmCase({}, async (c) => {
+    c.window.currentInputRequests = [];
+    await c.load(OWNER);
+    assert.equal(isStateAccessorBound(c.window, 'currentInputRequests'), true, '通道已接管');
+    assert.equal(hasBridgeAccessor(c.window, 'currentInputRequests'), false,
+      '接入前是数据属性，不是产品桥');
   });
 });
 

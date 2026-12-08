@@ -643,6 +643,15 @@ export function installForegroundSyncOwner(sandbox) {
 const stateAccessorKeys = new WeakMap();
 
 /**
+ * 已接入通道的对象 → 接入**之前**就是 get/set 访问器的键名。
+ *
+ * 通道会覆盖同名属性的描述符；若不记账，产品 `defineKey` 装出来的访问器会被测试侧
+ * 访问器顶掉、从这个对象上消失得无影无踪，`hasBridgeAccessor` 便再也看不到它。
+ * 这里记的是「通道盖掉了什么」，让产品事实仍然可查。
+ */
+const preexistingAccessorKeys = new WeakMap();
+
+/**
  * 沙箱 → classic 相开始前的自有数据属性快照。
  *
  * 用途：区分「沙箱自带的默认面」与「夹具在 classic 相写下的值」。前者在桥接期
@@ -711,9 +720,20 @@ export function applyStateDomainAccessors(owner, domain, target) {
     bound = new Set();
     stateAccessorKeys.set(namespace, bound);
   }
+  let preexistingAccessors = preexistingAccessorKeys.get(namespace);
+  if (!preexistingAccessors) {
+    preexistingAccessors = new Set();
+    preexistingAccessorKeys.set(namespace, preexistingAccessors);
+  }
   for (const key of Object.keys(spec.keys)) {
     const existing = Object.getOwnPropertyDescriptor(namespace, key);
     const hasData = Boolean(existing) && !existing.get && !existing.set && 'value' in existing;
+    // 接入前该键已是 get/set 访问器（典型是产品的 defineKey 注册面）：记下来，
+    // 通道覆盖之后它仍是「产品事实已登记过」的证据。重复接同一域时描述符是本通道
+    // 上一次装的，不算产品面。
+    const preexisting = existing && !bound.has(key)
+      && typeof existing.get === 'function' && typeof existing.set === 'function';
+    if (preexisting) preexistingAccessors.add(key);
     // 沙箱自带默认值不算夹具写入：桥接期它同样被注册行覆盖，模块声明才是初值来源。
     const written = hasData && !(baseline && baseline.get(key) === existing.value);
     const priorValue = hasData ? existing.value : undefined;
@@ -744,9 +764,14 @@ export function isStateAccessorBound(target, key) {
  *
  * 「窗口上没有产品桥访问器」这类断言用这个而不是 `key in window`：状态域接入测试通道后，沙箱上会出现
  * 同名属性（测试侧访问器），那不代表产品还注册着这个键。
+ *
+ * 判据分两种：没接入通道的对象直接看描述符；接入过通道的对象还要看接入前那个描述符是不是
+ * get/set 访问器——通道会覆盖它，翻描述符只能看到测试侧的访问器。
  */
 export function hasBridgeAccessor(target, key) {
-  if (isStateAccessorBound(target, key)) return false;
+  if (isStateAccessorBound(target, key)) {
+    return Boolean(preexistingAccessorKeys.get(target)?.has(key));
+  }
   const descriptor = Object.getOwnPropertyDescriptor(target, key);
   return Boolean(descriptor) && typeof descriptor.get === 'function'
     && typeof descriptor.set === 'function';
