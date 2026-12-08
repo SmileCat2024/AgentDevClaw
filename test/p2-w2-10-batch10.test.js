@@ -112,12 +112,10 @@ const BRIDGE_SURFACE = {
   ],
   'assembly-actions': [
     'updateWorkspaceFormDraft', 'toggleWorkspaceSelection',
-    'createAssemblyEnvironment', 'launchAssemblyInstance', 'resetAssemblyDraft',
+    'createAssemblyEnvironment', 'launchAssemblyInstance',
     'switchAssemblyEditingTarget', 'toggleAssemblyControlPanel', 'jumpAssemblyStage',
-    'loadSavedAssemblyConfig', 'launchAssemblyConfig', 'deleteSavedAssemblyConfig',
-    'launchSavedAssemblyRun', 'fwLaunchConfig', 'fwResumeRun', 'deleteAssemblySessionRecord',
-    'loadAssemblySessionIntoDraft', 'stopAssemblySessionRuntime', 'chooseWorkspaceDirectory',
-    'getSavedAssemblyConfigs',
+    'fwLaunchConfig', 'fwResumeRun',
+    'stopAssemblySessionRuntime', 'chooseWorkspaceDirectory',
   ],
 };
 
@@ -126,7 +124,13 @@ const BRIDGE_SURFACE = {
  * 断言面 = 命名导出仍在（真实模块命名空间）+ window 侧缺席（无访问器）。
  */
 const IMPORT_ONLY_KEYS = {
-  'assembly-actions': ['applyWorkspaceBundle'],
+  'assembly-actions': [
+    'applyWorkspaceBundle',
+    // 消费方全部直接 import：app-ui 的装配区块渲染、ctx-menu-handlers 的删除确认、
+    // fw-config-panel 的配置加载，以及本模块内部的 fw* 按钮包装。
+    'getSavedAssemblyConfigs', 'deleteSavedAssemblyConfig', 'loadSavedAssemblyConfig',
+    'resetAssemblyDraft', 'launchAssemblyConfig', 'launchSavedAssemblyRun',
+  ],
   'assembly-data': ['normalizeWorkspaceStartupDraft', 'saveWorkspaceFormDraft'],
   'fw-config-panel': ['maybeWarnAssemblySessionDrift'],
 };
