@@ -578,6 +578,9 @@ function installSeamFactories(sandbox, hooks = {}) {
     clearFinished: noop, deriveSession: nil, bindSession: noop, updateThreadIndicators: noop,
     browseOnly: falsy, resetSurface: noop, resetScroll: noop, resetStatus: noop,
     activateCollapse: noop, contextKey: nil, restoreCache: noop, setPendingScroll: noop,
+    // 阅读位置的两个导航动作（ADR-0064）：本文件不让视口进入断言面。
+    // （替身里遗留的 setPendingScroll 按工单 5.4 原样保留，不在此清理。）
+    commitReadingPosition: noop, openReadingPosition: noop,
     render: noop, renderPanel: noop, patch: noop,
     emptyOverview: () => ({}), emptyTodo: () => ({}),
     setFollowLatest: noop, beginFollowWindows: noop, renderAgents: noop,

@@ -1,23 +1,21 @@
 /**
- * Tests for the switchAgent → render-full reading-position restore handoff.
+ * Tests for the reading-position contract owned by chat-viewport.js.
  *
- * Bug (fixed): switchAgent used to write the cached scrollTop directly to the
- * chat container before rendering the new session. At that moment the container
- * still holds the OUTGOING session's DOM, so a restore value taller than the
- * old content got clamped by the browser; render-full then read the clamped
- * value as preserveTop and the reading position was permanently destroyed
- * (switching back from a short session to a long one landed at the top).
+ * ADR-0064：视口状态按对话键归属，且阅读位置只在记录它的那一代正文内有效。
+ * 阅读位置只有一份记录（`{ generation, anchor }`），由 chat-viewport 独占持有：
  *
- * The fix routes the restore value through setPendingChatScrollRestore() /
- * consumePendingChatScrollRestore() in chat-viewport.js so the next full render
- * preserves the intended value regardless of the outgoing DOM's height.
+ *   - 离开对话时 `commitChatReadingPosition()` 提交；
+ *   - 到达对话时 `openChatReadingPosition(sessionId)` 恢复，并同时决定跟随模式；
+ *   - 视图缓存只承载会话正文，不含任何视口状态。
+ *
+ * 这里钉住的行为：上翻后离开再回来恢复到同一行与偏移、跟随时离开不留记录、
+ * 代次不一致视为无效、迟到的保存被拒绝、记录容量上限与淘汰、缓存未命中不泄漏
+ * 待恢复值，以及渲染端消费待恢复锚点并在替换内容之后立即摆位。
  *
  * 装载路线（P4 T2 批次）：chat-viewport 已迁 ESM，经 withP2EsmCase 的 `c.load`
  * 真实 import；classic 相仍装真实 switchAgent 宿主（app-main 的
- * createRuntimeSwitchHost）+ 分发器，并像 app-core 一样注册本夹具用到的桥键
- * （orchestration:currentRuntimeAgentId / session-view-storage:currentMessages）。
- * 视口状态仍是 app-core 的 owner 面：本夹具用 chatSurface 宿主把同一批字段
- * 转发到本地 bag，app-main 侧裸读写语义不变。
+ * createRuntimeSwitchHost）+ 分发器。视口状态仍是 app-core 的 owner 面：本夹具
+ * 用 chatSurface 宿主把同一批字段转发到本地 bag，classic 侧裸读写语义不变。
  */
 
 import { test } from 'node:test';
@@ -30,16 +28,10 @@ import { installRuntimeSwitch } from './helpers/runtime-switch.js';
 const mainSource = fs.readFileSync(new URL('../public/src/app-main.js', import.meta.url), 'utf8');
 const rendererSource = fs.readFileSync(new URL('../public/src/modules/chat-renderer.js', import.meta.url), 'utf8');
 const CHAT_VIEWPORT = 'public/src/modules/chat-viewport.js';
-
-function sourceBetween(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-  const end = source.indexOf(endMarker, start);
-  assert.notEqual(start, -1, `${startMarker} marker should exist`);
-  assert.notEqual(end, -1, `${endMarker} marker should exist`);
-  return source.slice(start, end);
-}
-
-
+const CONVERSATION_VISIT = 'public/src/modules/conversation-visit.js';
+const HOST_ID = 'programming-helper';
+const ROW_HEIGHT = 100;
+const VIEWPORT_HEIGHT = 400;
 
 /**
  * Minimal chat container with browser-style scrollTop clamping:
@@ -50,8 +42,8 @@ function createFakeContainer() {
     _scrollTop: 0,
     _rows: [],
     _listeners: new Map(),
-    clientHeight: 400,
-    scrollHeight: 400,
+    clientHeight: VIEWPORT_HEIGHT,
+    scrollHeight: VIEWPORT_HEIGHT,
     addEventListener(type, listener) { container._listeners.set(type, listener); },
     removeEventListener() {},
     querySelector() { return null; },
@@ -75,6 +67,22 @@ function createFakeContainer() {
   return container;
 }
 
+/** 视口顶部的消息行序号与偏移——阅读位置的语义表达（不是像素值）。 */
+function topVisibleRow(container) {
+  const top = container.scrollTop;
+  for (let i = 0; i < container._rows.length; i += 1) {
+    const row = container._rows[i];
+    if (row.offsetTop + row.offsetHeight > top) {
+      return { rowIdx: i, offset: top - row.offsetTop };
+    }
+  }
+  return null;
+}
+
+function bottomTop(container) {
+  return Math.max(0, container.scrollHeight - container.clientHeight);
+}
+
 async function withHandoffHarness({ cache = {} } = {}, fn) {
   const container = createFakeContainer();
   // 跟随按钮：模块在求值期经 document.getElementById 取到它（避让定位 observer
@@ -85,7 +93,6 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     innerHTML: '',
   };
   const calls = {
-    setFollowLatest: [],
     saveCurrentRuntimeToCache: [],
     resetRuntimeStatusForSwitch: 0,
     applySessionViewPatch: [],
@@ -103,7 +110,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
   // 要到 classic 相与 async 相才可得。
   const refs = { window: null, viewport: null };
   const viewportState = {
-    followLatestEnabled: false,
+    followLatestEnabled: true,
     suppressFollowScrollEvent: false,
     lastManualScrollIntentAt: 0,
     _progScrollCooldownUntil: 0,
@@ -130,25 +137,37 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     has: () => true,
   });
 
-  // Chat height is driven by the message count (rows * 100px + no extra chrome):
-  // renderCurrentMainView mirrors the real render() — the empty-state branch
-  // rebuilds the DOM WITHOUT notifying (no lock), the full branch notifies
-  // with the pending-restore-aware preserveTop.
+  const layOutRows = (count) => {
+    container._rows = Array.from({ length: count }, (_, i) => ({
+      offsetTop: i * ROW_HEIGHT, offsetHeight: ROW_HEIGHT,
+      classList: { contains: () => false },
+    }));
+    container.scrollHeight = count > 0 ? count * ROW_HEIGHT : container.clientHeight;
+  };
+
+  // Chat height is driven by the message count (rows are uniform).
+  // renderCurrentMainView mirrors the real render(): the empty-state branch
+  // rebuilds the DOM WITHOUT notifying (no lock); the full branch consumes the
+  // pending reading anchor, applies it against the rebuilt rows, then notifies
+  // with that anchor as the position to keep.
   const renderChatFromMessages = () => {
     const sandbox = refs.window;
     const rows = sandbox.currentMessages.length;
-    container._rows = Array.from({ length: rows }, () => ({
-      classList: { contains: () => false },
-    }));
-    container.scrollHeight = rows > 0 ? rows * 100 : container.clientHeight;
+    layOutRows(rows);
     calls.renderMainView.push(sandbox.currentRuntimeAgentId);
     if (rows === 0) return; // real render() empty branch: no notify, no lock
-    const savedScrollTop = refs.viewport.consumePendingChatScrollRestore() ?? container.scrollTop;
+    const savedAnchor = refs.viewport.consumePendingChatViewportAnchor();
+    const shouldFollow = sandbox.followLatestEnabled;
+    const renderAnchor = shouldFollow ? null : savedAnchor;
+    if (renderAnchor) refs.viewport.applyChatViewportAnchor(renderAnchor);
     refs.viewport.notifyChatViewportMutation({
       reason: 'render-full',
-      shouldFollow: sandbox.followLatestEnabled,
-      preserveTop: sandbox.followLatestEnabled ? null : savedScrollTop,
-      forceSnap: sandbox.followLatestEnabled,
+      shouldFollow,
+      preserveAnchor: renderAnchor,
+      // An anchored rebuild re-asserts the row position applied above; without
+      // an anchor there is no second pixel channel to register a value on.
+      preserveTop: shouldFollow || !renderAnchor ? null : container.scrollTop,
+      forceSnap: shouldFollow,
       allowChase: false,
     });
   };
@@ -222,8 +241,8 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     t: (key) => key,
 
     // ── app-main.js module state ──
-    focusedAgentId: 'hostA',
-    currentRuntimeAgentId: 'A',
+    focusedAgentId: HOST_ID,
+    currentRuntimeAgentId: 'boot',
     readOnlyMode: false,
     currentWorkspaceArtifactDetail: null,
     currentWorkspaceDocsetDetail: null,
@@ -234,7 +253,6 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     _lastRenderedChatSig: '',
     showChatProcess: false,
     lastRenderedWorkspaceHtml: '',
-    _restoredScrollTop: null,
     _switchEpoch: 0,
     _navigationGuardEpoch: 0,
     pendingSwitchTarget: null,
@@ -244,7 +262,9 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     // ── switchAgent dependencies ──
     bumpNavigationGuard: () => {},
     closeAgentContextMenu: () => {},
-    findAgentByIdentity: () => null,
+    // A host record whose runtime is the requested id, so navigation selects an
+    // editable conversation under the host agent exactly like the real app.
+    findAgentByIdentity: (id) => ({ id: HOST_ID, runtimeId: id, source: 'prebuilt' }),
     // switchAgent's remote read-only branch (ADR-0008 Phase 1) consults this
     // namespace check when no local record matches the requested id.
     isRemoteNamespaceAgentId: (value) => String(value || '').startsWith('remote:'),
@@ -257,21 +277,14 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     },
     resetRuntimeStatusForSwitch: () => { calls.resetRuntimeStatusForSwitch += 1; },
     activateUserCollapseStateForContext: () => {},
+    // 缓存条目只承载正文：没有跟随模式，也没有像素值。
     restoreRuntimeFromCache: (runtimeId) => {
       const sandbox = refs.window;
       const cached = cache[runtimeId];
-      if (!cached) {
-        sandbox._restoredScrollTop = null;
-        return null;
-      }
-      sandbox.followLatestEnabled = !!cached.followLatest;
-      sandbox._restoredScrollTop = typeof cached.scrollTop === 'number' ? cached.scrollTop : null;
+      if (!cached) return null;
       sandbox.currentMessages = cached.messages ? cached.messages.slice() : [];
       return { ok: true };
     },
-    // Simulates the real render()'s full-render scroll semantics (chat-renderer.js):
-    // swap the DOM to the new session, then preserve either the pending
-    // switch-restore value or the live scrollTop, exactly like the real code.
     renderCurrentMainView: renderChatFromMessages,
     renderFeaturePanel: () => {},
     applySessionViewPatch: (patch) => {
@@ -282,13 +295,12 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     },
     getEmptyOverviewSnapshot: () => ({}),
     getEmptyTodoPlan: () => ({}),
-    // setFollowLatest / beginFollowLatest* 由 chat-viewport 域的桥键提供（模块在
-    // async 相装载后注册），switchAgent 的裸调用经 window 取到同一实现。
     renderAgentList: () => {},
     normalizeAgentIdentity: (value) => String(value || '').trim(),
     resolveNotificationCallingState: () => false,
     _markAgentCallStartedForNotify: () => {},
     _syncPersistentActionButton: () => {},
+    _deriveRuntimeSessionIdFromAgents: (runtimeId) => (runtimeId ? `sess-${runtimeId}` : ''),
     fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
     loadAgentData: async () => {},
     loadAgents: async () => {},
@@ -298,8 +310,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     classic: (sandbox) => {
       // 计时器 / rAF 已在 globals 里（沙箱与主 realm 同一份队列）。
       // 本夹具不装载 app-core，但模块从这两个域读状态：按 app-core 同款初值与
-      // 访问器注册，classic 侧裸读写语义不变（写点落在桥/storage 上）。
-      // 初值取夹具的现场值（globals 已把它落到沙箱属性上，defineKey 换装访问器）。
+      // 访问器注册，classic 侧裸读写语义不变（写点落在桥 / storage 上）。
       sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', fakeGlobals.currentRuntimeAgentId ?? null);
       sandbox.KernelState.defineKey('session-view-storage', 'currentMessages', fakeGlobals.currentMessages ?? []);
       // 视口状态字段：classic 侧裸读写与 chatSurface 宿主共用 viewportState bag。
@@ -319,168 +330,248 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     globals: fakeGlobals,
   }, async (c) => {
     const viewport = await c.load(CHAT_VIEWPORT);
+    const visit = await c.load(CONVERSATION_VISIT);
     refs.viewport = viewport;
     const sandbox = c.window;
     refs.window = sandbox;
 
-  const flushTimers = () => {
-    const pending = [...timers.values()];
-    timers.clear();
-    pending.forEach((callback) => callback());
-  };
-  const pumpFrame = () => {
-    const ids = rafOrder.splice(0);
-    ids.forEach((id) => {
-      const callback = rafCallbacks.get(id);
-      rafCallbacks.delete(id);
-      if (callback) callback();
+    const flushTimers = () => {
+      const pending = [...timers.values()];
+      timers.clear();
+      pending.forEach((callback) => callback());
+    };
+    const pumpFrame = () => {
+      const ids = rafOrder.splice(0);
+      ids.forEach((id) => {
+        const callback = rafCallbacks.get(id);
+        rafCallbacks.delete(id);
+        if (callback) callback();
+      });
+    };
+    // notifyChatViewportMutation schedules setTimeout(0) → rAF(settle); settle
+    // needs two stable metric frames before applying the anchor.
+    const settleViewport = async (pendingSwitch = null) => {
+      if (pendingSwitch) await pendingSwitch; // allow microtasks to drain
+      flushTimers();
+      for (let frame = 0; frame < 6; frame += 1) pumpFrame();
+    };
+    const switchAgent = (runtimeId) => sandbox.switchAgent(runtimeId);
+    /**
+     * Simulate the user scrolling up: a manual scroll interrupts follow-latest,
+     * then the container sits at the requested pixel position.
+     */
+    const scrollUpTo = (top) => {
+      sandbox.followLatestEnabled = false;
+      container.scrollTop = top;
+    };
+    /**
+     * Open an editable conversation through the real visit token. Without a
+     * threadId the conversation key is the Session's own identity; with one it
+     * is the thread's key (shared across that thread's Sessions).
+     */
+    const openConversation = (sessionId, { threadId } = {}) => visit.selectEditableConversation({
+      agentId: HOST_ID, sessionId, ...(threadId ? { threadId } : {}), readOnly: false,
     });
-  };
-  // notifyChatViewportMutation schedules setTimeout(0) → rAF(settle); settle
-  // needs two stable metric frames before applying preserveTop / locking.
-  const settleViewport = async (pendingSwitch = null) => {
-    if (pendingSwitch) await pendingSwitch; // allow microtasks to drain
-    flushTimers();
-    for (let frame = 0; frame < 6; frame += 1) pumpFrame();
-  };
-  const switchAgent = (runtimeId) => sandbox.switchAgent(runtimeId);
 
-  return fn({ sandbox, viewport, switchAgent, container, calls, settleViewport, flushTimers });
+    return fn({
+      sandbox, viewport, visit, switchAgent, container, calls, settleViewport, flushTimers,
+      openConversation, renderChatFromMessages, layOutRows, scrollUpTo,
+    });
   });
 }
 
-test('reading anchor waits for a scroll pause and captures the latest position', async () => {
-  await withHandoffHarness({}, (h) => {
-  h.container.scrollHeight = 2000;
-  h.container._rows = Array.from({ length: 5 }, (_, i) => ({
-    offsetTop: i * 300, offsetHeight: 300,
-    classList: { contains: () => false },
-  }));
-  let scans = 0;
-  const query = h.container.querySelectorAll;
-  h.container.querySelectorAll = selector => { scans++; return query(selector); };
-  const onScroll = h.container._listeners.get('scroll');
-  h.container.scrollTop = 320;
-  onScroll();
-  h.container.scrollTop = 620;
-  onScroll();
-  assert.equal(scans, 0, 'continuous scroll must not scan historical rows');
-  h.flushTimers();
-  assert.equal(scans, 1);
-  const anchor = h.sandbox.getRememberedChatViewportAnchorForContext('runtime:A');
-  assert.equal(anchor.rowIdx, 2);
-  assert.equal(anchor.offset, 20);
+test('a scroll pause captures once, and the position survives leaving and coming back', async () => {
+  const cache = {
+    A: { messages: Array.from({ length: 30 }, (_, i) => `a${i}`) },
+    B: { messages: Array.from({ length: 8 }, (_, i) => `b${i}`) },
+  };
+  await withHandoffHarness({ cache }, async (h) => {
+    await h.settleViewport(h.switchAgent('A'));
+    // 上翻到第 10 行、行内偏移 40px（手动滚动即退出跟随）。
+    h.scrollUpTo(10 * ROW_HEIGHT + 40);
+    assert.deepEqual(topVisibleRow(h.container), { rowIdx: 10, offset: 40 });
+
+    let scans = 0;
+    const query = h.container.querySelectorAll;
+    h.container.querySelectorAll = (selector) => { scans += 1; return query(selector); };
+    const onScroll = h.container._listeners.get('scroll');
+    h.container.scrollTop = 10 * ROW_HEIGHT + 10;
+    onScroll();
+    h.container.scrollTop = 10 * ROW_HEIGHT + 40;
+    onScroll();
+    assert.equal(scans, 0, 'continuous scroll must not scan historical rows');
+    h.flushTimers();
+    assert.equal(scans, 1, 'a scroll pause captures exactly once');
+
+    // 离开：switchAgent 先提交再改页面身份。
+    await h.settleViewport(h.switchAgent('B'));
+    assert.equal(h.sandbox.followLatestEnabled, true, 'B has no record, so it follows');
+    assert.equal(h.container.scrollTop, bottomTop(h.container), 'B lands at its bottom');
+
+    // 回来：恢复同一行与偏移。
+    await h.settleViewport(h.switchAgent('A'));
+    assert.equal(h.sandbox.followLatestEnabled, false, 'a recorded position leaves follow mode');
+    assert.deepEqual(topVisibleRow(h.container), { rowIdx: 10, offset: 40 });
   });
 });
 
-test('switch boundary can capture immediately; an outgoing idle save cannot overwrite the new context', async () => {
-  await withHandoffHarness({}, (h) => {
-  h.container.scrollHeight = 2000;
-  h.container._rows = [{ offsetTop: 0, offsetHeight: 1600, classList: { contains: () => false } }];
-  h.container.scrollTop = 400;
-  h.container._listeners.get('scroll')();
-  const saved = h.sandbox.rememberChatViewportAnchorForContext();
-  assert.equal(saved.offset, 400, 'switch boundary does not have to await the idle timer');
-  h.sandbox.currentRuntimeAgentId = 'B';
-  h.container.scrollTop = 900;
-  h.flushTimers();
-  assert.equal(h.sandbox.getRememberedChatViewportAnchorForContext('runtime:A').offset, 400);
-  assert.equal(h.sandbox.getRememberedChatViewportAnchorForContext('runtime:B'), null);
+test('leaving while following latest leaves no record, so coming back lands at the bottom', async () => {
+  const cache = {
+    A: { messages: Array.from({ length: 30 }, (_, i) => `a${i}`) },
+    B: { messages: Array.from({ length: 8 }, (_, i) => `b${i}`) },
+  };
+  await withHandoffHarness({ cache }, async (h) => {
+    await h.settleViewport(h.switchAgent('A'));
+    h.scrollUpTo(10 * ROW_HEIGHT + 40); // 上翻过
+    h.container.scrollTop = bottomTop(h.container);
+    // Returning to the very bottom re-enables following, as the real follow
+    // logic does when the user scrolls back down.
+    h.viewport.setFollowLatest(true, { behavior: 'auto' });
+    assert.equal(h.sandbox.followLatestEnabled, true);
+
+    await h.settleViewport(h.switchAgent('B'));
+    await h.settleViewport(h.switchAgent('A'));
+
+    assert.equal(h.sandbox.followLatestEnabled, true, 'no record means follow latest');
+    assert.equal(h.container.scrollTop, bottomTop(h.container), 'sits at the bottom');
+    assert.deepEqual(topVisibleRow(h.container), { rowIdx: 26, offset: 0 });
   });
 });
 
-test('switching back to a longer session preserves the cached reading position', async () => {
-  // Outgoing session A is empty: its DOM cannot hold any scrollTop.
-  await withHandoffHarness({
-    cache: { B: { followLatest: false, scrollTop: 1000, messages: Array.from({ length: 30 }) } },
-  }, async (harness) => {
-    await harness.settleViewport(harness.switchAgent('B'));
+test('a record whose generation is not the opened Session is invalid, so the view follows', async () => {
+  const cache = {
+    A: { messages: Array.from({ length: 30 }, (_, i) => `old${i}`) },
+    B: { messages: Array.from({ length: 8 }, (_, i) => `b${i}`) },
+    C: { messages: Array.from({ length: 30 }, (_, i) => `new${i}`) },
+  };
+  await withHandoffHarness({ cache }, async (h) => {
+    // 线程对话：键是线程号，跨代不变（换头前后是同一个键）。
+    h.openConversation('sess-old', { threadId: 'wt-1' });
+    h.layOutRows(30);
+    h.viewport.openChatReadingPosition('sess-old');
+    h.scrollUpTo(6 * ROW_HEIGHT + 25);
+    h.viewport.commitChatReadingPosition();
 
+    // 换到线程的另一代正文：同键、不同代次 -> 记录无效。
+    h.openConversation('sess-new', { threadId: 'wt-1' });
+    h.layOutRows(30);
+    h.viewport.openChatReadingPosition('sess-new');
+    assert.equal(h.sandbox.followLatestEnabled, true, 'a record from the previous generation is not reused');
+
+    // 换回老代次则记录重新有效。
+    h.openConversation('sess-old', { threadId: 'wt-1' });
+    h.layOutRows(30);
+    h.viewport.openChatReadingPosition('sess-old');
+    assert.equal(h.sandbox.followLatestEnabled, false);
+    h.viewport.consumePendingChatViewportAnchor();
+  });
+});
+
+test('a save that lands after the conversation changed writes nothing', async () => {
+  await withHandoffHarness({}, (h) => {
+    h.layOutRows(20);
+    h.openConversation('sess-A');
+    h.viewport.openChatReadingPosition('sess-A');
+    h.container.scrollTop = 900;
+    // The pause timer is still pending when navigation opens another conversation.
+    h.container._listeners.get('scroll')();
+    h.openConversation('sess-B');
+    h.container.scrollTop = 1500;
+    h.flushTimers();
+
+    // 迟到的那次保存不得写进任何一个对话。
+    h.openConversation('sess-A');
+    h.viewport.openChatReadingPosition('sess-A');
+    assert.equal(h.sandbox.followLatestEnabled, true, 'the late save wrote no record for sess-A');
     assert.equal(
-      harness.container.scrollTop,
-      1000,
-      'reading position must survive switching back from a shorter session',
+      h.viewport.consumePendingChatViewportAnchor(), null, 'nothing pending was set for sess-A',
     );
-    assert.equal(harness.calls.renderMainView.at(-1), 'B');
   });
 });
 
-test('switching back with follow enabled lands on the cached bottom, then the new bottom', async () => {
-  // 跟随切回与阅读模式同走乐观渲染：缓存消息立即呈现并由 forceSnap 锁到缓存
-  // 底部，loadAgentData 到达后签名未变则 dedup 跳过（零跳动），有增长才重
-  // 渲染落新底部 —— 与跟随模式正常收新消息同形。缓存 20 行（底 1600），新
-  // 数据 40 行（底 3600）：中间态是缓存底而非空态，增长数据到达后落新底。
-  await withHandoffHarness({
-    cache: { B: { followLatest: true, scrollTop: 100, messages: Array.from({ length: 20 }) } },
-  }, async (harness) => {
-  await harness.settleViewport(harness.switchAgent('B'));
+test('a commit while the workspace surface is showing keeps the existing record', async () => {
+  await withHandoffHarness({}, (h) => {
+    h.layOutRows(20);
+    h.openConversation('sess-A');
+    h.viewport.openChatReadingPosition('sess-A');
+    h.scrollUpTo(700);
+    h.viewport.commitChatReadingPosition();
 
-  assert.equal(
-    harness.calls.applySessionViewPatch.length,
-    0,
-    'follow switch-back must keep the cached messages instead of clearing to the empty state',
-  );
-  assert.equal(
-    harness.container.scrollHeight,
-    2000,
-    'chat should render the cached messages optimistically',
-  );
-  assert.equal(
-    harness.container.scrollTop,
-    1600,
-    'optimistic render locks to the cached bottom before fresh data arrives',
-  );
-
-  // loadAgentData delivers the grown message list (20 → 40 rows).
-  harness.sandbox.currentMessages = Array.from({ length: 40 });
-  harness.sandbox.renderCurrentMainView();
-  await harness.settleViewport();
-
-  assert.equal(harness.container.scrollTop, 3600, 'single landing at the new bottom');
+    // 首页在前台时屏幕上没有这个对话的正文：提交不得覆盖已有记录。
+    const globals = h.sandbox;
+    globals.shouldRenderWorkspaceSurface = () => true;
+    try {
+      h.container.scrollTop = 0;
+      h.viewport.commitChatReadingPosition();
+    } finally {
+      globals.shouldRenderWorkspaceSurface = () => false;
+    }
+    h.viewport.openChatReadingPosition('sess-A');
+    assert.equal(h.sandbox.followLatestEnabled, false, 'the record survived the blind commit');
   });
 });
 
-test('a pending restore never leaks into a cache-miss switch', async () => {
-  await withHandoffHarness({ cache: {} }, async (harness) => {
-  // Simulate a stale pending value left by an earlier aborted switch.
-  harness.viewport.setPendingChatScrollRestore(777);
-
-  await harness.settleViewport(harness.switchAgent('C')); // no cache entry for C
-
-  assert.equal(
-    harness.sandbox.followLatestEnabled,
-    true,
-    'cache-miss switch should enable follow-latest',
-  );
-  assert.equal(
-    harness.calls.applySessionViewPatch.length,
-    1,
-    'cache-miss switch should clear stale messages',
-  );
-  assert.notEqual(
-    harness.container.scrollTop,
-    777,
-    'a stale pending restore must not be applied to an unrelated session',
-  );
+test('records keep the newest four conversations and never evict the current key', async () => {
+  await withHandoffHarness({}, (h) => {
+    h.layOutRows(20);
+    for (let i = 1; i <= 5; i += 1) {
+      const sessionId = `sess-${i}`;
+      h.openConversation(sessionId);
+      h.sandbox.currentMessages = Array.from({ length: 20 });
+      h.viewport.openChatReadingPosition(sessionId);
+      h.scrollUpTo(i * ROW_HEIGHT);
+      h.viewport.commitChatReadingPosition();
+    }
+    // 第 5 条入列后最旧的会话 1 被淘汰。
+    h.openConversation('sess-1');
+    h.viewport.openChatReadingPosition('sess-1');
+    assert.equal(h.sandbox.followLatestEnabled, true, 'the oldest record was evicted');
+    // 最新的四条都还在。
+    for (const sessionId of ['sess-2', 'sess-3', 'sess-4', 'sess-5']) {
+      h.openConversation(sessionId);
+      h.viewport.openChatReadingPosition(sessionId);
+      assert.equal(h.sandbox.followLatestEnabled, false, `${sessionId} kept its record`);
+      h.sandbox.followLatestEnabled = true;
+    }
   });
 });
 
-test('wiring: render() consumes the pending restore instead of the live scrollTop', () => {
-  assert.ok(
-    rendererSource.includes('consumePendingChatScrollRestore() ?? container.scrollTop'),
-    'chat-renderer.js render() must prefer the pending switch-restore value',
-  );
+test('a cache miss leaves no pending position behind', async () => {
+  await withHandoffHarness({ cache: {} }, async (h) => {
+    await h.settleViewport(h.switchAgent('C')); // 没有 C 的缓存条目
+
+    assert.equal(h.sandbox.followLatestEnabled, true, 'cache-miss switch enables follow latest');
+    assert.equal(h.calls.applySessionViewPatch.length, 1, 'cache-miss switch clears stale messages');
+    assert.equal(
+      h.viewport.consumePendingChatViewportAnchor(), null, 'no pending anchor leaked',
+    );
+    assert.equal(h.container.scrollTop, 0, 'an empty body is not positioned by a stale value');
+  });
 });
 
-test('wiring: switchAgent no longer writes the restore value into the outgoing DOM', () => {
+test('wiring: render() consumes the pending anchor and places the rebuilt rows before notifying', () => {
   assert.ok(
-    !mainSource.includes('container.scrollTop = _restoredScrollTop'),
-    'switchAgent must hand the restore value to the renderer, not the live container',
+    rendererSource.includes('const savedScrollAnchor = consumePendingChatViewportAnchor();'),
+    'chat-renderer.js render() must consume the pending reading anchor',
   );
   assert.ok(
-    // 编排域迁 ESM（P4 T3 收尾）后该交接点是显式 window 晚绑定（chat-viewport 的
-    // 桥键）；语义不变：缓存位置经 pending 通道交给渲染器。
-    mainSource.includes('setPendingScroll: (top) => window.setPendingChatScrollRestore(top)'),
-    'switchAgent must pass the cached position through the pending handoff',
+    rendererSource.includes('applyChatViewportAnchor(savedScrollAnchor)'),
+    'render() must place the rebuilt rows at that anchor',
+  );
+
+});
+
+test('wiring: switchAgent hands the reading position over through the two navigation actions', () => {
+  assert.ok(
+    mainSource.includes('commitReadingPosition: () => window.commitChatReadingPosition()'),
+    'the navigation host must expose the commit action',
+  );
+  assert.ok(
+    mainSource.includes('openReadingPosition: (sessionId) => window.openChatReadingPosition(sessionId)'),
+    'the navigation host must expose the open action',
+  );
+  assert.ok(
+    mainSource.includes('openReadingPosition:'),
+    'the navigation host must carry the arrival action',
   );
 });

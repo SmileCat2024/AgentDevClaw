@@ -11,8 +11,8 @@
  *      outgoing DOM must land the SAME row under the viewport top after the
  *      rebuild, even when content above it changed height.
  *   3. Cross-context DOM: an outgoing DOM from another session captures no
- *      anchor; a pixel handoff travels through the pendingChatScrollRestore
- *      channel and flows to settlement unchanged.
+ *      anchor, so the rebuild registers no preserve target at all — the pixel
+ *      channel is gone (ADR-0064: 阅读位置只有视口模块的一份记录).
  *
  * Bug: switchAgent renders the session optimistically from the runtime
  * cache, the user starts scrolling, and 1-2s later loadAgentData's fresh
@@ -331,14 +331,12 @@ test('same-context rebuild: row anchor keeps the reading row under the viewport 
   });
 });
 
-test('cross-context DOM: no anchor is captured, the pixel path stays', async () => {
+test('cross-context DOM: no anchor is captured and nothing registers a pixel to keep', async () => {
   await withRenderHarness({ domContextKey: 'runtime:previous-session' }, (h) => {
     h.container.setRows(Array.from({ length: 30 }, () => 100));
     h.container.scrollTop = 1500;
     h.container._writes.length = 0;
 
-    // e.g. pendingChatScrollRestore handoff value from switchAgent
-    h.viewport.setPendingChatScrollRestore(777);
     h.container._onInnerHtml = () => h.container.setRows(Array.from({ length: 30 }, () => 100));
     h.renderer.render(MESSAGES);
 
@@ -347,7 +345,9 @@ test('cross-context DOM: no anchor is captured, the pixel path stays', async () 
       'the rebuild must stamp the incoming context for the next same-context render');
 
     h.drain();
-    assert.equal(h.container.scrollTop, 777, 'the pixel restore value must flow to the settlement unchanged');
+    // 没有锚点就没有第二条通道：结算不得写入任何位置。
+    assert.deepEqual(h.container._writes, [], 'no pixel value is registered for a foreign DOM');
+    assert.equal(h.container.scrollTop, 1500, 'the container keeps its own position');
   });
 });
 

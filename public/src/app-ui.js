@@ -75,9 +75,8 @@ import {
   scheduleFollowLatestSettlePass,
   prepareChatViewportForNewBaseline,
   setFollowLatest,
-  setPendingChatViewportAnchor,
-  getRememberedChatViewportAnchorForContext,
-  rememberChatViewportAnchorForContext,
+  commitChatReadingPosition,
+  openChatReadingPosition,
   suppressChatViewportObservers,
   ensureChatViewportObservers,
   cancelChatScrollSettlement,
@@ -248,14 +247,15 @@ function getPreferredUnitMode(agent = window.getCurrentAgentRecord()) {
 }
 
 export function setPreferredUnitMode(mode, agent = window.getCurrentAgentRecord()) {
+  // Same conversation, different tab: the reading position is committed on the
+  // way out and restored on the way back — the same two actions navigation uses.
   if (mode !== 'chat' && currentWorkspaceTab === 'chat'
-      && typeof rememberChatViewportAnchorForContext === 'function') {
-    rememberChatViewportAnchorForContext();
+      && typeof commitChatReadingPosition === 'function') {
+    commitChatReadingPosition();
   }
   if (mode === 'chat' && currentWorkspaceTab !== 'chat'
-      && typeof setPendingChatViewportAnchor === 'function'
-      && typeof getRememberedChatViewportAnchorForContext === 'function') {
-    setPendingChatViewportAnchor(getRememberedChatViewportAnchorForContext());
+      && typeof openChatReadingPosition === 'function') {
+    openChatReadingPosition();
   }
   const key = getUnitPreferenceKey(agent);
   if (!key) {
@@ -1613,8 +1613,10 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState(),
   }
 
   // The accepted body replaces the old baseline, even if there are no rows
-  // to render. Reset the viewport before either chat branch consumes it.
-  if (followNewBaseline) prepareChatViewportForNewBaseline();
+  // to render. Reset the viewport before either chat branch consumes it; the
+  // new body's session becomes the shown generation, so a later reading
+  // position recorded after scrolling is filed against this generation.
+  if (followNewBaseline) prepareChatViewportForNewBaseline(viewState.identity?.sessionId);
   // Keep lastRenderedWorkspaceHtml intact so returning from chat to workspace
   // can skip re-render if workspace data hasn't changed.
   if (viewState.messages.length === 0) {

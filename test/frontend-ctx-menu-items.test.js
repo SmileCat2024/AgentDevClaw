@@ -206,6 +206,9 @@ function createRuntimeSwitchHost(sandbox, switchCalls, bindCalls) {
     contextKey: () => '',
     restoreCache: () => null,
     setPendingScroll: () => {},
+    // 阅读位置的两个导航动作（ADR-0064）：owner 是 chat-viewport，本链不装载视口。
+    commitReadingPosition: () => {},
+    openReadingPosition: () => {},
     render: () => {},
     renderPanel: () => {},
     patch: () => {},

@@ -405,28 +405,15 @@ export function createRuntimeViewCacheHost() {
     todoSignature: (plan) => typeof window.getTodoPlanSignature === 'function'
       ? window.getTodoPlanSignature(plan) : JSON.stringify(plan),                 // todo-plan
     emptyTodo: () => typeof window.getEmptyTodoPlan === 'function' ? window.getEmptyTodoPlan() : null, // todo-plan
-    followLatest: () => followLatestEnabled,
-    setFollowLatest: (value) => { followLatestEnabled = value; },
-    captureAnchor: (contextKey) => typeof window.rememberChatViewportAnchorForContext === 'function'
-      && typeof window.getChatViewportContextKey === 'function' && window.getChatViewportContextKey() === contextKey
-      ? window.rememberChatViewportAnchorForContext(contextKey)                   // chat-viewport
-      : (typeof window.getRememberedChatViewportAnchorForContext === 'function'
-        ? window.getRememberedChatViewportAnchorForContext(contextKey) : null),   // chat-viewport
-    // 桥接期：container 的 owner 已迁 dom-refs.js。
-    scrollTop: () => window.container ? window.container.scrollTop : 0,
     activeCollapseContext: () => getUserCollapseStateContextKey(),
+    // 视图缓存只承载会话正文；阅读位置由 chat-viewport 独自持有（ADR-0064）。
     forgetContext(contextKey) {
       _userCollapseStateByContext.delete(contextKey);
-      if (typeof window.forgetChatViewportAnchorForContext === 'function') window.forgetChatViewportAnchorForContext(contextKey);
     },
     activateCollapse: (contextKey) => activateUserCollapseStateForContext(contextKey),
     normalizeIdentity: (identity) => typeof window.normalizeSessionViewIdentity === 'function'
       ? window.normalizeSessionViewIdentity(identity) : identity,                 // session-view-state
     patch: (patch) => window.applySessionViewPatch(patch),                        // session-view-state
-    setRestoredScrollTop: (value) => { setRestoredScrollTop(value); },
-    restoreAnchor: (anchor) => {
-      if (typeof window.setPendingChatViewportAnchor === 'function') window.setPendingChatViewportAnchor(anchor); // chat-viewport
-    },
     updatePlanBadge: () => { if (typeof window.updatePlanBadge === 'function') window.updatePlanBadge(); }, // todo-plan
   };
 }
@@ -614,8 +601,6 @@ export function resolveWorkspaceFallbackAgentId(agent = window.getCurrentAgentRe
  * 消费方：chat-viewport / chat-scroll / chat-renderer / chat-row-visibility /
  * lazy-tool-content / input-helpers / chat-context-bar / input-render /
  * runtime-status / app-main。
- * 注：followLatestEnabled 另经 createRuntimeViewCacheHost 供 runtime-view-cache
- * ESM 使用——两处都是同一 classic 声明的转发，不构成双存储。
  */
 export function createP2BootstrapChatSurfaceHost() {
   return Object.freeze({

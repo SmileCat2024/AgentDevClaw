@@ -763,10 +763,12 @@ function createRuntimeSwitchHost() {
       setLastRenderedChatSig('');
     },
     resetScroll: () => {
-      window.setPendingChatScrollRestore(null);
       if (typeof window.setPendingChatViewportAnchor === 'function') window.setPendingChatViewportAnchor(null);
       chatSurface.showChatProcess = false;
     },
+    // 阅读位置的两个导航动作：离开提交、到达恢复（ADR-0064）。
+    commitReadingPosition: () => window.commitChatReadingPosition(),
+    openReadingPosition: (sessionId) => window.openChatReadingPosition(sessionId),
     resetStatus: () => window.resetRuntimeStatusForSwitch(),
     activateCollapse: (key) => window.activateUserCollapseStateForContext(key),
     contextKey: (id) => getRuntimeContextKey(id),

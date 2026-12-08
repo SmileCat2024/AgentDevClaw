@@ -41,6 +41,9 @@ export function createRuntimeSwitch(host) {
     const runtimeId = requestedRuntime ? newAgentId : (target ? host.agentRuntimeId(target)
       : (host.isRemote(newAgentId) ? (host.remote()?.resolveRuntimeRef?.(newAgentId) || newAgentId) : newAgentId));
 
+    // The conversation being left commits its reading position before anything
+    // changes page identity, so even the go-home branch below keeps it.
+    host.commitReadingPosition();
     // Leaving a historical record precedes even the already-at-home early return.
     host.closeReadOnlySession();
     if (host.isWorkspaceSurface(target) && !requestedRuntime) {
@@ -84,17 +87,17 @@ export function createRuntimeSwitch(host) {
       host.resetStatus();
       host.activateCollapse(host.contextKey(runtimeId));
       const restored = host.restoreCache(runtimeId);
+      // Follow mode and the pending reading anchor both come from the arrival
+      // action: the cached entry carries the session body only.
+      host.openReadingPosition(sessionId);
       if (restored) {
         state.lastRenderedWorkspaceHtml = '';
-        if (!state.followLatest && state.restoredScrollTop != null) host.setPendingScroll(state.restoredScrollTop);
         host.render();
-        state.restoredScrollTop = null;
         host.renderPanel();
       } else {
         host.patch({ identity: { agentId: hostId, sessionId }, messages: [],
           overview: host.emptyOverview(), todoPlan: host.emptyTodo(), sessionMeta: undefined });
         host.render();
-        host.setFollowLatest(true);
       }
       host.beginFollowWindows();
       host.renderAgents();

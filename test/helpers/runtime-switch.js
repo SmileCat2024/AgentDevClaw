@@ -60,5 +60,14 @@ const MODULE_SCOPE_SHIM = `
 export function installRuntimeSwitch(context) {
   vm.runInContext(MODULE_SCOPE_SHIM, context);
   vm.runInContext(runtimeSwitchHostSource, context);
+  // 生产里这两个动作是 chat-viewport 的桥键（owner 不在本夹具装载的范围内）。
+  // 真实宿主会调用它们，缺席就是缺键异常 → 整条切换事务被 try/catch 吞掉。
+  const sandboxWindow = context.window || context;
+  if (typeof sandboxWindow.commitChatReadingPosition !== 'function') {
+    sandboxWindow.commitChatReadingPosition = () => {};
+  }
+  if (typeof sandboxWindow.openChatReadingPosition !== 'function') {
+    sandboxWindow.openChatReadingPosition = () => {};
+  }
   Object.assign(context.window || context, createRuntimeSwitch(vm.runInContext('createRuntimeSwitchHost()', context)));
 }

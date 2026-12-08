@@ -512,14 +512,12 @@ test('换代作废旧结算与布局锚点，新的主动上翻也能取消已�
     c.read('followLatestEnabled = false; currentRuntimeAgentId = "rt-a";');
     fixture.container.scrollTop = 320;
     const outgoing = viewport.captureChatViewportAnchor();
-    viewport.setPendingChatScrollRestore(320);
     viewport.setPendingChatViewportAnchor(viewport.serializeChatViewportAnchor(outgoing));
     viewport.notifyChatViewportMutation({ reason: 'old-layout', preserveAnchor: outgoing });
 
     viewport.prepareChatViewportForNewBaseline();
     assert.equal(c.read('followLatestEnabled'), true);
     assert.equal(fixture.container.scrollTop, 320, '不得先滚旧正文');
-    assert.equal(viewport.consumePendingChatScrollRestore(), null);
     assert.equal(viewport.consumePendingChatViewportAnchor(), null);
     fixture.timers.flush(0);
     assert.equal(fixture.container.scrollTop, 320, '旧结算已取消');
@@ -579,24 +577,12 @@ test('锚点捕获/应用与阅读位置恢复保持原语义', async () => {
     viewport.applyChatViewportAnchor({ mode: 'pixel', scrollTop: 120 });
     assert.equal(fixture.container.scrollTop, 120);
 
-    // pending 阅读位置一次性消费
-    viewport.setPendingChatScrollRestore(333);
-    assert.equal(viewport.consumePendingChatScrollRestore(), 333);
-    assert.equal(viewport.consumePendingChatScrollRestore(), null, '消费即清空');
-    viewport.setPendingChatScrollRestore(NaN);
-    assert.equal(viewport.consumePendingChatScrollRestore(), null, '非有限值不入队');
 
-    // pending 锚点一次性消费
+    // pending 锚点一次性消费（阅读位置的唯一传递面）
     viewport.setPendingChatViewportAnchor({ mode: 'pixel', scrollTop: 42 });
     assert.equal(viewport.consumePendingChatViewportAnchor()?.scrollTop, 42);
     assert.equal(viewport.consumePendingChatViewportAnchor(), null);
 
-    // 按上下文记住 / 读取 / 遗忘（模块私有 Map，公开读面唯一）
-    viewport.rememberChatViewportAnchorForContext('runtime:rt-a');
-    const remembered = viewport.getRememberedChatViewportAnchorForContext('runtime:rt-a');
-    assert.equal(remembered.mode, 'anchor');
-    viewport.forgetChatViewportAnchorForContext('runtime:rt-a');
-    assert.equal(viewport.getRememberedChatViewportAnchorForContext('runtime:rt-a'), null);
   });
 });
 
@@ -648,29 +634,41 @@ test('过期结算与过期锚点保存都不落盘', async () => {
     assert.equal(fixture.container.scrollTop, 100, '最新代次生效');
     assert.ok(fixture.writes.every((w) => w.top === 100), '只写入最新 preserveTop');
 
-    // 锚点保存定时器：上下文在 150ms 窗口内切换 → 旧上下文不得写入
+    // 锚点保存定时器：上下文在 150ms 窗口内切换 → 旧上下文不得写入。
+    // 记录是模块私有的，用「恢复动作是否交出待恢复锚点」观测。
+    // 恢复动作会设定跟随模式；这里只想读记录，读完把跟随放回上翻态。
+    const restoredAnchor = (runtimeId, sessionId) => {
+      c.read(`currentRuntimeAgentId = ${JSON.stringify(runtimeId)};`);
+      viewport.openChatReadingPosition(sessionId);
+      const pending = viewport.consumePendingChatViewportAnchor();
+      c.read('followLatestEnabled = false;');
+      return pending;
+    };
+    c.read('currentRuntimeAgentId = "rt-a"; followLatestEnabled = false;');
+    viewport.commitChatReadingPosition(); // 清掉两个上下文键上可能残留的记录
+    c.read('currentRuntimeAgentId = "rt-b";');
+    viewport.commitChatReadingPosition();
+
     fixture.container.scrollTop = 250;
-    viewport.forgetChatViewportAnchorForContext('runtime:rt-a');
-    viewport.forgetChatViewportAnchorForContext('runtime:rt-b');
     fixture.container.dispatch('scroll');
     assert.ok(fixture.timers.pending() >= 1, '滚动后排队锚点保存定时器');
     c.read('currentRuntimeAgentId = "rt-b";');
     fixture.timers.flush(200);
-    assert.equal(viewport.getRememberedChatViewportAnchorForContext('runtime:rt-a'), null,
+    assert.equal(restoredAnchor('rt-a', 'sess-a'), null,
       '上下文已切换，过期保存被拒绝');
-    assert.equal(viewport.getRememberedChatViewportAnchorForContext('runtime:rt-b'), null);
+    assert.equal(restoredAnchor('rt-b', 'sess-b'), null);
 
     // 同上下文内正常保存
     fixture.container.dispatch('scroll');
     fixture.timers.flush(200);
-    assert.equal(viewport.getRememberedChatViewportAnchorForContext('runtime:rt-b')?.mode, 'anchor');
+    assert.equal(restoredAnchor('rt-b', 'sess-b')?.mode, 'anchor');
 
     // 跟随开启时滚动不保存（与原行为一致）
-    c.read('followLatestEnabled = true;');
-    viewport.forgetChatViewportAnchorForContext('runtime:rt-b');
+    c.read('currentRuntimeAgentId = "rt-b"; followLatestEnabled = true;');
+    viewport.commitChatReadingPosition(); // 跟随时离开 = 删除记录
     fixture.container.dispatch('scroll');
     fixture.timers.flush(200);
-    assert.equal(viewport.getRememberedChatViewportAnchorForContext('runtime:rt-b'), null);
+    assert.equal(restoredAnchor('rt-b', 'sess-b'), null);
   });
 });
 
