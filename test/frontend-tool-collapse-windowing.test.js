@@ -387,10 +387,10 @@ async function withHarness(fn) {
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     surface.showChatProcess = true;
     surface.followLatestEnabled = false;
-    c.window.currentMessages = [];
+    await c.injectState('session-view-storage', 'currentMessages', []);
     c.window.allAgents = [];
-    c.window.toolRenderConfigs = {};
-    c.window.currentInputRequests = [];
+    await c.injectState('session-view-storage', 'toolRenderConfigs', {});
+    await c.injectState('session-view-storage', 'currentInputRequests', []);
     c.window._lastRenderedChatSig = '';
     await c.load('public/src/modules/p2-w2-1-chat-windowing-host.js');
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
@@ -1006,7 +1006,7 @@ test('streaming append: new tool rows and card-bearing assistant rows fold at bi
 });
 
 test('appendNewMessages runs the process-state reveal before the fold-at-birth scan', async () => {
-  await withHarness((h) => {
+  await withHarness(async (h) => {
     h.showChatProcess(true);
     h.followLatest(false);
     h.addRow(makeRow({ role: 'user', realH: 80, msgId: 'msg-0' }));
@@ -1030,11 +1030,11 @@ test('appendNewMessages runs the process-state reveal before the fold-at-birth s
     toolStub.row.matches = () => true; // '.message-row.tool, .message-row.system'
     stubQueue.push(toolStub.row);
 
-    h.c.window.currentMessages = [
+    await h.c.injectState('session-view-storage', 'currentMessages', [
       { role: 'user', content: 'hi' },
       { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'Grep', arguments: { q: 'x' } }] },
       { role: 'tool', toolCallId: 'c1', content: '{"ok":true}' },
-    ];
+    ]);
 
     // 契约：折叠出生扫描必须在过程可见性揭示之后执行——否则新行仍是
     // display:none（scrollHeight=0 不可测），长工具行永远不会在出生时折叠。

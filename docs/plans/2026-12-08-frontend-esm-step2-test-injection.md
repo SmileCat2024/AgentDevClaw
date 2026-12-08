@@ -63,7 +63,7 @@ await c.readState('agent-store', 'loadAgentsInFlight');            // 读：取�
 - 同一 case 内 `c.injectState(...)` 装载的 `agent-store-state.js`，与用例之后 `c.load('public/src/modules/agent-store-state.js')`、以及图内任何模块静态 import 的，是**同一份实例**（`moduleCache` 按文件路径去重，静态依赖解析到同一个 URL）；
 - 不同 case 之间是不同实例，模块级状态天然不跨用例。
 
-因此「写进去的值」和「被测模块读到的值」是同一份，不需要额外的同步动作。把状态塞到沙箱属性上的写法（如 `Object.assign(ctx, { 键: 值 })`）没有这个性质：沙箱属性和模块状态是两份，不要再用。
+因此「写进去的值」和「被测模块读到的值」是同一份，不需要额外的同步动作。直接往沙箱塞同名属性的写法（如 `Object.assign(ctx, { 键: 值 })`、`sandbox.键 = 值`）没有这个性质——属性与模块状态是两份，且写的时候不报错。夹具自身需要这个键在沙箱上按裸名可见时，用下面「两条通道」里的访问器通道，不要手写普通属性。
 
 **二、用例之间要不要复位、怎么复位。** 不需要显式复位。一个 case = 一张图，`endCaseGraph` 之后整图丢弃，下一个 case 重新实例化，模块的 `export let` 回到声明初值。这也是为什么本批没有引入任何 `resetState()` 之类的接口：复位就是换图。
 
@@ -75,6 +75,22 @@ await c.readState('agent-store', 'loadAgentsInFlight');            // 读：取�
 - 撤桥后没有 claim 参与，`injectState` 先装载模块、再调 setter，写进去就是最终值——**不存在「先写后被初值覆盖」的窗口**。
 
 因此用例不需要再区分「classic 相写」和「用例体写」。
+
+## 两条通道：`injectState` / `readState` 与沙箱访问器
+
+测试访问域状态有两条通道，分工按「有没有可以改成显式注入的调用处」来定。
+
+**一、用例体直接读写 → `injectState` / `readState`（首选）。** 用例自己的代码要置现场值、或要断言状态，一律走集中入口：调用处看得出域和键，名字错了抛错，装载时序由入口统一处理。
+
+**二、沙箱里的切片按裸名读写 → 访问器通道（`bindStateDomain`）。** 大量用例把生产代码切片后当普通脚本跑（`ctx.run` / `loadSource` / 脚本字符串），切片里就是 `currentMessages = …`、`renderInputRequests(currentInputRequests)` 这种裸标识符读写。这些调用点在**被切片的生产代码里**，测试没法把它们改写成显式注入。这类键离开桥以后，沙箱上的裸写会静默落到一个普通属性上、裸读取到的还是模块初值。
+
+做法：`test/p2-classic-hosts.js` 的 `applyStateDomainAccessors(owner, 域, target)` 在 `target`（沙箱全局）上给该域每个键装 getter / setter，`get` 走 `readDomainState`、`set` 走 `writeDomainState`；键名、读名、写名全部取自 `ESM_STATE_DOMAINS`，没有第二份映射。导出或 setter 缺席直接抛错。
+
+- **接入是自动的。** `p2-esm-case.js` 在每次模块装载后检查「哪些状态域 owner 已进入本 case 的图」（`p2-esm-graph.js` 的 `caseLoadedPaths()`），给进图的域接上访问器；用例走完再校验一遍「进图却未接」并抛错。因为自动接，用例不需要显式调用 `bindStateDomain`，也不会出现「模块装了、访问器没接」的静默分叉。`session-ui-context` 那类不经 `p2-esm-case` 的自建沙箱，自己调 `applyStateDomainAccessors` 并断言每个键都有 getter。
+- **装载前写入照旧进模块。** classic 相（owner 尚未进图）写到沙箱上的值此时只是普通属性；接访问器时先用 setter 把它写进模块、再换装访问器，等价于桥接期 `claim` 吸收早写。沙箱自带的默认值（`createFrontendSandbox` 预置的 `[]` / `{}`）不算夹具写入，不会顶掉模块声明的初值。
+- **测试体不依赖访问器。** 用例自己的断言用 `readState` / 模块命名空间，裸名只出现在被切成脚本的生产代码片段里。
+
+**断言「键不在 window 上」时用 `hasBridgeAccessor`。** 访问器通道装出来的也是 get/set 描述符，`'键' in sandbox` 甚至描述符检查都分不出它和产品桥。`p2-classic-hosts` 的 `hasBridgeAccessor(target, 键)` 只认 `defineKey` 造的产品访问器（通道装的经 `isStateAccessorBound` 记账排除）。
 
 ## 示例：`agent-store` 域的 4 个键是怎么改的
 
@@ -102,7 +118,7 @@ await c.readState('agent-store', 'loadAgentsInFlight');            // 读：取�
 
 1. 先跑一遍本批涉及的测试文件，记下通过数（撤桥后这些数不能减少）。
 2. 产品侧：初值搬进 owner 模块声明，删 `app-core.js` 的注册行与 claim 分支。**一次只做一个域**（计划书按域分提交，因为这会改变初始化的位置）。
-3. 测试侧：`grep` 出该域各键在 `test/` 下的全部写法——`window.键`、裸 `键 =`、`Object.assign(沙箱, { 键: … })`、以及脚本字符串里的裸赋值，四种都要查。逐个改成 `injectState` / `readState`。
+3. 测试侧：`grep` 出该域各键在 `test/` 下的全部写法——`window.键`、裸 `键 =`、`Object.assign(沙箱, { 键: … })`、以及脚本字符串里的裸赋值，四种都要查。用例自己的代码改成 `injectState` / `readState`；落在**被切片的生产代码**里的裸名读写没有可改写的调用处，由访问器通道承接（见上文「两条通道」），此时只把夹具侧的现场值经 `injectState` 写进模块。
 4. 浏览器夹具里手写复刻生产注册清单的地方（`KernelState.defineKey(...)`）同步删除。
 5. 用 `KERNEL_BRIDGE_UPDATE_BASELINE=1 node --test test/kernel-bridge-debt-gate.test.js` 下调基线。
 6. 变异抽查：把搬过去的一个初值改错，确认有测试变红；往一个不存在的键注入，确认抛错。
@@ -159,5 +175,6 @@ function readPersistedTheme() {
 
 - 表里只登记**状态键**（`export let` + setter 的写法）。函数型替身（`window.fn = 假函数`）不走这条通道，处理办法见计划书步骤 3b：让真实函数跑、改用宿主工厂注入，或删掉所测行为已不存在的用例。
 - `injectState` 只保证值写进了模块，不保证被测代码用了它。注入的值只是搭环境用时，写入路径即使坏了测试也不会变红，要靠上面清单第 7 条的变异抽查发现。
+- 访问器通道只覆盖 `ESM_STATE_DOMAINS` 登记过的状态键。切片里读写**函数型**桥键（`window.fn`）仍走产品桥，不在这条通道范围。
 - `injectState` 写入的是模块的可变绑定，**不校验值的形状**。用例写错类型仍会失败在断言处，不在注入处——这与原来的 `window.键 = 值` 一致，未加额外防御。
 - 按变量名动态访问（`window[变量]`）不在本表覆盖范围内。审计已确认生产代码里没有这种写法，测试侧改完本批后也为 0。

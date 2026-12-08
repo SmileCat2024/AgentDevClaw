@@ -480,12 +480,11 @@ function withInputEsmCase(options, fn) {
       sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
       sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', 'agent-1');
       sandbox.KernelState.defineKey('orchestration', '_switchEpoch', 0);
-      // 只读态与会话视图快照同样是「classic 相注册真初值 → ESM owner 认领」
-      // （生产由 app-core 注册）：用例里 ctx.readOnlyMode = true 仍按 window 写方
-      // 语义经访问器落到 agent-store owner，输入面模式判定读到同一份状态。
+      // 只读态仍是桥键（生产由 app-core 注册）：用例里 ctx.readOnlyMode = true 按
+      // window 写方语义经访问器落到 agent-store owner。会话视图的两个键的真源是
+      // session-view-storage 模块（初值在它的声明里），用例只按裸名读写，由基座
+      // 在 owner 进图后接上访问器。
       sandbox.KernelState.defineKey('agent-store', 'readOnlyMode', false);
-      sandbox.KernelState.defineKey('session-view-storage', 'currentMessages', []);
-      sandbox.KernelState.defineKey('session-view-storage', 'currentInputRequests', []);
       // ESM 图内的模块装载期注册动作处理器（window.ClawFW.actions）。
       sandbox.loadSource('public/src/modules/action-dispatcher.js');
       loadInputSurfaceModeEntry(sandbox);

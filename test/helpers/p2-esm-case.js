@@ -45,10 +45,13 @@ import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pathToFileURL } from 'node:url';
 import { createFrontendSandbox } from './frontend-vm.js';
-import { beginCaseGraph, endCaseGraph } from './p2-esm-graph.js';
+import { beginCaseGraph, caseLoadedPaths, endCaseGraph } from './p2-esm-graph.js';
 import {
+  ESM_STATE_DOMAINS,
+  applyStateDomainAccessors,
   captureSandboxDataProps,
   consumePendingClassicPrep,
+  setSandboxBaseline,
   readDomainState,
   resolveStateDomain,
   writeDomainState,
@@ -211,7 +214,60 @@ export async function withP2EsmCase(options, fn) {
       throw error;
     });
     moduleCache.set(file, pending);
-    return pending;
+    const namespace = await pending;
+    await syncStateDomainAccessors();
+    return namespace;
+  }
+
+  // ── 沙箱状态访问器通道 ──────────────────────────────────────────────────
+  // 用例把生产代码切片当普通脚本跑时，切片按裸名读写状态键（`currentMessages`、
+  // `currentTodoPlan` 之类）。这些键没有窗口访问器，裸写会静默落到沙箱的普通属性
+  // 上，切片读到的还是初值。这里的做法：状态域 owner 一旦进入本 case 的模块图，
+  // 就给沙箱上同名属性装 getter / setter，转发到真实模块（`bindStateDomain`）。
+  //
+  // 接的时机是「owner 进图」，不看沙箱此刻有没有同名属性：classic 切片既可能在
+  // 装载前写（早写，需要absorbed 进模块），也可能在装载后才第一次写（那时若没有
+  // 访问器，裸写就落到普通属性上，静默分叉——正是要避免的那种失败）。
+  //
+  // 于是沙箱上会出现这些名字，但它们不是产品桥：断言「撤桥后窗口上没有该键」的
+  // 用例要用 `isStateAccessorBound` 区分（该函数只认本通道装的访问器）。
+  const boundStateDomains = new Set();
+  let binding = false;
+
+  /**
+   * 把已进图、尚未接通道的状态域接上。
+   *
+   * 判据只有一条：owner 模块已在本 case 的图里（`caseLoadedPaths`，静态依赖也算）。
+   * 接之前先取模块命名空间——图内已求值过，这里是缓存命中，不会重新求值。
+   */
+  async function syncStateDomainAccessors() {
+    if (!sandbox || binding) return;
+    binding = true;
+    try {
+      const loaded = caseLoadedPaths();
+      for (const [domain, spec] of Object.entries(ESM_STATE_DOMAINS)) {
+        if (boundStateDomains.has(domain) || !loaded.has(spec.module)) continue;
+        const namespace = await loadModuleInCase(spec.module);
+        applyStateDomainAccessors(namespace, domain, sandbox);
+        boundStateDomains.add(domain);
+      }
+    } finally {
+      binding = false;
+    }
+  }
+
+  /** 兜底：owner 已进图却没接通道，说明有裸读写会绕过模块。 */
+  function assertStateDomainsBound() {
+    if (!sandbox) return;
+    const loaded = caseLoadedPaths();
+    const unbound = Object.entries(ESM_STATE_DOMAINS)
+      .filter(([domain, spec]) => !boundStateDomains.has(domain) && loaded.has(spec.module))
+      .map(([domain]) => domain);
+    if (unbound.length === 0) return;
+    throw new Error(
+      `p2-esm-case: 状态域 owner 已装载但没有接访问器：${unbound.join('；')}。`
+      + '沙箱里的裸读写不会进入模块。',
+    );
   }
 
   const p2case = {
@@ -322,6 +378,7 @@ export async function withP2EsmCase(options, fn) {
     // createFrontendSandbox 的默认值（默认值不参与回放——迁移前它们同样会被
     // provider 的注册行覆盖）。
     const classicBaseline = captureSandboxDataProps(sandbox);
+    setSandboxBaseline(sandbox, classicBaseline);
     if (typeof classic === 'function') await classic(sandbox);
 
     // 主 realm 注入：window 是沙箱本身；平台键取沙箱现值；调用方 globals 覆盖。
@@ -341,8 +398,14 @@ export async function withP2EsmCase(options, fn) {
     // 历史调用形态不 await 返回值，这里统一收口（契约见 p2-classic-hosts）。
     const pendingPrep = consumePendingClassicPrep(classicBaseline);
     if (pendingPrep) await pendingPrep;
+    // classic 相写下的裸名值此时还只是沙箱普通属性；已有 owner 进图的域在这里
+    // 一并接上访问器（把早写吸收进模块）。
+    await syncStateDomainAccessors();
     activeStore = { caseId: id };
-    return await caseStorage.run(activeStore, () => fn(p2case));
+    const result = await caseStorage.run(activeStore, () => fn(p2case));
+    // 只在用例正常走完时检查：用例自己抛错时保留原错误。
+    assertStateDomainsBound();
+    return result;
   } finally {
     disposed = true;
     // classic 链夹具发起、但用例在消费点之前就抛错的 ESM 装载：等它收尾，

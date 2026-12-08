@@ -93,7 +93,6 @@ before(async () => {
   // classic 相注册、ESM 相 claim 的内核状态键（与 app-core 的真实链路同构）
   window.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
   window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', 'rt-a');
-  window.KernelState.defineKey('session-view-storage', 'currentMessages', []);
 
   await import('../public/src/modules/i18n-environment-state.js');
   orchestration = await import('../public/src/modules/orchestration-state.js');

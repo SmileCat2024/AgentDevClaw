@@ -36,6 +36,8 @@ const MODULES = {
   messageTimeline: 'public/src/modules/message-timeline.js',
   // 身份解析域（P4 T1 从 app-core 抽出）：getAgentRuntimeId 的唯一实现
   identity: 'public/src/modules/identity.js',
+  // 会话视图存储域：用例要复位 / 写 TOOL_NAMES 等状态，只能经它的导出读写。
+  sessionViewStorage: 'public/src/modules/session-view-storage.js',
 };
 const BATCH_ENTRY = 'public/src/modules/p2-w2-4-title-timeline-bootstrap.js';
 
@@ -122,9 +124,10 @@ function resetCase() {
   env.renders.length = 0;
   env.fetchCalls.length = 0;
   window.currentRuntimeAgentId = null;
-  window.currentMessages = [];
+  // 会话视图与渲染入口状态的真源是各自的 owner 模块：复位经它们的真实 setter。
+  env.modules.sessionViewStorage.setCurrentMessages([]);
   window._lastRenderedChatSig = '';
-  window.TOOL_NAMES = {};
+  env.modules.sessionViewStorage.setToolNames({});
   // classic 顶层 let：只能经沙箱全局词法环境读写（window 属性看不到它）。
   env.ctx.run('selectedFeatureName = null');
   env.ctx.run('templateWarmupToken = 0');
@@ -313,7 +316,7 @@ describe('P2-4 原行为：自动标题硬屏蔽（ADR-0041）', () => {
       { id: 'runtime-head', source: 'child', parent_id: 'programming-helper', active_workspace_session_id: 'session-head' },
     ];
     const turns = [{ role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }];
-    window.currentMessages = turns;
+    env.modules.sessionViewStorage.setCurrentMessages(turns);
     window.currentRuntimeAgentId = 'runtime-head';
     markAutoTitleCandidate([], turns);
     recheckAutoTitleCandidate();
@@ -392,9 +395,9 @@ describe('P2-4 原行为：工具模板解析、高亮截断与展开动作', ()
     assert.equal(applyTemplate((data, success) => (success ? 'ok' : 'bad'), null), 'ok');
   });
 
-  it('getToolDisplayName 读会话工具名映射（ESM owner，桥键读取）', () => {
+  it('getToolDisplayName 读会话工具名映射（ESM owner，模块导出读取）', () => {
     resetCase();
-    window.TOOL_NAMES = { bash: 'Bash' };
+    env.modules.sessionViewStorage.setToolNames({ bash: 'Bash' });
     assert.equal(env.modules.templateEngine.getToolDisplayName('bash'), 'Bash');
     assert.equal(env.modules.templateEngine.getToolDisplayName('unknown'), 'unknown');
     assert.equal(env.modules.templateEngine.getToolDisplayName(''), 'Tool');
@@ -451,7 +454,8 @@ describe('P2-4 异步过期：后台模板预热的代次与焦点校验', () =>
   const warmHarness = () => {
     resetCase();
     window.currentRuntimeAgentId = 'runtime-a';
-    window.currentMessages = [{ role: 'tool', content: 'result' }];
+    // 会话视图与渲染签名都写在各自 owner 模块（与生产同一槽）。
+    env.modules.sessionViewStorage.setCurrentMessages([{ role: 'tool', content: 'result' }]);
     window._lastRenderedChatSig = 'rendered';
   };
 

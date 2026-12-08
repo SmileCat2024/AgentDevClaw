@@ -11,7 +11,7 @@ const BRIDGED = {
   currentRuntimeAgentId: null,
   _switchEpoch: 0,
 };
-// 已撤桥（ESM 收敛步骤 2）：初值写在 owner 模块声明里，窗口上不再有访问器。
+// 纯模块状态：初值写在 owner 模块声明里，窗口上没有产品桥访问器。
 const MODULE_OWNED = {
   pendingSwitchTarget: null,
   pendingSwitchSerial: 0,

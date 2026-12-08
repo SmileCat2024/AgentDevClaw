@@ -218,11 +218,14 @@ async function withHarness({ messages } = {}, fn) {
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     surface.showChatProcess = true;
     surface.followLatestEnabled = false;
-    c.window.currentMessages = messages || [];
-    live.readMessages = () => c.window.currentMessages;
+    // 会话视图状态的真源是 session-view-storage 模块；夹具按裸名读写的那些名字
+    // 由测试基座接成模块访问器，这里只把现场值写进模块。
+    const storage = await c.load('public/src/modules/session-view-storage.js');
+    await c.injectState('session-view-storage', 'currentMessages', messages || []);
+    live.readMessages = () => storage.currentMessages;
     c.window.allAgents = [];
-    c.window.toolRenderConfigs = {};
-    c.window.currentInputRequests = [];
+    await c.injectState('session-view-storage', 'toolRenderConfigs', {});
+    await c.injectState('session-view-storage', 'currentInputRequests', []);
     c.window._lastRenderedChatSig = '';
     // 真实 i18n 已装载（上面的 classic 序）；本文件的断言对象是 i18n key 本身，
     // 故把 t 显式覆写为恒等桩，避免断言被译文改动牵动。这是测试观测选择，
@@ -238,7 +241,7 @@ async function withHarness({ messages } = {}, fn) {
       c,
       renderer,
       formatTimestamp: timeline.formatChatTimestamp,
-      messages: () => c.window.currentMessages,
+      messages: () => storage.currentMessages,
       resetSignature: () => { c.window._lastRenderedChatSig = ''; },
       render: () => c.read('render(currentMessages)'),
       append: (messageIndex, startIndex) => c.read(`appendNewMessages([currentMessages[${messageIndex}]], ${startIndex})`),

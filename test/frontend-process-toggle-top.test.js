@@ -118,8 +118,10 @@ async function withView(roles, fn) {
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     surface.showChatProcess = false;
     surface.followLatestEnabled = false;
-    // currentMessages 是 app-core 在装载期注册的桥键（初始 []），装载后写入。
-    c.window.currentMessages = rig.rows.map(row => ({ role: row.role, content: row.role }));
+    // currentMessages 的真源是 session-view-storage 模块；沙箱上的裸名由测试基座
+    // 接成模块访问器，这里只把现场值写进模块。
+    await c.injectState('session-view-storage', 'currentMessages',
+      rig.rows.map(row => ({ role: row.role, content: row.role })));
     // 生产兼容桥：input-helpers 的 applyProcessDistance / clearProcessDistance /
     // precomputeViewportIdx 等 classic 调用经它转发到 ESM 实现。
     await c.load(WINDOWING_HOST);

@@ -330,6 +330,17 @@ export const ESM_STATE_DOMAINS = {
       pendingSwitchTarget: { read: 'pendingSwitchTarget', write: 'setPendingSwitchTarget' },
     },
   },
+  'session-view-storage': {
+    module: 'public/src/modules/session-view-storage.js',
+    keys: {
+      currentMessages: { read: 'currentMessages', write: 'setCurrentMessages' },
+      currentInputRequests: { read: 'currentInputRequests', write: 'setCurrentInputRequests' },
+      toolRenderConfigs: { read: 'toolRenderConfigs', write: 'setToolRenderConfigs' },
+      TOOL_NAMES: { read: 'TOOL_NAMES', write: 'setToolNames' },
+      currentOverviewSnapshot: { read: 'currentOverviewSnapshot', write: 'setCurrentOverviewSnapshot' },
+      currentTodoPlan: { read: 'currentTodoPlan', write: 'setCurrentTodoPlan' },
+    },
+  },
 };
 
 /** 域状态键的模块信息；域或键缺席直接抛错（拼错的名字不会退化成 undefined）。 */
@@ -609,4 +620,117 @@ export function installForegroundSyncOwner(sandbox) {
   // 最前（consumePendingClassicPrep 保证），侧栏域随之装载。
   prepareEsmModules(sandbox, APP_MAIN_DOMAIN);
   return prepareSidebarDomain(sandbox);
+}
+
+/** 已接入通道的对象 → 已接的键名（供「这是不是产品桥访问器」的判定）。 */
+const stateAccessorKeys = new WeakMap();
+
+/**
+ * 沙箱 → classic 相开始前的自有数据属性快照。
+ *
+ * 用途：区分「沙箱自带的默认面」与「夹具在 classic 相写下的值」。前者在桥接期
+ * 会被注册行覆盖，因此接通道时不应吸收；后者才需要推进模块。
+ */
+const sandboxBaselines = new WeakMap();
+
+/** 登记沙箱的 classic 相基线（由 p2-esm-case 在 classic 回调前调用）。 */
+export function setSandboxBaseline(sandbox, baseline) {
+  if (baseline) sandboxBaselines.set(sandbox, baseline);
+}
+
+/**
+ * 把某个域的状态键接成 owner 模块的读写代理（沙箱上按裸名读写的用例需要它）。
+ *
+ * 适用场景：classic 风格的用例把生产代码切片后当普通脚本跑，切片里按裸名读写
+ * 状态键（`currentMessages = …`、`renderInputRequests(currentInputRequests)`）。
+ * 这些调用点没有可以改成显式注入的位置，因此在沙箱上给同名属性装 getter /
+ * setter，读写都转发到 owner 模块。
+ *
+ * 单一来源：键、读名、写名全部取自 {@link ESM_STATE_DOMAINS}，读写各走
+ * {@link readDomainState} / {@link writeDomainState}——导出或 setter 缺席时抛错，
+ * 不会退化成「静默写进一个恰好同名的普通属性」。
+ *
+ * 装载前写入：沙箱上若已有同名普通属性，先把它的值经 setter 写进模块再换装访问器；
+ * 这与桥接期 claim 吸收早写的效果一致（后者赢）。
+ *
+ * @param {{ load: (path: string) => Promise<object> }} c 用例对象（withP2EsmCase）
+ * @param {string} domain `ESM_STATE_DOMAINS` 的域名
+ * @param {object} [target] 承接访问器的对象，默认 `c.window`
+ * @returns {Promise<object>} owner 模块命名空间
+ */
+export async function bindStateDomain(c, domain, target) {
+  const spec = ESM_STATE_DOMAINS[domain];
+  if (!spec) {
+    throw new Error(
+      `p2-classic-hosts: 未知状态域 ${JSON.stringify(domain)}（已登记：${Object.keys(ESM_STATE_DOMAINS).join(', ')}）`,
+    );
+  }
+  const owner = await c.load(spec.module);
+  return applyStateDomainAccessors(owner, domain, target || c.window);
+}
+
+/**
+ * {@link bindStateDomain} 的装载后形态：命名空间已由调用方取到。
+ *
+ * 供用例基座在「模块刚进图」时自动接入——那里手里已经有命名空间，再经 `c.load`
+ * 走一次会撞上「case 方法只能在用例体内调用」的时序约束。
+ *
+ * @param {object} owner owner 模块命名空间
+ * @param {string} domain 域名
+ * @param {object} [target] 承接访问器的对象
+ * @returns {object} owner 模块命名空间
+ */
+export function applyStateDomainAccessors(owner, domain, target) {
+  const spec = ESM_STATE_DOMAINS[domain];
+  if (!spec) {
+    throw new Error(
+      `p2-classic-hosts: 未知状态域 ${JSON.stringify(domain)}（已登记：${Object.keys(ESM_STATE_DOMAINS).join(', ')}）`,
+    );
+  }
+  const namespace = target;
+  const baseline = sandboxBaselines.get(namespace);
+  let bound = stateAccessorKeys.get(namespace);
+  if (!bound) {
+    bound = new Set();
+    stateAccessorKeys.set(namespace, bound);
+  }
+  for (const key of Object.keys(spec.keys)) {
+    const existing = Object.getOwnPropertyDescriptor(namespace, key);
+    const hasData = Boolean(existing) && !existing.get && !existing.set && 'value' in existing;
+    // 沙箱自带默认值不算夹具写入：桥接期它同样被注册行覆盖，模块声明才是初值来源。
+    const written = hasData && !(baseline && baseline.get(key) === existing.value);
+    const priorValue = hasData ? existing.value : undefined;
+    Object.defineProperty(namespace, key, {
+      get: () => readDomainState(owner, domain, key),
+      set: (value) => { writeDomainState(owner, domain, key, value); },
+      configurable: true,
+      enumerable: true,
+    });
+    if (written) writeDomainState(owner, domain, key, priorValue);
+    bound.add(key);
+  }
+  return owner;
+}
+
+/**
+ * 该属性是不是 {@link applyStateDomainAccessors} 装的访问器。
+ *
+ * 「键不在窗口上」的断言看的是产品事实（有没有 KernelState 访问器），而本通道是
+ * 测试侧产物；两者都是 get/set 描述符，只能靠登记区分。
+ */
+export function isStateAccessorBound(target, key) {
+  return Boolean(stateAccessorKeys.get(target)?.has(key));
+}
+
+/**
+ * 窗口上还有没有**产品**桥访问器：`defineKey` 造的 get/set 描述符。
+ *
+ * 撤桥类断言用这个而不是 `key in window`：状态域接入测试通道后，沙箱上会出现
+ * 同名属性（测试侧访问器），那不代表产品还注册着这个键。
+ */
+export function hasBridgeAccessor(target, key) {
+  if (isStateAccessorBound(target, key)) return false;
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  return Boolean(descriptor) && typeof descriptor.get === 'function'
+    && typeof descriptor.set === 'function';
 }

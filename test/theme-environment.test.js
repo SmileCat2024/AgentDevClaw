@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
+import { hasBridgeAccessor } from './p2-classic-hosts.js';
 
 const MODULE = 'public/src/modules/i18n-environment-state.js';
 
@@ -142,8 +143,9 @@ test('桥键与命名导出同源；classic 侧对该域的写入经 claim 转�
       assert.equal(typeof c.window.showAgentStartError, 'function', 'showAgentStartError 桥键已注册');
       c.read('currentLanguage = "en"');
       assert.equal(mod.getCurrentLanguage(), 'en', 'classic 写方经 setter 落进域状态');
-      // currentTheme 已撤桥：window 上没有同名访问器，classic 裸写只会在沙箱上建普通属性。
-      assert.equal('currentTheme' in c.window, false, 'currentTheme 不再经 defineKey 注册');
+      // currentTheme 的真源是 owner 模块：窗口上没有产品桥访问器（owner 进图后
+      // 沙箱上的同名属性是测试通道装的访问器，不是 defineKey 注册面）。
+      assert.equal(hasBridgeAccessor(c.window, 'currentTheme'), false, 'currentTheme 不再经 defineKey 注册');
       await c.injectState('i18n-environment', 'currentTheme', 'light');
       assert.equal(mod.getCurrentTheme(), 'light', '经 owner 模块 setter 写入');
     },

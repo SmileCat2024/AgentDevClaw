@@ -224,11 +224,15 @@ describe('P2-4L 原厂商行为（真实 ESM 整图）', () => {
 
       // 提交结果：运行时 identity、时间戳合并、overview、todo 404 → 空计划
       assert.equal(c.window.currentRuntimeAgentId, 'runtime-a');
-      assert.equal(c.window.currentMessages.length, 1);
-      assert.equal(c.window.currentMessages[0]._ts, 1700000000000);
-      assert.equal(c.window.currentOverviewSnapshot.context.messageCount, 1);
-      assert.equal(c.window.currentTodoPlan.feature, 'todo');
-      assert.deepEqual(Array.from(c.window.currentTodoPlan.tasks), []);
+      // 会话视图状态的真源是 session-view-storage 模块：断言读模块活绑定。
+      const messages = await c.readState('session-view-storage', 'currentMessages');
+      assert.equal(messages.length, 1);
+      assert.equal(messages[0]._ts, 1700000000000);
+      const overview = await c.readState('session-view-storage', 'currentOverviewSnapshot');
+      assert.equal(overview.context.messageCount, 1);
+      const todoPlan = await c.readState('session-view-storage', 'currentTodoPlan');
+      assert.equal(todoPlan.feature, 'todo');
+      assert.deepEqual(Array.from(todoPlan.tasks), []);
       // 切换清理时点：模板映射经真实 setter 重置、状态复位、recap 两键被清
       assert.deepEqual(Object.assign({}, c.window.FEATURE_TEMPLATE_MAP), {});
       assert.equal(sink.resetStatus, 1);
@@ -275,8 +279,9 @@ describe('P2-4L 原厂商行为（真实 ESM 整图）', () => {
       const { loadAgentData } = await c.load(SESSION_HOST);
       await loadAgentData('runtime-a');
       assert.ok(calls.some((url) => url.endsWith('/hooks')), 'hooks 请求确实发出过');
-      assert.equal(c.window.currentMessages.length, 1, '正文必须在辅助面板失败时仍然上屏');
-      assert.equal(c.window.currentMessages[0]._ts, 1700000001000);
+      const messages = await c.readState('session-view-storage', 'currentMessages');
+      assert.equal(messages.length, 1, '正文必须在辅助面板失败时仍然上屏');
+      assert.equal(messages[0]._ts, 1700000001000);
       assert.ok(sink.renders.length >= 1);
     });
   });

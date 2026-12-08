@@ -197,15 +197,9 @@ function createMiniDocument() {
  * 读取同一份状态——不需要在测试里维护第二副本。
  */
 const BRIDGE_PRELUDE = `
-  window.KernelState.defineKey('session-view-storage', 'currentMessages', []);
-  window.KernelState.defineKey('session-view-storage', 'currentInputRequests', []);
-  window.KernelState.defineKey('session-view-storage', 'toolRenderConfigs', {});
-  window.KernelState.defineKey('session-view-storage', 'TOOL_NAMES', {});
   window.KernelState.defineKey('session-view-storage', 'currentHookInspector', {});
   window.KernelState.defineKey('session-view-storage', 'currentHookInspectorSignature', '');
-  window.KernelState.defineKey('session-view-storage', 'currentOverviewSnapshot', {});
   window.KernelState.defineKey('session-view-storage', 'currentOverviewSignature', '');
-  window.KernelState.defineKey('session-view-storage', 'currentTodoPlan', {});
   window.KernelState.defineKey('session-view-storage', 'currentTodoPlanSignature', '');
   window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
   window.KernelState.defineKey('orchestration', '_switchEpoch', 0);
@@ -315,8 +309,11 @@ async function withRollbackCase(options, fn) {
   const { state, options: caseOptions } = rollbackCase(options);
   return withP2EsmCase(caseOptions, async (c) => {
     c.window.currentRuntimeAgentId = 'agent-1';
-    c.window.currentMessages = options?.messages || [];
-    c.window.currentInputRequests = options?.inputRequests || [];
+    // 会话视图状态的真源是 session-view-storage 模块；夹具按裸名读写的那些名字
+    // 由测试基座接成模块访问器，这里取同一实例供写入口使用，并把现场值写进模块。
+    const storage = await c.load('public/src/modules/session-view-storage.js');
+    await c.injectState('session-view-storage', 'currentMessages', options?.messages || []);
+    await c.injectState('session-view-storage', 'currentInputRequests', options?.inputRequests || []);
     // 真实 interrupt owner：app-core（P4 T5 起 ESM）在独立沙箱里求值（模块相），
     // 四个 `call-interrupt` 桥键接到本用例 window。不复制实现、不建第二套 factory；
     // 本夹具的 `createCallInterruptHost` 替身保持不动（它自己的 pending 容器是断言面）。
@@ -365,9 +362,10 @@ async function withRollbackCase(options, fn) {
         actions,
         interrupt,
         rollbackDomain,
-        /** 生产写入口：classic 侧的会话视图写入（bridge 双向转发）。 */
-        setRequests: (requests) => { c.window.currentInputRequests = requests; },
-        setMessages: (messages) => { c.window.currentMessages = messages; },
+        storage,
+        /** 生产写入口：会话视图状态的真源是 session-view-storage 模块。 */
+        setRequests: (requests) => { storage.setCurrentInputRequests(requests); },
+        setMessages: (messages) => { storage.setCurrentMessages(messages); },
         openDialog: () => c.read('window.requestRollbackEdit(0)'),
         /** 在 mock 时钟上安排一个真实定时器（如 lease 迟到的时刻）。 */
         timer: (ms, handler) => setTimeout(handler, ms),
@@ -495,11 +493,11 @@ describe('requestRollbackEdit routing without a lease', () => {
 describe('runtime-mode confirm path (interrupt then wait for the next lease)', () => {
   it('confirm interrupts the turn and submits with the refreshed lease', async () => {
     await withRollbackCase({ messages: [{ role: 'user', turn: 0, content: 'draft me' }] },
-      async ({ openDialog, clickRollback, state, c, timer, advance }) => {
+      async ({ openDialog, clickRollback, state, timer, advance, setRequests }) => {
         state.flags.runtimeCalling = true;
         // 打断后（首个轮询间隔 400ms）输入循环重发携带回退动作的 lease
         const refreshed = leaseWithIndices([0]);
-        timer(400, () => { c.window.currentInputRequests = refreshed; });
+        timer(400, () => { setRequests(refreshed); });
         openDialog();
         const click = clickRollback();
         await drainMicrotasks();
@@ -525,14 +523,14 @@ describe('runtime-mode confirm path (interrupt then wait for the next lease)', (
 
   it('waits through empty polls until the refreshed lease arrives', async () => {
     await withRollbackCase({ messages: [{ role: 'user', turn: 0, content: 'x' }] },
-      async ({ openDialog, clickRollback, state, interrupt, c, timer, advance }) => {
+      async ({ openDialog, clickRollback, state, interrupt, timer, advance, setRequests }) => {
         assert.equal(state.flags.runtimeCalling, false);
         interrupt.markInterruptPending('agent-1', 0); // 打断已发出、收尾中：不再重复打断
         // 三个轮询周期后的同一时刻出现 lease（模拟打断收尾耗时）
         timer(1200, () => {
-          c.window.currentInputRequests = [{ requestId: 'late-lease', actions: [
+          setRequests([{ requestId: 'late-lease', actions: [
             { id: 'rollback_to_call', data: { availableCallIndices: [0] } },
-          ] }];
+          ] }]);
         });
         openDialog();
         const click = clickRollback();
@@ -565,10 +563,10 @@ describe('runtime-mode confirm path (interrupt then wait for the next lease)', (
 
   it('fails fast when the refreshed lease has no rollback targets', async () => {
     await withRollbackCase({ messages: [{ role: 'user', turn: 0, content: 'x' }] },
-      async ({ openDialog, clickRollback, state, interrupt, c, timer, advance }) => {
+      async ({ openDialog, clickRollback, state, interrupt, timer, advance, setRequests }) => {
         interrupt.markInterruptPending('agent-1', 0);
         timer(400, () => {
-          c.window.currentInputRequests = [{ requestId: 'bare-lease', actions: [] }];
+          setRequests([{ requestId: 'bare-lease', actions: [] }]);
         });
         openDialog();
         const click = clickRollback();

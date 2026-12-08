@@ -101,7 +101,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
 
   // 晚绑定引用：globals 在 case 建立时就要就绪，而 sandbox / 模块命名空间
   // 要到 classic 相与 async 相才可得。
-  const refs = { window: null, viewport: null };
+  const refs = { window: null, viewport: null, storage: null };
   const viewportState = {
     followLatestEnabled: false,
     suppressFollowScrollEvent: false,
@@ -130,13 +130,20 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     has: () => true,
   });
 
+  // 会话视图消息的真源是 session-view-storage 模块：夹具内联的 slice 按裸名
+  // `currentMessages` 读写（由测试基座接成模块访问器），这里把「宿主侧」的读取
+  // 与写入也收到同一实例上，避免夹具自己维护第二份列表。
+  const messagesInView = () => refs.storage.currentMessages;
+  const setMessagesInView = (messages) => { refs.storage.setCurrentMessages(messages); };
+  const applySessionViewPatchToMessages = (patch) => setMessagesInView(patch.messages.slice());
+
   // Chat height is driven by the message count (rows * 100px + no extra chrome):
   // renderCurrentMainView mirrors the real render() — the empty-state branch
   // rebuilds the DOM WITHOUT notifying (no lock), the full branch notifies
   // with the pending-restore-aware preserveTop.
   const renderChatFromMessages = () => {
     const sandbox = refs.window;
-    const rows = sandbox.currentMessages.length;
+    const rows = messagesInView().length;
     container._rows = Array.from({ length: rows }, () => ({
       classList: { contains: () => false },
     }));
@@ -266,7 +273,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
       }
       sandbox.followLatestEnabled = !!cached.followLatest;
       sandbox._restoredScrollTop = typeof cached.scrollTop === 'number' ? cached.scrollTop : null;
-      sandbox.currentMessages = cached.messages ? cached.messages.slice() : [];
+      setMessagesInView(cached.messages ? cached.messages.slice() : []);
       return { ok: true };
     },
     // Simulates the real render()'s full-render scroll semantics (chat-renderer.js):
@@ -277,7 +284,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     applySessionViewPatch: (patch) => {
       calls.applySessionViewPatch.push(patch);
       if (patch && Array.isArray(patch.messages)) {
-        refs.window.currentMessages = patch.messages.slice();
+        applySessionViewPatchToMessages(patch);
       }
     },
     getEmptyOverviewSnapshot: () => ({}),
@@ -301,7 +308,6 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
       // 访问器注册，classic 侧裸读写语义不变（写点落在桥/storage 上）。
       // 初值取夹具的现场值（globals 已把它落到沙箱属性上，defineKey 换装访问器）。
       sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', fakeGlobals.currentRuntimeAgentId ?? null);
-      sandbox.KernelState.defineKey('session-view-storage', 'currentMessages', fakeGlobals.currentMessages ?? []);
       // 视口状态字段：classic 侧裸读写与 chatSurface 宿主共用 viewportState bag。
       for (const key of Object.keys(viewportState)) {
         Object.defineProperty(sandbox, key, {
@@ -322,6 +328,11 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     refs.viewport = viewport;
     const sandbox = c.window;
     refs.window = sandbox;
+    // currentMessages 的真源是 session-view-storage 模块：夹具内联的
+    // `sandbox.currentMessages` 裸读写由测试基座接成模块的访问器，这里取同一
+    // 实例供打补丁写入口使用，并把夹具的现场值写进模块。
+    refs.storage = await c.load('public/src/modules/session-view-storage.js');
+    await c.injectState('session-view-storage', 'currentMessages', fakeGlobals.currentMessages ?? []);
 
   const flushTimers = () => {
     const pending = [...timers.values()];
@@ -345,7 +356,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
   };
   const switchAgent = (runtimeId) => sandbox.switchAgent(runtimeId);
 
-  return fn({ sandbox, viewport, switchAgent, container, calls, settleViewport, flushTimers });
+  return fn({ c, sandbox, viewport, switchAgent, container, calls, settleViewport, flushTimers });
   });
 }
 
@@ -432,7 +443,7 @@ test('switching back with follow enabled lands on the cached bottom, then the ne
   );
 
   // loadAgentData delivers the grown message list (20 → 40 rows).
-  harness.sandbox.currentMessages = Array.from({ length: 40 });
+  await harness.c.injectState('session-view-storage', 'currentMessages', Array.from({ length: 40 }));
   harness.sandbox.renderCurrentMainView();
   await harness.settleViewport();
 

@@ -23,15 +23,9 @@ import { prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
 const INPUT_ACTIONS = 'public/src/modules/input-actions.js';
 
 const BRIDGE_PRELUDE = `
-  window.KernelState.defineKey('session-view-storage', 'currentMessages', []);
-  window.KernelState.defineKey('session-view-storage', 'currentInputRequests', []);
-  window.KernelState.defineKey('session-view-storage', 'toolRenderConfigs', {});
-  window.KernelState.defineKey('session-view-storage', 'TOOL_NAMES', {});
   window.KernelState.defineKey('session-view-storage', 'currentHookInspector', {});
   window.KernelState.defineKey('session-view-storage', 'currentHookInspectorSignature', '');
-  window.KernelState.defineKey('session-view-storage', 'currentOverviewSnapshot', {});
   window.KernelState.defineKey('session-view-storage', 'currentOverviewSignature', '');
-  window.KernelState.defineKey('session-view-storage', 'currentTodoPlan', {});
   window.KernelState.defineKey('session-view-storage', 'currentTodoPlanSignature', '');
   window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
   window.KernelState.defineKey('orchestration', '_switchEpoch', 0);

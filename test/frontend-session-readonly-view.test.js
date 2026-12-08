@@ -133,6 +133,11 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
     },
     globals: { fetch: (...args) => fetchBox.impl(...args) },
   }, async (c) => {
+    // 工具渲染配置的真源是 session-view-storage 模块：经它写入自己要求的现场值
+    //（只读视图在 identity 切换前把它当作 inherited 配置）。
+    await c.injectState('session-view-storage', 'toolRenderConfigs',
+      { read: { name: 'read', render: { call: 'read-call', result: 'read-result' } } });
+    await c.injectState('session-view-storage', 'TOOL_NAMES', { read: 'Read' });
     // 刷新引擎（P4 T3 起是真实 ESM）：交互域在**装载期**取它的窄宿主
     // createThreadStoreHost，必须先于 thread-store-domain 进同一张图。
     const engine = await c.load(THREAD_STORE);

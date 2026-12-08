@@ -303,9 +303,7 @@ function createFixture() {
  */
 function loadClassicViewport(fixture) {
   return (sandbox) => {
-    sandbox.currentMessages = [];
     sandbox.allAgents = [];
-    sandbox.window.currentMessages = [];
     sandbox.isChatSurfaceActive = () => true;
     sandbox.shouldRenderWorkspaceSurface = () => false;
     sandbox.escapeHtml = (value) => String(value == null ? '' : value)

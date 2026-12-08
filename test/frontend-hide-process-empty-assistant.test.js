@@ -253,11 +253,14 @@ async function withHarness({ messages } = {}, fn) {
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     surface.showChatProcess = true;
     surface.followLatestEnabled = false;
-    c.window.currentMessages = messages || [];
-    live.readMessages = () => c.window.currentMessages;
+    // 会话视图状态的真源是 session-view-storage 模块；夹具按裸名读写的那些名字
+    // 由测试基座接成模块访问器，这里只把现场值写进模块。
+    const storage = await c.load('public/src/modules/session-view-storage.js');
+    await c.injectState('session-view-storage', 'currentMessages', messages || []);
+    live.readMessages = () => storage.currentMessages;
     c.window.allAgents = [];
-    c.window.toolRenderConfigs = {};
-    c.window.currentInputRequests = [];
+    await c.injectState('session-view-storage', 'toolRenderConfigs', {});
+    await c.injectState('session-view-storage', 'currentInputRequests', []);
     c.window._lastRenderedChatSig = '';
     c.window.renderCurrentMainView = () => { counters.fullRenders += 1; };
     await c.load('public/src/modules/p2-w2-1-chat-windowing-host.js');
@@ -268,8 +271,8 @@ async function withHarness({ messages } = {}, fn) {
     mod.setProcessWindowingDisabled(true);
     return fn(Object.assign(rig, {
       setShowChatProcess: (value) => { surface.showChatProcess = value; },
-      messages: () => c.window.currentMessages,
-      setMessages: (value) => { c.window.currentMessages = value; },
+      messages: () => storage.currentMessages,
+      setMessages: (value) => { storage.setCurrentMessages(value); },
       fullRenders: () => counters.fullRenders,
       applyProcessState: () => c.read('applyConversationProcessState(container)'),
       append: (messageIndex, startIndex) => c.read(`appendNewMessages([currentMessages[${messageIndex}]], ${startIndex})`),
