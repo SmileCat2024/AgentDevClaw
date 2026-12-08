@@ -130,6 +130,8 @@ const IMPORT_ONLY_KEYS = {
     // fw-config-panel 的配置加载，以及本模块内部的 fw* 按钮包装。
     'getSavedAssemblyConfigs', 'deleteSavedAssemblyConfig', 'loadSavedAssemblyConfig',
     'resetAssemblyDraft', 'launchAssemblyConfig', 'launchSavedAssemblyRun',
+    // 无窗口消费方，实现保留、仅作命名导出。
+    'deleteAssemblySessionRecord', 'loadAssemblySessionIntoDraft',
   ],
   'assembly-data': [
     'normalizeWorkspaceStartupDraft', 'saveWorkspaceFormDraft',

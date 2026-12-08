@@ -22,6 +22,8 @@
  *     - deleteSavedAssemblyConfig: 删除已保存的 config
  *     - launchSavedAssemblyRun: 恢复已保存的实例运行
  *     - fwLaunchConfig / fwResumeRun: flow-workspace 按钮包装
+ *     - deleteAssemblySessionRecord: 删除实例记录
+ *     - loadAssemblySessionIntoDraft: 从历史实例恢复草稿
  *     - stopAssemblySessionRuntime: 停止实例 runtime
  *     - chooseWorkspaceDirectory: 选择工作目录
  *     - saveWorkspaceForm: 保存 workspace 表单（feature-creator / agent-creator / assembly）
@@ -34,11 +36,11 @@
  *
  * 本模块仍经窗口访问器暴露的文件面：classic 动作注册表（app-ui 的 assembly.* /
  * fw.* 处理器）、workspace-actions 的动作分派与 app-ui 的停止实例动作，
- * 逐键清单与注销条件见文件末尾；其余入口一律由消费方直接 import。
+ * 逐键清单与注销条件见文件末尾；其余入口由消费方直接 import 或仅作命名导出。
  */
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
-import { getHostSelectedSessionId } from './identity.js';
+import { getHostSelectedSessionId, hostSessionSelectionPatch } from './identity.js';
 import { setCurrentWorkspaceTab, setShouldAnimateWorkspaceSurface } from './render-entry-state.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { allAgents } from './agent-store-state.js';
@@ -66,15 +68,27 @@ import {
 import { parseWorkspaceListField, serializeWorkspaceListField } from './workspace-blocks.js';
 import { normalizeFeatureConfigMap } from './feature-config.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
+import { applySessionMutationDelta } from './sidebar-operations.js';
 import { getWorkspaceSessionById } from './session-ui.js';
 import { requestSwitch } from './runtime-switch-host.js';
 import { selectWorkspaceSurface } from './workspace-surface-host.js';
 import { maybeWarnAssemblySessionDrift } from './fw-config-panel.js';
 import {
+  applyManagedPrebuiltAgent,
   getAgentWorkspaceState,
+  updateAgentRecord,
   updateAgentWorkspaceState,
 } from './project-data.js';
 import { invoke } from './transport.js';
+
+// ── 幂等键（ADR-0011）：写类提交统一携带（本地忽略、远程强制）───────────
+function newIdempotencyKey() {
+  const cryptoObj = (typeof crypto !== 'undefined') ? crypto : null;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  return `key-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 
 // ═══════════════════════════════════════════════════════════════════
@@ -843,6 +857,103 @@ async function fwResumeRun(sessionId, btn) {
 // 域 Q — Session 记录管理
 // ═══════════════════════════════════════════════════════════════════
 
+async function deleteAssemblySessionRecord(sessionId) {
+  const agent = window.getCurrentAgentRecord();
+  if (!agent?.id) return;
+  const session = getWorkspaceSessionById(agent, sessionId);
+  const confirmed = window.confirm(getCurrentLanguage() === 'zh'
+    ? `确认删除这个实例记录？\n${session?.agentName || sessionId}`
+    : `Delete this instance record?\n${session?.agentName || sessionId}`);
+  if (!confirmed) return;
+
+  try {
+    const affectedRuntimeId = agent?.runtime_session_id || agent?.runtimeSessionId || null;
+    const deletedWasActive = sessionId === (getHostSelectedSessionId(agent));
+    const response = await fetch('/protoclaw/prebuilt_sessions/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-idempotency-key': newIdempotencyKey() },
+      body: JSON.stringify({
+        agentId: agent.id,
+        sessionId,
+        responseMode: 'delta',
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(await response.text().catch(() => 'delete session failed'));
+    }
+    const result = await response.json();
+    applySessionMutationDelta(agent.id, result);
+    if (result?.assemblyRuntime?.status === 'stopped' || result?.assemblyRuntime?.status === 'stopping') {
+      await loadAgents();
+      if (currentRuntimeAgentId) {
+        selectWorkspaceSurface(agent.id, { skipFeaturePanel: true });
+      }
+    }
+    if (result?.deleted?.sessions) {
+      updateAgentRecord(agent.id, {
+        ...hostSessionSelectionPatch(result.deleted.sessions, result.deleted.activeSessionId),
+      });
+    }
+    if (result?.agent) {
+      applyManagedPrebuiltAgent(agent.id, result.agent);
+    } else if (deletedWasActive) {
+      applyManagedPrebuiltAgent(agent.id, null);
+    }
+    window.renderAgentList();
+    window.renderCurrentMainView();
+
+    const nextRuntimeId = result?.agent?.runtime_session_id || result?.agent?.runtimeSessionId || null;
+    if (nextRuntimeId && currentRuntimeAgentId === affectedRuntimeId) {
+      await requestSwitch(nextRuntimeId, 'session-delete');
+    } else if (affectedRuntimeId && currentRuntimeAgentId === affectedRuntimeId) {
+      selectWorkspaceSurface(agent.id, { skipFeaturePanel: true });
+    }
+  } catch (error) {
+    console.error('Failed to delete assembly session record:', error);
+    window.alert((getCurrentLanguage() === 'zh' ? '删除实例记录失败：' : 'Failed to delete instance record: ') + (error?.message || error));
+  }
+}
+
+async function loadAssemblySessionIntoDraft(sessionId) {
+  const agent = window.getCurrentAgentRecord();
+  if (!agent?.id) return;
+  const session = getWorkspaceSessionById(agent, sessionId);
+  if (!session) return;
+  const savedConfig = getSavedAssemblyConfigs(agent).find((item) => item.id === String(session.agentName || '').trim()) || null;
+  const currentDraft = getWorkspaceFormDraft(agent);
+
+  if (savedConfig) {
+    await loadSavedAssemblyConfig(savedConfig.id);
+  } else {
+    currentDraft['assembly-form'] = normalizeAssemblyDraft({
+      ...(currentDraft['assembly-form'] || {}),
+      assembly_name: String(session.agentName || '').trim(),
+      editing_config_id: '',
+      assembly_stage: 'review',
+      env_created: session.openDirectory ? '1' : '0',
+      env_dir: String(session.openDirectory || '').trim(),
+      env_configured_name: String(session.agentName || '').trim(),
+      env_status: isAssemblySessionRunning(agent, session) ? 'running' : 'ready',
+      env_status_message: isAssemblySessionRunning(agent, session)
+        ? (getCurrentLanguage() === 'zh' ? '这个实例当前正在运行。' : 'This chatbot instance is currently running.')
+        : (getCurrentLanguage() === 'zh' ? '已从历史实例恢复基础信息。' : 'Restored base information from the previous instance.'),
+    });
+    saveWorkspaceFormDraft(agent.id, currentDraft);
+    await persistWorkspaceState(agent, currentDraft, {
+      openDirectory: String(session.openDirectory || '').trim(),
+    });
+  }
+
+  window.setPreferredUnitMode('assembly', agent);
+  if (agent?.id === 'flow-workspace' && window.ClawFW?.mode === 'detail') {
+    setCurrentWorkspaceTab('workspace');
+  } else {
+    setCurrentWorkspaceTab('assembly');
+  }
+  setShouldAnimateWorkspaceSurface(false);
+  window.renderCurrentMainView();
+}
+
 async function stopAssemblySessionRuntime(sessionId) {
   try {
     const response = await fetch('/protoclaw/assembly_runtime/stop', {
@@ -1035,6 +1146,8 @@ async function resetWorkspaceForm(formId) {
 //     resetAssemblyDraft / launchAssemblyConfig / launchSavedAssemblyRun ——
 //     app-ui 的装配区块渲染、ctx-menu-handlers 的项目删除确认、fw-config-panel 的
 //     配置加载，以及本模块 fwLaunchConfig / fwResumeRun 的内部调用；
+//   - deleteAssemblySessionRecord / loadAssemblySessionIntoDraft —— 无窗口消费方，
+//     仅作命名导出；
 //   - saveCurrentAssemblyConfig —— 全仓（含 test/）零调用方，模块私有（既不导出
 //     也不上桥）。
 // 已 ESM 的同批外部依赖改为 direct import：session-ui（S 系列动作）、
@@ -1076,6 +1189,8 @@ export {
   launchSavedAssemblyRun,
   fwLaunchConfig,
   fwResumeRun,
+  deleteAssemblySessionRecord,
+  loadAssemblySessionIntoDraft,
   stopAssemblySessionRuntime,
   chooseWorkspaceDirectory,
   saveWorkspaceForm,
