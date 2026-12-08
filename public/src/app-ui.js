@@ -2524,14 +2524,11 @@ window.ClawFW.actions.registerMany({
 //   saveCurrentWorkspaceSurfaceScroll  ← app-main（classic）+ workspace-actions / session-readonly-view
 //   getRuntimeAwareAgentRecord / Name  ← input-model-switcher 裸调、chat-context-bar / debug-overview（window）
 //   upsertConnectedAgent               ← session-dialogs / session-mutation / trim-page / workspace-actions
-//   refreshVisibleWorkspacePanelData   ← workspace-blocks + memo 插件
 //   ensureUnitMode                     ← workspace-docset
 //   renderWorkspaceSurface             ← ph-project-actions
-//   syncAppChatInputSlot               ← app-chat-input / workspace-blocks
 //   renderAssemblyWorkbenchStageFlow   ← workspace-blocks
-//   renderFWList / renderFWDetail / renderFWFeatures ← fw-config-panel / model-preset-cache
+//   renderFWList / renderFWDetail      ← fw-config-panel / model-preset-cache
 //   renderWorkspaceBlock               ← 测试唯一消费（不上桥，命名导出）
-//   registerFeaturePanel               ← debug-* 面板 + p2 面板批次入口 + resources-viewer（classic）
 //   updateLogFilter                    ← app-core（classic）+ debug-logs
 //   showCtxMenu / closeCtxMenu         ← ctx-menu-handlers / ph-session-list / sidebar-render / chat-scroll
 //   _cascadeCentralWidth               ← debug-panel-host
@@ -2550,15 +2547,11 @@ const bridgeApi = {
   getRuntimeAwareAgentRecord,
   getRuntimeAwareAgentName,
   upsertConnectedAgent,
-  refreshVisibleWorkspacePanelData,
   ensureUnitMode,
   renderWorkspaceSurface,
-  syncAppChatInputSlot,
   renderAssemblyWorkbenchStageFlow,
   renderFWList,
   renderFWDetail,
-  renderFWFeatures,
-  registerFeaturePanel,
   updateLogFilter,
   showCtxMenu,
   closeCtxMenu,

@@ -100,7 +100,6 @@ export const THREAD_HOST_STUBS = {
   getEmptyTodoPlan: () => ({ tasks: [] }),
   getEmptyOverview: () => ({}),
   getEmptyHookInspector: () => ({ lifecycleOrder: [], features: [], hooks: [] }),
-  refreshVisibleWorkspacePanelData: () => {},
   beginFollowLatestCooldown: () => {},
   beginFollowLatestEntryWindow: () => {},
   requestFollowLatest: () => {},
