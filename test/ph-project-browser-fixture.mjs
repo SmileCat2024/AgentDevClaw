@@ -126,13 +126,20 @@ export async function startPhProjectFixture(port = 0) {
     </head><body data-theme="dark">${readAppShell()}
     <script src="/vendor/marked/marked.umd.js"></script>
     <script src="/src/modules/kernel-state.js"></script>
-    <script src="/src/i18n.js"></script>
     <script src="/src/modules/action-dispatcher.js"></script>
-    <script src="/src/app-core.js"></script>
-    <script src="/src/modules/markdown-bootstrap.js"></script>
-    <script src="/src/modules/session-view-state.js"></script>
-    <script src="/src/modules/runtime-status.js"></script>
-    <script src="/src/modules/sidebar-render.js"></script>
+    <!-- i18n / app-core / session-view-state / runtime-status / sidebar-render 均已迁
+         ESM（markdown-bootstrap 于 7f4c2e63 并入 markdown-utils 后删除）：改用真实
+         module 脚本按真实 import 图装载。此前以 classic <script src> 执行这些源码，
+         页面报 "Unexpected token 'export'" / "Cannot use import statement outside a
+         module"，bridge 键与宿主工厂全部缺席。 -->
+    <!-- 顺序照生产：app-core 的跨域 defineKey 与 p2-bootstrap 宿主工厂必须最先
+         求值——sidebar-render / runtime-status 的 import 图在求值期就调
+         window.createP2BootstrapSessionSwitchHost() 等工厂。 -->
+    <script type="module" src="/src/app-core.js"></script>
+    <script type="module" src="/src/i18n.js"></script>
+    <script type="module" src="/src/modules/session-view-state.js"></script>
+    <script type="module" src="/src/modules/runtime-status.js"></script>
+    <script type="module" src="/src/modules/sidebar-render.js"></script>
     <script>
     // 宿主工厂替身只剩 app-main / app-ui 两个入口文件所属的三个
     //（createRuntimeSwitchHost / createCompactResumeHost /
@@ -158,6 +165,21 @@ export async function startPhProjectFixture(port = 0) {
             observe: function () { return function () {}; }, checkpoint: function () {},
             fetch: function () { return window.fetch.apply(window, arguments); },
             idempotencyKey: function () { return 'fixture-key'; }, refreshThreads: function () {},
+          };
+        };
+      }
+
+      // createPollCoordinatorHost 的 owner 是 app-main（:818）：poll-coordinator-host.js
+      // 在**求值期**就调 window.createPollCoordinatorHost()，而它经
+      // project-data / sidebar-render 的 import 图被拉进来，早于任何轮询开始。
+      // 该 host 只需四个面（run / fastInterval / setTimeout / clearTimeout）。
+      if (typeof window.createPollCoordinatorHost !== 'function') {
+        window.createPollCoordinatorHost = function () {
+          return {
+            run: function () { return Promise.resolve(); },
+            fastInterval: function () { return 1000; },
+            setTimeout: function (cb, delay) { return window.setTimeout(cb, delay); },
+            clearTimeout: function (id) { window.clearTimeout(id); },
           };
         };
       }
@@ -193,14 +215,19 @@ export async function startPhProjectFixture(port = 0) {
     phSearchQuery = ''; _phSearchTimer = null; savedPhTabState = {}; phSessionSortMode = 'updatedAt';
     lastRenderedWorkspaceHtml = '';
     _phOpenSessionsCache = { html: '' };
-    allAgents = [{
-      id: 'programming-helper', name: '智能编码空间', modelPresets: { default: { primary: 'm1' } },
-      workspace_state: { openDirectory: ${JSON.stringify(cwd)}, phProjects: [{ openDirectory: ${JSON.stringify(cwd)} }, { openDirectory: ${JSON.stringify(plainDir)} }] },
-      workspace_sessions: { sessions: [], sessionProjectId: '', sessionTotal: 0, mainTotal: 0, archivedTotal: 0 },
-    }];
+    // 种子 agent 记录留到 DOMContentLoaded 再写（见下方 installSeedAgent）。
+    // 现在写会被覆盖：allAgents 的访问器由 app-core 在**模块相**以初值 []
+    // 注册（app-core.js:95 defineKey），agent-store-state 随即 claim 并把哑存储
+    // 当时的值吸收走。classic 脚本阶段的赋值发生在 defineKey 之前，属会被抹掉的
+    // pre-registration 写入。
     function getCurrentAgentRecord() { return allAgents.find(function (a) { return a.id === 'programming-helper'; }); }
     function isRemoteNamespaceAgentId() { return false; }
-    function isPhStyleWorkspaceAgent(a) { return !!(a && a.id === 'programming-helper'); }
+    // 不要在此再声明 isPhStyleWorkspaceAgent：它已是 app-core 的桥键（app-core.js:552
+    // 定义、:1093 defineKey）。classic 顶层的同名 function 会先建出不可配置的 window
+    // 属性，随后 app-core 的 defineKey → Object.defineProperty 抛「Cannot redefine
+    // property」，把 app-core 整段求值打断——它后面所有桥键（含 createP2Bootstrap*
+    // 六个宿主工厂）连锁缺席。真实 fixture 的 agentId 固定 programming-helper，
+    // app-core 的实现（source==='prebuilt' && id 在 PH_STYLE 集合内）直接成立。
     function t(key) { return key; }
     function sortPhSessionsByMode(list) { return list.slice().sort(function (a, b) { return a.updatedAt < b.updatedAt ? 1 : -1; }); }
     function renderSessionTokenBar() { return ''; }
@@ -224,6 +251,7 @@ export async function startPhProjectFixture(port = 0) {
     function capturedActionsPush(action) { window.__capturedActions.push(action); }
     window.__capturedActions = [];
     </script>
+    <script type="module" src="/src/modules/markdown-utils.js"></script>
     <script type="module" src="/src/modules/project-data.js"></script>
     <script type="module" src="/src/modules/ph-session-move.js"></script>
     <script type="module" src="/src/modules/ph-project-actions.js"></script>
@@ -237,6 +265,14 @@ export async function startPhProjectFixture(port = 0) {
     // 挂在 DOMContentLoaded：静态 module 脚本在此之前执行完毕，桥键（会话列表
     // 渲染入口等）此时已由 ESM owner 注册。
     window.addEventListener('DOMContentLoaded', function () {
+      // allAgents 已是 claim 后的真实访问器：此处写入才落进 agent-store-state。
+      // source:'prebuilt' 是 app-core 的 isPhStyleWorkspaceAgent 判据之一
+      //（app-core.js:552 要求 source==='prebuilt' && id 在 PH_STYLE 集合内）。
+      allAgents = [{
+        id: 'programming-helper', name: '智能编码空间', source: 'prebuilt', modelPresets: { default: { primary: 'm1' } },
+        workspace_state: { openDirectory: ${JSON.stringify(cwd)}, phProjects: [{ openDirectory: ${JSON.stringify(cwd)} }, { openDirectory: ${JSON.stringify(plainDir)} }] },
+        workspace_sessions: { sessions: [], sessionProjectId: '', sessionTotal: 0, mainTotal: 0, archivedTotal: 0 },
+      }];
       // 真实外壳只保留对话框骨架等交互 DOM；主区域换成 fixture 的会话列表容器
       const main = document.querySelector('.main-content');
       if (main) main.innerHTML = '<div style="width:100%;min-width:0;max-width:900px;margin:0 auto;padding:16px" id="fixture-inner"></div>';
@@ -271,7 +307,23 @@ export async function startPhProjectFixture(port = 0) {
     async close() {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
-      await fs.rm(dataDir, { recursive: true, force: true });
+      // 会话索引是真实 SQLite 连接（session-access 持有进程级 db 句柄）。
+      // 不先关闭会在 Windows 上留下 index.db-shm/-wal，随后 rm 抛 EBUSY。
+      const { closeAllSessionDbs } = await import('../server/shared/session-access.js');
+      closeAllSessionDbs();
+      // Windows 文件句柄释放是异步的，重试几轮避免偶发 EBUSY 掩盖真实失败。
+      let lastError = null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        try {
+          await fs.rm(dataDir, { recursive: true, force: true });
+          return;
+        } catch (error) {
+          if (error?.code !== 'EBUSY' && error?.code !== 'EPERM') throw error;
+          lastError = error;
+          await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+        }
+      }
+      throw lastError;
     },
   };
 }

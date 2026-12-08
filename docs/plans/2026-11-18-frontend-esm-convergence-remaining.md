@@ -65,23 +65,55 @@
 
 ### 步骤 0：恢复浏览器回归（最先做）
 
-浏览器回归是每批验收里发现「测试替身空了但没报错」的主要手段，现在不能用。12-08 在干净的 `74b34690` 上实跑 18 个脚本的结果：
+浏览器回归是每批验收里发现「测试替身空了但没报错」的主要手段，现在不能用。12-08 在干净的 `74b34690` 上实跑 18 个脚本，只有 3 个通过；定性后 11 个修好（其中两个必跑脚本已随 `b8c07956` 提交）、1 个要先起隔离实例才能运行（脚本本身没改）、3 个建议退役、零个待修。逐脚本结论：
 
-| 结果 | 脚本 | 已确认的原因 |
+| 脚本 | 结论 | 根因（改动前 → 改动后） |
 |---|---|---|
-| 通过（3） | `git-hover`、`sidebar-layout`、`workspace-files` | |
-| 读不到 `public/src/modules/markdown-bootstrap.js`（3） | `input-wakeup`、`plan-panel`、`welcome` | 该文件 11-17 并入了 `markdown-utils.js`（`7f4c2e63`），夹具还在加载它 |
-| 等页面就绪超时（9） | `bg-panel`、`chat-follow-collapse`、`markdown`、`p2-debug-deep`、`p2-debug-rail-early`、`p2-thread-store-classic-timing`、`poll-coordinator`、`time-format`、`ph-project` | 已确认原因的两个：`ph-project` 是夹具手工拼 classic 脚本清单，把已经是模块的文件当 classic 脚本加载，页面报 `Unexpected token 'export'`、`Cannot use import statement outside a module`；`markdown` 是夹具依赖上面那个已删除的文件。其余 7 个没有逐个定位，是否同类原因待查 |
-| 断言失败（2） | `p2-production-boot`、`runtime-mode-menu` | `p2-production-boot` 三轮里两轮是首页小组件 `home-dashboard.js` 请求的三个接口没有 mock（`/protoclaw/usage/summary`、`/protoclaw/im_workspace_bundle`、`/protoclaw/prebuilt_sessions`）；另一轮「点击工作区条目必须触发新的会话正文加载」没有定位。`runtime-mode-menu` 是「悬停后菜单没有打开」，没有定位 |
-| 需要参数（1） | `message-sync` | 用法要求传入隔离数据目录；不带参数运行报用法错误，不算失败 |
+| `git-hover` | 通过（未动） | — |
+| `sidebar-layout` | 通过（未动） | — |
+| `workspace-files` | 通过（未动） | — |
+| `p2-production-boot` | 修好（必跑，已提交 `b8c07956`） | 首页小组件三接口缺 mock；版本化同步的 `?from=` 游标让整串 URL 比对漏计；D2 断言与运行时视图缓存恢复竞态 |
+| `bg-panel` | 修好（必跑，已提交 `b8c07956`） | `MESSAGES.timestamps` 写成 `{}`，契约要求与 messages 等长数组；缺三接口与 `PUT /api/feature-ui/layout` |
+| `input-wakeup` | 修好 | 夹具装载已删除的 `markdown-bootstrap.js`；已迁 ESM 的 `persistent-input` / `input-composer` / `runtime-status` 被当 classic 执行；手动停止协议换成 `/manual-stop` + `stopTarget`；`/user-turn` 回执要求 `delivery` |
+| `markdown` | 修好 | 夹具的 classic 标签引用已删除的 `markdown-bootstrap.js`（`7f4c2e63` 并入 `markdown-utils`）；`markdown-utils` 求值期需要 vendor `marked` |
+| `plan-panel` | 修好 | 同 `markdown`：classic 标签引用已删除文件，改真实模块装载 |
+| `runtime-mode-menu` | 修好 | 夹具缺 vendor `marked` → `markdown-utils` 顶部 `new marked.Renderer()` 抛错 → 静态 import 链整条断 → `pointerover` 委托未注册，菜单永不出现。另删掉夹具伪造的 `escapeHtml` 桥键（与该模块自己的 `defineKey` 冲突） |
+| `time-format` | 修好 | `time-format-host` 现在是 `session-list-render` 的静态 import 边，门控它会让 `document.readyState` 永远停在 `loading`，原等待判据永不满足；改用夹具自设的同步标记 |
+| `welcome` | 修好 | 同 `input-wakeup`（已删除文件 + ESM 当 classic）；`buildComposerCard` 已私有（改用 `ensurePersistentComposerCard`）；`_runCapsuleStartAt` / `_runCapsuleStartConfirmed` 不再是桥键（改用 `__testInputState`）；补 `createPollCoordinatorHost` / `createRuntimeSwitchHost` 宿主面 |
+| `chat-follow-collapse` | 修好 | `timestamps: {}` 形状过期（且不能写 `[]`，会顶掉派生默认值）；缺首页三接口 mock |
+| `ph-project` | 修好 | 共用夹具把模块当 classic 装载；第 132 行引用 `markdown-bootstrap`；classic 顶层同名 `isPhStyleWorkspaceAgent` 抢占窗口属性 → app-core 的 `defineKey` 抛「Cannot redefine property」→ app-core 整段求值中断、`createP2Bootstrap*` 桥键连锁缺席；`allAgents` 种子写在 `defineKey` 之前被覆盖；`close()` 未关会话库导致 Windows EBUSY |
+| `poll-coordinator` | 修好 | 从 `app-main.js` 切片构造 adapter，切片锚点 `// Message sequence baselines` 已随抽取消失，`indexOf` 返回 `-1` 切到文件尾（含 `export`）；`auth-client` 已迁 ESM 却用 classic 装载，`await undefined` 让认证闸形同失效；缺 `action-dispatcher`（`window.ClawFW.actions` owner） |
+| `message-sync` | 通过（需参数，未改） | 夹具本身没过期，只是必须先起隔离实例。运行方式见下 |
+| `p2-debug-deep` | 建议退役 | 它钉「classic 相 `#rail-hooks` / `#rail-inspector` 已可见可点、模块未求值」。`387d0e2b`（ADR-0044 P2）删掉 `index.html` 的 15 个手写 rail 按钮，改由 `debug-panel-host.syncRailButtons()` 在模块相派生；debug 三件与 app-ui 都已迁 ESM（`2bf6ef91` 等），这个窗口已不存在。替代覆盖：`test/p2-debug-deep.test.js`（第 6–8 行明写「不存在『按钮可点、模块未求值』的窗口」）、`frontend-panel-lifecycle.test.js`、`frontend-rail-panels-golden.test.js` |
+| `p2-debug-rail-early` | 建议退役 | 同上，它等 `#rail-logs` 在 classic 相已可见。同一提交删掉了手写 rail 按钮，现由注册表派生。替代覆盖同上 |
+| `p2-thread-store-classic-timing` | 建议退役 | 它钉「刷新引擎与三条同步调度留在 classic 原位」。`7c3720e5`（P4 第四批）已把 `thread-store.js` 迁 ESM，`index.html:542-544` 明写「classic 标签删除，由 p4-entry 装载」，这个前提已被推翻。替代覆盖：`test/p2-thread-store-graph.test.js` 与 thread-store 相关单测 |
+
+退役的三条只提出建议，脚本保持原样未删改，由维护者决定。
+
+**`message-sync` 的运行方式**（它是唯一需要外部服务的脚本，不带参数只打印用法）：
+
+```bash
+# 1. 起隔离实例（独立数据目录 / 端口 / Viewer 管道，不占用正式服务）
+node scripts/isolated-claw.mjs start --data-dir /c/Users/<you>/AppData/Local/Temp/claw-iso-msync
+
+# 2. 把该数据目录作为唯一参数传入（脚本自己读 .claw-isolated-instance.json 取端口与 UDS）
+node test/message-sync-browser-check.mjs "C:/Users/<you>/AppData/Local/Temp/claw-iso-msync"
+
+# 3. 停实例
+node scripts/isolated-claw.mjs stop --data-dir C:/Users/<you>/AppData/Local/Temp/claw-iso-msync
+```
+
+实测输出 `{"result":"pass","patchBytes":225,"snapshotBytes":18340}`，退出码 0。
+
+**共性根因（后续批次可复用）**：13 个里 12 个的失败都不是产品缺陷，而是夹具没跟上三项演进——①`7f4c2e63` 删除 `markdown-bootstrap.js`，且 `markdown-utils` 求值期强依赖 vendor `marked`；②大批模块迁 ESM 后被夹具仍以 classic `<script src>` 装载（浏览器静默跳过或报 `Unexpected token 'export'`），同时 classic 顶层同名声明会抢占 `defineKey` 要用的窗口属性；③输入面与右侧栏的 import 图会拉起应用 bootstrap 的大半，宿主工厂必须补。另有两类：首页三接口 mock（已抽成共用夹具 `test/claw-home-dashboard-mocks.mjs`）与 `timestamps` 形状。
 
 做法：
 
-1. 先修两个必跑脚本：`node test/p2-production-boot-browser-check.mjs` 与 `node test/bg-panel-browser-check.mjs`。前者补三个接口的 mock，并查清「点击工作区条目」那一轮为什么失败；后者查清首屏为什么没有出现 mock 会话正文。
-2. 其余 13 个逐个定性，把结论（修好 / 退役 / 待修）记回上面的表。夹具过期的，改成装载真实的 `index.html`（`bg-panel` 在 11-18 已经这样改过）或退役；产品行为确实变了的，改断言；查出产品缺陷的另开工单，不在这里修。
+1. 先修两个必跑脚本（已完成，`b8c07956`）。
+2. 其余 13 个按根因分组处理，结论记入上表；夹具过期的改夹具并优先装载真实 `index.html` 或真实模块入口，产品行为确实变了的改断言。
 3. 修夹具时不改产品代码。
 
-验收：两个必跑脚本退出码 0 且没有页面错误；其余每个脚本在本节有明确结论。规模要等定性之后才知道；已经知道的有 3 个脚本的夹具引用了已删除的文件，1 个脚本缺三个接口的 mock。
+验收：定为「修好」的脚本各连跑两次退出码 0 且无 `pageerror`；原本通过的三个与两个必跑脚本在全部改完后各再跑一次仍通过；改过的共用夹具跑 `npm run test:core` 无失败；`node --check` 对改动脚本通过。
 
 ### 步骤 1：让检查能看见前端（不改业务代码）
 

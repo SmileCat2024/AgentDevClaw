@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { createHomeDashboardResponses } from './claw-home-dashboard-mocks.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -106,7 +107,9 @@ const MESSAGES = {
     { role: 'tool', toolCallId: 'call-1', content: TOOL_OUTPUT },
     { role: 'assistant', content: 'probe finished' },
   ],
-  timestamps: {},
+  // 不再显式给 timestamps：契约要求它与 messages 等长（元素 null 或有限
+  // 数字，message-sync.js:110-113 校验），手工维护会和行数耦合。下方同步路由
+  // 按 messages 行数派生（`timestamps = messages.map(() => null)`）。
 };
 
 const unhandled = [];
@@ -160,6 +163,8 @@ const JSON_ROUTES = {
   '/protoclaw/feature-comms/request': { ok: true, requestType: 'unknown', payload: {} },
 };
 
+const homeDashboard = createHomeDashboardResponses();
+
 function createMockServer() {
   return http.createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://127.0.0.1');
@@ -173,6 +178,13 @@ function createMockServer() {
       sendSse(res);
       return;
     }
+    // 首页小组件由启动链预载（sidebar-render 的 preloadHome），任何加载真实
+    // index.html 的脚本都会请求这三条；缺 mock 会打 console.error 并进
+    // unhandled，污染本脚本与首页无关的断言。
+    if (homeDashboard({
+      pathname, method: req.method, url: new URL(req.url, 'http://127.0.0.1'),
+      sendJson: (body) => sendJson(res, body),
+    })) return;
     if (/^\/protoclaw\/agents\/[^/]+\/ui-surfaces$/.test(pathname)) {
       sendJson(res, { ok: true, agentId: 'rt-a', revision: 1, surfaces: [] });
       return;
