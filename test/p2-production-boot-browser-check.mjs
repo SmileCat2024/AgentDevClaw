@@ -59,6 +59,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { checkChatHostContinuity, checkChatReloadContinuity, checkComposerClickWithSkill, checkThreadViewportHandoff, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
+import { createHomeDashboardResponses } from './claw-home-dashboard-mocks.mjs';
 
 import { checkManualStopReload } from './manual-stop-reload-browser-case.mjs';
 
@@ -181,17 +182,21 @@ const VIEWER = {
   ],
 };
 
+/**
+ * 版本化消息同步的响应正文（ADR-0013 契约，AgentDev `6b46a98` 起）：
+ * `timestamps` 必须是与 `messages` 等长的数组，元素为 null 或有限数字——
+ * 对齐时间戳与消息是同一份响应的一部分。这里只存消息，时间戳由 mock 按
+ * 消息行数派生（见 message-sync 分支），不手写一份会与消息行数脱节的数组。
+ */
 const MESSAGES_BY_RUNTIME = {
   'rt-a': {
     messages: [
       { role: 'user', content: 'hello from mock' },
       { role: 'assistant', content: 'world from mock' },
     ],
-    timestamps: {},
   },
   'rt-b': {
     messages: [{ role: 'user', content: 'second session message' }],
-    timestamps: {},
   },
 };
 
@@ -291,6 +296,23 @@ function resetGate(paths = ['/src/modules/kernel-entry.js', '/src/modules/boot.j
   gatedModulePaths = new Set(paths);
 }
 
+/**
+ * 首页 Dashboard 的三张卡片数据面，形状托管在共用夹具里（见该文件头注）。
+ * 会话切片用侧栏同一份 s1，让首页「最近活跃项目」与侧栏叶子不互相矛盾。
+ */
+const homeDashboard = createHomeDashboardResponses({
+  sessions: [{
+    id: 's1',
+    workspaceAgentId: 'main',
+    title: '会话 A',
+    createdAt: '2026-11-17T05:00:00.000Z',
+    updatedAt: '2026-11-17T05:00:00.000Z',
+    openDirectory: '',
+    messageCount: 2,
+  }],
+  activeSessionId: 's1',
+});
+
 function createMockServer(override) {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -342,6 +364,12 @@ function createMockServer(override) {
       sendJson(res, { projects: [] });
       return;
     }
+    // ── 首页 Dashboard 的三个数据面（modules/home-dashboard.js）──
+    // 首页由启动链预载（sidebar-render 的 preloadHome）并在 rail「plan」面板
+    // 同页求值，所以两轮都会请求它们；缺 mock 时 404 会让首页卡片空着、往
+    // console 打 error，并被本脚本的零错误面与 unhandled 双面捕获。形状集中
+    // 维护在 test/claw-home-dashboard-mocks.mjs（同类脚本共用，避免各自过期）。
+    if (homeDashboard({ pathname, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
     if (pathname === '/protoclaw/app_info') {
       sendJson(res, { ok: true, version: '9.9.9-test', frameworkVersion: '9.9.9-test', links: [] });
       return;
@@ -420,10 +448,14 @@ function createMockServer(override) {
         return;
       }
       if (endpoint === 'message-sync') {
+        // 版本形状对齐 Viewer 的 MessageSyncHistory：`<投影代际>.<序号>`。代际
+        // 按 runtime 分开（真实实现里一份投影一个代际），因此同一份正文在不同
+        // 会话之间不会误判成「同一版本」，`timestamps` 与 messages 等长且元素
+        // 为 null——两者都是客户端 decode 的硬校验（见 message-sync.js）。
         const { messages } = MESSAGES_BY_RUNTIME[runtimeId];
         const timestamps = messages.map(() => null);
-        const version = 'fixture.1';
-        return sendJson(res, new URL(req.url, 'http://local').searchParams.get('from') === version
+        const version = `fixture-${runtimeId}.1`;
+        return sendJson(res, url.searchParams.get('from') === version
           ? { messageSync: { kind: 'unchanged', version } }
           : { messageSync: { kind: 'snapshot', version }, messages, timestamps });
       }
@@ -456,6 +488,32 @@ function requestIndex(predicate) {
 
 function indexes(predicate) {
   return requests.map((entry, index) => (predicate(entry) ? index : -1)).filter((index) => index >= 0);
+}
+
+/**
+ * 某 runtime 的正文同步请求。按**路径**比对整串：版本化同步（ADR-0013）在
+ * 已持有基线时会追加 `?from=<version>` 游标，同一端点因此有两种 URL 形态，
+ * 只认游标缺席的那种会把真实的增量请求漏计。
+ */
+function messageSyncRequests(runtimeId) {
+  return indexes((entry) => entry.url.split('?')[0] === `/api/agents/${runtimeId}/message-sync`);
+}
+
+/**
+ * 等服务端观测到第 `min` 条匹配请求；超时即判红。
+ *
+ * 为什么不能点完立刻查：切回同一工作区时正文可能先由运行时视图缓存恢复，
+ * 网络请求稍后才落地；断言在两者之间执行就是竞态（实测同一代码两种结果）。
+ * 等待的是「新请求已到达 mock」这个服务端事实，判据强度不变——仍然是「本次
+ * 点击必须新增一次加载」，只是不再假设它早于缓存恢复。
+ */
+async function waitForMessageSyncRequests(runtimeId, min, label, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (messageSyncRequests(runtimeId).length >= min) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`${label}：${timeout}ms 内只观测到 ${messageSyncRequests(runtimeId).length} 次正文加载（期望至少 ${min} 次）`);
 }
 
 function collectBrowserFailures(page) {
@@ -660,7 +718,7 @@ async function runMainChain(browser, port) {
     const authAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/auth/status'));
     const connectedAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/get_connected_agents'));
     const viewerAt = requestIndex((entry) => entry.url === '/api/agents');
-    const messagesAt = requestIndex((entry) => entry.url === '/api/agents/rt-a/message-sync');
+    const messagesAt = messageSyncRequests('rt-a')[0] ?? -1;
     const sseAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/events'));
     assert.ok(authAt >= 0, '认证状态必须被读取（auth-client initialize）');
     assert.ok(connectedAt > authAt, '连接快照必须在认证放行之后（真实 boot 顺序）');
@@ -668,7 +726,7 @@ async function runMainChain(browser, port) {
     assert.ok(messagesAt > authAt, '正文加载必须在认证放行之后');
     assert.ok(sseAt > authAt, 'SSE 连接必须在认证放行之后（不在登录前建流）');
     assert.ok(
-      indexes((entry) => entry.url.startsWith('/api/agents/rt-a/message-sync')).length >= 1,
+      messageSyncRequests('rt-a').length >= 1,
       '工作区聚焦会话应加载正文',
     );
 
@@ -688,7 +746,7 @@ async function runMainChain(browser, port) {
     // 兜时序。计数比较保证"本次点击"确实触发了新的加载，而不是复用在先前的请求。
 
     // D1 会话切换：点同一 APP 下的另一个会话叶子 → 真实 switchAgent，正文换成该会话
-    const messagesBeforeSwitch = indexes((entry) => entry.url === '/api/agents/rt-b/message-sync').length;
+    const messagesBeforeSwitch = messageSyncRequests('rt-b').length;
     const switchedToSecondSession = page.waitForFunction(
       () => (document.getElementById('chat-container')?.innerText || '').includes('second session message'),
       null,
@@ -696,15 +754,16 @@ async function runMainChain(browser, port) {
     );
     await page.click('[data-agent-id="rt-b"]');
     await switchedToSecondSession;
+    await waitForMessageSyncRequests('rt-b', messagesBeforeSwitch + 1, '会话切换');
     assert.ok(
-      indexes((entry) => entry.url === '/api/agents/rt-b/message-sync').length > messagesBeforeSwitch,
+      messageSyncRequests('rt-b').length > messagesBeforeSwitch,
       '会话切换必须新增一次目标会话正文加载',
     );
 
     // D2 工作区条目点击：真实 handlePrebuiltAgentClick → switchAgent(active runtime)，
     // 回到该 APP 的 active 会话。等"选中态 + 正文"同时到位（选中态是切换的直接
     // 副作用，轮询不会改它），点击无效会超时而非静默通过。
-    const messagesBeforeWorkspaceClick = indexes((entry) => entry.url === '/api/agents/rt-a/message-sync').length;
+    const messagesBeforeWorkspaceClick = messageSyncRequests('rt-a').length;
     const returnedToWorkspaceSession = page.waitForFunction(
       () => document.querySelector('[data-agent-id="rt-a"]')?.classList.contains('active') === true
         && (document.getElementById('chat-container')?.innerText || '').includes('hello from mock'),
@@ -713,8 +772,9 @@ async function runMainChain(browser, port) {
     );
     await page.click('[data-agent-id="programming-helper"]');
     await returnedToWorkspaceSession;
+    await waitForMessageSyncRequests('rt-a', messagesBeforeWorkspaceClick + 1, '点击工作区条目');
     assert.ok(
-      indexes((entry) => entry.url === '/api/agents/rt-a/message-sync').length > messagesBeforeWorkspaceClick,
+      messageSyncRequests('rt-a').length > messagesBeforeWorkspaceClick,
       '点击工作区条目必须触发新的会话正文加载',
     );
 
