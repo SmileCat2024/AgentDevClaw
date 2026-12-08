@@ -304,7 +304,7 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
 
 ## import 循环依赖检查（ratchet）
 
-`npm run check:cycles`（[scripts/check-import-cycles.mjs](scripts/check-import-cycles.mjs)）：扫描 server/、scripts/、prebuilt-agents/、local-features/、bin/ 的相对导入图，报告值级循环依赖（`import type` 不算边；动态 import 与 export-from 算边）。public/src 无静态 import 图（script 全局共享模式），不适用。存量环指纹固化在 [.import-cycles-baseline.json](.import-cycles-baseline.json)，`--update-baseline` 显式更新（修复存量环后应修剪），新增环 exit 1。
+`npm run check:cycles`（[scripts/check-import-cycles.mjs](scripts/check-import-cycles.mjs)）：扫描 server/、scripts/、prebuilt-agents/、local-features/、bin/、public/src 的相对导入图，报告值级循环依赖（`import type` 不算边；动态 import 与 export-from 算边）。public/src 在前端 ESM 迁移后已是原生模块图，检查覆盖它；其中预构建产物 `react-panels-dist` 忽略，样式等非 JS 模块的导入不成边也不算未解析。存量环指纹固化在 [.import-cycles-baseline.json](.import-cycles-baseline.json)（前端部分为迁移存量），`--update-baseline` 显式更新（修复存量环后应修剪），新增环 exit 1。确有必要的前端例外逐条登记：确认环两侧只在函数体内引用对方并配一个从生产入口求值整图的测试（样板 `test/p2-thread-store-graph.test.js`），再用 `--update-baseline` 登记，提交说明写明原因。
 
 ## 前端全局暴露门禁（ratchet）
 
