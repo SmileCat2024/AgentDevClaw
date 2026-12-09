@@ -303,12 +303,15 @@ const NEXT_TURN_ACTIONS = [
 const sessions = new Map();
 
 // ── Shared postJson utility ────────────────────────────────────
-async function postJson(pathname, payload, signal) {
+// extraHeaders：调用方附加的请求头（目前只有 thread_events 的轻量回执协商），
+// 与内部认证头合并；路径、认证与错误语义共用同一实现，不另开 HTTP 通道。
+async function postJson(pathname, payload, signal, extraHeaders) {
   const response = await fetch(`${SERVER_ORIGIN}${pathname}`, {
     method: 'POST',
     signal,
     headers: internalAuthHeaders({
       'content-type': 'application/json',
+      ...(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {}),
     }),
     body: JSON.stringify(payload),
   });
@@ -468,14 +471,21 @@ class SessionLifecycle {
   async reportThreadEvent(event) {
     if (!this.sessionId || !event || typeof event !== 'object') return;
     try {
+      // 轻量回执：postJson 解析回包，但本上报不使用其中任何字段（旧版回包
+      // 带整份看板状态，逐条上报时纯属浪费带宽与解析）。显式协商
+      // Prefer: return=minimal，服务端识别时才裁剪；旧版本服务端忽略该头，
+      // 照旧回完整响应，两个方向都兼容。事件 payload、顺序与 best-effort
+      // 语义不变：本节内任何异常（网络失败、非 2xx 服务端错误响应）都只
+      // 静默丢弃本次上报，不影响 call 结果。
       await postJson('/protoclaw/thread_events', {
         agentId,
         sessionId: this.sessionId,
         runtimeInstanceId,
         event,
-      });
+      }, undefined, { Prefer: 'return=minimal' });
     } catch {
-      // Lifecycle reporting is observability only and must not change the call result.
+      // 上报是观测链：网络失败或服务端错误响应（postJson 对非 2xx 抛错）都
+      // 只放弃这一次上报，不改变 call 结果，也不重试。
     }
   }
 

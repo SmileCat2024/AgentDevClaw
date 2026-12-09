@@ -40,6 +40,21 @@ function _canSendSerializedJson(res) {
   return !app.get('json spaces') && !app.get('json replacer') && !app.get('json escape');
 }
 
+/**
+ * 调用方是否显式请求轻量回执。
+ *
+ * 刻意不做通用 Prefer 解析：唯一支持的形态是整头恰好等于裸 `return=minimal`
+ * （大小写不敏感，允许首尾空白）。带参数（`;`）、多偏好（`,`）、任何引号、
+ * 等号两侧空白，都一律视为未请求——完整回执。理由是本产品唯一的新调用方
+ * （runtime 的 thread_events 上报）发送的就是这一个独立头，而放宽成子集
+ * 匹配会把别的偏好值里出现的同样文字（例如 `foo="x, return=minimal"`）
+ * 误认成显式协商，与「未识别请求保持完整旧响应」的兼容承诺冲突。
+ */
+function _prefersMinimalReceipt(req) {
+  const raw = req?.headers?.prefer;
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'return=minimal';
+}
+
 /** 轮次终态事件 type → 事实状态（ADR-0042 决策 4；仅终态，item.* 与 turn.started 不发布）。 */
 const TURN_TERMINAL_FACT_STATUS = Object.freeze({
   'turn.completed': 'completed',
@@ -521,7 +536,21 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
         runtimeInstanceId,
         event,
       });
-      res.json({ ok: true, ...result });
+      // 轻量回执（Prefer: return=minimal）：runtime 逐条上报，postJson 解析回包
+      // 但不使用其中任何字段，而 result.state 是整份看板（含全部执行事件正文）。
+      // 这里的裁剪只发生在响应正文——result 原样交给下游终态发布，发布依赖
+      // result.state.workThreadId（ADR-0042 决策 4），绝不能拿裁剪后的对象顶替。
+      // 落板、事件顺序与游标、异常形态、报错语义全部不变；未协商的调用方仍拿到
+      // 完整响应。判定刻意只认整头裸偏好，多偏好 / 带参数 / 含引号一律按未协商
+      // 处理，避免把同一头里其它偏好值中的同名文字误读成协商。
+      if (_prefersMinimalReceipt(req)) {
+        res.set('Preference-Applied', 'return=minimal');
+        res.json(result.applied === true
+          ? { ok: true, applied: true }
+          : { ok: true, applied: false, ...(result.reason ? { reason: result.reason } : {}) });
+      } else {
+        res.json({ ok: true, ...result });
+      }
       // 轮次终态事实发布在响应之后：观测扇出（SSE 帧 + 订阅钩子）不得
       // 阻塞上报响应，也不得上报失败的反向路径。
       _publishTurnTerminalFact({ agentId, sessionId, runtimeInstanceId, event }, result);

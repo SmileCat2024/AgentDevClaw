@@ -16,6 +16,7 @@
 - [线程状态矩阵与测试体系](reference/thread-state-matrix.md) — 改 WorkThread 状态机、接续、归档、投递、重启收敛前必读；测试按矩阵格子对齐（活文档）
 - [前端设计系统](reference/design-system.md) — 修改样式 / 新增 UI 控件前必读：配方清单、节奏表、场景参照系（活文档）
 - [Runtime input lease 协议](protocols/runtime-input-lease-protocol.md)
+- [Runtime 线程事件上报与回执协商](protocols/thread-event-reporting.md) — `POST /protoclaw/thread_events` 的事件契约、`Prefer: return=minimal` 轻量回执与新旧版本混跑兼容
 - [输入区行为契约](protocols/input-area-behavioral-contract.md)
 - [工作空间内 Agent 声明与会话绑定](protocols/workspace-agents.md) — 多 Agent 命名与装配、固定会话绑定、欢迎页名称来源
 - [Claw 模型共享](protocols/model-relay.md) — 同端口连接远端 Claw、管理共享 Key 和调用原生模型接口
