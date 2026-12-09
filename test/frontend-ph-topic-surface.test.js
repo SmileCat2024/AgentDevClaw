@@ -247,6 +247,9 @@ async function withWorkspaceHome(probe) {
     },
   }, async (c) => {
     const detail = await c.load('public/src/modules/ph-topic-detail.js');
+    // 单元模式解析已随表面判定下沉到 workspace-surface-mode（不再是 app-ui 的
+    // 桥键）：这里取真实模块的同一个函数，前置状态与生产一致。
+    const { ensureUnitMode } = await c.load('public/src/modules/workspace-surface-mode.js');
     const sb = c.window;
     const state = { agent: makeHomeAgent() };
     sb.getCurrentAgentRecord = () => state.agent;
@@ -260,7 +263,7 @@ async function withWorkspaceHome(probe) {
     };
     /** 渲染首页并等到挂载后置逻辑跑完。前置：用户停在工作空间首页（当前分页已定）。 */
     const showHome = () => {
-      sb.ensureUnitMode(state.agent);
+      ensureUnitMode(state.agent);
       sb.renderCurrentMainView();
       settle();
       const html = container.html();

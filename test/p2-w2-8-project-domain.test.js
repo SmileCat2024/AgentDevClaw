@@ -345,13 +345,18 @@ test('时序证据与兼容桥面：classic 相零触达，模块执行后逐键
       [actions, 'phLoadMoreSessions'], [actions, 'phToggleModelSlot'],
       [move, 'phSessionMoveReset'], [move, 'phToggleSessionSelection'],
       [move, 'phOpenSessionMoveDialog'], [move, 'phSessionMoveSyncScope'],
-      // canEnterWorkspaceChat 的消费方（app-ui / workspace-blocks）已改具名 import
-      [data, 'canEnterWorkspaceChat'],
     ];
     for (const [mod, key] of withdrawn) {
       assert.equal(typeof mod[key], 'function', `${key} 仍是命名导出`);
       assert.equal(c.read(`typeof window.${key}`), 'undefined', `${key} 的桥已注销`);
     }
+
+    // canEnterWorkspaceChat 随表面判定下沉到 workspace-surface-mode（唯一实现）：
+    // project-data 不再保留第二份，撤桥口径按新归属断言。
+    const surfaceMode = await c.load('public/src/modules/workspace-surface-mode.js');
+    assert.equal(typeof surfaceMode.canEnterWorkspaceChat, 'function', '门控实现在新模块');
+    assert.equal(typeof data.canEnterWorkspaceChat, 'undefined', 'project-data 不再重复实现聊天门控');
+    assert.equal(c.read('typeof window.canEnterWorkspaceChat'), 'undefined');
 
     // 非导出 / 模块私有：零生产消费的入口收敛为模块作用域
     for (const key of ['setPhBrowsingTarget', 'clearPhBrowsingTarget', 'getProjectLocalHostAgentId',

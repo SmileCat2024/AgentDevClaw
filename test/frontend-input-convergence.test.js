@@ -515,10 +515,6 @@ function convergenceCaseOptions() {
         t: (key) => key,
         getRuntimeContextKey: () => state.liveKey,
         _getSessionInputCacheKey: () => state.liveKey,
-        isChatSurfaceActive: () => true,
-        // 聊天渲染域（chat-renderer，P4 T2 迁 ESM）的视口结算判定：本文件不装载
-        // app-ui，按同一 seam 给出"站在聊天表面"的常量真值。
-        shouldRenderWorkspaceSurface: () => false,
         isRemoteNamespaceAgentId: () => false,
         runWithSuppressedChatViewportObservers: (fn) => fn(),
         notifyChatViewportMutation: () => {},
@@ -714,6 +710,11 @@ function it(name, body) {
       // 输入面实现（P4 输入面批次起是 ESM）：模式判定 / 常驻渲染 / 提交与打断
       // 入口 / 交互面守卫的桥键全部由它注册，必须在渲染入口调用前就位。
       await c.load('public/src/modules/persistent-input.js');
+      // 表面判定的真实实现注入 classic 沙箱：模式判定切片按生产的调用形状
+      // `isChatSurfaceActive()` 取用，与 ESM 消费方是同一份实现。
+      const surfaceMode = await c.load('public/src/modules/workspace-surface-mode.js');
+      c.expose('isChatSurfaceActive', surfaceMode.isChatSurfaceActive);
+      c.expose('shouldRenderWorkspaceSurface', surfaceMode.shouldRenderWorkspaceSurface);
       const inputRender = await c.load('public/src/modules/input-render.js');
       c.expose('renderInputRequests', inputRender.renderInputRequests);
       // agent-data-loader 的 host 工厂（session-data-loader / runtime-status-loader seam）

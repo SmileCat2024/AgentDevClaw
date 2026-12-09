@@ -139,7 +139,6 @@ const APP_MAIN_PRELUDE = `
   resetRuntimeStatusForSwitch = () => {};
   applyLanguage = () => {};
   applyTheme = () => {};
-  isChatSurfaceActive = () => true;
   getRuntimeAwareAgentRecord = () => null;
   notifyChatViewportMutation = () => {};
   isRemoteNamespaceAgentId = (value) => typeof value === 'string' && value.startsWith('remote:');
@@ -281,7 +280,6 @@ async function withSseCase(opts, fn) {
       // 本文件验证 SSE 事件路由与状态提交语义，不驱动主视图 DOM 渲染——真实
       // 聊天渲染链的端到端断言在 frontend-rollback-edit-buttons-race.test.js。
       // false =「当前是对话表面」，与该文件一致。
-      shouldRenderWorkspaceSurface: () => false,
       renderCurrentMainView: () => {},
       appendNewMessages: () => {},
       updateLastMessage: () => {},

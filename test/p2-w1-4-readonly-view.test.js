@@ -84,11 +84,9 @@ before(async () => {
     },
   });
   await loadModuleOnce('public/src/modules/kernel-state.js', { installGlobals: false });
-  // 会话视图边界读的三个跨域状态键（生产由 app-core 注册、owner claim 吸收）：
-  // 夹具不装 app-core，这里等价登记，owner 认领后沙箱访问器与活绑定同一份状态。
-  window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
-  window.KernelState.defineKey('orchestration', '_switchEpoch', 0);
-  window.KernelState.defineKey('agent-store', 'focusedAgentId', null);
+  // 本域静态依赖 app-core（表面判定经 workspace-surface-mode），跨域状态键的
+  // 注册行由 app-core 自己执行（桥键唯一注册制）：这里不再手工登记同名键，
+  // 初值在 owner 模块装载后经 setter 写入（见 reset 与各用例前置）。
   installHostFactories();
   agentStore = await import('../public/src/modules/agent-store-state.js');
   orchestration = await import('../public/src/modules/orchestration-state.js');
@@ -131,7 +129,6 @@ function reset() {
     renderCurrentMainView: () => { calls.renders += 1; },
     _syncActiveThreadSubscription: () => { calls.threadSyncs += 1; },
     updateThreadHeaderIndicator: () => { calls.headerUpdates += 1; },
-    isChatSurfaceActive: () => true,
     getThreadForSession: (agentId, sessionId) => ({ threadId: `wt-${sessionId}` }),
     ClawThreads: threads,
   });

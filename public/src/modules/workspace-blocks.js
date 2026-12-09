@@ -63,8 +63,8 @@ import {
   getFeatureCreatorProjects,
   getAgentCreatorProjects,
   getAgentWorkspaceState,
-  canEnterWorkspaceChat,
 } from './project-data.js';
+import { canEnterWorkspaceChat } from './workspace-surface-mode.js';
 import {
   setRepoSearchQuery,
   setRepoSourceFilter,

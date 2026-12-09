@@ -73,8 +73,6 @@ function loadContextBarCase({ overview, agent }, probe) {
       prepareEsmModules(sandbox, APP_CORE_DOMAIN);
       sandbox.followLatestEnabled = false;
       sandbox.container = { scrollTop: 0 };
-      sandbox.shouldRenderWorkspaceSurface = () => false;
-      sandbox.isChatSurfaceActive = () => false;
       sandbox.getRuntimeAwareAgentRecord = () => agent;
       sandbox.notifyChatViewportMutation = () => {};
       prepareEsmModules(sandbox, SESSION_VIEW_DOMAIN);

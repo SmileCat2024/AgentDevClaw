@@ -297,7 +297,6 @@ test('首屏冷态：模块未装载时真实输入面声明链照常短路（R1
     globals: {
       ...classicGlobals(doc, createSwitchNetwork([])),
       // 冷态（无 runtime / 无 thread await target / 非只读）下这条链用到的宿主面：
-      isChatSurfaceActive: () => true,
       notifyChatViewportMutation() {},
       rebindQueueProjectionForRuntime() {},
       // 隐藏分支把 DOM 清理包在「抑制聊天视口观察者」里；观察器属视口域
@@ -318,6 +317,12 @@ test('首屏冷态：模块未装载时真实输入面声明链照常短路（R1
     await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');
     // 输入面实现（P4 输入面批次起是 ESM）：模式判定与临时卡清理的桥键来源。
     await c.load('public/src/modules/input-composer.js');
+    // 冷态那段 classic 切片（app-main 的 getInputSurfaceMode）裸调
+    // `isChatSurfaceActive()`：生产里它以 classic 顶层函数存在于脚本作用域，
+    // 表面判定下沉后由 workspace-surface-mode 提供唯一实现。注入**真实**实现
+    // （不是桩），缺口径时这条链仍会以 ReferenceError 变红——R1/R2 护栏不变。
+    const surfaceMode = await c.load('public/src/modules/workspace-surface-mode.js');
+    c.expose('isChatSurfaceActive', surfaceMode.isChatSurfaceActive);
     // 跟随开关是 app-core 的 classic 顶层状态（未上桥），模块经 chatSurface
     // 宿主适配读取；用例按同一 seam 置 false（原用例以同名全局桩代替）。
     c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;

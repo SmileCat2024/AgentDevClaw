@@ -65,9 +65,8 @@
  *   - currentRuntimeAgentId：orchestration-state
  *   - refreshMeasuredChatRows：chat-row-visibility
  *   - chatSurface / assemblyUi：app-core 的状态宿主适配
- * 依赖（仍 classic，window 晚绑定；定义域在行尾标注）：
- *   - shouldRenderWorkspaceSurface, isChatSurfaceActive（app-ui.js）
- *   - getRuntimeContextKey（app-core.js）
+ *   - shouldRenderWorkspaceSurface, isChatSurfaceActive：workspace-surface-mode
+ *   - getRuntimeContextKey：identity
  */
 import { escapeHtml } from './markdown-utils.js';
 import { t } from '../i18n.js';
@@ -78,13 +77,14 @@ import { chatSurface } from './p2-bootstrap-chat-surface.js';
 import { assemblyUi } from './p2-bootstrap-assembly.js';
 import { getRuntimeContextKey } from './identity.js';
 import { readConversationVisit } from './conversation-visit.js';
+import { isChatSurfaceActive, shouldRenderWorkspaceSurface } from './workspace-surface-mode.js';
 
 // 等价重建 app-core 的两个 DOM 引用（见头注 R3：元素从不替换）。
 const container = document.getElementById('chat-container');
 const followLatestButton = document.getElementById('follow-latest-btn');
 
 function updateAssemblySideRailPosition() {
-  if (!window.shouldRenderWorkspaceSurface()) return; // 桥接期：定义于 app-ui（编排域收敛时移除）
+  if (!shouldRenderWorkspaceSurface()) return;
   const rail = container.querySelector('.assembly-side-rail');
   const flow = container.querySelector('.assembly-flow');
   if (!rail || !flow) {
@@ -138,7 +138,7 @@ function isNearBottom() {
 function updateFollowLatestButton() {
   if (!followLatestButton) return;
   ensureFollowLatestAvoidObserver();
-  const hasMessages = currentMessages.length > 0 && window.isChatSurfaceActive() // 桥接期：定义于 app-ui
+  const hasMessages = currentMessages.length > 0 && isChatSurfaceActive()
     && !container.querySelector('.empty-welcome, .chat-loading');
   followLatestButton.classList.toggle('hidden', !hasMessages);
   followLatestButton.classList.toggle('active', chatSurface.followLatestEnabled);
@@ -270,7 +270,7 @@ function cancelFollowLatestAnimation() {
 }
 
 function startFollowLatestAnimation() {
-  if (chatSurface.chatViewportFollowRaf || !chatSurface.followLatestEnabled || !window.isChatSurfaceActive()) {
+  if (chatSurface.chatViewportFollowRaf || !chatSurface.followLatestEnabled || !isChatSurfaceActive()) {
     return;
   }
 
@@ -282,7 +282,7 @@ function startFollowLatestAnimation() {
     }
     chatSurface.chatViewportFollowRaf = 0;
     if (visit !== readConversationVisit() || !chatSurface.followLatestEnabled
-      || !window.isChatSurfaceActive() || window.shouldRenderWorkspaceSurface()) {
+      || !isChatSurfaceActive() || shouldRenderWorkspaceSurface()) {
       return;
     }
 
@@ -353,10 +353,10 @@ function ensureChatViewportObservers() {
 
   if (typeof MutationObserver === 'function') {
     chatSurface.chatViewportMutationObserver = new MutationObserver(() => {
-      if (shouldIgnoreChatViewportObserverEvent() || window.shouldRenderWorkspaceSurface()) return;
+      if (shouldIgnoreChatViewportObserverEvent() || shouldRenderWorkspaceSurface()) return;
       notifyChatViewportMutation({
         reason: 'dom-observer',
-        shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+        shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
         preserveTop: chatSurface.followLatestEnabled ? null : container.scrollTop,
         forceSnap: isFollowLatestEntryWindowActive(),
         allowChase: false,
@@ -382,10 +382,10 @@ function ensureChatViewportObservers() {
       // only observer noise from unrelated DOM/input changes is quieted.
       if ((chatSurface.chatViewportObserverSuppressDepth > 0
         || (!hasChatRowResize && Date.now() < (chatSurface.chatViewportObserverQuietUntil || 0)))
-        || window.shouldRenderWorkspaceSurface()) return;
+        || shouldRenderWorkspaceSurface()) return;
       notifyChatViewportMutation({
         reason: hasChatRowResize ? 'message-row-resize' : 'resize-observer',
-        shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+        shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
         preserveTop: chatSurface.followLatestEnabled ? null : container.scrollTop,
         forceSnap: isFollowLatestEntryWindowActive(),
         allowChase: false,
@@ -531,8 +531,7 @@ export function commitChatReadingPosition() {
   const visit = readConversationVisit();
   const contextKey = getChatViewportContextKey();
   if (!contextKey) return;
-  if (typeof window.isChatSurfaceActive !== 'function' || !window.isChatSurfaceActive()
-    || (typeof window.shouldRenderWorkspaceSurface === 'function' && window.shouldRenderWorkspaceSurface())) {
+  if (!isChatSurfaceActive() || shouldRenderWorkspaceSurface()) {
     return;
   }
   // 现在就保存，不必等滚动停顿的去抖定时器。
@@ -654,8 +653,8 @@ container.addEventListener('scroll', () => {
     clearTimeout(chatViewportAnchorSaveTimer);
     chatViewportAnchorSaveTimer = null;
   }
-  if (typeof window.isChatSurfaceActive !== 'function' || !window.isChatSurfaceActive() // 桥接期：定义于 app-ui
-    || (typeof window.shouldRenderWorkspaceSurface === 'function' && window.shouldRenderWorkspaceSurface())
+  if (!isChatSurfaceActive()
+    || shouldRenderWorkspaceSurface()
     || chatSurface.followLatestEnabled) {
     return;
   }
@@ -663,8 +662,8 @@ container.addEventListener('scroll', () => {
   if (!contextKey) return;
   chatViewportAnchorSaveTimer = setTimeout(() => {
     chatViewportAnchorSaveTimer = null;
-    if (getChatViewportContextKey() !== contextKey || !window.isChatSurfaceActive()
-      || window.shouldRenderWorkspaceSurface() || chatSurface.followLatestEnabled) return;
+    if (getChatViewportContextKey() !== contextKey || !isChatSurfaceActive()
+      || shouldRenderWorkspaceSurface() || chatSurface.followLatestEnabled) return;
     saveChatReadingPositionOnScrollPause(contextKey);
   }, 150);
 }, { passive: true });
@@ -673,7 +672,7 @@ function notifyChatViewportMutation(options = {}) {
   refreshMeasuredChatRows(options.reason);
   ensureChatViewportObservers();
 
-  if (window.shouldRenderWorkspaceSurface()) {
+  if (shouldRenderWorkspaceSurface()) {
     cancelChatScrollSettlement();
     cancelFollowLatestAnimation();
     return;
@@ -719,9 +718,9 @@ function notifyChatViewportMutation(options = {}) {
   const shouldLockBottomImmediately =
     context.shouldFollow
     && chatSurface.followLatestEnabled
-    && window.isChatSurfaceActive()
+    && isChatSurfaceActive()
     && !context.preferSmooth
-    && !window.shouldRenderWorkspaceSurface()
+    && !shouldRenderWorkspaceSurface()
     && !shouldKeepFollowAnimationForMutation(reason, options.forceSnap === true);
   if (shouldLockBottomImmediately) {
     lockChatViewportToBottomNow();
@@ -741,7 +740,7 @@ function notifyChatViewportMutation(options = {}) {
     chatSurface.chatViewportSettlementRaf = 0;
     const activeContext = chatSurface.chatViewportSettlementContext;
     if (!activeContext) return;
-    if (activeContext.visit !== readConversationVisit() || window.shouldRenderWorkspaceSurface()) {
+    if (activeContext.visit !== readConversationVisit() || shouldRenderWorkspaceSurface()) {
       cancelChatScrollSettlement();
       cancelFollowLatestAnimation();
       return;
@@ -765,7 +764,7 @@ function notifyChatViewportMutation(options = {}) {
 
     chatSurface.chatViewportSettlementContext = null;
 
-    if (activeContext.shouldFollow && chatSurface.followLatestEnabled && window.isChatSurfaceActive()) {
+    if (activeContext.shouldFollow && chatSurface.followLatestEnabled && isChatSurfaceActive()) {
       const targetTop = getChatViewportBottomTop(metrics);
       const delta = targetTop - metrics.top;
       const distance = Math.abs(delta);
@@ -844,7 +843,7 @@ function setFollowLatest(enabled, options = {}) {
     chatSurface.chatViewportFollowTransition = behavior === 'smooth' ? 'smooth' : 'locked';
   }
   updateFollowLatestButton();
-  if (enabled && scroll && window.isChatSurfaceActive()) {
+  if (enabled && scroll && isChatSurfaceActive()) {
     requestFollowLatest({ behavior, scroll: true });
   } else if (!enabled) {
     interruptFollowLatest('programmatic');
@@ -852,7 +851,7 @@ function setFollowLatest(enabled, options = {}) {
 }
 
 function scheduleFollowLatestSettlePass() {
-  if (!chatSurface.followLatestEnabled || !window.isChatSurfaceActive()) return;
+  if (!chatSurface.followLatestEnabled || !isChatSurfaceActive()) return;
   notifyChatViewportMutation({
     reason: 'settle-pass',
     shouldFollow: true,
@@ -876,7 +875,7 @@ function requestFollowLatest(options = {}) {
     updateFollowLatestButton();
   }
 
-  if (!scroll || !window.isChatSurfaceActive() || !chatSurface.followLatestEnabled) {
+  if (!scroll || !isChatSurfaceActive() || !chatSurface.followLatestEnabled) {
     return;
   }
 
@@ -927,9 +926,7 @@ function _isChatAnchorRowVisible(row) {
 
 /** 捕获当前视口位置。必须在宽度变化（写样式）之前调用。 */
 function captureChatViewportAnchor() {
-  if (!container || typeof window.isChatSurfaceActive !== 'function' ||
-      typeof window.shouldRenderWorkspaceSurface !== 'function' ||
-      !window.isChatSurfaceActive() || window.shouldRenderWorkspaceSurface()) {
+  if (!container || !isChatSurfaceActive() || shouldRenderWorkspaceSurface()) {
     return null;
   }
 

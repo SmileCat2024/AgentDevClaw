@@ -31,11 +31,12 @@
  *     hasRecentManualScrollIntent / setFollowLatest / isNearBottom）仍是 classic
  *     实现（chat-viewport.js 保留唯一 classic 实现），经 window 晚绑定调用；
  *     `closeCtxMenu` 由 ctx-menu-view 具名 import（菜单呈现与动作目标同住该模块）。
- * 依赖 app-ui.js（classic 函数，window 晚绑定）：
- *   isChatSurfaceActive, shouldRenderWorkspaceSurface
+ * 表面判定（isChatSurfaceActive / shouldRenderWorkspaceSurface）已下沉到
+ * workspace-surface-mode，本文件具名 import。
  */
 import { chatSurface } from './p2-bootstrap-chat-surface.js';
 import { closeCtxMenu } from './ctx-menu-view.js';
+import { isChatSurfaceActive, shouldRenderWorkspaceSurface } from './workspace-surface-mode.js';
 
 // 等价重建 app-core 的两个 DOM 引用（见头注：元素从不替换）。
 const container = document.getElementById('chat-container');
@@ -99,8 +100,8 @@ function shouldUseManualWheelScroll() {
 // Only the first eligible wheel after Chrome resumes needs cancellation.
 // Keep this blocking listener detached during ordinary compositor scrolling.
 function recoverChatWheelScroll(e) {
-  if (!chatScrollNeedsWheelRecovery || !window.isChatSurfaceActive() // 桥接期：定义于 app-ui（编排域收敛时移除）
-    || window.shouldRenderWorkspaceSurface() || e.ctrlKey || e.metaKey) return;
+  if (!chatScrollNeedsWheelRecovery || !isChatSurfaceActive()
+    || shouldRenderWorkspaceSurface() || e.ctrlKey || e.metaKey) return;
   const rawDeltaY = normalizeWheelDeltaY(e);
   if (Math.abs(rawDeltaY) <= Math.abs(e.deltaX || 0)
     || hasScrollableWheelTarget(e.target, rawDeltaY)
@@ -252,7 +253,7 @@ function ensureProjectBarResizeObserver() {
 }
 
 export function syncProjectBarPinned() {
-  if (!window.shouldRenderWorkspaceSurface()) return; // 桥接期：定义于 app-ui
+  if (!shouldRenderWorkspaceSurface()) return;
   const bar = container.querySelector('.ph-project-bar');
   if (!bar) return;
   const padTop = parseFloat(window.getComputedStyle(container).paddingTop) || 0;
@@ -273,7 +274,7 @@ followLatestButton.addEventListener('click', () => {
 });
 
 function markChatPageResumed() {
-  if (isChromeWithoutEdge() && window.isChatSurfaceActive()) {
+  if (isChromeWithoutEdge() && isChatSurfaceActive()) {
     chatScrollNeedsWheelRecovery = true;
     container.addEventListener('wheel', recoverChatWheelScroll, { passive: false });
   }

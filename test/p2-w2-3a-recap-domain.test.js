@@ -5,7 +5,8 @@
  * 装载路线：`withP2EsmCase`（真实 import + 真实 classic 沙箱）。classic 相跑
  * kernel-state 与 persistent-input（P4 输入面批次起是 ESM：`_ensureInputMetaBar` /
  * `_cleanupInputMetaBar` 经 persistent-input-api 桥键提供），经典宿主函数
- * （会话键、chat surface 判定、agent 记录）按生产签名注入最小桩；ESM 相跑
+ * （会话键、agent 记录）按生产签名注入最小桩，chat surface 判定改由真实状态驱动
+ * （recap-hint 已具名 import workspace-surface-mode）；ESM 相跑
  * recap-hint 与其静态依赖（recap 状态 owner + 会话/身份/编排/语言域）。
  *
  * 钉住四件事：
@@ -149,7 +150,6 @@ function recapCaseOptions({ sessionKey = 'session-a', chatActive = true } = {}) 
         // （_ensureInputMetaBar / _cleanupInputMetaBar）随其模块相注册。
         // classic 宿主面（生产由 app-main / app-ui / app-core 提供）
         sandbox._getSessionInputCacheKey = () => host.sessionKey;
-        sandbox.isChatSurfaceActive = () => host.chatActive;
         sandbox.isRuntimeCalling = () => false;
         sandbox.getCurrentAgentRecord = () => ({ id: host.agentId });
         sandbox.getActiveWorkspaceSessionId = () => host.workspaceSessionId;
@@ -268,6 +268,10 @@ test('recap 渲染面：有摘要文本时挂到 meta bar，dismiss 后移除', 
     await c.load('public/src/modules/persistent-input.js');
     const recap = await c.load(RECAP);
     const state = await c.load(RECAP_STATE);
+    // 聊天表面判定读真实状态：解析不出单元记录 ⇒ 聊天表面激活。
+    const store = await c.load('public/src/modules/agent-store-state.js');
+    store.setAllAgents([]);
+    store.setFocusedAgentId('');
 
     // 无文本：不渲染
     recap._renderRecapHint();
@@ -298,7 +302,14 @@ test('recap 渲染面：有摘要文本时挂到 meta bar，dismiss 后移除', 
     state.recapDismissedForSession.delete('session-a');
     recap._renderRecapHint();
     assert.ok(inputContainer.querySelector('.recap-hint'));
-    c.read('isChatSurfaceActive = () => false');
+    // 会话切走 = 停在一个 chat 不可进入的 tabbed 单元上：表面判定读真实状态
+    // （ensureUnitMode 把 chat 校正到被动态），提示不残留。
+    store.setAllAgents([{
+      id: 'tabbed-host',
+      source: 'prebuilt',
+      ui: { entry: 'home', tabs: [{ id: 'home' }, { id: 'chat' }] },
+    }]);
+    store.setFocusedAgentId('tabbed-host');
     recap._renderRecapHint();
     assert.equal(inputContainer.querySelector('.recap-hint'), null);
   });

@@ -37,8 +37,7 @@
  *     lastNotificationStatusPayload 及其 setter（owner p2-w2-2-runtime-status-owner）。
  *   - `window.` 晚绑定（目标仍是 classic 或仍以桥键服务其他消费方；行尾注释标
  *     定义域与收敛条件）：isRuntimeCalling / updateNotificationStatus（runtime-status）、
- *     isChatSurfaceActive
- *     （app-ui）、renderAgentList（sidebar-render）、normalizeAgentIdentity /
+ *     renderAgentList（sidebar-render）、normalizeAgentIdentity /
  *     _getSessionInputCacheKey（app-main / app-core）、captureSessionViewToken
  *     （session-view-state）、_markAgentCallStartedForNotify / _requestNotifyPermission
  *     （desktop-notify）、escapeHtml（markdown-utils）、refreshThreads /
@@ -96,6 +95,7 @@ import {
   setQueuedProjectionRuntimeId,
 } from './p2-w2-3a-input-queue-state.js';
 import { lastCallFinishTime, clearLastCallFinishTime } from './p2-w2-3a-call-elapsed-state.js';
+import { isChatSurfaceActive } from './workspace-surface-mode.js';
 import {
   lastRenderedNotificationRuntime,
   setLastRenderedNotificationRuntime,
@@ -285,8 +285,7 @@ export function _renderLastCallElapsed() {
   // 桥接期：isRuntimeCalling 定义于 runtime-status（运行时状态域收敛时改 import）
   const calling = window.isRuntimeCalling(currentRuntimeAgentId);
 
-  // 桥接期：isChatSurfaceActive 定义于 app-ui（编排域收敛时改 import）
-  if ((!calling && !lastCallFinishTime) || !window.isChatSurfaceActive()) {
+  if ((!calling && !lastCallFinishTime) || !isChatSurfaceActive()) {
     if (el) {
       el.remove();
       _cleanupInputMetaBar(container);

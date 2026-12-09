@@ -40,6 +40,7 @@ import { ClawToast } from './toast-notify.js';
 import { commitSessionViewPatch } from './session-view-commit-host.js';
 import { saveCurrentRuntimeToCache } from './runtime-view-cache-host.js';
 import { beginChatLoadingSession, clearChatLoadingSession } from './chat-loading-host.js';
+import { isChatSurfaceActive } from './workspace-surface-mode.js';
 import { getRuntimeContextKey } from './identity.js';
 import { closeConversationVisit } from './conversation-visit.js';
 
@@ -99,9 +100,7 @@ function _clearIndicator() {
 
 /** 只读指示器只在聊天表面有意义：工作空间首页/其它 tab 下不显示。 */
 function _chatSurfaceActive() {
-  // 桥接期：定义于 app-ui（渲染入口域收敛时改 import）
-  if (typeof window.isChatSurfaceActive === 'function') return window.isChatSurfaceActive() !== false;
-  return true;
+  return isChatSurfaceActive() !== false;
 }
 
 /**

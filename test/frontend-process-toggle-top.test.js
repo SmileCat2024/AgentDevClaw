@@ -93,9 +93,7 @@ async function withView(roles, fn) {
     syncCollapseStates() {},
     syncRowCollapseState() {},
     settleAllRowCollapseStates() {},
-    isChatSurfaceActive: () => true,
     notifyChatViewportMutation() {},
-    shouldRenderWorkspaceSurface: () => false,
     ensureChatRuntimeIndicator() {},
     // 全量渲染入口（生产：chat-renderer 的 render）；本用例只计数。
     render: () => { counters.fullRenders += 1; },

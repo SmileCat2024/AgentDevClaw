@@ -491,8 +491,6 @@ async function withMutationCase(fn) {
       marked: { Renderer: class { constructor() {} }, setOptions() {}, parse: (value) => String(value ?? '') },
       updateChatProcessToggle: () => {},
       // 本用例站在聊天表面：视口域的判定按此固定（生产由 app-ui 按表面状态给出）。
-      isChatSurfaceActive: () => true,
-      shouldRenderWorkspaceSurface: () => false,
       // 基座把 rAF 关掉（首屏用例不需要帧）；视口结算走 rAF，这里接回最小帧。
       requestAnimationFrame: (callback) => setTimeout(() => callback(Date.now()), 0),
       cancelAnimationFrame: (id) => clearTimeout(id),
@@ -664,8 +662,6 @@ test('context bar renders one supplied session view snapshot', async () => {
   await withP2EsmCase({
     globals: {
       document: documentStub,
-      shouldRenderWorkspaceSurface: () => false,
-      isChatSurfaceActive: () => false,
       getRuntimeAwareAgentRecord: () => ({ workspace_sessions: { sessions: [{}] } }),
       getCurrentRuntimeRecord: () => ({}),
       notifyChatViewportMutation: () => {},

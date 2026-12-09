@@ -42,7 +42,7 @@
  * 仍 classic 的依赖（均为 window 晚绑定，收敛批次见各定义方头注）：
  *   window.currentRuntimeAgentId / currentLanguage / readOnlyMode（app-core 桥键）
  *   window.getRuntimeContextKey / getInputSurfaceMode / _getSessionInputCacheKey
- *   window.readCurrentSessionViewState / isChatSurfaceActive / isRemoteNamespaceAgentId
+ *   window.readCurrentSessionViewState / isRemoteNamespaceAgentId
  *   window.rebindQueueProjectionForRuntime / renderPersistentInput / _renderLastCallElapsed
  *   window.syncPersistentComposerSessionCard / detachTransientInputContent /
  *   window.hidePersistentComposerCard / insertTransientInputCard
@@ -66,6 +66,7 @@ import {
 } from './p2-w2-3b-rollback-domain.js';
 import { getRuntimeContextKey } from './identity.js';
 import { readConversationVisit } from './conversation-visit.js';
+import { isChatSurfaceActive } from './workspace-surface-mode.js';
 
 // 渲染去重签名（渲染器内部状态）：声明式入口下由本模块统一维护，
 // 外部不再手动 reset（工单 037 退役 lastRenderedInputSignature 的手动协议）。
@@ -145,7 +146,7 @@ function renderInputRequests(requests = window.readCurrentSessionViewState().inp
   // 历史上误读输入容器的 scrollTop（恒 0），导致输入面重渲染时聊天视口跳回顶部。
   const chatViewport = document.getElementById('chat-container');
   const chatViewportTopBefore = chatViewport ? chatViewport.scrollTop : null;
-  const chatActive = window.isChatSurfaceActive();
+  const chatActive = isChatSurfaceActive();
   // 会话隔离重绑（契约 §7 同款）：§3 级 6 的模式判定读排队气泡投影，必须
   // 先与当前 runtime 对齐，旧会话的排队乐观态不得劫持新会话的输入面模式。
   window.rebindQueueProjectionForRuntime(window.currentRuntimeAgentId);

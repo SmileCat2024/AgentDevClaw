@@ -313,7 +313,6 @@ function buildInputGlobals(doc, state, getRuntimeAgentId) {
     t: (key) => key,
     getRuntimeContextKey: () => state.liveKey,
     _getSessionInputCacheKey: () => state.liveKey,
-    isChatSurfaceActive: () => true,
     isRemoteNamespaceAgentId: () => false,
     readCurrentSessionViewState: () => ({ inputRequests: state.requests }),
     // 会话视图 token：真实判定（session-view-commit）按字段比较——空身份 token 以
@@ -473,14 +472,11 @@ function withInputEsmCase(options, fn) {
     label: 'input-composer',
     classic: (sandbox) => {
       holder.sandbox = sandbox;
-      sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
-      sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', 'agent-1');
-      sandbox.KernelState.defineKey('orchestration', '_switchEpoch', 0);
-      // 只读态仍是桥键（生产由 app-core 注册）：用例里 ctx.readOnlyMode = true 按
-      // window 写方语义经访问器落到 agent-store owner。会话视图的两个键的真源是
-      // session-view-storage 模块（初值在它的声明里），用例只按裸名读写，由基座
-      // 在 owner 进图后接上访问器。
-      sandbox.KernelState.defineKey('agent-store', 'readOnlyMode', false);
+      // 输入面实现已静态依赖 app-core（表面判定经 workspace-surface-mode），
+      // 语言 / 运行时 id / 只读态这批桥键由 app-core 自己注册（桥键唯一注册制）：
+      // 这里不再预置，初值改在模块装载后经 owner setter 写入（见用例体）。
+      // 会话视图的两个键的真源是 session-view-storage 模块（初值在它的声明里），
+      // 用例只按裸名读写，由基座在 owner 进图后接上访问器。
       // ESM 图内的模块装载期注册动作处理器（window.ClawFW.actions）。
       sandbox.loadSource('public/src/modules/action-dispatcher.js');
       loadInputSurfaceModeEntry(sandbox);
@@ -532,6 +528,29 @@ function withInputEsmCase(options, fn) {
     // 输入面实现（P4 输入面批次起是 ESM）：composer 组件 + 常驻输入组件的桥键
     // （模式判定 / 草稿 / 渲染入口）必须先于渲染入口的调用就位。
     await c.load('public/src/modules/persistent-input.js');
+    // app-core 的桥键在 owner 进图时由它注册；初值按生产启动序经 owner setter
+    // 写入（语言 zh / 运行时 agent-1 / 非只读），之后的窗口写方仍经访问器落到
+    // 同一份模块状态。
+    const orchestration = await c.load('public/src/modules/orchestration-state.js');
+    const agentStore = await c.load('public/src/modules/agent-store-state.js');
+    const i18nEnvironment = await c.load('public/src/modules/i18n-environment-state.js');
+    orchestration.setCurrentRuntimeAgentId('agent-1');
+    agentStore.setReadOnlyMode(false);
+    i18nEnvironment.setCurrentLanguage('zh');
+    // 表面判定的真实实现注入 classic 沙箱：模式判定切片按生产的调用形状
+    // `isChatSurfaceActive()` 取用，实现与 ESM 消费方是同一份。
+    const surfaceMode = await c.load('public/src/modules/workspace-surface-mode.js');
+    c.expose('isChatSurfaceActive', surfaceMode.isChatSurfaceActive);
+    c.expose('shouldRenderWorkspaceSurface', surfaceMode.shouldRenderWorkspaceSurface);
+    // 表面形状用真实 owner 状态摆（渲染器具名 import 表面判定，读不到 window 替身）：
+    // 直接把单元记录写进 agent-store、tab 写进 render-entry-state，与生产同一份状态。
+    const renderEntry = await c.load('public/src/modules/render-entry-state.js');
+    c.expose('__setUnitRecord', (record) => {
+      agentStore.setAllAgents(record ? [record] : []);
+      agentStore.setFocusedAgentId(record ? record.id : '');
+      renderEntry.setCurrentWorkspaceTab(null);
+    });
+    c.expose('__setWorkspaceTab', (tab) => renderEntry.setCurrentWorkspaceTab(tab));
     const render = await c.load(INPUT_RENDER);
     c.expose('renderInputRequests', render.renderInputRequests);
     c.expose('notifyInputSurfaceChanged', render.notifyInputSurfaceChanged);
@@ -680,17 +699,29 @@ describe('persistent composer DOM identity (ADR-0035)', () => {
     );
     assert.ok(cardA);
 
-    // 离开输入面（非 chat surface）→ composer 隐藏但节点保留
-    ctx.isChatSurfaceActive = () => false;
+    // 离开输入面（非 chat surface）→ composer 隐藏但节点保留。表面判定是真实
+    // 模块实现（具名 import，不读 window 替身），形状靠真实状态摆：tabbed 单元停在
+    // 被动态（entry=home、无会话、当前 tab home ⇒ ensureUnitMode 不进入 chat）。
+    const tabUnit = {
+      id: 'tabbed-host', source: 'prebuilt',
+      ui: { entry: 'home', tabs: [{ id: 'home' }, { id: 'chat' }] },
+      workspace_sessions: { sessions: [] },
+    };
+    ctx.__setUnitRecord(tabUnit);
     ctx.run('renderInputRequests([])');
     assert.equal(ctx.run("document.getElementById('user-input-container').children.length > 0"), true,
       'composer element stays mounted while hidden');
     assert.equal(ctx.run("document.getElementById('user-input-container').querySelector('[data-persistent-composer]')"), cardA);
+    assert.equal(cardA.style.display, 'none',
+      'leaving the chat surface must hide (not unmount) the composer card');
 
-    // 回到 chat surface → 同一节点重新显示
-    ctx.isChatSurfaceActive = () => true;
+    // 回到 chat surface → 同一节点重新显示：同一单元存在会话且 tab 在 chat。
+    ctx.__setUnitRecord({ ...tabUnit, workspace_sessions: { sessions: [{ id: 'session-a' }] } });
+    ctx.__setWorkspaceTab('chat');
     ctx.run('renderInputRequests([])');
     assert.equal(ctx.run("document.getElementById('user-input-container').querySelector('[data-persistent-composer]')"), cardA);
+    assert.notEqual(cardA.style.display, 'none',
+      're-entering the chat surface must reshow the same composer card');
   }));
 });
 

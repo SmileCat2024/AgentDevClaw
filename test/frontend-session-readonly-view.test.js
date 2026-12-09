@@ -85,7 +85,6 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
       sandbox.resetRuntimeStatusForSwitch = () => {};
       sandbox.renderAgentList = () => { calls.agentList += 1; };
       sandbox.renderCurrentMainView = () => { calls.renders += 1; };
-      sandbox.isChatSurfaceActive = () => true;
       sandbox.toolRenderConfigs = { read: { name: 'read', render: { call: 'read-call', result: 'read-result' } } };
       sandbox.TOOL_NAMES = { read: 'Read' };
 
@@ -114,8 +113,6 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
           resetRuntimeStatusForSwitch = () => {};
           applyLanguage = () => {};
           applyTheme = () => {};
-          shouldRenderWorkspaceSurface = () => false;
-          isChatSurfaceActive = () => true;
           getRuntimeAwareAgentRecord = () => null;
           notifyChatViewportMutation = () => {};
           isRemoteNamespaceAgentId = (value) => typeof value === 'string' && value.startsWith('remote:');

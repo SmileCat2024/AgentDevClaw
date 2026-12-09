@@ -818,17 +818,6 @@ export function hasWorkspaceSessions(agent = window.getCurrentAgentRecord()) {
   return getWorkspaceSessions(agent).length > 0;
 }
 
-export function canEnterWorkspaceChat(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) return true;
-  if (window.isUiOnlyUnit(agent)) return false;
-  // A newly committed session is a valid chat target before its runtime is
-  // connected. Allow the caller to keep the chat surface mounted while startup
-  // finishes instead of falling back to the workspace home because the session
-  // list has not been refreshed yet.
-  if (typeof window.hasPendingSessionNavigation === 'function' && window.hasPendingSessionNavigation(agent)) return true;
-  return hasWorkspaceSessions(agent);
-}
 
 export function getWorkspaceFormStorageKey(agentId) {
   return `protoclaw:workspace-form:${agentId}`;
@@ -907,9 +896,9 @@ export function getWorkspaceBlockData(agent, blockId) {
 //   getPhDirectoryNavigationList / getWorkspaceFormStorageKey / getWorkspaceBlockData /
 //   updateAgentWorkspaceState 等）。
 // 无桥（唯一消费已改 import）：setPhBrowsingTarget / clearPhBrowsingTarget /
-//   getProjectLocalHostAgentId / canEnterWorkspaceChat（app-ui / workspace-blocks
-//   具名 import）；phDirIdOf / normalizePhProjectEntity / 比较与活动时间 helper
-//   为模块私有。
+//   getProjectLocalHostAgentId；phDirIdOf / normalizePhProjectEntity / 比较与活动
+//   时间 helper 为模块私有。canEnterWorkspaceChat 不在本模块：它随表面判定下沉到
+//   workspace-surface-mode（唯一实现，app-ui / workspace-blocks 具名 import 那里）。
 // 注销条件：上列剩余 classic 消费方迁移后删除对应 defineKey 并下调桥债基线。
 const bridgeApi = {
   getPathLeaf,

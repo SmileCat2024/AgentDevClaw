@@ -325,8 +325,6 @@ async function withHarness(options, fn) {
       clearTimeout: (id) => clearTimeout(id),
     }),
     CSS: { supports: () => true }, // chat-row-visibility 能力探测
-    isChatSurfaceActive: () => true,
-    shouldRenderWorkspaceSurface: () => false,
     // 以下是仍需晚绑定的 classic 宿主函数；渲染依赖（markdown-utils /
     // template-engine / message-timeline / tool-progress）已由 chat-renderer 静态
     // import，夹具不再为它们留桩。

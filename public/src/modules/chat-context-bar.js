@@ -15,10 +15,10 @@
  *   - 已迁 ESM 直接 import：转义（escapeHtml）、时间格式化（time-format-host）、
  *     聊天表面状态（chatSurface.followLatestEnabled）、DOM 引用
  *     （domRefs.container）、语言（getCurrentLanguage）、编排状态
- *     （currentRuntimeAgentId）。
+ *     （currentRuntimeAgentId）、表面判定（workspace-surface-mode 的
+ *     shouldRenderWorkspaceSurface / isChatSurfaceActive）。
  *   - 仍 classic 的显式 window 晚绑定（均为运行期调用，行尾注明定义域）：
  *     `readCurrentSessionViewState`（session-view-state）、
- *     `shouldRenderWorkspaceSurface` / `isChatSurfaceActive` /
  *     `getRuntimeAwareAgentRecord`（app-ui）、`notifyChatViewportMutation`
  *     （chat-viewport）、`getCurrentHostAgentRecord`（app-main）、
  *     `ClawToast`（toast-notify 挂在 window 上的同一对象）、
@@ -45,6 +45,7 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 import { getActiveSessionId, getRuntimeWorkspaceSessionId } from './identity.js';
 import { domRefs } from './p2-bootstrap-dom.js';
 import { chatSurface } from './p2-bootstrap-chat-surface.js';
+import { isChatSurfaceActive, shouldRenderWorkspaceSurface } from './workspace-surface-mode.js';
 
 export function updateChatContextBar(viewState = window.readCurrentSessionViewState()) {
   let bar = document.getElementById('chat-context-bar');
@@ -53,7 +54,7 @@ export function updateChatContextBar(viewState = window.readCurrentSessionViewSt
   let wasHidden = bar.classList.contains('hidden');
 
   // 跟 chat-process-toggle 同一逻辑：非聊天界面时隐藏
-  if (window.shouldRenderWorkspaceSurface()) {
+  if (shouldRenderWorkspaceSurface()) {
     bar.classList.add('hidden');
     if (!wasHidden && typeof window.notifyChatViewportMutation === 'function') {
       window.notifyChatViewportMutation({
@@ -176,7 +177,7 @@ export function updateChatContextBar(viewState = window.readCurrentSessionViewSt
   if ((prevHtml !== bar.innerHTML || wasHidden !== bar.classList.contains('hidden')) && typeof window.notifyChatViewportMutation === 'function') {
     window.notifyChatViewportMutation({
       reason: 'context-bar',
-      shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+      shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
       preserveTop: chatSurface.followLatestEnabled ? null : domRefs.container.scrollTop,
       forceSnap: false,
       allowChase: false,

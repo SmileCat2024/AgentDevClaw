@@ -141,7 +141,7 @@ import './input-render.js'; // 桥 notifyInputSurfaceChanged ← session-view-st
 // chat-viewport / chat-renderer / workspace-blocks / assembly-* / debug-* 等已迁
 // 域，排在它们之后求值可保持「先注册域状态、后注册消费方桥」的既有次序。
 // 装载期消费方 workspace-surface-host 在同一相内随后求值（具名 import）。
-import '../app-ui.js'; // 桥 domain app-ui（19 键）；createWorkspaceSurfaceHost ← workspace-surface-host
+import '../app-ui.js'; // 桥 domain app-ui（14 键）；createWorkspaceSurfaceHost ← workspace-surface-host
 import './workspace-surface-host.js'; // 导航宿主装配（求值期取 app-ui 的 createWorkspaceSurfaceHost）
 
 // ═══ P2 段（原 p2-entry.js）═══

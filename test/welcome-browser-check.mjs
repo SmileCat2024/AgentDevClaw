@@ -74,7 +74,6 @@ try {
   });
   await page.evaluate(() => {
     window.t = (key) => key;
-    window.isChatSurfaceActive = () => true;
     window.normalizeAgentIdentity = (value) => String(value || '').trim();
     window.setInterval = () => 0;
     // 会话草稿缓存键（生产由 app-main 的桥键提供，本夹具不跑编排域）。

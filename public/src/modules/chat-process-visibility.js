@@ -37,9 +37,11 @@
  *     applyProcessDistance / clearProcessDistance / precomputeViewportIdx）、
  *     渲染签名（render-entry-state 的 setLastRenderedChatSig）、消息存储
  *     （currentMessages）。
+ *   - 已迁 ESM 直接 import：表面判定（workspace-surface-mode 的
+ *     isChatSurfaceActive）。
  *   - 仍 classic 的显式 window 晚绑定（原实现同为运行期调用）：
  *     `updateChatProcessToggle`（input-helpers）、`syncCollapseStates` /
- *     `render`（chat-renderer）、`isChatSurfaceActive`（app-ui）、
+ *     `render`（chat-renderer）、
  *     `notifyChatViewportMutation`（chat-viewport）、
  *     `ensureChatRuntimeIndicator`（runtime-status，原实现带 `typeof` 守卫，
  *     此处保留）。
@@ -54,6 +56,7 @@ import {
 import { setLastRenderedChatSig } from './render-entry-state.js';
 import { currentMessages } from './session-view-storage.js';
 import { activeProcessPreferenceKey } from './chat-process-preference.js';
+import { isChatSurfaceActive } from './workspace-surface-mode.js';
 
 // 可编辑对话的选择已经落在该对话的记录里（chatSurface 的 setter 写对话键，页面内
 // 有效），这里只维护没有可编辑对话的视图（只读浏览等）沿用的全局持久化偏好——
@@ -206,7 +209,7 @@ export function toggleChatProcessVisibility() {
   // 桥接期：定义域 chat-viewport（视口域收敛时改 import）。
   window.notifyChatViewportMutation({
     reason: 'process-toggle',
-    shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+    shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
     forceSnap: true,
     allowChase: false,
   });

@@ -182,8 +182,6 @@ async function withSandbox(fn, { presets = DEFAULT_PRESETS, channels = DECLARED_
       getActiveWorkspaceSessionId: () => 'sess-1',
       getRuntimeAwareAgentRecord: () => ({ id: 'host-agent' }),
       formatPresetDisplayName: (name) => name,
-      shouldRenderWorkspaceSurface: () => false,
-      isChatSurfaceActive: () => true,
       notifyChatViewportMutation() {},
       followLatestEnabled: false,
       container: { scrollTop: 0 },

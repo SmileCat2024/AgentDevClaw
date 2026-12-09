@@ -31,13 +31,11 @@
  */
 import { t } from './i18n.js';
 import { getHostSelectedSessionId, getRuntimeBoundSessionId } from './modules/identity.js';
-import { readConversationVisit } from './modules/conversation-visit.js';
 import { escapeHtml } from './modules/markdown-utils.js';
 import { getCurrentLanguage } from './modules/i18n-environment-state.js';
 import { allAgents, expandedProjectIds, focusedAgentId, readOnlyMode,
   setFocusedAgentId, setReadOnlyMode } from './modules/agent-store-state.js';
 import { currentRuntimeAgentId, setCurrentRuntimeAgentId } from './modules/orchestration-state.js';
-import { currentMessages } from './modules/session-view-storage.js';
 import {
   activeFeaturePanel,
   currentWorkspaceTab,
@@ -129,7 +127,17 @@ import {
 } from './modules/assembly-data.js';
 import { getSavedAssemblyConfigs } from './modules/assembly-actions.js';
 import { getWorkspaceSessions } from './modules/session-ui.js';
-import { canEnterWorkspaceChat, getAgentWorkspaceState } from './modules/project-data.js';
+import { getAgentWorkspaceState } from './modules/project-data.js';
+import {
+  canEnterWorkspaceChat,
+  ensureUnitMode,
+  getDefaultUnitMode,
+  getPassiveWorkspaceSurfaceMode,
+  getUnitPreferenceKey,
+  getUnitTabs,
+  isChatSurfaceActive,
+  shouldRenderWorkspaceSurface,
+} from './modules/workspace-surface-mode.js';
 import { renderWorkspaceSessionList } from './modules/session-list-render.js';
 import { adoptPhHomeRenderRecord, takePhHomeProjectionRecord } from './modules/ph-home-projection-record.js';
 import { tryPhHomeVolatileUpdate } from './modules/ph-home-live-update.js';
@@ -236,16 +244,6 @@ export function upsertConnectedAgent(agent) {
   return nextAgent;
 }
 
-export function getUnitPreferenceKey(agent = window.getCurrentAgentRecord()) {
-  if (!agent) return null;
-  return agent.source === 'prebuilt' ? agent.id : (agent.id || null);
-}
-
-function getPreferredUnitMode(agent = window.getCurrentAgentRecord()) {
-  const key = getUnitPreferenceKey(agent);
-  return key ? (unitModePreferences[key] || null) : null;
-}
-
 export function setPreferredUnitMode(mode, agent = window.getCurrentAgentRecord()) {
   // Same conversation, different tab: the reading position is committed on the
   // way out and restored on the way back — the same two actions navigation uses.
@@ -284,85 +282,6 @@ export function refreshVisibleWorkspacePanelData(agent = window.getCurrentAgentR
     if (!shouldRenderBlock(block)) continue;
     window.ClawHost.blocks.refresh(block?.type);
   }
-}
-
-export function getPassiveWorkspaceSurfaceMode(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  const tabs = getUnitTabs(agent);
-  const nonChatTabs = tabs.filter((tab) => tab.id !== 'chat');
-  if (ui?.entry && ui.entry !== 'chat' && nonChatTabs.some((tab) => tab.id === ui.entry)) {
-    return ui.entry;
-  }
-  return nonChatTabs[0]?.id || 'home';
-}
-
-export function getDefaultUnitMode(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) return 'chat';
-  if (window.isTablessHostSurface(agent)) {
-    if (readOnlyMode || currentRuntimeAgentId) {
-      return 'chat';
-    }
-    return getPassiveWorkspaceSurfaceMode(agent);
-  }
-  const canEnterChat = canEnterWorkspaceChat(agent);
-  const tabs = getUnitTabs(agent);
-  const fallbackTab = tabs[0]?.id || 'home';
-  const preferred = getPreferredUnitMode(agent);
-  if (preferred) {
-    if (preferred === 'chat') {
-      if (canEnterChat) {
-        return 'chat';
-      }
-      return fallbackTab === 'chat' && !canEnterChat ? 'home' : fallbackTab;
-    }
-    if (tabs.some((tab) => tab.id === preferred)) {
-      return preferred;
-    }
-  }
-  if (currentMessages.length > 0 && ui.entry !== 'home' && canEnterChat) {
-    return 'chat';
-  }
-  if (ui.entry === 'chat' && canEnterChat) {
-    return 'chat';
-  }
-  if (tabs.some((tab) => tab.id === ui.entry)) {
-    return ui.entry;
-  }
-  return fallbackTab;
-}
-
-export function ensureUnitMode(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) {
-    setCurrentWorkspaceTab(null);
-    return null;
-  }
-
-  if (window.isTablessHostSurface(agent)) {
-    setCurrentWorkspaceTab(isChatSurfaceActive(agent)
-      ? 'chat'
-      : getPassiveWorkspaceSurfaceMode(agent));
-    return currentWorkspaceTab;
-  }
-
-  if (!currentWorkspaceTab) {
-    setCurrentWorkspaceTab(getDefaultUnitMode(agent));
-  }
-
-  if (currentWorkspaceTab === 'chat' && !canEnterWorkspaceChat(agent)) {
-    setCurrentWorkspaceTab(getPassiveWorkspaceSurfaceMode(agent));
-  }
-
-  return currentWorkspaceTab;
-}
-
-export function getUnitTabs(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  const tabs = Array.isArray(ui?.tabs) ? ui.tabs : [];
-  return tabs
-    .map((tab) => typeof tab === 'string' ? { id: tab, label: tab } : tab)
-    .filter((tab) => tab && tab.id);
 }
 
 function getUnitTabLabel(tab) {
@@ -520,36 +439,6 @@ export function getRuntimeAwareAgentName() {
 // ── QQBot Config Data -> modules/im-ui.js ──
 
 // ── IM Workspace Data -> modules/im-ui.js ──
-
-export function shouldRenderWorkspaceSurface(agent = window.getCurrentAgentRecord()) {
-  if (ownsConversationSurface(agent)) return false;
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) {
-    return false;
-  }
-
-  if (window.isTablessHostSurface(agent)) {
-    return !isChatSurfaceActive(agent);
-  }
-
-  const mode = ensureUnitMode(agent);
-  return mode && mode !== 'chat';
-}
-
-function ownsConversationSurface(agent) {
-  const visit = readConversationVisit();
-  return !!visit && (!agent || agent.id === visit.agentId);
-}
-
-export function isChatSurfaceActive(agent = window.getCurrentAgentRecord()) {
-  if (ownsConversationSurface(agent)) return true;
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) return true;
-  if (window.isTablessHostSurface(agent)) {
-    return !!(readOnlyMode || currentRuntimeAgentId || window.hasPendingSessionNavigation(agent));
-  }
-  return ensureUnitMode(agent) === 'chat';
-}
 
 // ── Workspace Block Rendering → modules/workspace-blocks.js ──
 
@@ -2455,13 +2344,13 @@ window.ClawFW.actions.registerMany({
 // 逐键消费面（grep public/ 核过）：
 //   renderCurrentMainView              ← app-main / app-core / claw-host / 63 文件（classic + window）
 //   resetRuntimeBackedSurfaceState     ← app-core / app-main（classic）+ agent-data-loader / workspace-actions
-//   shouldRenderWorkspaceSurface       ← app-main（classic）+ chat-* / input-helpers / workspace-docset
-//   isChatSurfaceActive                ← app-main（classic）+ chat-renderer / chat-viewport / 输入面
+//   （shouldRenderWorkspaceSurface / isChatSurfaceActive / ensureUnitMode 已随
+//     workspace-surface-mode 下沉注销：消费方全部改具名 import，public/ 内
+//     window 回取与内联调用归零）
 //   setPreferredUnitMode               ← app-main / claw-host（classic）+ 会话切换 / 装配动作
 //   saveCurrentWorkspaceSurfaceScroll  ← app-main（classic）+ workspace-actions / session-readonly-view
 //   getRuntimeAwareAgentRecord / Name  ← input-model-switcher 裸调、chat-context-bar / debug-overview（window）
 //   upsertConnectedAgent               ← session-dialogs / session-mutation / trim-page / workspace-actions
-//   ensureUnitMode                     ← workspace-docset
 //   renderWorkspaceSurface             ← ph-project-actions
 //   renderAssemblyWorkbenchStageFlow   ← workspace-blocks
 //   renderFWList / renderFWDetail      ← fw-config-panel / model-preset-cache
@@ -2476,14 +2365,11 @@ const bridgeApi = {
   createWorkspaceSurfaceHost,
   renderCurrentMainView,
   resetRuntimeBackedSurfaceState,
-  shouldRenderWorkspaceSurface,
-  isChatSurfaceActive,
   setPreferredUnitMode,
   saveCurrentWorkspaceSurfaceScroll,
   getRuntimeAwareAgentRecord,
   getRuntimeAwareAgentName,
   upsertConnectedAgent,
-  ensureUnitMode,
   renderWorkspaceSurface,
   renderAssemblyWorkbenchStageFlow,
   renderFWList,

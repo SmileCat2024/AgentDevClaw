@@ -41,6 +41,7 @@ import {
   clearRecapForNewMessage as clearRecapStateForNewMessage,
 } from './p2-w2-3a-recap-state.js';
 import { getActiveWorkspaceSessionId } from './identity.js';
+import { isChatSurfaceActive } from './workspace-surface-mode.js';
 
 // ── Recap (离开摘要) ──────────────────────────────────────────────
 // 当用户切走离开当前会话（切到别的 agent/session/workspace 视图）超过阈值后
@@ -139,7 +140,7 @@ export function _renderRecapHint() {
 
   const existing = container.querySelector('.recap-hint');
 
-  if (!currentRecapText || !window.isChatSurfaceActive()) {
+  if (!currentRecapText || !isChatSurfaceActive()) {
     if (existing) {
       existing.remove();
       window._cleanupInputMetaBar(container);
@@ -198,7 +199,7 @@ export function _renderRecapHint() {
 // When they return to a session after being away >= threshold, trigger recap.
 export function _trackRecapSessionPresence() {
   if (RECAP_DISABLED) return;
-  if (!window.isChatSurfaceActive()) return;
+  if (!isChatSurfaceActive()) return;
   // 桥接期：_getSessionInputCacheKey 定义于 app-main（classic）
   const sessionKey = window._getSessionInputCacheKey();
   if (!sessionKey) return;
@@ -217,7 +218,7 @@ export function _trackRecapSessionPresence() {
 
 // ── 以下为仍未迁移的 classic 依赖（调用时点晚绑定）──────────────────────
 // isRuntimeCalling  （runtime-status，W2-2 后续批次转 ESM）
-// isChatSurfaceActive（app-ui，渲染入口域收敛时改 import）
+// （isChatSurfaceActive 已迁 ESM：workspace-surface-mode 具名 import）
 // _ensureInputMetaBar / _cleanupInputMetaBar（persistent-input，classic）
 
 window.KernelState.defineKey('recap-hint', '_maybeFetchRecap', _maybeFetchRecap);

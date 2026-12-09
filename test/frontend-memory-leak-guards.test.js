@@ -256,8 +256,6 @@ async function createEvictionSandbox(fn) {
     // captureChatViewportAnchor requires an active chat surface and non-follow
     // mode to persist a (pixel) anchor per context key.
     globals: {
-      isChatSurfaceActive: () => true,
-      shouldRenderWorkspaceSurface: () => false,
     },
   }, async (c) => {
     const viewport = await c.load('public/src/modules/chat-viewport.js');

@@ -1,6 +1,5 @@
 /* global window, document, currentRuntimeAgentId: writable, focusedAgentId: writable, allAgents: writable,
-  applySessionViewPatch, updateNotificationStatus, resolveInputSurfaceMode, readInputSurfaceModeState,
-  readCurrentSessionViewState, isChatSurfaceActive */
+  applySessionViewPatch, updateNotificationStatus */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -86,7 +85,6 @@ try {
       allAgents = [{ id: 'fixture', source: 'prebuilt', runtime_session_id: 'wakeup-runtime',
         active_workspace_session_id: 'session-1' }];
       window.t = (key) => key;
-      window.isChatSurfaceActive = () => true;
       window.normalizeAgentIdentity = (id) => String(id || '').trim();
       window._getSessionInputCacheKey = () => 'fixture/session-1';
       window.setInterval = () => 0;
@@ -124,8 +122,6 @@ try {
     });
     await page.evaluate(() => {
       window.ensureChatRuntimeIndicator = () => {};
-      window.getInputSurfaceMode = (requests = readCurrentSessionViewState().inputRequests) =>
-        resolveInputSurfaceMode(readInputSurfaceModeState(requests, isChatSurfaceActive()));
       // Identity changes intentionally clear old session data; hydrate the lease
       // only after establishing the selected session, as the real loader does.
       applySessionViewPatch({ identity: { agentId: 'fixture', sessionId: 'session-1' } });

@@ -140,8 +140,6 @@ test('clicking the conversation navigation cancels follow-latest before jumping'
     currentMessages: [{ role: 'user', content: 'target' }],
     t: (key) => key,
     escapeHtml: (value) => String(value),
-    isChatSurfaceActive: () => true,
-    shouldRenderWorkspaceSurface: () => false,
     MutationObserver: class { observe() {} disconnect() {} },
     ResizeObserver: class { observe() {} disconnect() {} },
   };

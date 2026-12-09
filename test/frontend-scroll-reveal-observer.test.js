@@ -232,8 +232,6 @@ async function withBench(options, fn) {
     MutationObserver: rig.FakeMutationObserver,
     escapeHtml: s => s,
     t: (a) => a,
-    isChatSurfaceActive: () => true,
-    shouldRenderWorkspaceSurface: () => false,
   };
   return withP2EsmCase({
     classic: (sandbox) => {

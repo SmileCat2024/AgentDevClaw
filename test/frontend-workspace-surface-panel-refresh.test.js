@@ -52,10 +52,12 @@ const selectSurfaceSource = sourceBetween(
   'function upsertConnectedAgent(',
 ).replace(/^export /gm, '');
 // 片段二：面板刷新分发（按 block 可见性查 ClawHost refresher 表）。
+// 终点取紧随其后的下一个文件级声明（tab 标签本地化助手）；表面判定的辅助
+// 函数已下沉到 workspace-surface-mode，不再是这里的切片界标。
 const refresherSource = sourceBetween(
   uiSource,
   'function refreshVisibleWorkspacePanelData',
-  'function getPassiveWorkspaceSurfaceMode(',
+  'function getUnitTabLabel(',
 ).replace(/^export /gm, '');
 
 
@@ -248,16 +250,11 @@ async function surfaceCase({
   const allAgents = detailLoaded ? [agent] : [{ ...agent, ui: undefined }];
   return withP2EsmCase({
     classic: (sandbox) => {
-      // 状态（导航编排读写）。currentWorkspaceTab 走真实桥：classic 侧写入经
-      // 访问器转发进 render-entry 状态 owner，ESM 侧读到同一个值。
-      sandbox.KernelState.defineKey('render-entry', 'currentWorkspaceTab', 'chat');
-      // agent-store 的两个状态键（生产由 app-core 注册初值、ESM owner 认领）：
-      // 侧栏渲染域在模块相读 allAgents 做签名与投影。
-      sandbox.KernelState.defineKey('agent-store', 'allAgents', allAgents);
-      sandbox.KernelState.defineKey('agent-store', 'focusedAgentId', agent.id);
-      sandbox.focusedAgentId = agent.id;
-      sandbox.currentRuntimeAgentId = currentRuntimeAgentId;
-      sandbox.readOnlyMode = false;
+      // 状态（导航编排读写）不再在 classic 相手工 defineKey：workspace-blocks 经
+      // workspace-surface-mode 静态依赖 app-core，app-core 进图后自己注册
+      // agent-store / orchestration / render-entry 的桥键（注册行唯一注册制，
+      // 抢注会撞车）。初值改由用例体在整图装载后经状态 owner 的 setter 写入，
+      // 与生产启动序同形。
       sandbox.currentWorkspaceArtifactDetail = null;
       sandbox.currentWorkspaceDocsetDetail = null;
       sandbox.currentProjectDocsetOpen = false;
@@ -336,6 +333,17 @@ async function surfaceCase({
   }, async (c) => {
     const { createWorkspaceSurface } = await c.load(WORKSPACE_SURFACE);
     const { shouldRenderBlock } = await c.load(WORKSPACE_BLOCKS);
+    // 真实状态初值（整图装载后写：app-core 进图时会注册这些桥键并覆盖 classic 相
+    // 的同名数据属性，提前写会被冲掉）。
+    const agentStore = await c.load('public/src/modules/agent-store-state.js');
+    const orchestration = await c.load('public/src/modules/orchestration-state.js');
+    const renderEntry = await c.load('public/src/modules/render-entry-state.js');
+    agentStore.setAllAgents(allAgents);
+    agentStore.setFocusedAgentId(agent.id);
+    agentStore.setReadOnlyMode(false);
+    orchestration.setCurrentRuntimeAgentId(currentRuntimeAgentId);
+    renderEntry.setCurrentWorkspaceTab('chat');
+    renderEntry.setUnitModePreferences({});
     // classic 片段的裸标识符 shouldRenderBlock 解析到沙箱全局：交给真实命名导出。
     c.expose('shouldRenderBlock', shouldRenderBlock);
     // 详情加载的宿主入口是内核桥键 loadAgentDetail（agent-loader 域，已迁 ESM）。

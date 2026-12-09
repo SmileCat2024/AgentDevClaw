@@ -157,8 +157,8 @@ async function withSignatureCase(fn) {
   return withP2EsmCase({
     classic: (sandbox) => {
       prepareClassicSandbox(sandbox);
-      // app-ui（P4 T2 末件）已迁 ESM：被渲染链调用的 shouldRenderWorkspaceSurface /
-      // isChatSurfaceActive 等桥键由它在模块相注册，classic 链不再提供。
+      // app-ui（P4 T2 末件）已迁 ESM：渲染链其余宿主键由它在模块相注册，
+      // classic 链不再提供（表面判定另由 workspace-surface-mode 具名 import）。
       prepareEsmModules(sandbox, APP_UI_DOMAIN);
     },
     globals: {

@@ -1233,7 +1233,8 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 
 | 职责 | 文件 |
 |---|---|
-| `renderCurrentMainView`、`renderWorkspaceSurface`、`resetRuntimeBackedSurfaceState`、`shouldRenderWorkspaceSurface`、`selectWorkspaceSurface`、`restoreWorkspaceSurfaceAfterMount`（挂载后恢复唯一入口） | `public/src/app-ui.js` |
+| `renderCurrentMainView`、`renderWorkspaceSurface`、`resetRuntimeBackedSurfaceState`、`selectWorkspaceSurface`、`restoreWorkspaceSurfaceAfterMount`（挂载后恢复唯一入口） | `public/src/app-ui.js` |
+| 表面判定与单元模式解析：`shouldRenderWorkspaceSurface` / `isChatSurfaceActive` / `ensureUnitMode` / `canEnterWorkspaceChat` 及 tab、默认、偏好 helper（查询对 tabbed 单元会同步校正 `currentWorkspaceTab`，不是纯读） | `modules/workspace-surface-mode.js` |
 | 悬浮导航条 pinned 派生态幂等同步（`syncProjectBarPinned`）、定型窗口、跟随滚动 | `modules/chat-scroll.js` |
 | 首页易变字段就地更新（diff / DOM 应用 / 裁决编排，§12k R2） | `modules/ph-home-live-update.js` |
 | PH 首页投影记录槽（发布 / 重置 / 取走 / 采纳） | `modules/ph-home-projection-record.js` |

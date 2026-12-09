@@ -14,11 +14,14 @@
  *     求值期等价重建的 DOM 引用（原 app-core 顶层 const）；
  *   - `window.createP2BootstrapChatSurfaceHost()`：跟随开关 / 滚动抑制标志的
  *     宿主适配（p2-bootstrap-chat-surface）；
- *   - 视口域同步入口（isChatSurfaceActive / shouldRenderWorkspaceSurface /
- *     registerManualScrollIntent / isNearBottom / setFollowLatest /
+ *   - 视口域同步入口（registerManualScrollIntent / isNearBottom / setFollowLatest /
  *     hasRecentManualScrollIntent）与浏览器全局（WheelEvent / Element /
  *     navigator / getComputedStyle）：模块经 window 晚绑定调用，用例在
  *     window 上按用例替换。
+ *   - 表面判定（isChatSurfaceActive / shouldRenderWorkspaceSurface）已下沉到
+ *     workspace-surface-mode 并被具名 import：用例改经真实状态
+ *     （agent-store-state 的 allAgents / focusedAgentId）把它摆成要的形状，
+ *     不在 window 上盖替身。
  * 每个用例一张独立 ESM 图（模块私有恢复标记不跨用例），case 结束自动回收。
  */
 
@@ -110,13 +113,29 @@ async function withChatScroll(opts, fn) {
       navigator: { userAgent: opts.userAgent ?? '' },
       getComputedStyle: () => ({ overflowY: opts.overflowY ?? 'auto', paddingTop: '0px' }),
       createP2BootstrapChatSurfaceHost: () => surface,
-      isChatSurfaceActive: opts.isChatSurfaceActive ?? (() => false),
-      shouldRenderWorkspaceSurface: () => false,
       registerManualScrollIntent: opts.registerManualScrollIntent ?? (() => {}),
     },
   }, async (c) => {
     const module = await c.load(CHAT_SCROLL);
     const view = await c.load('public/src/modules/ctx-menu-view.js');
+    // 表面判定已具名 import（workspace-surface-mode 只读状态 owner），不再是
+    // window 桥键：用真实状态把「聊天表面是否激活」摆成用例要的形状，替身只
+    // 留在仍经 window 晚绑定的键上（registerManualScrollIntent 等）。
+    // 必须在整图装载后写状态：装载期接入的状态域访问器会按沙箱现值回写 owner。
+    const store = await c.load('public/src/modules/agent-store-state.js');
+    if (opts.chatSurfaceActive ?? false) {
+      // 解析不出单元记录 ⇒ getCurrentUnitUi 为 null ⇒ 聊天表面激活。
+      store.setAllAgents([]);
+      store.setFocusedAgentId('');
+    } else {
+      // 可解析的 tabbed 单元、当前没有可进入的会话 ⇒ ensureUnitMode 校正到 home。
+      store.setAllAgents([{
+        id: 'tabbed-host',
+        source: 'prebuilt',
+        ui: { entry: 'home', tabs: [{ id: 'home' }, { id: 'chat' }] },
+      }]);
+      store.setFocusedAgentId('tabbed-host');
+    }
     return fn({ c, module, container, surface, view, ctxMenu });
   });
 }
@@ -136,7 +155,7 @@ describe('chat-scroll: native wheel and resume recovery', () => {
   it('ordinary wheel stays passive and interrupts follow without reading target geometry', async () => {
     const intents = [];
     await withChatScroll({
-      userAgent: 'Chrome/140.0', isChatSurfaceActive: () => true,
+      userAgent: 'Chrome/140.0', chatSurfaceActive: true,
       registerManualScrollIntent: options => intents.push(options),
     }, ({ c, container }) => {
       c.window.getComputedStyle = () => { throw new Error('Unexpected target layout read'); };
@@ -150,7 +169,7 @@ describe('chat-scroll: native wheel and resume recovery', () => {
   it('wheel closes the open ctx menu through the real ctx-menu-view', async () => {
     // 菜单打开 / 关闭与动作目标是 ctx-menu-view 的同一份状态；滚轮关闭必须真的
     // 落到它（而不是某个 window 替身），否则菜单会在滚动后仍停在屏幕上。
-    await withChatScroll({ userAgent: 'Chrome/140.0', isChatSurfaceActive: () => true },
+    await withChatScroll({ userAgent: 'Chrome/140.0', chatSurfaceActive: true },
       ({ container, view, ctxMenu }) => {
         view.showCtxMenu(10, 20, [{ label: '重命名', action: 'rename' }], { role: 'session', ns: 'ph', id: 's1' });
         assert.equal(ctxMenu.classList.contains('open'), true, '前置：菜单已打开');
@@ -161,7 +180,7 @@ describe('chat-scroll: native wheel and resume recovery', () => {
   });
 
   it('Chrome recovery leaves nested scrolling and zoom alone, then compensates only once', async () => {
-    await withChatScroll({ userAgent: 'Chrome/140.0', isChatSurfaceActive: () => true },
+    await withChatScroll({ userAgent: 'Chrome/140.0', chatSurfaceActive: true },
       ({ c, module, container }) => {
         const nested = Object.assign(new c.window.Element(), {
           parentElement: container, scrollHeight: 500, clientHeight: 100, scrollTop: 20,
@@ -180,7 +199,7 @@ describe('chat-scroll: native wheel and resume recovery', () => {
   });
 
   it('Edge resume never installs a blocking wheel listener', async () => {
-    await withChatScroll({ userAgent: 'Chrome/140.0 Edg/140.0', isChatSurfaceActive: () => true },
+    await withChatScroll({ userAgent: 'Chrome/140.0 Edg/140.0', chatSurfaceActive: true },
       ({ module, container }) => {
         module.markChatPageResumed();
         assert.ok([...container.listeners.get('wheel').values()].every(o => o.passive));
@@ -576,7 +595,7 @@ describe('chat-scroll: shouldUseManualWheelScroll', () => {
 
   it('returns true once after markChatPageResumed sets recovery flag', async () => {
     const ua = 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36';
-    await withChatScroll({ userAgent: ua, isChatSurfaceActive: () => true }, ({ module }) => {
+    await withChatScroll({ userAgent: ua, chatSurfaceActive: true }, ({ module }) => {
       // Set the recovery flag via markChatPageResumed
       module.markChatPageResumed();
       // First call should return true and consume the flag
@@ -586,7 +605,7 @@ describe('chat-scroll: shouldUseManualWheelScroll', () => {
 
   it('resets flag after returning true (second call returns false)', async () => {
     const ua = 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36';
-    await withChatScroll({ userAgent: ua, isChatSurfaceActive: () => true }, ({ module }) => {
+    await withChatScroll({ userAgent: ua, chatSurfaceActive: true }, ({ module }) => {
       module.markChatPageResumed();
       assert.equal(module.shouldUseManualWheelScroll(), true);
       // Flag consumed — second call without re-marking should return false
@@ -595,7 +614,7 @@ describe('chat-scroll: shouldUseManualWheelScroll', () => {
   });
 
   it('markChatPageResumed does not set flag when not Chrome', async () => {
-    await withChatScroll({ userAgent: 'Firefox/120.0', isChatSurfaceActive: () => true }, ({ module }) => {
+    await withChatScroll({ userAgent: 'Firefox/120.0', chatSurfaceActive: true }, ({ module }) => {
       module.markChatPageResumed();
       assert.equal(module.shouldUseManualWheelScroll(), false);
     });
@@ -603,7 +622,7 @@ describe('chat-scroll: shouldUseManualWheelScroll', () => {
 
   it('markChatPageResumed does not set flag when chat surface is inactive', async () => {
     const ua = 'Mozilla/5.0 Chrome/120.0.0.0 Safari/537.36';
-    await withChatScroll({ userAgent: ua, isChatSurfaceActive: () => false }, ({ module }) => {
+    await withChatScroll({ userAgent: ua, chatSurfaceActive: false }, ({ module }) => {
       module.markChatPageResumed();
       assert.equal(module.shouldUseManualWheelScroll(), false);
     });

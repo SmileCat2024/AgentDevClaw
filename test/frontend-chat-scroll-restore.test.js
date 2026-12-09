@@ -247,8 +247,6 @@ async function withHandoffHarness({ cache = {}, hostId = HOST_ID } = {}, fn) {
     // chat-row-visibility（chat-viewport 的 import 链）读 domRefs.container。
     createP2BootstrapDomHost: () => ({ container }),
 
-    isChatSurfaceActive: () => true,
-    shouldRenderWorkspaceSurface: () => false,
     escapeHtml: (value) => String(value),
     t: (key) => key,
 
@@ -319,9 +317,9 @@ async function withHandoffHarness({ cache = {}, hostId = HOST_ID } = {}, fn) {
   return withP2EsmCase({
     classic: (sandbox) => {
       // 计时器 / rAF 已在 globals 里（沙箱与主 realm 同一份队列）。
-      // 本夹具不装载 app-core，但模块从这两个域读状态：按 app-core 同款初值与
-      // 访问器注册，classic 侧裸读写语义不变（写点落在桥 / storage 上）。
-      sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', fakeGlobals.currentRuntimeAgentId ?? null);
+      // 视口域现在静态依赖 app-core（表面判定经 workspace-surface-mode），
+      // `currentRuntimeAgentId` 的桥键由 app-core 自己注册：这里不能再手工
+      // defineKey（同键重复注册会抛错），初值改在模块装载后经 owner setter 写入。
       // 视口状态字段：classic 侧裸读写与 chatSurface 宿主共用 viewportState bag。
       for (const key of Object.keys(viewportState)) {
         Object.defineProperty(sandbox, key, {
@@ -343,6 +341,10 @@ async function withHandoffHarness({ cache = {}, hostId = HOST_ID } = {}, fn) {
     refs.viewport = viewport;
     const sandbox = c.window;
     refs.window = sandbox;
+    // 生产里这一步是启动事务选中的运行时；视口域经 owner 活绑定读它，写入口仍
+    // 是桥键（switchAgent 的宿主 shim 写 `currentRuntimeAgentId`）。
+    const orchestration = await c.load('public/src/modules/orchestration-state.js');
+    orchestration.setCurrentRuntimeAgentId(fakeGlobals.currentRuntimeAgentId ?? null);
     // 会话视图消息的真源是 session-view-storage 模块：夹具经这一份实例读写
     // 消息，用例改消息走 c.injectState('session-view-storage', 'currentMessages', …)。
     refs.storage = await c.load('public/src/modules/session-view-storage.js');
@@ -601,7 +603,7 @@ test('a save that lands after the conversation changed writes nothing', async ()
 });
 
 test('a commit while the workspace surface is showing keeps the existing record', async () => {
-  await withHandoffHarness({}, (h) => {
+  await withHandoffHarness({}, async (h) => {
     h.layOutRows(20);
     h.openConversation('sess-A');
     h.viewport.openChatReadingPosition('sess-A');
@@ -609,14 +611,20 @@ test('a commit while the workspace surface is showing keeps the existing record'
     h.viewport.commitChatReadingPosition();
 
     // 首页在前台时屏幕上没有这个对话的正文：提交不得覆盖已有记录。
-    const globals = h.sandbox;
-    globals.shouldRenderWorkspaceSurface = () => true;
-    try {
-      h.container.scrollTop = 0;
-      h.viewport.commitChatReadingPosition();
-    } finally {
-      globals.shouldRenderWorkspaceSurface = () => false;
-    }
+    // 真实状态：焦点落在另一个 tabbed 单元（chat 不可进入 ⇒ 停在首页），
+    // 正在显示的对话正文因此不在屏幕上。
+    const store = await h.c.load('public/src/modules/agent-store-state.js');
+    store.setAllAgents([{
+      id: 'tabbed-host',
+      source: 'prebuilt',
+      ui: { entry: 'home', tabs: [{ id: 'home' }, { id: 'chat' }] },
+      workspace_sessions: { sessions: [] },
+    }]);
+    store.setFocusedAgentId('tabbed-host');
+    h.container.scrollTop = 0;
+    h.viewport.commitChatReadingPosition();
+    store.setAllAgents([]);
+    store.setFocusedAgentId(HOST_ID);
     h.viewport.openChatReadingPosition('sess-A');
     assert.equal(h.sandbox.followLatestEnabled, false, 'the record survived the blind commit');
   });

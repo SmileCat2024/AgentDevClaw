@@ -453,6 +453,8 @@ function applyEsmDomain(sandbox, loaded) {
   // `_agentSuspended`、引擎实例）在 classic 沙箱里没有 window 形态，用例经
   // `__esmDomain.<域>` 取真实模块实例——与 `c.load(...)` 同一实例，不建第二份状态。
   const appUi = loaded.get('public/src/app-ui.js');
+  // 表面判定与单元模式解析已下沉到 workspace-surface-mode（app-ui 只做内部使用）。
+  const surfaceMode = loaded.get('public/src/modules/workspace-surface-mode.js');
   sandbox.__esmDomain = Object.freeze({
     appCore: loaded.get('public/src/app-core.js'),
     appMain: loaded.get('public/src/app-main.js'),
@@ -484,13 +486,14 @@ function applyEsmDomain(sandbox, loaded) {
     resolveNotificationCallingState: sandbox.__esmDomain.runtimeStatus?.resolveNotificationCallingState,
     // app-ui（P4 T2 末件）：桥面之外的测试支撑面——单元模式判定与布局适配的
     // 纯函数 / 常量投影（生产里只有桥键那几个，这些名字的消费方全在测试）。
-    // 桥键（renderCurrentMainView / isChatSurfaceActive / …）由模块自身注册到
-    // 沙箱 window，不经本投影。
+    // 桥键（renderCurrentMainView / setPreferredUnitMode / …）由模块自身注册到
+    // 沙箱 window，不经本投影；单元模式判定已下沉到 workspace-surface-mode，
+    // 投影取的是那份实现。
     createWorkspaceSurfaceHost: appUi?.createWorkspaceSurfaceHost,
-    getUnitPreferenceKey: appUi?.getUnitPreferenceKey,
-    getDefaultUnitMode: appUi?.getDefaultUnitMode,
-    getPassiveWorkspaceSurfaceMode: appUi?.getPassiveWorkspaceSurfaceMode,
-    getUnitTabs: appUi?.getUnitTabs,
+    getUnitPreferenceKey: surfaceMode?.getUnitPreferenceKey,
+    getDefaultUnitMode: surfaceMode?.getDefaultUnitMode,
+    getPassiveWorkspaceSurfaceMode: surfaceMode?.getPassiveWorkspaceSurfaceMode,
+    getUnitTabs: surfaceMode?.getUnitTabs,
     getWorkspaceSurfaceScrollKey: appUi?.getWorkspaceSurfaceScrollKey,
     _isNarrowScreen: appUi?._isNarrowScreen,
     _getSidebarOccupiedWidth: appUi?._getSidebarOccupiedWidth,

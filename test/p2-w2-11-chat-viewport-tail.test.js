@@ -16,10 +16,11 @@
  *
  * 装载路线：`withP2EsmCase`（真实 classic 沙箱 + 真实 ESM 图，每个用例一份
  * window）。classic 相只装真实 app-core.js（视口状态 owner 与两套 bootstrap host
- * 工厂）；chat-viewport 走 async 相 `c.load` 真实 import，app-ui 侧只 stub 本域实际
- * 触达的两个判定函数（`isChatSurfaceActive` / `shouldRenderWorkspaceSurface`）与
- * escapeHtml。沙箱内计时器 / rAF / 时钟由本文件接成确定性队列（按真实时序驱动，
- * 不 sleep；`Date` 保留构造器，仅 mock `now`）。
+ * 工厂）；chat-viewport 走 async 相 `c.load` 真实 import，本域触达的两个表面判定
+ * （`isChatSurfaceActive` / `shouldRenderWorkspaceSurface`）取真实 owner 模块
+ * （workspace-surface-mode）并以其真实状态形状驱动，classic 相只补 escapeHtml。
+ * 沙箱内计时器 / rAF / 时钟由本文件接成确定性队列（按真实时序驱动，不 sleep；
+ * `Date` 保留构造器，仅 mock `now`）。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,6 +29,8 @@ import { t as realT } from '../public/src/i18n.js';
 import { APP_CORE_DOMAIN, prepareEsmModules } from './p2-classic-hosts.js';
 
 const CHAT_VIEWPORT = 'public/src/modules/chat-viewport.js';
+// 表面判定走真实 owner 模块（chat-viewport 已具名 import，不读 window 替身）。
+const SURFACE_MODE = 'public/src/modules/workspace-surface-mode.js';
 const BOOTSTRAP_DOM = 'public/src/modules/p2-bootstrap-dom.js';
 const BOOTSTRAP_CHAT_SURFACE = 'public/src/modules/p2-bootstrap-chat-surface.js';
 
@@ -303,9 +306,10 @@ function createFixture() {
  */
 function loadClassicViewport(fixture) {
   return (sandbox) => {
+    // 表面判定已具名 import（workspace-surface-mode），不读 window 替身：
+    // 没有可解析的单元记录 ⇒ getCurrentUnitUi 为 null ⇒ 聊天表面激活、不渲染
+    // 工作空间面。这就是本文件需要的形状，用真实状态表达而非 stub。
     sandbox.allAgents = [];
-    sandbox.isChatSurfaceActive = () => true;
-    sandbox.shouldRenderWorkspaceSurface = () => false;
     sandbox.escapeHtml = (value) => String(value == null ? '' : value)
       .replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
     sandbox.t = (key) => key;
@@ -324,7 +328,7 @@ function loadClassicViewport(fixture) {
 }
 
 /** 首屏调用序列（app-ui → chat 渲染 → chat-context-bar 在模块相的真实入口）。 */
-function runFirstPaintChain(c, viewport) {
+function runFirstPaintChain(c, viewport, surfaceMode) {
   viewport.ensureChatViewportObservers();
   viewport.cancelChatScrollSettlement();
   viewport.runWithSuppressedChatViewportObservers(() => {
@@ -333,7 +337,7 @@ function runFirstPaintChain(c, viewport) {
   viewport.updateFollowLatestButton();
   viewport.notifyChatViewportMutation({
     reason: 'context-bar',
-    shouldFollow: c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled && c.read('isChatSurfaceActive()'),
+    shouldFollow: c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled && surfaceMode.isChatSurfaceActive(),
     preserveTop: null,
     forceSnap: false,
     allowChase: false,
@@ -363,8 +367,9 @@ test('模块相首屏链建立真实观察者 / 结算 / 跟随状态', async ()
   await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
     // 视口域在模块相求值（生产由 p4-entry 装载，早于 boot.js 的首屏渲染链）。
     const viewport = await c.load(CHAT_VIEWPORT);
+    const surfaceMode = await c.load(SURFACE_MODE);
 
-    const state = runFirstPaintChain(c, viewport);
+    const state = runFirstPaintChain(c, viewport, surfaceMode);
 
     assert.equal(state.observersReady, true, 'ensureChatViewportObservers 必须同步完成初始化');
     const observers = CapturingObserver.instances;
@@ -453,7 +458,9 @@ test('手动滚动中断跟随 / 回底恢复的优先级经兼容面保持', as
   const fixture = createFixture();
   await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
     const viewport = await c.load(CHAT_VIEWPORT);
-    runFirstPaintChain(c, viewport);
+    const surfaceMode = await c.load(SURFACE_MODE);
+    runFirstPaintChain(c, viewport, surfaceMode);
+
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     fixture.timers.flush(0);
     assert.equal(surface.followLatestEnabled, true);
@@ -505,7 +512,8 @@ test('换代作废旧结算与布局锚点，新的主动上翻也能取消已�
   const fixture = createFixture();
   await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
     const viewport = await c.load(CHAT_VIEWPORT);
-    runFirstPaintChain(c, viewport);
+    const surfaceMode = await c.load(SURFACE_MODE);
+    runFirstPaintChain(c, viewport, surfaceMode);
     installRows(fixture, [300, 300, 300, 300]);
     fixture.container.clientHeight = 300;
     c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
@@ -542,7 +550,8 @@ test('锚点捕获/应用与阅读位置恢复保持原语义', async () => {
   const fixture = createFixture();
   await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
     const viewport = await c.load(CHAT_VIEWPORT);
-    runFirstPaintChain(c, viewport);
+    const surfaceMode = await c.load(SURFACE_MODE);
+    runFirstPaintChain(c, viewport, surfaceMode);
     const rows = installRows(fixture, [200, 200, 200, 200]);
     fixture.container.clientHeight = 300;
     c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
@@ -593,7 +602,8 @@ test('过期结算与过期锚点保存都不落盘', async () => {
   const fixture = createFixture();
   await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
     const viewport = await c.load(CHAT_VIEWPORT);
-    runFirstPaintChain(c, viewport);
+    const surfaceMode = await c.load(SURFACE_MODE);
+    runFirstPaintChain(c, viewport, surfaceMode);
     fixture.timers.flush(0);
     installRows(fixture, [200, 200, 200]);
     fixture.container.clientHeight = 200;
@@ -682,7 +692,8 @@ test('观察者静默窗零变化：抑制期间的变异/尺寸事件不触发�
   const fixture = createFixture();
   await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
     const viewport = await c.load(CHAT_VIEWPORT);
-    runFirstPaintChain(c, viewport);
+    const surfaceMode = await c.load(SURFACE_MODE);
+    runFirstPaintChain(c, viewport, surfaceMode);
     fixture.timers.flush(0);
     const tokenBefore = c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementToken;
     const resizeObserver = CapturingObserver.instances.find((obs) => obs instanceof CapturingResizeObserver);
@@ -737,7 +748,8 @@ test('避让定位：closest 主区与输入卡高度驱动 --follow-latest-bott
   const fixture = createFixture();
   await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
     const viewport = await c.load(CHAT_VIEWPORT);
-    runFirstPaintChain(c, viewport);
+    const surfaceMode = await c.load(SURFACE_MODE);
+    runFirstPaintChain(c, viewport, surfaceMode);
     fixture.timers.flush(0);
 
     // 首屏 updateFollowLatestButton → ensureFollowLatestAvoidObserver 已建立并观察主区/输入容器

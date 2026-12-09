@@ -178,6 +178,13 @@ import {
   getTodoPlanSignature,
 } from './modules/todo-plan.js';
 import { closeAgentContextMenu, openCompactMenu } from './modules/context-menu.js';
+// 宿主记录读取与表面判定同源（workspace-surface-mode）：本文件只保留桥键，
+// 实现、默认参数与身份归一化口径都只有一份。
+import {
+  getCurrentHostAgentRecord,
+  isChatSurfaceActive,
+  shouldRenderWorkspaceSurface,
+} from './modules/workspace-surface-mode.js';
 
 /**
  * 仍 classic 的 app-core 词法状态（顶层 let/const 没有 window 可达形态）。
@@ -199,11 +206,6 @@ function getCurrentSessionHostAgentId() {
   return normalizeAgentIdentity(getCurrentHostAgentRecord()?.id || focusedAgentId);
 }
 
-function getCurrentHostAgentRecord() {
-  const hostId = normalizeAgentIdentity(focusedAgentId);
-  if (!hostId) return null;
-  return allAgents.find((agent) => normalizeAgentIdentity(agent?.id) === hostId) || null;
-}
 
 function getCurrentRuntimeRecord() {
   const runtimeId = normalizeAgentIdentity(currentRuntimeAgentId);
@@ -454,7 +456,7 @@ function toEpochMs(value) {
 function getInputSurfaceMode(requests = readCurrentSessionViewState().inputRequests) {
   // 输入面模式由 chat/runtime/choice 等显示状态决定；普通文本 lease
   // 不参与 composer 形态判定。
-  return window.resolveInputSurfaceMode(window.readInputSurfaceModeState(requests, window.isChatSurfaceActive()));
+  return window.resolveInputSurfaceMode(window.readInputSurfaceModeState(requests, isChatSurfaceActive()));
 }
 
 // ── Sidebar rendering & agent list → modules/sidebar-render.js ──
@@ -908,7 +910,7 @@ function createCommittedViewRendererHost() {
     // ADR-0041: this legacy title trigger is intentionally a no-op.
     markTitle: (previous, next) => window.markAutoTitleCandidate(previous, next),
     firstChanged: (next, previous, from) => window.findFirstChangedMessageIndex(next, previous, from),
-    workspaceSurface: () => window.shouldRenderWorkspaceSurface(),
+    workspaceSurface: () => shouldRenderWorkspaceSurface(),
     render: (current) => window.renderCurrentMainView(current),
     append: (messages, offset) => window.appendNewMessages(messages, offset),
     updateLast: (message) => window.updateLastMessage(message),
@@ -926,7 +928,7 @@ function createCommittedViewRendererHost() {
         && requests && requests.length > 0) clearPartialCompactState();
     },
     updateRollback: () => window.updateRollbackActionVisibility(),
-    chatSurface: () => window.isChatSurfaceActive(),
+    chatSurface: () => isChatSurfaceActive(),
     syncInput: (id) => window._syncPersistentInputUi(id),
   };
 }
@@ -977,7 +979,7 @@ function createPollMaintenanceHost() {
     merge: (previous, fresh, id) => typeof window.mergeWorkspaceSessionSnapshots === 'function'
       ? window.mergeWorkspaceSessionSnapshots(previous, fresh, id) : fresh,
     renderWorkspace: (record) => {
-      if (typeof window.shouldRenderWorkspaceSurface === 'function' && window.shouldRenderWorkspaceSurface(record)) {
+      if (shouldRenderWorkspaceSurface(record)) {
         window.renderCurrentMainView();
       } else if (typeof window.updateChatContextBar === 'function') window.updateChatContextBar();
     },

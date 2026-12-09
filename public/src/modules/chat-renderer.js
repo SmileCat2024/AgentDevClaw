@@ -38,8 +38,8 @@
  *   （ClawToast）、../i18n.js（t）、i18n-environment-state（getCurrentLanguage）、
  *   orchestration-state（currentRuntimeAgentId）、chat-viewport（视口域 11 个入口）。
  * 依赖（仍 classic，window 晚绑定；定义域见行尾）：
- *   getEmptyStateHtml（app-core）、renderCurrentMainView / isChatSurfaceActive
- *   （app-ui）、ensureChatRuntimeIndicator（runtime-status）、switchAgent（app-main）、
+ *   getEmptyStateHtml（app-core）、renderCurrentMainView（app-ui）、
+ *   ensureChatRuntimeIndicator（runtime-status）、switchAgent（app-main）、
  *   openSettings（model-settings）、RemoteConnections.getRemoteAssetPrefix 与
  *   `window.__PROTOCLAW_APP_URL__`（远程资源前缀，模块按需探测，缺席即原样返回）。
  *
@@ -74,6 +74,7 @@ import { currentMessages, toolRenderConfigs } from './session-view-storage.js';
 import { allAgents } from './agent-store-state.js';
 import { _lastRenderedChatSig, setLastRenderedChatSig } from './render-entry-state.js';
 import { chatSurface } from './p2-bootstrap-chat-surface.js';
+import { isChatSurfaceActive } from './workspace-surface-mode.js';
 import {
   runWithSuppressedChatViewportObservers, notifyChatViewportMutation,
   cancelChatScrollSettlement, updateFollowLatestButton, getToggleButtonLabel,
@@ -639,7 +640,7 @@ function appendNewMessages(newMessages, startIndex) {
     render(currentMessages);
     return;
   }
-  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && window.isChatSurfaceActive();
+  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && isChatSurfaceActive();
   const chatViewportTopBefore = container.scrollTop;
   // 移除空状态
   const emptyState = container.querySelector('.empty-state');
@@ -786,7 +787,7 @@ function restoreWelcomeAfterEchoRemoval(transcript = currentMessages) {
   // 与挂载前提对称：临时行只在聊天表面挂载，移除后的恢复也只在聊天表面进行。
   // 切到工作空间首页时 #chat-container 正承载首页 DOM，此时补画欢迎页会把首页
   // 冲掉；下次回到聊天表面由 renderCurrentMainView 正常决定视图。
-  if (typeof window.isChatSurfaceActive === 'function' && !window.isChatSurfaceActive()) return;
+  if (!isChatSurfaceActive()) return;
   if (!isWelcomeTranscript(transcript)) return;
   renderChatEmptyState();
 }
@@ -949,7 +950,7 @@ function pushOptimisticUserEcho(options) {
 }
 
 function mountOptimisticUserEcho({ text, images, matchImages = images, skillActivations, sessionReferences, topicReferences, fromIndex = currentMessages.length, requireCommandIdentity = false, runtimeId } = {}, pending) {
-  if (typeof window.isChatSurfaceActive !== 'function' || !window.isChatSurfaceActive() || !container) return null;
+  if (!isChatSurfaceActive() || !container) return null;
   const echoText = (typeof text === 'string' && text.length > 0) ? text : ' ';
   const safeImages = Array.isArray(images) ? images : [];
   const safeMatchImages = Array.isArray(matchImages) ? matchImages : safeImages;
@@ -1017,7 +1018,7 @@ function mountOptimisticUserEcho({ text, images, matchImages = images, skillActi
   updateFollowLatestButton();
   notifyChatViewportMutation({
     reason: 'append',
-    shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+    shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
     preserveTop: null,
     allowChase: false,
     preferSmooth: false,
@@ -1116,7 +1117,7 @@ function updateLastMessage(msg) {
     render(currentMessages);
     return;
   }
-  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && window.isChatSurfaceActive();
+  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && isChatSurfaceActive();
   const chatViewportTopBefore = container.scrollTop;
   const lastIndex = currentMessages.length - 1;
 
@@ -1518,7 +1519,7 @@ function render(messages, { followNewBaseline = false } = {}) {
   // 连续错误聚合投影（渲染层）：组内非首消息由组首行统一渲染。
   const errorGroupPlan = computeAssistantErrorGroups(messages).plan;
 
-  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && window.isChatSurfaceActive();
+  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && isChatSurfaceActive();
   const toolCallsById = messages.some(msg => msg.role === 'tool')
     ? indexToolCalls(messages) : null;
   refreshRewriteIndex(messages);
@@ -1828,7 +1829,7 @@ function toggleMessage(id) {
 
     notifyChatViewportMutation({
       reason: 'message-toggle',
-      shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+      shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
       preserveTop: chatSurface.followLatestEnabled ? null : chatViewportTopBefore,
       forceSnap: false,
       allowChase: false,
@@ -1856,7 +1857,7 @@ const toggleReasoning = function(id) {
 
     notifyChatViewportMutation({
       reason: 'reasoning-toggle',
-      shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+      shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
       preserveTop: chatSurface.followLatestEnabled ? null : chatViewportTopBefore,
       forceSnap: false,
       allowChase: false,

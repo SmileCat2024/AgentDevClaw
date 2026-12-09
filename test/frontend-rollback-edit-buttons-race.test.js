@@ -158,7 +158,6 @@ const APP_MAIN_PRELUDE = `
   resetRuntimeStatusForSwitch = () => {};
   applyLanguage = () => {};
   applyTheme = () => {};
-  isChatSurfaceActive = () => true;
   getRuntimeAwareAgentRecord = () => null;
   notifyChatViewportMutation = () => {};
   isRemoteNamespaceAgentId = (value) => typeof value === 'string' && value.startsWith('remote:');
@@ -254,7 +253,6 @@ async function withChatCase(fn) {
       // 视口 / 工作区表面 / 跟随最新按钮：UI 落点，按既有注入面提供（原用例同款）
       runWithSuppressedChatViewportObservers: (fn) => fn(),
       clearProcessDistance: () => {},
-      shouldRenderWorkspaceSurface: () => false,
       updateFollowLatestButton: () => {},
       // vendor 侧 markdown 解析器（markdown-utils 在求值期按它构造 renderer；
       // 本文件的断言只看编辑按钮，不需要完整标记渲染）。chat-renderer 渲染消息

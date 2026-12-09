@@ -293,7 +293,6 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
       clearChatLoadingSession: () => {},
       markAutoTitleCandidate: () => {},
       findFirstChangedMessageIndex: () => -1,
-      shouldRenderWorkspaceSurface: () => false,
       appendNewMessages: () => {},
       updateLastMessage: () => {},
       _syncPersistentActionButton: () => {},
@@ -324,7 +323,6 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
         caseSandbox.currentTodoPlanSignature = JSON.stringify(value);
       },
       updatePlanBadge: () => {},
-      isChatSurfaceActive: () => true,
       updateRollbackActionVisibility: () => {},
       isRuntimeCalling: () => false,
       tryAutoTitleGeneration: () => {},

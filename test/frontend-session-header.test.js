@@ -16,8 +16,9 @@
  * session-view-state → i18n → app-main → chat-context-bar，相对序同 index.html）；
  * overview-data 已迁 ESM，经 `withP2EsmCase` + `c.load` 真实 import，并继续经其
  * 桥键服务 classic 消费方。每个用例一张独立模块图，`_switchEpoch` 与快照状态
- * 不跨用例。宿主环境函数（shouldRenderWorkspaceSurface 等，实现在未加载的
- * app-ui.js / chat-viewport.js）以 stub 注入，状态写入一律经 ctx.run。
+ * 不跨用例。宿主环境函数（notifyChatViewportMutation 等，实现在未加载的
+ * chat-viewport.js）以 stub 注入，状态写入一律经 ctx.run；表面判定由
+ * workspace-surface-mode 提供并具名 import，不再需要 window 替身。
  */
 
 import { describe, it } from 'node:test';
@@ -115,8 +116,6 @@ async function withHeaderSandbox(fn) {
         window.__clawAuthReady = new Promise(() => {});
         // app-ui / chat-viewport 不在本链：capability 以最小替身注入（调用点语义
         // 由各自测试覆盖，本文件只验 header 渲染链）。
-        shouldRenderWorkspaceSurface = () => false;
-        isChatSurfaceActive = () => true;
         getRuntimeAwareAgentRecord = () => null;
         notifyChatViewportMutation = () => {};
         isRemoteNamespaceAgentId = (value) => typeof value === 'string' && value.startsWith('remote:');

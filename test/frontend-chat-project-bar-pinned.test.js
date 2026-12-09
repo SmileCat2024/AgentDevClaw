@@ -93,7 +93,7 @@ function makeSurface(container) {
  * 初始挂载：surface（.workspace-surface 桩）内含一条 barTop 位置的条。
  * opts.paddingTop：容器 padding-top（判定边缘 = containerTop + padTop）。
  * opts.surfaceTransform：表面根元素的 computed transform（入场动画 fadeUp）。
- * opts.workspace：shouldRenderWorkspaceSurface 的返回值。
+ * opts.workspace：是否停在渲染工作空间页的单元上（经真实状态驱动，不是函数替身）。
  */
 async function withPinnedBar(opts = {}, fn) {
   let barTop = opts.barTop ?? EDGE_TOP;
@@ -186,7 +186,6 @@ async function withPinnedBar(opts = {}, fn) {
       hasRecentManualScrollIntent: () => false,
       setFollowLatest: () => {},
       registerManualScrollIntent: () => {},
-      shouldRenderWorkspaceSurface: () => opts.workspace ?? true,
     },
   }, async (c) => {
     const controls = {
@@ -211,6 +210,24 @@ async function withPinnedBar(opts = {}, fn) {
       unobservedTargets: () => resizeObservers.flatMap((ro) => ro.unobserved || []),
     };
     const module = await c.load(CHAT_SCROLL);
+    // syncProjectBarPinned 的表面判定已具名 import（workspace-surface-mode），
+    // 用真实状态摆形状：opts.workspace 为真时让当前单元停在被动工作空间页。
+    // 状态必须在整图装载之后写：装载期接入的状态域访问器会按沙箱现值回写 owner。
+    const store = await c.load('public/src/modules/agent-store-state.js');
+    const entry = await c.load('public/src/modules/render-entry-state.js');
+    if (opts.workspace ?? true) {
+      store.setAllAgents([{
+        id: 'tabbed-host', source: 'prebuilt',
+        ui: { entry: 'home', tabs: [{ id: 'home' }, { id: 'chat' }] },
+        workspace_sessions: { sessions: [] },
+      }]);
+      store.setFocusedAgentId('tabbed-host');
+      entry.setCurrentWorkspaceTab('home');
+    } else {
+      // 没有可解析的单元记录 ⇒ 聊天表面（工作空间页不渲染）。
+      store.setAllAgents([]);
+      store.setFocusedAgentId('');
+    }
     return fn({ c, module, container, ...controls });
   });
 }

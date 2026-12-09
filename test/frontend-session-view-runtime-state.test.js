@@ -98,7 +98,6 @@ const appMainGlobals = () => ({
   getLogicalAgentId: (record) => record?.id,
   getActiveSessionId: (record) => record?.sessionId,
   normalizeAgentIdentity: (value) => String(value || '').trim(),
-  isChatSurfaceActive: () => true,
   renderAgentList() {},
   _markAgentCallStartedForNotify() {},
   _syncPersistentActionButton() {},

@@ -204,7 +204,6 @@ const APP_MAIN_PRELUDE_BASE = `
   resetRuntimeStatusForSwitch = () => {};
   applyLanguage = () => {};
   applyTheme = () => {};
-  isChatSurfaceActive = () => true;
   getRuntimeAwareAgentRecord = () => null;
   notifyChatViewportMutation = () => {};
   isRemoteNamespaceAgentId = (value) => typeof value === 'string' && value.startsWith('remote:');
