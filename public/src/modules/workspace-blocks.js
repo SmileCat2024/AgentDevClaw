@@ -12,7 +12,7 @@
  *     - parseWorkspaceListField, serializeWorkspaceListField (跨域共享工具函数)
  *     - getAssemblyPresetLabel, getAssemblyPresetDescription
  *     - ASSEMBLY_PRESET_FEATURES (常量), ASSEMBLY_BUNDLE_FEATURES (常量)
- *     - window.applyAssemblyPreset, window.setBundleFilter
+ *     - applyAssemblyPreset, setBundleFilter
  *     - getAssemblyFeaturePackageToken, getAssemblyStageLabel
  *     - formatAssemblyFeatureToken, getAssemblyFeatureLabel
  *     - buildAssemblyGeneratedPrompt, getAssemblyPromptValue
@@ -942,51 +942,26 @@ window.ClawFW.actions.registerMany({
 });
 
 // ── 兼容桥（classic 消费方收敛后注销）────────────────────────────────
-// 消费面（grep public/src，排除本批文件）：
-//   shouldRenderBlock —— app-ui（renderWorkspaceBlock / syncAppChatInputSlot /
-//     refreshVisibleWorkspacePanelData 的 block 可见性判定）
-//   renderWorkspaceHero / renderWorkspaceLauncherGrid / renderWorkspaceActionGroup /
-//     renderWorkspaceForm / renderWorkspaceStatusGrid / renderFlowEditorBlock /
-//     renderAssemblyWorkbenchBlock / renderFeatureRepositoryBlock —— app-ui 的
-//     ClawHost.blocks.registerPrimitive 闭包（按 agent 数据渲染时调用）
+// 消费面（grep public/src，排除本文件）：
 //   getFeatureRepositoryData —— app-ui（FW 列表/详情读取仓库块数据）、claw-host（块刷新）
-//   getRepoLocaleText —— app-ui（11 处渲染文案）、debug-summary-upload、ctx-menu-handlers
-//   parseWorkspaceListField —— app-ui（装配草稿列表字段解析）；批内 assembly-data /
-//     assembly-actions 已改 import
-//   getAssemblyPresetLabel / getAssemblyPresetDescription / getAssemblyStageLabel /
-//     getAssemblyFeatureLabel / buildAssemblyGeneratedPrompt / getAssemblyPromptValue /
-//     getFeatureTypeLabel —— app-ui 的装配工作台与 FW 详情渲染
-//   ASSEMBLY_PRESET_FEATURES / ASSEMBLY_BUNDLE_FEATURES —— app-ui（预设与打包卡片）
 //   applyAssemblyPreset / setBundleFilter —— app-ui 的 assembly.* 动作注册
-// 已 ESM 的消费方（不经桥）：session-list-render 的 renderActionButton 与
-// isAssemblySession 均改为直接 import；本模块的 getWorkspaceSessions 亦改为
-// import session-ui（不再 window 晚绑定）。
-// 收敛条件：app-ui / claw-host / ctx-menu-handlers 迁入 ESM 后改为 import 本模块，
-// 逐键注销。
+// 不上桥（消费方直接 import 本模块的命名导出）：
+//   shouldRenderBlock / renderWorkspaceHero / renderWorkspaceLauncherGrid /
+//   renderWorkspaceActionGroup / renderWorkspaceForm / renderWorkspaceStatusGrid /
+//   renderFlowEditorBlock / renderAssemblyWorkbenchBlock /
+//   renderFeatureRepositoryBlock —— app-ui 的块渲染与 ClawHost.blocks 注册闭包；
+//   getRepoLocaleText —— app-ui 的渲染文案、ctx-menu-handlers；
+//   parseWorkspaceListField —— app-ui 与 assembly-data / assembly-actions /
+//   feature-config / fw-config-panel；
+//   getAssemblyPresetLabel / getAssemblyPresetDescription / getAssemblyStageLabel /
+//   getAssemblyFeatureLabel / buildAssemblyGeneratedPrompt / getAssemblyPromptValue /
+//   getFeatureTypeLabel —— app-ui 的装配工作台与 FW 详情渲染、fw-config-panel；
+//   ASSEMBLY_PRESET_FEATURES / ASSEMBLY_BUNDLE_FEATURES —— app-ui 的预设与打包卡片。
+// 收敛条件：app-ui / claw-host 迁入 ESM 后改为 import 本模块，逐键注销。
 const bridgeState = {
-  shouldRenderBlock,
-  renderWorkspaceHero,
-  renderWorkspaceActionGroup,
-  renderWorkspaceLauncherGrid,
-  renderWorkspaceForm,
-  renderFlowEditorBlock,
-  renderWorkspaceStatusGrid,
   getFeatureRepositoryData,
-  getRepoLocaleText,
-  parseWorkspaceListField,
-  getAssemblyPresetLabel,
-  getAssemblyPresetDescription,
-  ASSEMBLY_PRESET_FEATURES,
-  ASSEMBLY_BUNDLE_FEATURES,
   applyAssemblyPreset,
   setBundleFilter,
-  getAssemblyStageLabel,
-  getAssemblyFeatureLabel,
-  buildAssemblyGeneratedPrompt,
-  getAssemblyPromptValue,
-  getFeatureTypeLabel,
-  renderFeatureRepositoryBlock,
-  renderAssemblyWorkbenchBlock,
 };
 for (const [key, value] of Object.entries(bridgeState)) {
   window.KernelState.defineKey('workspace-blocks', key, value);

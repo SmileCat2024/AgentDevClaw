@@ -455,18 +455,6 @@ const CONVERGENCE_STATE_PRELUDE = `
   //（唯一注册制，重复会抛错）。
   currentRuntimeConnected = true;
   var _switchEpoch = 0;
-  function setCurrentHookInspector(value) {
-    currentHookInspector = value;
-    currentHookInspectorSignature = JSON.stringify(value);
-  }
-  function setCurrentOverviewSnapshot(value) {
-    currentOverviewSnapshot = value;
-    currentOverviewSignature = JSON.stringify(value);
-  }
-  function setCurrentTodoPlan(value) {
-    currentTodoPlan = value;
-    currentTodoPlanSignature = JSON.stringify(value);
-  }
 `;
 
 /** 一个用例的加载环境：mini DOM + classic 输入面链 + sse-client 图的宿主桩。 */
@@ -2313,7 +2301,8 @@ describe('manual poke protocol is retired (ticket 037)', () => {
     // 模块的宿主 run 调用点（不再用 window.poll 桩）。
     const requestsSeenByPoll = [];
     ctx.state.poll.hook = () => {
-      requestsSeenByPoll.push(JSON.parse(JSON.stringify(ctx.window.currentInputRequests || [])));
+      // 裸名读取走测试侧的域访问器，落在 session-view-storage 的真实状态上。
+      requestsSeenByPoll.push(JSON.parse(ctx.run('JSON.stringify(currentInputRequests || [])')));
     };
     ctx.run(`function beginFollowLatestEntryWindow() {} function requestFollowLatest() {}
       function _markAgentCallStartedForNotify() {} function renderAgentList() {}

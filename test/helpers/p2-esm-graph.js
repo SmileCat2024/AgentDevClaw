@@ -29,7 +29,7 @@
  */
 import module from 'node:module';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const CASE_QUERY_KEY = 'p2esm-case';
@@ -43,6 +43,10 @@ const SCOPED_PREFIXES = [
 
 let activeCaseId = null;
 let hooksInstalled = false;
+// 本 case 已装载（求值或仅进入图）的 scoped 模块路径（相对仓库根，正斜杠）。
+// 用途：p2-esm-case 在每次装载后据此判断「哪些状态域 owner 已进入本 case 的图」，
+// 从而给这些域接上测试侧访问器通道。
+let loadedPaths = new Set();
 
 function isScoped(rawUrl) {
   return SCOPED_PREFIXES.some((prefix) => rawUrl.startsWith(prefix));
@@ -54,6 +58,11 @@ function withCaseQuery(rawUrl, caseId) {
   if (url.searchParams.has(CASE_QUERY_KEY)) return url.href;
   url.searchParams.set(CASE_QUERY_KEY, caseId);
   return url.href;
+}
+
+/** scoped URL（带 case query）→ 仓库相对路径（正斜杠），与 ESM_STATE_DOMAINS.module 同口径。 */
+function repoRelativePath(rawUrl) {
+  return path.relative(REPO_ROOT, fileURLToPath(new URL(rawUrl))).split(path.sep).join('/');
 }
 
 function ensureHooks() {
@@ -70,7 +79,10 @@ function ensureHooks() {
       const caseId = activeCaseId;
       if (!caseId || typeof resolved.url !== 'string') return resolved;
       if (!isScoped(resolved.url)) return resolved;
-      return { ...resolved, url: withCaseQuery(resolved.url, caseId) };
+      const url = withCaseQuery(resolved.url, caseId);
+      // 静态依赖与动态 import 都要经过 resolve：进图即登记，供「模块已装载」判定。
+      loadedPaths.add(repoRelativePath(url));
+      return { ...resolved, url };
     },
   });
   hooksInstalled = true;
@@ -82,6 +94,7 @@ export function beginCaseGraph(caseId) {
     throw new Error(`p2-esm-graph: case 图未清理就再次激活（当前 ${activeCaseId}，新 ${caseId}）`);
   }
   activeCaseId = String(caseId);
+  loadedPaths = new Set();
 }
 
 export function endCaseGraph(caseId) {
@@ -91,4 +104,9 @@ export function endCaseGraph(caseId) {
 /** 诊断/断言用：当前激活的 case id，未激活为 null。 */
 export function activeCaseGraph() {
   return activeCaseId;
+}
+
+/** 本 case 已进入图的 scoped 模块（仓库相对路径，正斜杠）。 */
+export function caseLoadedPaths() {
+  return loadedPaths;
 }

@@ -285,6 +285,146 @@ export function captureSandboxDataProps(sandbox) {
 }
 
 /**
+ * 域状态注入表：把「测试想写的状态键」映射到 owner 模块的导出名。
+ *
+ * 为什么有这张表：状态键不在桥上时，测试的 `window.键 = 值` 不会到达模块（也不报错）。
+ * 逐用例自己 `import` owner 模块、自己判断「装了没有」，会让装载顺序散落在每个用例里，
+ * 而且读一个拼错的名字只会得到 `undefined`。这里把域 → 模块 → 键 → 读写导出名集中成
+ * 一张表，注入 / 读取都经 {@link writeDomainState} / {@link readDomainState}：
+ * 域或键不在表里、owner 模块没有对应导出，一律抛错，不静默跳过。
+ *
+ * 新增条目时以 owner 模块的导出为准（`export let` + 导出的 setter 是既有写法）；
+ * 表只是名字映射，不持有任何状态。
+ */
+export const ESM_STATE_DOMAINS = {
+  'agent-store': {
+    module: 'public/src/modules/agent-store-state.js',
+    keys: {
+      expandedProjectIds: { read: 'expandedProjectIds', write: 'setExpandedProjectIds' },
+      lastAgentListRefreshAt: { read: 'lastAgentListRefreshAt', write: 'setLastAgentListRefreshAt' },
+      lastCallStateRefreshAt: { read: 'lastCallStateRefreshAt', write: 'setLastCallStateRefreshAt' },
+      loadAgentsInFlight: { read: 'loadAgentsInFlight', write: 'setLoadAgentsInFlight' },
+    },
+  },
+  'i18n-environment': {
+    module: 'public/src/modules/i18n-environment-state.js',
+    keys: {
+      // owner 模块用 state 对象 + get/set 函数（不是 export let），读走 getter。
+      currentTheme: { read: 'getCurrentTheme', write: 'setCurrentTheme', readKind: 'getter' },
+    },
+  },
+  'panel-layout-state': {
+    module: 'public/src/modules/panel-layout-state.js',
+    keys: {
+      featurePanelWidth: { read: 'getFeaturePanelWidth', write: 'setFeaturePanelWidth', readKind: 'getter' },
+    },
+  },
+  orchestration: {
+    module: 'public/src/modules/orchestration-state.js',
+    keys: {
+      _chatLoadingSession: { read: '_chatLoadingSession', write: 'setChatLoadingSession' },
+      _navigationGuardEpoch: { read: '_navigationGuardEpoch', write: 'setNavigationGuardEpoch' },
+      _pendingSessionNavigation: { read: '_pendingSessionNavigation', write: 'setPendingSessionNavigation' },
+      pendingSwitchSerial: { read: 'pendingSwitchSerial', write: 'setPendingSwitchSerial' },
+      pendingSwitchTarget: { read: 'pendingSwitchTarget', write: 'setPendingSwitchTarget' },
+    },
+  },
+  'session-view-storage': {
+    module: 'public/src/modules/session-view-storage.js',
+    keys: {
+      currentMessages: { read: 'currentMessages', write: 'setCurrentMessages' },
+      currentInputRequests: { read: 'currentInputRequests', write: 'setCurrentInputRequests' },
+      toolRenderConfigs: { read: 'toolRenderConfigs', write: 'setToolRenderConfigs' },
+      TOOL_NAMES: { read: 'TOOL_NAMES', write: 'setToolNames' },
+      currentOverviewSnapshot: { read: 'currentOverviewSnapshot', write: 'setCurrentOverviewSnapshot' },
+      currentTodoPlan: { read: 'currentTodoPlan', write: 'setCurrentTodoPlan' },
+    },
+  },
+  'render-entry': {
+    module: 'public/src/modules/render-entry-state.js',
+    keys: {
+      _lastRenderedChatSig: { read: '_lastRenderedChatSig', write: 'setLastRenderedChatSig' },
+      currentProjectDocsetOpen: { read: 'currentProjectDocsetOpen', write: 'setCurrentProjectDocsetOpen' },
+      currentProjectDocsetPage: { read: 'currentProjectDocsetPage', write: 'setCurrentProjectDocsetPage' },
+      currentProjectRequirementEdit: { read: 'currentProjectRequirementEdit', write: 'setCurrentProjectRequirementEdit' },
+      currentWorkspaceArtifactDetail: { read: 'currentWorkspaceArtifactDetail', write: 'setCurrentWorkspaceArtifactDetail' },
+      currentWorkspaceDocsetDetail: { read: 'currentWorkspaceDocsetDetail', write: 'setCurrentWorkspaceDocsetDetail' },
+      currentWorkspaceTab: { read: 'currentWorkspaceTab', write: 'setCurrentWorkspaceTab' },
+      lastRenderedWorkspaceHtml: { read: 'lastRenderedWorkspaceHtml', write: 'setLastRenderedWorkspaceHtml' },
+      lastRenderedWorkspaceScrollKey: { read: 'lastRenderedWorkspaceScrollKey', write: 'setLastRenderedWorkspaceScrollKey' },
+      shouldAnimateWorkspaceSurface: { read: 'shouldAnimateWorkspaceSurface', write: 'setShouldAnimateWorkspaceSurface' },
+      unitModePreferences: { read: 'unitModePreferences', write: 'setUnitModePreferences' },
+      workspaceSurfaceScrollSaveRaf: { read: 'workspaceSurfaceScrollSaveRaf', write: 'setWorkspaceSurfaceScrollSaveRaf' },
+    },
+  },
+};
+
+/** 域状态键的模块信息；域或键缺席直接抛错（拼错的名字不会退化成 undefined）。 */
+export function resolveStateDomain(domain, key) {
+  const spec = ESM_STATE_DOMAINS[domain];
+  if (!spec) {
+    throw new Error(
+      `p2-classic-hosts: 未知状态域 ${JSON.stringify(domain)}（已登记：${Object.keys(ESM_STATE_DOMAINS).join(', ')}）`,
+    );
+  }
+  const slot = spec.keys[key];
+  if (!slot) {
+    throw new Error(
+      `p2-classic-hosts: 域 ${domain} 没有状态键 ${JSON.stringify(key)}（已登记：${Object.keys(spec.keys).join(', ')}）`,
+    );
+  }
+  return { module: spec.module, slot };
+}
+
+/**
+ * 经 owner 模块写入一个状态键（模块命名空间由调用方给出，通常是 `c.load(...)` 的结果）。
+ *
+ * 写走模块导出的 setter：setter 缺席（模块改了导出名）直接抛错，而不是写进一个
+ * 刚好存在的同名窗口属性。
+ */
+export function writeDomainState(moduleNamespace, domain, key, value) {
+  const { slot } = resolveStateDomain(domain, key);
+  const setter = moduleNamespace?.[slot.write];
+  if (typeof setter !== 'function') {
+    throw new Error(
+      `p2-classic-hosts: 域 ${domain} 的模块没有导出 setter ${slot.write}（键 ${key}）`,
+    );
+  }
+  setter(value);
+  return value;
+}
+
+/**
+ * 经 owner 模块读取一个状态键。
+ *
+ * 两种读形态，由表里的 `readKind` 显式声明（不靠猜导出类型）：
+ *   - `'binding'`（缺省）：`export let x`，读出的是可变绑定的当前值；
+ *   - `'getter'`：`export function getX()`，读出的是调用结果（i18n-environment 的
+ *     owner 用 state 对象 + get/set 函数，没有可变绑定可读）。
+ *
+ * 读按导出名是否存在判定：名字不在模块导出面上就抛错——`export let x` 的当前值本身
+ * 可能是 `undefined`，不能拿值判断「导出丢了」。
+ */
+export function readDomainState(moduleNamespace, domain, key) {
+  const { slot } = resolveStateDomain(domain, key);
+  if (!moduleNamespace || !(slot.read in moduleNamespace)) {
+    throw new Error(
+      `p2-classic-hosts: 域 ${domain} 的模块没有导出 ${slot.read}（键 ${key}）`,
+    );
+  }
+  if (slot.readKind === 'getter') {
+    const getter = moduleNamespace[slot.read];
+    if (typeof getter !== 'function') {
+      throw new Error(
+        `p2-classic-hosts: 域 ${domain} 的读导出 ${slot.read} 应为 getter 函数（键 ${key}）`,
+      );
+    }
+    return getter();
+  }
+  return moduleNamespace[slot.read];
+}
+
+/**
  * 把已装载的域模块挂到沙箱上（投影 + `__esmDomain` 出口）。两条装载路线共用：
  *   - withP2EsmCase 用例 → `consumePendingClassicPrep()`（模块经 `sandbox.loadEsm` 装；
  *     对已在装载时机的 classic 回调用「登记 → 消费」两步）；
@@ -496,4 +636,142 @@ export function installForegroundSyncOwner(sandbox) {
   // 最前（consumePendingClassicPrep 保证），侧栏域随之装载。
   prepareEsmModules(sandbox, APP_MAIN_DOMAIN);
   return prepareSidebarDomain(sandbox);
+}
+
+/** 已接入通道的对象 → 已接的键名（供「这是不是产品桥访问器」的判定）。 */
+const stateAccessorKeys = new WeakMap();
+
+/**
+ * 已接入通道的对象 → 接入**之前**就是 get/set 访问器的键名。
+ *
+ * 通道会覆盖同名属性的描述符；若不记账，产品 `defineKey` 装出来的访问器会被测试侧
+ * 访问器顶掉、从这个对象上消失得无影无踪，`hasBridgeAccessor` 便再也看不到它。
+ * 这里记的是「通道盖掉了什么」，让产品事实仍然可查。
+ */
+const preexistingAccessorKeys = new WeakMap();
+
+/**
+ * 沙箱 → classic 相开始前的自有数据属性快照。
+ *
+ * 用途：区分「沙箱自带的默认面」与「夹具在 classic 相写下的值」。前者在桥接期
+ * 会被注册行覆盖，因此接通道时不应吸收；后者才需要推进模块。
+ */
+const sandboxBaselines = new WeakMap();
+
+/** 登记沙箱的 classic 相基线（由 p2-esm-case 在 classic 回调前调用）。 */
+export function setSandboxBaseline(sandbox, baseline) {
+  if (baseline) sandboxBaselines.set(sandbox, baseline);
+}
+
+/**
+ * 把某个域的状态键接成 owner 模块的读写代理（沙箱上按裸名读写的用例需要它）。
+ *
+ * 适用场景：classic 风格的用例把生产代码切片后当普通脚本跑，切片里按裸名读写
+ * 状态键（`currentMessages = …`、`renderInputRequests(currentInputRequests)`）。
+ * 这些调用点没有可以改成显式注入的位置，因此在沙箱上给同名属性装 getter /
+ * setter，读写都转发到 owner 模块。
+ *
+ * 单一来源：键、读名、写名全部取自 {@link ESM_STATE_DOMAINS}，读写各走
+ * {@link readDomainState} / {@link writeDomainState}——导出或 setter 缺席时抛错，
+ * 不会退化成「静默写进一个恰好同名的普通属性」。
+ *
+ * 装载前写入：沙箱上若已有同名普通属性，先把它的值经 setter 写进模块再换装访问器；
+ * 这与桥接期 claim 吸收早写的效果一致（后者赢）。
+ *
+ * @param {{ load: (path: string) => Promise<object> }} c 用例对象（withP2EsmCase）
+ * @param {string} domain `ESM_STATE_DOMAINS` 的域名
+ * @param {object} [target] 承接访问器的对象，默认 `c.window`
+ * @returns {Promise<object>} owner 模块命名空间
+ */
+export async function bindStateDomain(c, domain, target) {
+  const spec = ESM_STATE_DOMAINS[domain];
+  if (!spec) {
+    throw new Error(
+      `p2-classic-hosts: 未知状态域 ${JSON.stringify(domain)}（已登记：${Object.keys(ESM_STATE_DOMAINS).join(', ')}）`,
+    );
+  }
+  const owner = await c.load(spec.module);
+  return applyStateDomainAccessors(owner, domain, target || c.window);
+}
+
+/**
+ * {@link bindStateDomain} 的装载后形态：命名空间已由调用方取到。
+ *
+ * 供用例基座在「模块刚进图」时自动接入——那里手里已经有命名空间，再经 `c.load`
+ * 走一次会撞上「case 方法只能在用例体内调用」的时序约束。
+ *
+ * @param {object} owner owner 模块命名空间
+ * @param {string} domain 域名
+ * @param {object} [target] 承接访问器的对象
+ * @returns {object} owner 模块命名空间
+ */
+export function applyStateDomainAccessors(owner, domain, target) {
+  const spec = ESM_STATE_DOMAINS[domain];
+  if (!spec) {
+    throw new Error(
+      `p2-classic-hosts: 未知状态域 ${JSON.stringify(domain)}（已登记：${Object.keys(ESM_STATE_DOMAINS).join(', ')}）`,
+    );
+  }
+  const namespace = target;
+  const baseline = sandboxBaselines.get(namespace);
+  let bound = stateAccessorKeys.get(namespace);
+  if (!bound) {
+    bound = new Set();
+    stateAccessorKeys.set(namespace, bound);
+  }
+  let preexistingAccessors = preexistingAccessorKeys.get(namespace);
+  if (!preexistingAccessors) {
+    preexistingAccessors = new Set();
+    preexistingAccessorKeys.set(namespace, preexistingAccessors);
+  }
+  for (const key of Object.keys(spec.keys)) {
+    const existing = Object.getOwnPropertyDescriptor(namespace, key);
+    const hasData = Boolean(existing) && !existing.get && !existing.set && 'value' in existing;
+    // 接入前该键已是 get/set 访问器（典型是产品的 defineKey 注册面）：记下来，
+    // 通道覆盖之后它仍是「产品事实已登记过」的证据。重复接同一域时描述符是本通道
+    // 上一次装的，不算产品面。
+    const preexisting = existing && !bound.has(key)
+      && typeof existing.get === 'function' && typeof existing.set === 'function';
+    if (preexisting) preexistingAccessors.add(key);
+    // 沙箱自带默认值不算夹具写入：桥接期它同样被注册行覆盖，模块声明才是初值来源。
+    const written = hasData && !(baseline && baseline.get(key) === existing.value);
+    const priorValue = hasData ? existing.value : undefined;
+    Object.defineProperty(namespace, key, {
+      get: () => readDomainState(owner, domain, key),
+      set: (value) => { writeDomainState(owner, domain, key, value); },
+      configurable: true,
+      enumerable: true,
+    });
+    if (written) writeDomainState(owner, domain, key, priorValue);
+    bound.add(key);
+  }
+  return owner;
+}
+
+/**
+ * 该属性是不是 {@link applyStateDomainAccessors} 装的访问器。
+ *
+ * 「键不在窗口上」的断言看的是产品事实（有没有 KernelState 访问器），而本通道是
+ * 测试侧产物；两者都是 get/set 描述符，只能靠登记区分。
+ */
+export function isStateAccessorBound(target, key) {
+  return Boolean(stateAccessorKeys.get(target)?.has(key));
+}
+
+/**
+ * 窗口上还有没有**产品**桥访问器：`defineKey` 造的 get/set 描述符。
+ *
+ * 「窗口上没有产品桥访问器」这类断言用这个而不是 `key in window`：状态域接入测试通道后，沙箱上会出现
+ * 同名属性（测试侧访问器），那不代表产品还注册着这个键。
+ *
+ * 判据分两种：没接入通道的对象直接看描述符；接入过通道的对象还要看接入前那个描述符是不是
+ * get/set 访问器——通道会覆盖它，翻描述符只能看到测试侧的访问器。
+ */
+export function hasBridgeAccessor(target, key) {
+  if (isStateAccessorBound(target, key)) {
+    return Boolean(preexistingAccessorKeys.get(target)?.has(key));
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(target, key);
+  return Boolean(descriptor) && typeof descriptor.get === 'function'
+    && typeof descriptor.set === 'function';
 }

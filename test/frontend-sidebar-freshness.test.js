@@ -272,6 +272,9 @@ function harness(c, agentId = 'coder', fetchRef = { current: null }) {
 
   return {
     ctx, host, child, handlers,
+    // 用例上下文（`injectState` / `readState` 的入口）：撤桥后的状态注入必须经
+    // owner 模块，不能往沙箱上写同名普通属性。
+    p2case: c,
     get html() { return html; },
     get renders() { return renders; },
     async threads(value) {
@@ -285,7 +288,8 @@ function harness(c, agentId = 'coder', fetchRef = { current: null }) {
 
 nodeTest('a failed authoritative read preserves the entire sidebar frame despite conflicting Viewer data', async () => {
   await withFreshnessCase('programming-helper', async (h) => {
-    Object.assign(h.ctx, { loadAgentsInFlight: null, performance: { now: () => 0 }, ensurePhProjectEntitiesLoaded: async () => {} });
+    await h.p2case.injectState('agent-store', 'loadAgentsInFlight', null);
+    Object.assign(h.ctx, { performance: { now: () => 0 }, ensurePhProjectEntitiesLoaded: async () => {} });
     h.ctx.window.ClawSidebarLayout.load = async () => {};
     const failed = [];
     Object.defineProperty(failed, '__sidebarDiagnostic', { value: { errorCode: 'connected-agents-http-409' } });
@@ -304,7 +308,7 @@ nodeTest('post-close refresh rejects an old in-flight poll and fetches a post-co
     h.ctx.getRuntimeId = agent => agent.runtime_session_id || '';
     h.ctx.performance = { now: () => 0 };
     h.ctx.suppressSidebarRerender = false;
-    h.ctx.loadAgentsInFlight = null;
+    await h.p2case.injectState('agent-store', 'loadAgentsInFlight', null);
     h.ctx.loadedAgentDetailIds = new Set();
     h.ctx.focusedAgentId = 'programming-helper';
     h.ctx.isRemoteNamespaceAgentId = () => false;

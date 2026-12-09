@@ -657,7 +657,7 @@ test('精简菜单三分支：summary / trim 走工作空间动作，branch 走 
   });
 });
 
-test('app-ui 的 5 个 fw 对话框渲染器：裸取同源、确认对话框 DOM → 按动作提交 / 取消零提交', async () => {
+test('fw 对话框渲染器：命名导出即 app-ui 的取用面、确认对话框 DOM → 按动作提交 / 取消零提交', async () => {
   await withMenuCase(async (c, { dom, calls, fetchCalls }) => {
     const { store, contextUi } = await loadMenu(c);
     const fw = await c.load('public/src/modules/fw-config-panel.js');
@@ -666,19 +666,24 @@ test('app-ui 的 5 个 fw 对话框渲染器：裸取同源、确认对话框 DO
       'renderFWSwitchProjectDialog', 'renderFWFeatureImportDialog',
     ];
 
-    // 1) app-ui 的取用形态是裸标识符（classic 相）→ 桥访问器与具名导出同源
+    // 1) app-ui 的 renderFWList / renderFWDetail 直接 import 这五个渲染器：
+    //    命名导出就是唯一实现，窗口上不再有同名访问器。
     for (const name of RENDERERS) {
-      const descriptor = Object.getOwnPropertyDescriptor(c.window, name);
-      assert.equal(typeof descriptor?.get, 'function', `${name} 应装成桥访问器（app-ui 裸取）`);
-      assert.equal(descriptor.enumerable, false, `${name} 不应进入 for-in`);
-      assert.equal(c.read(name), fw[name], `${name} 桥与命名导出必须同一实现`);
+      assert.equal(typeof fw[name], 'function', `${name} 应是命名导出`);
+      assert.equal(Object.getOwnPropertyDescriptor(c.window, name), undefined,
+        `${name} 不应再经窗口访问器暴露`);
     }
-    // 五个渲染函数都能以 app-ui 的调用形态执行（关闭态返回空串，不抛错）
-    for (const expression of [
-      'renderFWCreateDialog()', 'renderFWConfirmDialog()', 'renderFWFeatureImportDialog()',
-      'renderFWSwitchProjectDialog({}, "x")', 'renderFWPromptDialog({}, "assembly-form", {})',
-    ]) {
-      assert.equal(typeof c.read(expression), 'string', `${expression} 应返回 HTML 字符串`);
+    // 五个渲染函数都能以 app-ui 的调用形态执行（关闭态返回空串，不抛错）。
+    // app-ui 侧是模块内的具名导入，这里按同样形态直接调命名导出。
+    const sampleCalls = [
+      () => fw.renderFWCreateDialog(),
+      () => fw.renderFWConfirmDialog(),
+      () => fw.renderFWFeatureImportDialog(),
+      () => fw.renderFWSwitchProjectDialog({}, 'x'),
+      () => fw.renderFWPromptDialog({}, 'assembly-form', {}),
+    ];
+    for (const call of sampleCalls) {
+      assert.equal(typeof call(), 'string', '关闭态应返回 HTML 字符串');
     }
 
     // 2) 非 PH 项目删除：真实确认对话框 DOM 可见（app-ui 拼 HTML 的那两个调用）
@@ -687,18 +692,18 @@ test('app-ui 的 5 个 fw 对话框渲染器：裸取同源、确认对话框 DO
     contextUi.contextMenuProjectId = 'proj-x';
     fire(menuEl(dom, 'delete-project-action'), 'click', {});
     await new Promise((resolve) => setTimeout(resolve, 5));
-    const dialogHtml = c.read('renderFWConfirmDialog()');
+    const dialogHtml = fw.renderFWConfirmDialog();
     assert.match(dialogHtml, /feature-detail-overlay/, '确认对话框必须真的渲染出 DOM 结构');
     assert.match(dialogHtml, /proj-x/, '对话框文案必须带被删项目 id');
     assert.match(dialogHtml, /data-action="fw\.handleConfirm"/, '确认按钮必须是真实注册动作');
     assert.match(dialogHtml, /data-action="fw\.closeConfirmDialog"/, '取消按钮必须是真实注册动作');
     // app-ui 的 renderFWList 拼串时包含同一个对话框（真实调用点，不另造 DOM）
-    assert.equal(c.read('renderFWConfirmDialog()'), dialogHtml, '重复渲染必须幂等（同一状态同一 DOM）');
+    assert.equal(fw.renderFWConfirmDialog(), dialogHtml, '重复渲染必须幂等（同一状态同一 DOM）');
 
     // 3) 取消：零提交，且对话框状态被真实关闭动作清空
     await c.window.ClawFW.actions.invoke('fw.closeConfirmDialog');
     assert.deepEqual(fetchCalls, [], '取消后不得提交任何删除请求');
-    assert.equal(c.read('renderFWConfirmDialog()'), '', '取消后对话框不再渲染');
+    assert.equal(fw.renderFWConfirmDialog(), '', '取消后对话框不再渲染');
     assert.equal(calls.some((call) => call.fn === 'renderCurrentMainView'), true, '关闭走真实 fwRerender');
 
     // 4) 确认：真实动作触发后才提交
@@ -713,7 +718,7 @@ test('app-ui 的 5 个 fw 对话框渲染器：裸取同源、确认对话框 DO
     assert.equal(submitted.length, 1, '确认动作后必须恰好一次提交');
     assert.equal(submitted[0].body.agentId, 'memo');
     assert.equal(submitted[0].body.projectId, 'proj-x');
-    assert.equal(c.read('renderFWConfirmDialog()'), '', '提交后对话框关闭');
+    assert.equal(fw.renderFWConfirmDialog(), '', '提交后对话框关闭');
   });
 });
 

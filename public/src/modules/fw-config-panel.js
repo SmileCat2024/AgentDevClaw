@@ -1058,41 +1058,25 @@ window.ClawFW.actions.registerMany({
 
 
 // ── 兼容桥（classic 消费方收敛后注销）────────────────────────────────
-// 消费面（grep public/src，排除本批文件）：
+// 消费面（grep public/src，排除本文件）：
 //   renderProjectListBlock —— app-ui 的 blocks.registerPrimitive('project-list')
-//   fwRerender —— app-ui（4 处渲染后重绘）、ctx-menu-handlers（项目动作后刷新）
 //   fwBackToList —— app-ui 的 fw.* 动作、ctx-menu-handlers
 //   fwSwitchSection / fwOpenPromptEditor / fwOpenProjectPicker / fwToggleFeature /
 //   fwSetFeatureFilter / fwOpenFeatureImport / fwSetFeatureQuery /
 //   fwCommitFeatureQuery / fwGetFeatureQuery / fwCreateNewAgent /
 //   fwOpenProjectDetail —— app-ui 的 fw.* 动作注册与卡片模板动作
-//
-// 补充漏兼容（非新增能力，修复本模块 ESM 化时丢掉的隐式全局发布）：
-//   renderFWCreateDialog / renderFWConfirmDialog / renderFWPromptDialog /
-//   renderFWSwitchProjectDialog / renderFWFeatureImportDialog
-//     —— 唯一消费方是 classic app-ui 的 fw 渲染器：renderFWList（app-ui:475-476）
-//     与 renderFWDetail（app-ui:523-526）在拼 HTML 时以裸标识符调用这 5 个函数。
-//     它们原来是本文件的顶层 function（classic 相隐式成为 window 属性），ESM 化
-//     后这层发布消失 → app-ui 渲染 fw 列表/详情必 ReferenceError（对话框 DOM
-//     永远出不来）。app-ui 仍 classic（同步首屏渲染，不能 import），故按既有域
-//     补桥并同时保留具名导出，供 app-ui 迁移时改 import。
-//     时序（R1/R2/R4 + 同名不可配置）：
-//       - 这 5 个名字全仓无第二处顶层 function / window 赋值（仅本文件定义），
-//         不存在 classic 顶层函数属性带来的 non-configurable 冲突；
-//       - 调用点只在 app-ui 的 renderFWList / renderFWDetail 函数体内，无 classic
-//         顶层调用（R1 零触线）；
-//       - 二者唯一入口是本模块的 renderFWBody（ESM）→ window.renderFWList，即
-//         调用必然发生在模块图求值之后（R4：deferred 求值早于 DOMContentLoaded，
-//         而 fw 渲染只发生在 boot 之后的渲染路径里）；首屏冷态（app-main 顶层
-//         applyTheme/applyLanguage → renderCurrentMainView）不渲染 fw 工作台
-//         （无 current agent / 无 workspace tab），因此不会被提前调用。
 // 收敛条件：app-ui / ctx-menu-handlers / workspace-actions 迁入 ESM 后改 import。
-// 不上桥（消费方全部 ESM import）：maybeWarnAssemblySessionDrift —— assembly-actions /
-// workspace-actions 的「恢复旧对话前的漂移提示」已直接 import，桥注销、仍作命名导出。
-// 不上桥（零跨文件消费方，改回模块私有直调）：fwHandlePromptInput /
+// 不上桥（消费方全部直接 import 本模块）：
+//   - fwRerender —— app-ui 的重绘入口、ctx-menu-handlers 的项目动作后刷新；
+//   - maybeWarnAssemblySessionDrift —— assembly-actions / workspace-actions 的
+//     「恢复旧对话前的漂移提示」；
+//   - renderFWCreateDialog / renderFWConfirmDialog / renderFWPromptDialog /
+//     renderFWSwitchProjectDialog / renderFWFeatureImportDialog —— app-ui 的
+//     renderFWList / renderFWDetail 拼 HTML 时调用（已具名 import）。
+// 不上桥（零跨文件消费方，模块私有直调）：fwHandlePromptInput /
 // fwHandlePromptKeydown / fwClickPickerItem / fwSetPickerCategory /
-// fwSetPickerSearch / updateFWPromptDraft / fwConfirmCreateAgent —— 原 window
-// 发布只被本模块的 data-action 注册与内部调用使用。
+// fwSetPickerSearch / updateFWPromptDraft / fwConfirmCreateAgent —— 只被本模块的
+// data-action 注册与内部调用使用。
 const bridgeState = {
   fwSwitchSection,
   fwOpenPromptEditor,
@@ -1104,16 +1088,9 @@ const bridgeState = {
   fwSetFeatureQuery,
   fwCommitFeatureQuery,
   fwGetFeatureQuery,
-  fwRerender,
   fwCreateNewAgent,
   fwOpenProjectDetail,
   renderProjectListBlock,
-  // classic app-ui 的 fw 列表/详情渲染器（逐键证据见上方「补充漏兼容」）
-  renderFWCreateDialog,
-  renderFWConfirmDialog,
-  renderFWPromptDialog,
-  renderFWSwitchProjectDialog,
-  renderFWFeatureImportDialog,
 };
 for (const [key, value] of Object.entries(bridgeState)) {
   window.KernelState.defineKey('fw-config-panel', key, value);
@@ -1140,15 +1117,12 @@ export {
   fwSetFeatureQuery,
   fwCommitFeatureQuery,
   fwGetFeatureQuery,
-  fwRerender,
   fwCreateNewAgent,
   fwOpenProjectDetail,
-  // 跨模块具名导出（非桥键）：ctx-menu-handlers 的非编程小助手项目删除确认
-  // 直接 import；classic 相它靠顶层 function 声明隐式成为 window 属性，ESM 后
-  // 这层隐式发布不存在，故收成真实导出而不是消费方 window 死调用。
+  // 跨模块具名导出（非桥键）：ctx-menu-handlers 的项目删除确认与 app-ui 的
+  // renderFWList / renderFWDetail 直接 import。
+  fwRerender,
   fwOpenConfirmDialog,
-  // fw 对话框渲染器：classic app-ui（renderFWList / renderFWDetail）经桥键取用，
-  // 同时作为具名导出交出，app-ui 迁 ESM 时可直接 import。
   renderFWCreateDialog,
   renderFWConfirmDialog,
   renderFWPromptDialog,

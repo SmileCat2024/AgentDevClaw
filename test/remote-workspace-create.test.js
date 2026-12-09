@@ -341,17 +341,15 @@ async function createSandbox({
   return withP2EsmCase({
     classic: (sandbox) => {
       // 内核桥键的 classic 侧（生产由 app-core 的 defineKey 注册初值、ESM 装载时
-      // claim 吸收）：列表与焦点是 workspace-agents 读取的状态 owner；切换代次与
-      // 在飞目标（pendingSwitchSerial 等）是 runtime-switch 的真实状态槽位，
-      // 缺初值会让 ++serial 变成 NaN、切换被判 superseded。
+      // claim 吸收）：列表与焦点是 workspace-agents 读取的状态 owner。
+      // pendingSwitchTarget / pendingSwitchSerial / _navigationGuardEpoch
+      // 初值在 orchestration-state 的声明里——不再在这里复刻注册（否则等于为一个
+      // 生产已不注册的键造访问器）。
       sandbox.KernelState.defineKey('agent-store', 'allAgents', []);
       sandbox.KernelState.defineKey('agent-store', 'focusedAgentId', null);
       sandbox.KernelState.defineKey('agent-store', 'readOnlyMode', false);
       sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
-      sandbox.KernelState.defineKey('orchestration', 'pendingSwitchTarget', null);
-      sandbox.KernelState.defineKey('orchestration', 'pendingSwitchSerial', 0);
       sandbox.KernelState.defineKey('orchestration', '_switchEpoch', 0);
-      sandbox.KernelState.defineKey('orchestration', '_navigationGuardEpoch', 0);
       sandbox.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceHtml', '');
       // 语言初值与生产同源（app-core 在 classic 相 defineKey，ESM i18n owner
       // 认领时吸收）：本文件断言中文动作文案。

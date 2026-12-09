@@ -507,7 +507,7 @@ describe('R4 ctxStopAgent optimistic runtime retirement', () => {
     const h = stopHarness();
     h.ctx.window.alert = (message) => { h.fixture.alerts.push(String(message)); };
     const inFlight = Promise.withResolvers();
-    h.ctx.loadAgentsInFlight = inFlight.promise;
+    await activeCase.c.injectState('agent-store', 'loadAgentsInFlight', inFlight.promise);
     h.ctx.run(`dispatchCtxAction('stop', { ns: 'programming-helper', id: 'runtime-1', sessionId: 's1', variant: 'managed-runtime' })`);
     // 让 stop 请求结算、刷新链路挂上这个在飞读之后再让它失败（不留未处理拒绝）
     await new Promise((resolve) => setImmediate(resolve));

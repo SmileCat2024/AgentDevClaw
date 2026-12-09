@@ -16,9 +16,8 @@ app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><
 <script src="/src/modules/kernel-state.js"></script>
 <script src="/src/modules/action-dispatcher.js"></script>
 <script>KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');</script>
-<script src="/src/modules/markdown-bootstrap.js"></script>
 <script type="module" src="/src/modules/markdown-utils.js"></script>
-<script>document.querySelector('#chat-container').innerHTML = escapeHtml('<ready>'); window.firstPaint = true;</script>
+<script>document.querySelector('#chat-container').innerHTML = 'classic first paint'; window.firstPaint = true;</script>
 </body></html>`));
 const server = app.listen(0, '127.0.0.1');
 await new Promise((resolve) => server.once('listening', resolve));
@@ -33,7 +32,7 @@ try {
   await page.route('**/src/modules/markdown-utils.js', async (route) => { await gate; await route.continue(); });
   await page.goto(`http://127.0.0.1:${server.address().port}/fixture`, { waitUntil: 'commit' });
   await page.waitForFunction(() => window.firstPaint === true);
-  assert.equal(await page.locator('#chat-container').textContent(), '<ready>');
+  assert.equal(await page.locator('#chat-container').textContent(), 'classic first paint');
   assert.equal(await page.evaluate(() => typeof window.renderMarkdown), 'undefined');
   release();
   await page.waitForLoadState('load');

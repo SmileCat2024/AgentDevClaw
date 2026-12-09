@@ -35,7 +35,7 @@ const REGISTRATION_HOMES = [
     // scenes 能力经模块顶部 import 的 filesSceneCapability 注入（files-scenes
     // 域）：金样本只执行注册块，按同语义给出沙箱内绑定（先例：bg-panel 的
     // getCurrentLanguage）。快照钉 scenes 在场，不展开其内部钩子。
-    prefix: 'const filesSceneCapability = {};\n    registerFeaturePanel = window.registerFeaturePanel = (id, panel) => window.ClawPanels.register(id, panel);',
+    prefix: 'const filesSceneCapability = {};\n    registerFeaturePanel = (id, panel) => window.ClawPanels.register(id, panel);',
     suffix: '',
   },
   {

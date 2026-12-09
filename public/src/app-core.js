@@ -8,9 +8,9 @@
  *
  * ## 相位：本文件必须最早求值（除了一个叶子状态模块）
  *
- * 46 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
+ * 16 条 `window.KernelState.defineKey()` 是**别的域**的注册行（agent-loader /
  * agent-store / orchestration / session-view-storage / render-entry /
- * panel-layout-state / i18n-environment / call-interrupt）。kernel-state 契约里
+ * i18n-environment / call-interrupt）。kernel-state 契约里
  * 「域已认领时 defineKey 把初值经 impl.set 写进域状态」，因此注册相位必须早于
  * 那些域的 claim。迁入模块相后，这条时序由「本文件是最早求值的 module 入口」表达。
  *
@@ -89,7 +89,6 @@ export const restartingRuntimeIds = new Set();
 window.KernelState.defineKey('agent-store', 'focusedAgentId', null);
 window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
 window.KernelState.defineKey('agent-store', 'readOnlyMode', false);
-window.KernelState.defineKey('agent-store', 'loadAgentsInFlight', null);
 export const workspaceSurfaceModePreferences = {};
 window.KernelState.defineKey('agent-store', 'allAgents', []);
 // 追踪每个 agent 的 call 运行状态（实时更新，比 3s 轮询更快）
@@ -112,10 +111,7 @@ export const _recentlyFinishedRuntimes = new Set();
 // 全局 choice 请求提醒：跟踪已弹 toast 的 requestId，避免重复提醒
 export const _seenChoiceAlertIds = new Set();
 let _lastChoiceAlertCheckAt = 0;
-window.KernelState.defineKey('session-view-storage', 'currentMessages', []);
-window.KernelState.defineKey('session-view-storage', 'currentInputRequests', []);
-window.KernelState.defineKey('session-view-storage', 'toolRenderConfigs', {});
-window.KernelState.defineKey('session-view-storage', 'TOOL_NAMES', {});
+
 export const _autoTitleTriggered = new Set();
 let contextMenuAgentId = null;
 let contextMenuAgentMode = null;
@@ -124,21 +120,11 @@ let contextMenuProjectAgentId = null;
 let contextMenuProjectId = null;
 let contextMenuFeatureRepoPackageId = null;
 window.KernelState.defineKey('render-entry', 'activeFeaturePanel', null);
-window.KernelState.defineKey('render-entry', 'currentWorkspaceTab', null);
-window.KernelState.defineKey('render-entry', 'shouldAnimateWorkspaceSurface', true);
 let assemblyDraftRenderTimer = null;
-window.KernelState.defineKey('agent-store', 'expandedProjectIds', new Set());
 let savedPhTabState = {};
 let assemblyLaunchInProgress = false;
 let assemblyControlPanelOpen = false;
 let assemblySideRailRevealTimer = null;
-window.KernelState.defineKey('render-entry', 'currentWorkspaceArtifactDetail', null);
-window.KernelState.defineKey('render-entry', 'currentWorkspaceDocsetDetail', null);
-window.KernelState.defineKey('render-entry', 'currentProjectDocsetOpen', false);
-window.KernelState.defineKey('render-entry', 'currentProjectRequirementEdit', null);
-window.KernelState.defineKey('render-entry', 'currentProjectDocsetPage', 'requirement');
-window.KernelState.defineKey('panel-layout-state', 'featurePanelWidth', 460);
-window.KernelState.defineKey('i18n-environment', 'currentTheme', localStorage.getItem('agentdev-theme') || 'dark');
 window.KernelState.defineKey('i18n-environment', 'currentLanguage', localStorage.getItem('agentdev-language') || 'zh');
 const CHAT_PROCESS_VISIBILITY_KEY = 'agentdev-chat-show-process';
 function loadChatProcessVisibility() {
@@ -152,33 +138,7 @@ function loadChatProcessVisibility() {
 let showChatProcess = loadChatProcessVisibility();
 window.KernelState.defineKey('session-view-storage', 'currentHookInspector', { lifecycleOrder: [], features: [], hooks: [] });
 window.KernelState.defineKey('session-view-storage', 'currentHookInspectorSignature', '');
-window.KernelState.defineKey('session-view-storage', 'currentOverviewSnapshot', {
-  updatedAt: 0,
-  context: {
-    messageCount: 0,
-    charCount: 0,
-    toolCallCount: 0,
-    turnCount: 0,
-  },
-  usageStats: {
-    totalUsage: {
-      inputTokens: 0,
-      outputTokens: 0,
-      totalTokens: 0,
-    },
-    calls: [],
-    totalRequests: 0,
-    totalCacheHitRequests: 0,
-  },
-});
 window.KernelState.defineKey('session-view-storage', 'currentOverviewSignature', '');
-window.KernelState.defineKey('session-view-storage', 'currentTodoPlan', {
-  feature: 'todo',
-  updatedAt: 0,
-  counter: 0,
-  tasks: [],
-  summary: { total: 0, pending: 0, inProgress: 0, completed: 0, cancelled: 0, blocked: 0 },
-});
 window.KernelState.defineKey('session-view-storage', 'currentTodoPlanSignature', '');
 let _interruptTargetCache = new Map(); // key: runtimeContextKey, value: taskId|null
 let _lastInterruptUserActionAt = 0; // timestamp of last user click on interrupt control
@@ -202,8 +162,6 @@ let currentLogsSignature = '';
 let currentLogsTruncation = null;
 let currentMcpInfo = null;
 let lastFeatureTemplateReloadAt = 0;
-window.KernelState.defineKey('agent-store', 'lastAgentListRefreshAt', 0);
-window.KernelState.defineKey('agent-store', 'lastCallStateRefreshAt', 0);
 let templateWarmupToken = 0;
 let qqbotConfigState = {
   data: null,
@@ -262,17 +220,9 @@ let chatViewportFollowRaf = 0;
 let chatViewportFollowToken = 0;
 let chatViewportFollowTransition = 'locked';
 let prebuiltSessionSwitchInFlight = false;
-window.KernelState.defineKey('orchestration', 'pendingSwitchTarget', null);   // { runtimeId, serial, source, navEpoch }
-window.KernelState.defineKey('orchestration', 'pendingSwitchSerial', 0);      // monotonically increasing
 // 工单 037：lastRenderedInputSignature / lastRenderedInputMode 已内化到
 // input-render.js（渲染器私有去重状态），手动 reset 协议退役。
-window.KernelState.defineKey('render-entry', 'unitModePreferences', {});
-window.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceHtml', '');
-window.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceScrollKey', '');
 const workspaceSurfaceScrollCache = new Map();
-window.KernelState.defineKey('render-entry', 'workspaceSurfaceScrollSaveRaf', 0);
-window.KernelState.defineKey('render-entry', '_lastRenderedChatSig', '');
-window.KernelState.defineKey('orchestration', '_chatLoadingSession', false);  // true while waiting for a just-opened session's messages to arrive
 // _chatLoadingTimeout 桥已注销：该槽无 classic 消费方，状态唯一 owner 是
 // orchestration-state.js（ESM，初值 null），生产读写经 chat-loading-host 的工厂注入。
 window.KernelState.defineKey('orchestration', '_switchEpoch', 0);             // monotonically increasing; used to guard stale async work from rapid switches
@@ -280,7 +230,6 @@ window.KernelState.defineKey('orchestration', '_switchEpoch', 0);             //
 // A committed session can be the user's navigation target before its runtime
 // exists. Keep that intent separate from currentRuntimeAgentId so the tabless
 // workspace can show the chat loading surface without inventing a sidebar leaf.
-window.KernelState.defineKey('orchestration', '_pendingSessionNavigation', null);
 
 // 状态 owner 是 orchestration-state（domain orchestration，本文件只注册它的访问器）：
 // 读经具名 import 的活绑定、写经该域的 setter——同一份绑定，不经 window 转发。
@@ -325,7 +274,6 @@ export function hasPendingSessionNavigation(agent = null) {
 // epoch at start and check it before executing the deferred navigation.
 // If the user navigated away in the meantime, the stale operation aborts
 // silently instead of yanking the user back.
-window.KernelState.defineKey('orchestration', '_navigationGuardEpoch', 0);
 
 export function bumpNavigationGuard() {
   setNavigationGuardEpoch(_navigationGuardEpoch + 1);

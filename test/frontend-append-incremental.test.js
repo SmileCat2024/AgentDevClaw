@@ -358,13 +358,16 @@ async function withHarness(options, fn) {
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     surface.showChatProcess = true;
     surface.followLatestEnabled = false;
-    // app-core 装载期注册的桥键 / 会话视图状态（初始值不是用例现场值）。
-    c.window.currentMessages = options?.messages || [];
-    live.readMessages = () => c.window.currentMessages;
+    // 会话视图状态（currentMessages / toolRenderConfigs / currentInputRequests）
+    // 的唯一 owner 是 session-view-storage 模块：初值在它的声明里，读写经它的导出。
+    // 渲染链要同步读消息，故取模块命名空间后直接读可变绑定。
+    const storage = await c.load('public/src/modules/session-view-storage.js');
+    storage.setCurrentMessages(options?.messages || []);
+    live.readMessages = () => storage.currentMessages;
     c.window.allAgents = [];
-    c.window.toolRenderConfigs = {};
-    c.window.currentInputRequests = [];
-    c.window._lastRenderedChatSig = '';
+    storage.setToolRenderConfigs({});
+    storage.setCurrentInputRequests([]);
+    await c.injectState('render-entry', '_lastRenderedChatSig', '');
     // 生产兼容桥 + ESM 域（窗口函数与整行实测窗口）。
     await c.load(WINDOWING_HOST);
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
@@ -375,9 +378,10 @@ async function withHarness(options, fn) {
     mod.setProcessWindowingDisabled(true);
     return fn(Object.assign(rig, {
       c,
+      storage,
       refresh: (reason) => rowVisibility.refreshMeasuredChatRows(reason),
       apply: (fromIndex) => mod.applyProcessDistance(rig.container, fromIndex),
-      setCurrentMessages: (messages) => { c.window.currentMessages = messages; },
+      setCurrentMessages: (messages) => { storage.setCurrentMessages(messages); },
     }));
   });
 }
@@ -583,7 +587,9 @@ test('appendNewMessages forwards the DOM row start to the incremental process-st
     // 迁移后该调用是模块内部导入（不能再用 window 同名包装记录 fromIndex），
     // 改为观测结果：既有行零重扫（其子树 querySelectorAll 计数保持 0），
     // 新行独立参与同步。
-    h.c.read('appendNewMessages([currentMessages[2]], 2)');
+    // currentMessages 的真源是 owner 模块：从它取出要追加的那条，再经沙箱调用追加函数。
+    h.c.window.__appendTail = [h.storage.currentMessages[2]];
+    h.c.read('appendNewMessages(__appendTail, 2)');
 
     assert.equal(existing.row._qsaCalls(), 0,
       'process sync starts after the existing DOM rows: the history row is not re-scanned');

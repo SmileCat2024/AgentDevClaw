@@ -111,7 +111,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
 
   // 晚绑定引用：globals 在 case 建立时就要就绪，而 sandbox / 模块命名空间
   // 要到 classic 相与 async 相才可得。
-  const refs = { window: null, viewport: null };
+  const refs = { window: null, viewport: null, storage: null };
   const viewportState = {
     followLatestEnabled: true,
     suppressFollowScrollEvent: false,
@@ -148,6 +148,12 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     container.scrollHeight = count > 0 ? count * ROW_HEIGHT : container.clientHeight;
   };
 
+  // 会话视图消息的真源是 session-view-storage 模块：夹具对消息的读取与写入
+  // 都落到同一模块实例上，不在沙箱上另存一份。
+  const messagesInView = () => refs.storage.currentMessages;
+  const setMessagesInView = (messages) => { refs.storage.setCurrentMessages(messages); };
+  const applySessionViewPatchToMessages = (patch) => setMessagesInView(patch.messages.slice());
+
   // Chat height is driven by the message count (rows are uniform).
   // renderCurrentMainView mirrors the real render(): the empty-state branch
   // rebuilds the DOM WITHOUT notifying (no lock); the full branch consumes the
@@ -155,7 +161,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
   // with that anchor as the position to keep.
   const renderChatFromMessages = () => {
     const sandbox = refs.window;
-    const rows = sandbox.currentMessages.length;
+    const rows = messagesInView().length;
     layOutRows(rows);
     calls.renderMainView.push(sandbox.currentRuntimeAgentId);
     if (rows === 0) return; // real render() empty branch: no notify, no lock
@@ -282,10 +288,9 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     activateUserCollapseStateForContext: () => {},
     // 缓存条目只承载正文：没有跟随模式，也没有像素值。
     restoreRuntimeFromCache: (runtimeId) => {
-      const sandbox = refs.window;
       const cached = cache[runtimeId];
       if (!cached) return null;
-      sandbox.currentMessages = cached.messages ? cached.messages.slice() : [];
+      setMessagesInView(cached.messages ? cached.messages.slice() : []);
       return { ok: true };
     },
     renderCurrentMainView: renderChatFromMessages,
@@ -293,7 +298,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     applySessionViewPatch: (patch) => {
       calls.applySessionViewPatch.push(patch);
       if (patch && Array.isArray(patch.messages)) {
-        refs.window.currentMessages = patch.messages.slice();
+        applySessionViewPatchToMessages(patch);
       }
     },
     getEmptyOverviewSnapshot: () => ({}),
@@ -315,7 +320,6 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
       // 本夹具不装载 app-core，但模块从这两个域读状态：按 app-core 同款初值与
       // 访问器注册，classic 侧裸读写语义不变（写点落在桥 / storage 上）。
       sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', fakeGlobals.currentRuntimeAgentId ?? null);
-      sandbox.KernelState.defineKey('session-view-storage', 'currentMessages', fakeGlobals.currentMessages ?? []);
       // 视口状态字段：classic 侧裸读写与 chatSurface 宿主共用 viewportState bag。
       for (const key of Object.keys(viewportState)) {
         Object.defineProperty(sandbox, key, {
@@ -337,6 +341,10 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     refs.viewport = viewport;
     const sandbox = c.window;
     refs.window = sandbox;
+    // 会话视图消息的真源是 session-view-storage 模块：夹具经这一份实例读写
+    // 消息，用例改消息走 c.injectState('session-view-storage', 'currentMessages', …)。
+    refs.storage = await c.load('public/src/modules/session-view-storage.js');
+    await c.injectState('session-view-storage', 'currentMessages', fakeGlobals.currentMessages ?? []);
 
     const flushTimers = () => {
       const pending = [...timers.values()];
@@ -377,7 +385,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     });
 
     return fn({
-      sandbox, viewport, visit, switchAgent, container, calls, settleViewport, flushTimers,
+      c, sandbox, viewport, visit, switchAgent, container, calls, settleViewport, flushTimers,
       openConversation, renderChatFromMessages, layOutRows, scrollUpTo,
     });
   });
@@ -571,13 +579,41 @@ test('a commit while the workspace surface is showing keeps the existing record'
   });
 });
 
+test('switching back with follow enabled lands on the cached bottom, then the new bottom', async () => {
+  // 跟随切回与阅读模式同走乐观渲染：缓存消息立即呈现并由 forceSnap 锁到缓存
+  // 底部，loadAgentData 到达后签名未变则 dedup 跳过（零跳动），有增长才重
+  // 渲染落新底部 —— 与跟随模式正常收新消息同形。缓存 20 行（底 1600），新
+  // 数据 40 行（底 3600）：中间态是缓存底而非空态，增长数据到达后落新底。
+  // 缓存条目只承载正文；B 没有阅读位置记录，到达时进入跟随最新。
+  await withHandoffHarness({
+    cache: { B: { messages: Array.from({ length: 20 }) } },
+  }, async (h) => {
+    await h.settleViewport(h.switchAgent('B'));
+
+    assert.equal(
+      h.calls.applySessionViewPatch.length,
+      0,
+      'follow switch-back must keep the cached messages instead of clearing to the empty state',
+    );
+    assert.equal(h.container.scrollHeight, 2000, 'chat should render the cached messages optimistically');
+    assert.equal(h.container.scrollTop, 1600, 'optimistic render locks to the cached bottom before fresh data arrives');
+
+    // loadAgentData delivers the grown message list (20 → 40 rows).
+    await h.c.injectState('session-view-storage', 'currentMessages', Array.from({ length: 40 }));
+    h.sandbox.renderCurrentMainView();
+    await h.settleViewport();
+
+    assert.equal(h.container.scrollTop, 3600, 'single landing at the new bottom');
+  });
+});
+
 test('records keep the newest four conversations and never evict the current key', async () => {
-  await withHandoffHarness({}, (h) => {
+  await withHandoffHarness({}, async (h) => {
     h.layOutRows(20);
     for (let i = 1; i <= 5; i += 1) {
       const sessionId = `sess-${i}`;
       h.openConversation(sessionId);
-      h.sandbox.currentMessages = Array.from({ length: 20 });
+      await h.c.injectState('session-view-storage', 'currentMessages', Array.from({ length: 20 }));
       h.viewport.openChatReadingPosition(sessionId);
       h.scrollUpTo(i * ROW_HEIGHT);
       h.viewport.commitChatReadingPosition();

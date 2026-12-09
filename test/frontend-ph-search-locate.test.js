@@ -215,6 +215,9 @@ async function withLocate(probe) {
         renderAgentList = function () {};
         renderCurrentMainView = function () {};
         renderFeaturePanel = function () {};
+        // app-ui 切片内 createWorkspaceSurfaceHost 的 refreshPanels 直接读同模块
+        // 的 refreshVisibleWorkspacePanelData（同文件兄弟函数，不是桥键）；切片
+        // 只取宿主工厂，这里按最小语义补同名兄弟。
         refreshVisibleWorkspacePanelData = function () {};
         // app-ui 迁 ESM 后，宿主工厂的写点走 ESM 状态 owner 的 setter、读点走
         // 具名导入的活绑定与 p2-bootstrap 适配面：按这些入口的语义给最小桩

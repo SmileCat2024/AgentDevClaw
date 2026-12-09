@@ -17,6 +17,11 @@ const CLOSE = 250;  // 与模块 CLOSE_DELAY_MS 一致
 
 const app = express();
 app.use(express.static(path.join(process.cwd(), 'public')));
+// 与生产 index.html 同一套 vendor 路径：markdown-utils 求值期就要 new marked.Renderer()，
+// 缺 marked 会让 runtime-mode-menu 的静态 import 链整条失败（监听器不注册，菜单永不展开）。
+app.use('/vendor/marked/lib', express.static('node_modules/marked/lib'));
+app.use('/vendor/hljs', express.static('node_modules/@highlightjs/cdn-assets'));
+app.use('/vendor/katex/dist', express.static('node_modules/katex/dist'));
 app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><head>
   <meta charset="utf-8">
   <link rel="stylesheet" href="/styles/components.css">
@@ -29,16 +34,17 @@ app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><
   <button id="other-btn" type="button" onclick="window.__otherClicks.push(1)">别处</button>
   <div style="height:120vh"></div>
   <div id="outside-blank" style="height:40vh"></div>
+  <script src="/vendor/marked/lib/marked.umd.js"></script>
   <script src="/src/modules/kernel-state.js"></script>
   <script src="/src/modules/action-dispatcher.js"></script>
   <script>
-  // classic 先行相（与生产 app-core / markdown-bootstrap 同形）：语言与转义
-  // 的真实桥键由 classic 首屏注册真初值，运行时模式菜单（ESM）经 KernelState
-  // claim 后读同一份状态。
+  // classic 先行相：语言桥键由 classic 首屏注册真初值（与生产 app-core 的
+  // i18n-environment 注册行同形），运行时模式菜单（ESM）经 KernelState claim
+  // 后读同一份状态。escapeHtml 不再由夹具伪造——它随 markdown-utils 一并
+  // 迁进 ESM（7f4c2e63），模块自己在末尾 defineKey + claim，夹具再注册会撞
+  // 「桥键重复注册」。
   (function () {
-    function escapeHtml(s){ return String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
     window.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
-    window.KernelState.defineKey('markdown-utils', 'escapeHtml', escapeHtml);
     function runWorkspaceAction(raw, el) { window.__actions.push({ action: JSON.parse(raw), el }); }
     window.runWorkspaceAction = runWorkspaceAction;
   })();

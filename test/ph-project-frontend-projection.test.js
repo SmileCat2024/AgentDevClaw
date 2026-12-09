@@ -416,8 +416,11 @@ describe('044 前端投影往返（真实 server 输出 → 真实前端投影�
           html = named.run('renderSidebarChildItems(collectRuntimeEntriesForPrebuilt(allAgents[0], allAgents), "programming-helper")');
         },
       };
+      // 在飞读的状态 owner 是 agent-store 模块（已撤桥）：经集中入口写入，
+      // 不再作为沙箱普通属性。
+      await c.injectState('agent-store', 'loadAgentsInFlight', null);
       Object.assign(named, {
-        performance: { now: () => 0 }, loadAgentsInFlight: null,
+        performance: { now: () => 0 },
         loadedAgentDetailIds: new Set(), suppressSidebarRerender: false,
         pendingPrebuiltAgentIds: new Set(), focusedAgentId: 'programming-helper',
         groupConnectedAgents: () => ({ external: [] }),
@@ -478,8 +481,9 @@ describe('044 前端投影往返（真实 server 输出 → 真实前端投影�
       const projects = live.window.ClawFW.phProjectEntities;
       projects.loaded = true;
       projects.projects = [{ id: PROJECT_A, name: '项目 A' }, { id: PROJECT_B, name: '项目 B' }];
+      await c.injectState('agent-store', 'loadAgentsInFlight', null);
       Object.assign(live, {
-        performance: { now: () => 0 }, loadAgentsInFlight: null,
+        performance: { now: () => 0 },
         loadedAgentDetailIds: new Set(), suppressSidebarRerender: false,
         invoke: async () => agents,
         refreshAgentCallStates: async () => {},

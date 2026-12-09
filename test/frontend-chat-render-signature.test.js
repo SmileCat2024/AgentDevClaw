@@ -10,7 +10,7 @@
  * 装载路线（P4 T2 批次）：chat-renderer 已迁 ESM，改真实 import
  * （withP2EsmCase + prepareClassicSandbox 提供 classic 宿主链）。夹具用最小
  * 行容器，以 innerHTML 重建计数观察去重行为；消息列表经 session-view-storage
- * 的桥键写入（`window.currentMessages`，与生产同一 owner）。
+ * 的 owner 模块写入（与本文件断言的消息来源是同一份状态）。
  *
  * 夹具容器同时支撑乐观临时行的真实路径（`pushOptimisticUserEcho` 建节点、
  * 摘掉 `.empty-state`、登记进渲染器）：临时行与正式 user 行共用同一套类名，
@@ -187,7 +187,7 @@ async function withSignatureCase(fn) {
   }));
 }
 
-/** 消息列表写入：session-view-storage 的 owner 桥键（生产同一入口）。 */
+/** 消息列表写入：session-view-storage 的 owner 模块（生产同一入口）。 */
 function setMessages(sandbox, messages) {
   sandbox.currentMessages = messages;
 }

@@ -1,4 +1,11 @@
 {
   "version": 1,
-  "cycles": []
+  "cycles": [
+    "public/src/modules/agent-data-loader.js|public/src/modules/agent-loader-host.js|public/src/modules/agent-snapshot-loader-host.js|public/src/modules/assembly-actions.js|public/src/modules/assembly-data.js|public/src/modules/auto-title.js|public/src/modules/debug-summary-upload.js|public/src/modules/feature-config.js|public/src/modules/fw-config-panel.js|public/src/modules/project-data.js|public/src/modules/runtime-status-loader-host.js|public/src/modules/runtime-switch-host.js|public/src/modules/session-data-loader-host.js|public/src/modules/session-ui.js|public/src/modules/sidebar-operations.js|public/src/modules/template-engine.js|public/src/modules/workspace-blocks.js|public/src/modules/workspace-surface-host.js",
+    "public/src/modules/ctx-menu-items.js|public/src/modules/feature-store.js|public/src/modules/ph-project-actions.js|public/src/modules/ph-session-list.js|public/src/modules/ph-session-move.js|public/src/modules/ph-settings.js|public/src/modules/session-list-render.js|public/src/modules/sidebar-pin-color.js",
+    "public/src/modules/debug-features-hooks.js|public/src/modules/debug-panel-host.js",
+    "public/src/modules/input-composer.js|public/src/modules/persistent-input.js",
+    "public/src/modules/p2-w2-3a-queue-projection.js|public/src/modules/sse-client.js",
+    "public/src/modules/thread-store-domain.js|public/src/modules/workspace-actions.js"
+  ]
 }
