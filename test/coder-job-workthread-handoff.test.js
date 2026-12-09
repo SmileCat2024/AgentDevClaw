@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +16,45 @@ import { commitThreadHead, createThreadIntegration } from '../server/thread-cont
 import { setupThreadRoutes } from '../server/thread-control/thread-routes.js';
 import { makeThreadEnv, startCoderThread } from './t007-helpers.js';
 import { abortPendingSuccession } from '../server/thread-control/thread-succession.js';
+
+test('repeated Coder scans do not reread an unchanged archive index for pending drains', async (t) => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'claw-job-archive-scan-'));
+  const { core, archive } = makeThreadEnv({ baseDir, suffix: 'threads' });
+  const ledger = openCoderJobLedger(join(baseDir, 'coder'));
+  try {
+    const targets = [];
+    for (const archived of [true, false]) {
+      const { threadId } = await startCoderThread({ core }, `head-${archived}`);
+      const binding = { targetThreadId: threadId, runtimeIdentity: `lost-${archived}` };
+      ledger.admitExecutionTarget(binding);
+      const { jobId } = ledger.submit({ targetThreadId: threadId, recipientThreadId: 'origin', requestKey: `job-${archived}`, instruction: 'work' });
+      ledger.claimNext(binding);
+      ledger.retireExecutionRuntime({ ...binding, reason: 'execution_runtime_lost' });
+      if (archived) await archive.archive(threadId);
+      targets.push({ threadId, jobId });
+    }
+    let archiveReads = 0;
+    const readFile = fsp.readFile;
+    t.mock.method(fsp, 'readFile', async (file, ...args) => {
+      if (file === archive.indexPath) archiveReads++;
+      return readFile(file, ...args);
+    });
+    const errors = [];
+    const executor = createCoderJobExecutor({ ledger, core, archive, getRuntime: () => null,
+      wakeRuntime: async () => assert.fail('a drain must not wake a replacement runtime'),
+      onError: error => errors.push(error) });
+    for (let i = 0; i < 4; i++) await executor.scan();
+    assert.deepEqual(errors, []);
+    for (const { threadId, jobId } of targets) {
+      assert.ok(ledger.executionDrain(threadId), 'a scan cannot discard an unconfirmed exit');
+      assert.equal(ledger.get(jobId).state, 'uncertain', 'the interrupted job is not replayed');
+    }
+    assert.ok(archiveReads <= 1, `unchanged archive index was read ${archiveReads} times`);
+  } finally {
+    ledger.close();
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});
 
 test('a conversation-only Coder can change heads without job IPC', async () => {
   const baseDir = mkdtempSync(join(tmpdir(), 'claw-job-conversation-head-'));

@@ -168,6 +168,73 @@ describe('ThreadArchiveIndex', () => {
     assert.deepEqual(await idx1.list(), {});
   });
 
+  it('coalesces concurrent cold lookups and detects an external same-size, same-mtime replacement', async (t) => {
+    const dir = await makeTempRoot();
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const idx = new ThreadArchiveIndex({ rootDir: dir });
+    const stamp = new Date('2026-01-01T00:00:00Z');
+    const next = `${idx.indexPath}.replacement`;
+    const original = JSON.stringify({ threads: { 'wt-aa': { archivedAt: 1 } } });
+    const replacement = JSON.stringify({ threads: { 'wt-bb': { archivedAt: 2 } } });
+    await fs.writeFile(idx.indexPath, original);
+    await fs.utimes(idx.indexPath, stamp, stamp);
+    const before = await fs.stat(idx.indexPath);
+    let reads = 0;
+    const readFile = fs.readFile;
+    t.mock.method(fs, 'readFile', (file, ...args) => {
+      if (file === idx.indexPath) reads++;
+      return readFile(file, ...args);
+    });
+    assert.deepEqual(await Promise.all([idx.isArchived('wt-aa'), idx.isArchived('wt-bb')]), [true, false]);
+    assert.equal(reads, 1, 'concurrent checks share one cold read');
+
+    await fs.writeFile(next, replacement);
+    await fs.utimes(next, stamp, stamp);
+    await fs.rename(next, idx.indexPath);
+    const after = await fs.stat(idx.indexPath);
+    assert.equal(after.size, before.size);
+    assert.equal(after.mtimeMs, before.mtimeMs);
+    assert.deepEqual(await Promise.all([idx.isArchived('wt-aa'), idx.isArchived('wt-bb')]), [false, true]);
+    assert.equal(reads, 2, 'the replacement is read once, not mistaken for the old file');
+
+    await fs.unlink(idx.indexPath);
+    assert.equal(await idx.isArchived('wt-bb'), false, 'a deleted index is not served from cache');
+    await fs.writeFile(idx.indexPath, '{');
+    await assert.rejects(idx.isArchived('wt-bb'), SyntaxError, 'an unreadable snapshot is not treated as unarchived');
+  });
+
+  it('a read crossing a local archive write cannot restore the old archive decision', async (t) => {
+    const dir = await makeTempRoot();
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const idx = new ThreadArchiveIndex({ rootDir: dir });
+    await idx.archive('wt-existing');
+    const captured = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const readFile = fs.readFile;
+    let pauseFirst = true;
+    t.mock.method(fs, 'readFile', async (file, ...args) => {
+      const raw = await readFile(file, ...args);
+      if (file === idx.indexPath && pauseFirst) {
+        pauseFirst = false;
+        captured.resolve();
+        await release.promise;
+      }
+      return raw;
+    });
+    const old = idx.isArchived('wt-new');
+    try {
+      await Promise.race([captured.promise, old]);
+      await idx.archive('wt-new');
+      assert.deepEqual(await idx.resolveCommandRejection('wt-new'), { code: 'thread_archived', status: 409 });
+    } finally {
+      release.resolve();
+      await old;
+    }
+    assert.deepEqual(await idx.resolveCommandRejection('wt-new'), { code: 'thread_archived', status: 409 });
+    await idx.unarchive('wt-new');
+    assert.equal(await idx.resolveCommandRejection('wt-new'), null);
+  });
+
   it('resolveCommandRejection is the single archive verdict shared by all command entries', async () => {
     const idx = new ThreadArchiveIndex({ rootDir: root });
     assert.deepEqual(await idx.resolveCommandRejection('wt-verdict'), null, '未归档无拒绝事实');

@@ -12,6 +12,10 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 export class ThreadArchiveIndex {
+  #snapshot = null;
+  #loading = null;
+  #writeGeneration = 0;
+
   /** @param {{ rootDir: string }} options */
   constructor({ rootDir }) {
     if (!rootDir) throw new Error('ThreadArchiveIndex requires rootDir');
@@ -31,11 +35,51 @@ export class ThreadArchiveIndex {
     }
   }
 
+  async #fileVersion() {
+    try {
+      const { dev, ino, size, mtimeNs, ctimeNs } = await fsp.stat(this.indexPath, { bigint: true });
+      return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  async #readSnapshot() {
+    // 热路径每次核对文件版本，不用 TTL，也不把一次调度扫描中的归档状态冻结。
+    // 带文件身份是为了识别内容等长、mtime 相同的原子替换。
+    const generation = this.#writeGeneration;
+    const version = await this.#fileVersion();
+    if (version === null) return {};
+    if (this.#snapshot?.version === version) return this.#snapshot.entries;
+    if (this.#loading?.version === version && this.#loading.generation === generation) {
+      return this.#loading.promise;
+    }
+
+    const promise = (async () => {
+      const entries = await this._read();
+      const latest = await this.#fileVersion();
+      // 与写入重叠的读取可以返回它读到的快照，但不能把它发布为当前缓存。
+      if (version === latest && generation === this.#writeGeneration) {
+        this.#snapshot = { version, entries };
+      }
+      return entries;
+    })();
+    this.#loading = { generation, version, promise };
+    try {
+      return await promise;
+    } finally {
+      if (this.#loading?.promise === promise) this.#loading = null;
+    }
+  }
+
   async _write(entries) {
     await fsp.mkdir(this.rootDir, { recursive: true });
     const tmp = `${this.indexPath}.${process.pid}.tmp`;
     await fsp.writeFile(tmp, JSON.stringify({ version: 1, threads: entries }, null, 2));
     await fsp.rename(tmp, this.indexPath);
+    this.#snapshot = null;
+    this.#writeGeneration++;
   }
 
   async _mutate(fn) {
@@ -56,7 +100,8 @@ export class ThreadArchiveIndex {
   }
 
   async isArchived(threadId) {
-    const entries = await this._read();
+    // 仅点查共享缓存；list() 和写事务保留各自可变的独立副本。
+    const entries = await this.#readSnapshot();
     return Boolean(entries[threadId]);
   }
 
