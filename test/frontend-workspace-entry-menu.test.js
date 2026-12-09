@@ -148,6 +148,8 @@ function harnessCase({ isRuntimeItemActive = () => false } = {}, fn) {
     },
     globals: { navigator: undefined, console: guard.recorder },
   }, async (c) => {
+    // 渲染签名只作命名导出：用例按生产调用形态注入同一模块实例。
+    c.expose('getAgentListRenderSignature', c.window.__esmDomain.sidebarRender.getAgentListRenderSignature);
     // 刷新引擎（P4 T3 起是真实 ESM）：交互域在**装载期**取它的窄宿主 createThreadStoreHost，
 // 必须先于 thread-store-domain 进入同一张图。
     await c.load('public/src/modules/thread-store.js');

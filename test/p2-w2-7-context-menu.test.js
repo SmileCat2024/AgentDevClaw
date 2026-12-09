@@ -32,7 +32,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
-import { APP_CORE_DOMAIN, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
+import { APP_CORE_DOMAIN, hasBridgeAccessor, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
 
 const ENTRY = 'public/src/modules/p2-w2-7-context-menu-bootstrap.js';
 const CONTEXT_MENU = 'public/src/modules/context-menu.js';
@@ -400,7 +400,7 @@ test('桥键与命名导出同源、私有 helper 不上桥、6 个待执行目�
     const handlers = await c.load(HANDLERS);
 
     // 1) 桥访问器：get/set 成对、不可枚举、可配置（终局撤桥）
-    for (const key of ['closeAgentContextMenu', 'closeProjectContextMenu', 'closeCompactMenu', 'openCompactMenu', 'openAgentActions']) {
+    for (const key of ['closeAgentContextMenu', 'closeProjectContextMenu', 'closeCompactMenu', 'openAgentActions']) {
       const descriptor = Object.getOwnPropertyDescriptor(c.window, key);
       assert.equal(typeof descriptor?.get, 'function', `${key} 应是桥访问器`);
       assert.equal(typeof descriptor?.set, 'function', `${key} 应成对提供 setter`);
@@ -410,7 +410,6 @@ test('桥键与命名导出同源、私有 helper 不上桥、6 个待执行目�
     assert.equal(c.read('closeAgentContextMenu'), mod.closeAgentContextMenu);
     assert.equal(c.read('closeProjectContextMenu'), mod.closeProjectContextMenu);
     assert.equal(c.read('closeCompactMenu'), mod.closeCompactMenu);
-    assert.equal(c.read('openCompactMenu'), mod.openCompactMenu);
     assert.equal(c.read('openAgentActions'), handlers.openAgentActions);
     // 幂等键**不建桥**：classic 全局赢家是 app-main 的顶层 function（浏览器里
     // non-configurable），对它 defineKey 会在真实 Chromium 抛
@@ -421,8 +420,11 @@ test('桥键与命名导出同源、私有 helper 不上桥、6 个待执行目�
     assert.equal(Object.prototype.hasOwnProperty.call(c.window, 'newIdempotencyKey'), false,
       '没有 classic 提供者时，本模块不得自行发布 newIdempotencyKey');
     assert.equal('newIdempotencyKey' in handlers, false, 'newIdempotencyKey 保持模块私有');
-    // window.* 取用（session-dialogs / trim-page 的晚绑定形态）同样是同一实现
-    assert.equal(c.window.openCompactMenu, mod.openCompactMenu);
+    // openCompactMenu 的唯一消费方是 app-main 的精简入口（具名 import），不上桥
+    assert.equal(hasBridgeAccessor(c.window, 'openCompactMenu'), false,
+      'openCompactMenu 不经 defineKey 注册');
+    assert.equal(c.read('typeof openCompactMenu'), 'undefined', 'openCompactMenu 不是 classic 全局');
+    assert.equal(typeof mod.openCompactMenu, 'function', 'openCompactMenu 仍是命名导出');
 
     // 2) 零生产消费面的导出不造桥；私有 helper 既不导出也不上桥
     for (const key of [
@@ -435,22 +437,23 @@ test('桥键与命名导出同源、私有 helper 不上桥、6 个待执行目�
     assert.equal(Object.prototype.hasOwnProperty.call(c.window, 'isDeletedAgentFocused'), false);
     assert.equal('isDeletedAgentFocused' in handlers, false, 'isDeletedAgentFocused 应保持模块私有');
 
-    // 3) 6 个待执行目标：classic 词法 ↔ ESM 适配面是同一份状态
-    c.read('contextMenuAgentId = "agent-boot"');
-    c.read('contextMenuAgentMode = "child-runtime"');
-    c.read('contextMenuCompactAction = { sessionId: "sess-boot" }');
-    c.read('contextMenuProjectAgentId = "agent-proj"');
-    c.read('contextMenuProjectId = "proj-boot"');
-    c.read('contextMenuFeatureRepoPackageId = "pkg-boot"');
+    // 3) 6 个待执行目标：app-core 工厂 ↔ ESM 适配面是同一份状态
+    const menuHost = c.window.createP2BootstrapContextMenuHost();
+    menuHost.contextMenuAgentId = 'agent-boot';
+    menuHost.contextMenuAgentMode = 'child-runtime';
+    menuHost.contextMenuCompactAction = { sessionId: 'sess-boot' };
+    menuHost.contextMenuProjectAgentId = 'agent-proj';
+    menuHost.contextMenuProjectId = 'proj-boot';
+    menuHost.contextMenuFeatureRepoPackageId = 'pkg-boot';
     assert.equal(contextUi.contextMenuAgentId, 'agent-boot');
     assert.equal(contextUi.contextMenuAgentMode, 'child-runtime');
     assert.equal(contextUi.contextMenuCompactAction.sessionId, 'sess-boot');
     assert.equal(contextUi.contextMenuProjectAgentId, 'agent-proj');
     assert.equal(contextUi.contextMenuProjectId, 'proj-boot');
     assert.equal(contextUi.contextMenuFeatureRepoPackageId, 'pkg-boot');
-    // 反向：ESM 写入落到 classic 词法（菜单动作收尾清空的那条路径）
+    // 反向：ESM 写入落到 app-core 的绑定（菜单动作收尾清空的那条路径）
     contextUi.contextMenuAgentId = 'agent-esm';
-    assert.equal(c.read('contextMenuAgentId'), 'agent-esm');
+    assert.equal(c.window.createP2BootstrapContextMenuHost().contextMenuAgentId, 'agent-esm');
 
     // 4) claim 语义：classic 侧对桥键赋值经 setter 落进域模块实现（覆盖生效）
     c.read('closeCompactMenu = function overriddenForTest() { return "overridden"; }');
@@ -511,9 +514,9 @@ test('classic 同名 non-configurable 全局在位时模块仍能求值：幂等
 
 /* ── 2. 真实菜单开关：agent 条目入口 + 三态可见性 + 几何 ──────────── */
 
-test('classic 桥调用打开 agent 菜单：三态可见性与几何落在真实元素上', async () => {
+test('桥调用打开 agent 菜单：三态可见性与几何落在真实元素上', async () => {
   await withMenuCase(async (c, { dom }) => {
-    const { store, contextUi } = await loadMenu(c);
+    const { menu: mod, store, contextUi } = await loadMenu(c);
     store.setAllAgents([makeAgent()]);
 
     const event = { defaultPrevented: false, clientX: 120, clientY: 90, preventDefault() { this.defaultPrevented = true; } };
@@ -545,6 +548,7 @@ test('classic 桥调用打开 agent 菜单：三态可见性与几何落在真�
     assert.equal(menuEl(dom, 'restart-agent-action').style.display, 'none');
     assert.equal(menuEl(dom, 'stop-agent-action').style.display, 'none');
     // 打开另一类菜单时只关 agent 菜单、保留对方依赖：打开 project 菜单会关 agent
+    c.expose('openCompactMenu', mod.openCompactMenu);
     c.read('openCompactMenu({ sessionId: "sess-1" }, 10, 20)');
     assert.equal(isOpen(dom, 'compact-context-menu'), true);
     assert.equal(isOpen(dom, 'agent-context-menu'), false, '打开精简菜单必须关掉 agent 菜单');

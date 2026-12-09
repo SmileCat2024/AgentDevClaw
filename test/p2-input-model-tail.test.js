@@ -313,9 +313,9 @@ test('首屏冷态：模块未装载时真实输入面声明链照常短路（R1
       createPollCoordinatorHost: () => ({}),
     },
   }, async (c) => {
-    // rollback-dialog 注册壳先求值（回退 / 压缩域状态键的 window 访问器），
-    // 再装 input-render 的真实实现；两者都是 ESM 相真实 import。
-    await c.load('public/src/modules/rollback-dialog.js');
+    // 回退 / 压缩域状态 owner（零桥键）先入图，再装 input-render 的真实实现；
+    // 两者都是 ESM 相真实 import。
+    await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');
     // 输入面实现（P4 输入面批次起是 ESM）：模式判定与临时卡清理的桥键来源。
     await c.load('public/src/modules/input-composer.js');
     // 跟随开关是 app-core 的 classic 顶层状态（未上桥），模块经 chatSurface

@@ -388,11 +388,15 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
     // 列表刷新时刻的 owner 是 agent-store 模块：经集中注入入口写入，
     // 不是 sandbox 里造一个同名普通全局。
     await c.injectState('agent-store', 'lastAgentListRefreshAt', Date.now());
+    // app-core 的四个状态键经各自的宿主面写入；其余仍是 classic 词法状态。
+    const pollHost = c.window.createP2BootstrapPollHost();
+    pollHost.lastChoiceAlertCheckAt = Date.now();
+    pollHost.lastFeatureTemplateReloadAt = Date.now();
+    c.window.createP2BootstrapSessionSwitchHost().prebuiltSessionSwitchInFlight = false;
+    c.window.createP2BootstrapDebugPanelHost().selectedFeatureName = null;
+    c.window.createP2BootstrapSidebarHost().suppressSidebarRerender = false;
     c.read(`
-      prebuiltSessionSwitchInFlight = false;
       _switchEpoch = 1;
-      _lastChoiceAlertCheckAt = Date.now();
-      lastFeatureTemplateReloadAt = Date.now();
       FEATURE_TEMPLATE_MAP = { loaded: true };
       currentRuntimeAgentId = 'A';
       focusedAgentId = 'programming-helper';
@@ -408,12 +412,10 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
       currentHookInspector = {};
       currentHookInspectorSignature = '';
       activeFeaturePanel = null;
-      selectedFeatureName = null;
       logPanelScope = 'current';
       allAgents = [];
       _partialCompactInFlight = false;
       _partialCompactRuntimeId = null;
-      suppressSidebarRerender = false;
       _localQueuedInputPending = false;
       window.lastInputRequests = [];
       window._lastWsSessionRefreshAt = Date.now();

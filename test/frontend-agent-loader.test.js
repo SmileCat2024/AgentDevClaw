@@ -60,7 +60,8 @@ function createSessionViewHost(ctx) {
   };
   return {
     ctx,
-    loadedAgentDetailIds: ctx.run('loadedAgentDetailIds'),
+    // 详情已加载集合经 agent-loader-host 的窗口面取（app-core 的模块导出按引用交出）。
+    loadedAgentDetailIds: ctx.AgentLoaderHost.loadedAgentDetailIds,
     currentRuntimeAgentId: () => ctx.run('currentRuntimeAgentId'),
     fetch: (...callArgs) => ctx.fetch(...callArgs),
     setFeatureTemplateMap() {},
@@ -121,6 +122,9 @@ test('agent detail uses the real SessionView commit to reject metadata from a pr
     label: 'agent-loader-sessionview-commit',
     classic: classicSessionViewPrelude,
   }, async (c) => {
+    // 提交边界不再上桥：把真实模块导出注入沙箱，宿主面按生产调用形态使用同一实现。
+    const commitHost = await c.load('public/src/modules/session-view-commit-host.js');
+    c.expose('commitSessionViewPatch', commitHost.commitSessionViewPatch);
     const host = createSessionViewHost(c.sandbox);
     host.fetch = async (url) => {
       requests.push(url);
@@ -180,6 +184,9 @@ test('detail metadata commits only to the selected session through real SessionV
     label: 'agent-loader-selected-session',
     classic: classicSessionViewPrelude,
   }, async (c) => {
+    // 提交边界不再上桥：把真实模块导出注入沙箱，宿主面按生产调用形态使用同一实现。
+    const commitHost = await c.load('public/src/modules/session-view-commit-host.js');
+    c.expose('commitSessionViewPatch', commitHost.commitSessionViewPatch);
     const host = createSessionViewHost(c.sandbox);
     host.fetch = async () => ({ ok: true, json: async () => ({ workspace_sessions: { sessions: [
       { id: 'selected', sessionType: 'thread', workspaceAgentId: 'coder', openDirectory: '/picked', messageCount: 7 },

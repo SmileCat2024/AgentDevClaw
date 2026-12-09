@@ -13,8 +13,8 @@
  * 代价（有意取舍）：用户编辑过活跃段后，ASR 对该段的修正能力被冻结，
  * 残留错字由用户自行修正——用户意图优先于识别质量。
  *
- * ESM 化（P2 消费方批次）：命名导出；classic 消费方 voice-input.js 经桥
- * 访问器调用（kernel-state 兼容桥，语音域收敛时撤桥）。装载经 kernel-entry。
+ * ESM 化（P2 消费方批次）：命名导出；唯一消费方 voice-input.js 具名 import。
+ * 装载经 kernel-entry。
  */
 
 // 流式 ASR 的瞬态句读：说话停顿时解码会先给段尾收一个句读
@@ -77,13 +77,4 @@ export function planStreamDraftCancel(value, committedText, activeText) {
   return null;
 }
 
-// —— 桥接期兼容面（kernel-state 访问器桥）——
-// classic 消费方 voice-input.js 裸调用 planStreamDraftMutation /
-// planStreamDraftCancel（事件回调内，无 classic 相触达）；语音域收敛时撤桥。
-const bridgeApi = { planStreamDraftMutation, planStreamDraftCancel };
-window.KernelState.defineKey('stream-draft-logic', 'planStreamDraftMutation', planStreamDraftMutation);
-window.KernelState.defineKey('stream-draft-logic', 'planStreamDraftCancel', planStreamDraftCancel);
-window.KernelState.claim('stream-draft-logic', {
-  get: (key) => bridgeApi[key],
-  set: (key, value) => { bridgeApi[key] = value; },
-});
+// 唯一消费方 voice-input 具名 import 两个规划函数，不造 window 访问器。

@@ -44,7 +44,7 @@
  *   `window.__PROTOCLAW_APP_URL__`（远程资源前缀，模块按需探测，缺席即原样返回）。
  *
  * 导出：渲染入口与纯投影函数（见文件末尾 export 块）。
- * 桥键（domain `chat-renderer`，12 个）：render / renderChatEmptyState /
+ * 桥键（domain `chat-renderer`，11 个）：render /
  *   appendNewMessages / updateLastMessage / toggleMessage / toggleErrorGroup /
  *   openImageZoom / computeAssistantErrorGroups / syncRowCollapseState /
  *   settleAllRowCollapseStates / syncCollapseStates / getMessageRollbackEditActionHtml
@@ -2227,7 +2227,6 @@ export {
 /* ── 桥键（domain `chat-renderer`）────────────────────────────────────
    逐键消费面证据（仍未迁移的 classic 消费方 / 本批清单外的已迁 ESM 晚绑定取用）：
    - render                ← app-ui.js（renderCurrentMainView 的聊天分支裸调）
-   - renderChatEmptyState  ← app-ui.js（空会话分支裸调）
    - appendNewMessages     ← app-main.js（轮询 append 裸调）
    - updateLastMessage     ← app-main.js（流式末行 patch 裸调）
    - toggleMessage         ← ph-search-locate.js（window）
@@ -2245,7 +2244,6 @@ export {
    未上桥的导出（渲染投影与纯函数）生产代码零 window 消费面，只服务测试与内联调用。 */
 const bridged = {
   render,
-  renderChatEmptyState,
   appendNewMessages,
   updateLastMessage,
   toggleMessage,
@@ -2259,7 +2257,6 @@ const bridged = {
 };
 // 逐键显式注册（不用循环）：桥债口径按 defineKey 调用点数计量。
 window.KernelState.defineKey('chat-renderer', 'render', bridged.render);
-window.KernelState.defineKey('chat-renderer', 'renderChatEmptyState', bridged.renderChatEmptyState);
 window.KernelState.defineKey('chat-renderer', 'appendNewMessages', bridged.appendNewMessages);
 window.KernelState.defineKey('chat-renderer', 'updateLastMessage', bridged.updateLastMessage);
 window.KernelState.defineKey('chat-renderer', 'toggleMessage', bridged.toggleMessage);

@@ -540,7 +540,12 @@ async function run() {
 
     // ── B. 排版：深浅两主题下无横向溢出、结果行文字色不透 ──
     for (const theme of ['dark', 'light']) {
-      await page.evaluate((value) => window.applyTheme(value), theme);
+      // applyTheme 住在 i18n-environment-state（零桥键）：直接取真实模块实例，
+      // 与页面已装载的是同一份模块图。
+      await page.evaluate(async (value) => {
+        const mod = await import('/src/modules/i18n-environment-state.js');
+        mod.applyTheme(value);
+      }, theme);
       await page.waitForFunction((value) => document.body.dataset.theme === value, theme, { timeout: 5000 });
       const layout = await page.evaluate(() => {
         const root = document.getElementById('bg-panel-root');

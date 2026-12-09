@@ -1,47 +1,19 @@
 /**
  * p2-w2-3b-rollback-domain.js — 部分压缩 / 回退对话框域 owner（P2 第二波 3b）。
  *
- * 域：`rollback-dialog`。本模块是这五个跨文件键的**唯一物理持有方**（活绑定 +
- * setter），并从 rollback-dialog.js 原位迁出「部分压缩记账」这一支（存储键
- * 拼装、开始时间读写、状态清理）。对话框装配、运行期回退编排与 toast 文案仍留
- * 在 classic rollback-dialog.js（见该文件与批次交付报告的时序审计）。
+ * 域：`rollback-dialog`。本模块是五个跨文件状态键的**唯一物理持有方**（活绑定 +
+ * setter），并持有「部分压缩记账」这一支（存储键拼装、开始时间读写、状态清理）。
+ * 对话框装配、运行期回退编排与 toast 文案在 rollback-dialog-runtime.js。
  *
- * 为什么这些状态键仍要注册访问器（注册行在 classic 相）：
- *   首屏同步链 `app-main` 顶层 applyLanguage → renderCurrentMainView →
- *   notifyInputSurfaceChanged → renderInputRequests（classic input-render.js）
- *   在 deferred 模块执行之前就已发生，其中真实触达的是：
- *     - `_rollbackDialogOpen`      —— input-render 的冻结判定 +
- *       input-composer `readInputSurfaceModeState` 级 3（frozen）
- *     - `_partialCompactInFlight`  —— `readInputSurfaceModeState` 级 4（compacting）
- *     - `_partialCompactRuntimeId` —— 级 4 的 runtime 归属比较
- *     - `_compactTimerInterval`    —— 首屏 hidden 分支 →
- *       `detachTransientInputContent` 的清理路径（清 interval 并置 null）
- *   而 `_partialCompactContextKey` **不在首屏触达**（只有压缩卡分支读它，需要
- *   runtime 在场）；它留在同一注册块只是因为它与上述键同属压缩状态族、同一处
- *   声明，不为单键另设相。defineKey 因此保留在 rollback-dialog.js 原声明位置（
- *   注册相位不变），本 owner 在 ESM 相 claim 时吸收现值（无双存储）。
- *
- * 逐键消费证据（grep public/，排除定义方）：
- *   - `_rollbackDialogOpen`      ← input-render.js（renderInputRequests 冻结判定）、
- *     input-composer.js（readInputSurfaceModeState 级 3 frozen）
- *   - `_partialCompactInFlight`  ← input-composer.js（级 4 compacting）、
- *     app-main.js（switchAgent / metadata 提交后按 runtime 清理）
- *   - `_partialCompactRuntimeId` ← input-composer.js（compacting 的 runtime 归属）、
- *     app-main.js（同上清理判定）
- *   - `_partialCompactContextKey` ← input-render.js（压缩卡上下文键）
- *   - `_compactTimerInterval`    ← input-render.js（压缩计时器启停）、
- *     input-composer.js（detachTransientInputContent 清理）
- *   注销条件：上述 classic 消费方（input-render / input-composer / app-main）
- *   迁到 ESM 并改为 import 之后。
- *
- * 行为键（ESM 相注册，注册时本域已 claim，初值落 impl）：
- *   - `readPartialCompactStartedAt`  ← input-render.js（压缩卡读取开始时间）
- *   - `writePartialCompactStartedAt` ← input-render.js（首个渲染补齐开始时间）、
- *     rollback-dialog.js（确认「从此处压缩」时落盘）
- *   - `clearPartialCompactState`     ← app-main.js（切换 runtime / 收到新 lease 时清理）
- *   注销条件：input-render / app-main 迁 ESM 后改 import。
+ * 零桥键：全部状态与函数都只经具名 import 消费——
+ *   - `rollbackDialogOpen` / `partialCompactInFlight` / `partialCompactRuntimeId` /
+ *     `compactTimerInterval` / `partialCompactContextKey` ← input-render /
+ *     input-composer / app-main（后两者读活绑定，写经 setter）；
+ *   - `readPartialCompactStartedAt` / `writePartialCompactStartedAt` ← input-render /
+ *     rollback-dialog-runtime；
+ *   - `clearPartialCompactState` ← app-main。
  *   `getPartialCompactStorageKey` / `clearPartialCompactStartedAt` 零跨文件消费方，
- *   按配方保持模块私有，不上桥。
+ *   保持模块私有。
  */
 
 // ── 状态（唯一真相源；域内逻辑直读直写，不再经 window）──────────────────
@@ -58,7 +30,7 @@ export const setPartialCompactContextKey = (value) => { partialCompactContextKey
 export const setCompactTimerInterval = (value) => { compactTimerInterval = value; };
 export const setRollbackDialogOpen = (value) => { rollbackDialogOpen = value; };
 
-// ── 部分压缩记账（自 rollback-dialog.js 迁出，逐行搬移不改语义）────────────
+// ── 部分压缩记账（存储键拼装 / 开始时间读写 / 状态清理）─────────────────────
 
 // 存储键拼装：零跨文件消费方（只服务本模块的开始时间读写与清理），模块私有。
 function getPartialCompactStorageKey(contextKey = window._getSessionInputCacheKey()) {
@@ -123,41 +95,3 @@ export function clearPartialCompactState(contextKey = partialCompactContextKey |
   // 收敛时改 import）；原实现就是无守卫直调。
   if (ownsCurrentView) window.notifyInputSurfaceChanged();
 }
-
-// ── 桥（claim + 行为键注册）────────────────────────────────────────────
-
-const KEY_GETTERS = {
-  _partialCompactInFlight: () => partialCompactInFlight,
-  _partialCompactRuntimeId: () => partialCompactRuntimeId,
-  _partialCompactContextKey: () => partialCompactContextKey,
-  _compactTimerInterval: () => compactTimerInterval,
-  _rollbackDialogOpen: () => rollbackDialogOpen,
-};
-
-const KEY_SETTERS = {
-  _partialCompactInFlight: setPartialCompactInFlight,
-  _partialCompactRuntimeId: setPartialCompactRuntimeId,
-  _partialCompactContextKey: setPartialCompactContextKey,
-  _compactTimerInterval: setCompactTimerInterval,
-  _rollbackDialogOpen: setRollbackDialogOpen,
-};
-
-// claim 之后注册的行为键（函数引用原样转发，不需要 typed setter）。
-const apiKeys = new Map();
-
-window.KernelState.claim('rollback-dialog', {
-  get(key) {
-    const getter = KEY_GETTERS[key];
-    if (getter) return getter();
-    return apiKeys.get(key);
-  },
-  set(key, value) {
-    const setter = KEY_SETTERS[key];
-    if (setter) { setter(value); return; }
-    apiKeys.set(key, value);
-  },
-});
-
-window.KernelState.defineKey('rollback-dialog', 'readPartialCompactStartedAt', readPartialCompactStartedAt);
-window.KernelState.defineKey('rollback-dialog', 'writePartialCompactStartedAt', writePartialCompactStartedAt);
-window.KernelState.defineKey('rollback-dialog', 'clearPartialCompactState', clearPartialCompactState);

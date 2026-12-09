@@ -33,14 +33,6 @@ function extractHostResolverSource() {
     + '\n' + mainSourceTop.slice(start, end);
 }
 
-function extractBindingSource() {
-  const start = identitySource.indexOf('const viewerSessionBindings = new Map()');
-  const end = identitySource.indexOf('export function getRuntimeContextKey', start);
-  assert.notEqual(start, -1, 'binding segment start should exist');
-  assert.notEqual(end, -1, 'binding segment end should exist');
-  return identitySource.slice(start, end).replace(/^export /gm, '');
-}
-
 /** app-main 的顶栏标题兜底（视图绑定会话优先，不串宿主 active）。 */
 function extractTitleHelperSource() {
   const start = mainSourceTop.indexOf('// 视图绑定会话自身的标题');
@@ -149,7 +141,7 @@ test('T014-1: 常驻会话接续——SSE handoff-started → 徽标即时渲染
       } } },
       fetch: async () => ({ ok: true, json: async () => threadsPayload }),
     },
-    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource() + '\n' + extractBindingSource()),
+    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource()),
   }, async ({ ctx }) => {
     // 常驻进入：runtime 视图身份就绪（switchAgent 已设绑定与焦点）
     ctx.run("setViewerSessionBinding('rt-coder', 'sess-old-head')");
@@ -188,7 +180,7 @@ test('T014-2: 切到非接续会话——徽标必须隐藏（真相源跟随当
       }),
       fetch: async () => ({ ok: true, json: async () => threadsPayload }),
     },
-    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource() + '\n' + extractBindingSource()),
+    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource()),
   }, async ({ ctx }) => {
     ctx.run("setViewerSessionBinding('rt-coder', 'sess-old-head')");
     threadsPayload = {
@@ -219,7 +211,7 @@ test('T014-3: switchAgent 绑定不得被宿主 active 兜底毒化（常驻徽�
       allAgents: [{ id: 'programming-helper', source: 'prebuilt', active_workspace_session_id: 'sess-main' }],
     }),
     classicExtra: (sandbox) => {
-      sandbox.run(extractHostResolverSource() + '\n' + extractBindingSource());
+      sandbox.run(extractHostResolverSource());
       // 真实切换实现（runtime-switch 模块 + app-main 的 classic 宿主适配器）
       installRuntimeSwitch(sandbox);
     },
@@ -288,7 +280,7 @@ test('T014-4: 顶栏标题兜底优先视图绑定会话，不串宿主 active�
       getCurrentRuntimeRecord: () => null,
       isRemoteNamespaceAgentId: () => false,
     },
-    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource() + '\n' + extractBindingSource()
+    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource()
       + '\n' + extractTitleHelperSource()),
   }, async ({ ctx }) => {
     ctx.run("setViewerSessionBinding('rt-coder', 'sess-old-head')");
@@ -319,7 +311,7 @@ test('T014-5: 接续重绑后（focusedAgentId=coder APP）第二轮接续——
       }),
       fetch: async () => ({ ok: true, json: async () => threadsPayload }),
     },
-    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource() + '\n' + extractBindingSource()),
+    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource()),
   }, async ({ ctx }) => {
     // 第一次接续重绑后的视图状态（ADR-0025）：focusedAgentId 为 coder APP id
     // （thread-store head-advanced 重绑按线程归属写入 'coder'），绑定已
@@ -362,7 +354,7 @@ test('T014-6: 退役窗口无撑存条目——徽标/气泡/标题由线程事�
       isRemoteNamespaceAgentId: () => false,
       fetch: async () => ({ ok: true, json: async () => threadsPayload }),
     },
-    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource() + '\n' + extractBindingSource()
+    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource()
       + '\n' + extractTitleHelperSource()),
   }, async ({ ctx }) => {
     // 第二轮接续的退役窗口（ADR-0025 形状）：successor runtime 条目已消失，
@@ -436,7 +428,7 @@ test('T014-7: 历史成员指示器点击 → open_session 到线程 head（jump
       fetch: async () => ({ ok: true, json: async () => threadsPayload }),
     },
     threads: [thread],
-    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource() + '\n' + extractBindingSource()),
+    classicExtra: (sandbox) => sandbox.run(extractHostResolverSource()),
   }, async ({ ctx }) => {
     // 历史成员浏览：视图绑旧会话，线程 head 已推进 → 只读横幅 + 显式前往入口
     ctx.run("setViewerSessionBinding('rt-old', 'sess-old')");

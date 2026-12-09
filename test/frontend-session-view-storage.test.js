@@ -64,6 +64,9 @@ function loadClassicBootstrap(sandbox) {
 test('real session patch preserves early data through claim and rejects stale commits afterward', async () => {
   await withP2EsmCase({ classic: loadClassicBootstrap, globals: VENDOR_STUBS }, async (c) => {
     c.read("currentRuntimeAgentId = 'runtime-a'; focusedAgentId = 'agent-a'; currentRuntimeConnected = true;");
+    // 提交边界不再上桥：把真实模块导出注入沙箱供 classic 驱动串调用。
+    const commitHost = await c.load('public/src/modules/session-view-commit-host.js');
+    c.expose('commitSessionViewPatch', commitHost.commitSessionViewPatch);
     const storage = await c.load(SESSION_VIEW_STORAGE);
     const messages = [{ role: 'user', content: 'before claim' }];
     c.window.earlyMessages = messages;

@@ -100,10 +100,12 @@ try {
       window.isChoiceInputRequest = () => false;
       window.isChoiceInputConsumed = () => false;
       window.isChoiceInputRejected = () => false;
-      window._voiceRecording = false; window._voiceStopping = false; window._voiceTranscribing = false;
-      window._voicePendingSend = false; window._rollbackDialogOpen = false; window._recapPendingTrigger = false;
-      window._partialCompactInFlight = false; window._partialCompactRuntimeId = null;
-      window._partialCompactContextKey = null; window._compactTimerInterval = null;
+      // 只有仍上桥的语音状态键在这里预置初值；_voiceTranscribing / _recapPendingTrigger
+      // 已是模块内部状态（不进 window），预置窗口属性不会到达 owner。
+      window._voiceRecording = false; window._voiceStopping = false;
+      window._voicePendingSend = false;
+      // 回退 / 压缩域状态由 p2-w2-3b-rollback-domain 持有（零桥键），初值即
+      // 「对话框关闭 / 无压缩在飞」，无需在窗口上播种。
       window.ClawToast = { show: (toast) => { window.lastToast = toast; } };
       window.ClawFW.pushOptimisticUserEcho = (echo) => { window.lastEcho = echo; };
     });

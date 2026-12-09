@@ -25,10 +25,8 @@
  * 装载路线（P4 T2 批次）：chat-viewport 已迁 ESM，经 withP2EsmCase 的 `c.load`
  * 真实 import（其桥键供 classic 侧晚绑定）；
  * chat-row-visibility 已迁 ESM，经 withP2EsmCase 的 `c.load` 真实 import。
- * chat-viewport 对 refreshMeasuredChatRows 的调用走生产兼容桥
- * （p2-w2-1-chat-windowing-host 注册的 KernelState 访问器）：测试对它的
- * 计量包装是往桥键写入 wrapper（桥的 setter 转发语义），classic 消费方读到的
- * 就是 wrapper —— 与浏览器里同一路径，不改任何源码。
+ * chat-row-visibility 的 refreshMeasuredChatRows 是命名导出，chat-viewport 直接
+ * import 它：夹具记录刷新调用时按模块导出计量，不经 window 桥键，也不另造转发。
  *
  * Fake-DOM notes: the harness models row effective height as
  *   hidden(class chat-row-distant + css var) ? placeholder : realHeight
@@ -42,7 +40,6 @@ import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { APP_CORE_DOMAIN, prepareEsmModules } from './p2-classic-hosts.js';
 
-const WINDOWING_HOST = 'public/src/modules/p2-w2-1-chat-windowing-host.js';
 const ROW_VISIBILITY = 'public/src/modules/chat-row-visibility.js';
 const LAZY_TOOL_CONTENT = 'public/src/modules/lazy-tool-content.js';
 
@@ -255,19 +252,10 @@ async function withBench(options, fn) {
     // 全渲染分级（实测整行窗口生效）经公开写入函数打开，不直写共享状态字段。
     (await c.load(LAZY_TOOL_CONTENT)).setProcessWindowingDisabled(true);
     c.window.currentRuntimeAgentId = 'rt-bench';
-    // 生产兼容桥 → chat-viewport 的 classic 调用拿到 ESM 实现。
-    await c.load(WINDOWING_HOST);
     const mod = await c.load(ROW_VISIBILITY);
-    assert.equal(c.window.refreshMeasuredChatRows, mod.refreshMeasuredChatRows,
-      '桥键必须转发到 chat-row-visibility 的命名导出');
 
     const refreshCalls = [];
-    const rawRefresh = c.window.refreshMeasuredChatRows;
-    // 桥键写入 = 生产桥的 setter 转发；classic 消费方随后读到的就是 wrapper。
-    c.window.refreshMeasuredChatRows = function wrapped(reason) {
-      refreshCalls.push(reason);
-      return rawRefresh(reason);
-    };
+    const rawRefresh = mod.refreshMeasuredChatRows;
 
     function pumpFrames(n = 3) {
       for (let i = 0; i < n; i++) {
@@ -296,7 +284,7 @@ async function withBench(options, fn) {
       refresh: reason => {
         // 用例自己驱动的刷新（reason 由本文件给定，不依赖桥 wrapper 观察）
         refreshCalls.push(reason);
-        return c.window.refreshMeasuredChatRows(reason);
+        return rawRefresh(reason);
       },
       notify: reason => {
         // 本路径必然经 notifyChatViewportMutation → refreshMeasuredChatRows(reason)

@@ -140,16 +140,15 @@ export async function loadMcpInfo(forceRender = false) {
 }
 
 // ── 兼容桥（仍有 classic 消费方的入口）────────────────────────────
-// renderMcpPanel ← app-ui.js registerFeaturePanel('mcp').render 闭包；
 // loadMcpInfo ← app-main.js 的 application-startup host 工厂（loadMcp）与
 // app-ui.js 面板 onOpen。
-// 注册相位在 ESM 相的依据（R4，非「classic 相无读取点」的推断）：两个消费点
-// 都只在函数体内引用，classic 相关闭包不执行；而唯一能触发它们的事件入口
+// 注册相位在 ESM 相的依据（R4，非「classic 相无读取点」的推断）：消费点
+// 只在函数体内引用，classic 相关闭包不执行；而唯一能触发它的事件入口
 // （rail 上的 MCP 按钮）被 rail-customize 按「无 order」强制隐藏，面板也没有
-// 程序化打开方，因此模块求值前不存在可达调用。注销条件：上述消费方转 ESM 后改 import。
+// 程序化打开方，因此模块求值前不存在可达调用。
+// renderMcpPanel 的位置只经 app-ui 的具名 import 消费，不上桥。
 // setCurrentMcpInfo / renderMcpItems 零跨文件消费方，保持模块私有。
-const bridged = { renderMcpPanel, loadMcpInfo };
-window.KernelState.defineKey('debug-mcp', 'renderMcpPanel', renderMcpPanel);
+const bridged = { loadMcpInfo };
 window.KernelState.defineKey('debug-mcp', 'loadMcpInfo', loadMcpInfo);
 window.KernelState.claim('debug-mcp', {
   get: (key) => bridged[key],

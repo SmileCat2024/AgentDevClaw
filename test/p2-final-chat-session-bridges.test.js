@@ -1,26 +1,26 @@
 /**
- * P2 收尾：仅 ESM import 消费的 6 个桥键注销（chat 窗口域 + 会话域）。
+ * P2 收尾：只经 ESM 具名 import 消费的桥键注销（chat 窗口域 + 会话域）。
  *
- * 注销依据（逐键消费面复核，审计记录 C 组）：这 6 个键的唯一消费方都是 ESM
- * 文件里的具名 import，classic 侧零消费面 → 桥键冗余，撤桥（删 defineKey 与
- * 兼容 map 项），只保留命名导出。仍被 classic 裸标识符 / window.* 取用的键一律
- * 不动（见下方 RETAINED）。
+ * 注销依据（逐键消费面复核，审计记录 C 组）：被注销的键在生产代码里都没有
+ * window 消费者，唯一消费方是 ESM 文件里的具名 import → 桥键冗余，撤桥（删
+ * defineKey 与兼容 map 项），只保留命名导出。仍被 classic 裸标识符 / window.*
+ * 取用的键一律不动（见下方 RETAINED）。
  *
  * 装载路线（配方第三节「真实 import」，不造第二套地图）：
  *   - classic 相跑 index.html 的真实先行脚本链（prepareClassicSandbox：i18n /
  *     action-dispatcher / app-core / runtime-status / session-view-state /
  *     sidebar-render / app-ui / app-main），宿主工厂因此是生产实现本身；
- *   - ESM 相在**同一个 case 的同一张真实模块图**里 import 三个 owner
- *     （窗口分级 host / session-ui / session-mutation），不复制实现、不剥 ESM。
+ *   - ESM 相在**同一个 case 的同一张真实模块图**里 import 各 owner，
+ *     不复制实现、不剥 ESM。
  *
  * 钉什么：
- *   1. 6 个键：window 上无访问器也无同名数据属性，classic 裸标识符不可解析，
+ *   1. 已注销键：window 上无访问器也无同名数据属性，classic 裸标识符不可解析，
  *      命名导出仍在（撤桥不撤实现）；
- *   2. 保留的 9 个键：仍有 classic 消费面，桥必须还在，且经裸标识符取到的就是
- *      模块命名导出本身（同一实现，不是快照）；
- *   3. 注册全集：四个 domain 的 defineKey 集合与声明清单等值（多注册 / 少注册
- *      都会红），每个 domain 恰好 claim 一次；
- *   4. 静态守卫：三个 owner 源码不再为注销键调用 defineKey（防回潮）。
+ *   2. 保留的键：仍有 classic 消费面，桥必须还在，且经裸标识符取到的就是模块
+ *      命名导出本身（同一实现，不是快照）；
+ *   3. 注册全集：仍在使用域的 defineKey 集合与声明清单等值（多注册 / 少注册
+ *      都会红），每个仍在使用的域恰好 claim 一次，注销域不再 claim；
+ *   4. 静态守卫：注销域与 owner 源码不再为注销键调用 defineKey（防回潮）。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,14 +34,20 @@ const MODULE = (name) => path.join(REPO, 'public', 'src', 'modules', name);
 
 const LAZY_TOOL_CONTENT = 'public/src/modules/lazy-tool-content.js';
 const CHAT_ROW_VISIBILITY = 'public/src/modules/chat-row-visibility.js';
-const WINDOWING_HOST = 'public/src/modules/p2-w2-1-chat-windowing-host.js';
 const SESSION_UI = 'public/src/modules/session-ui.js';
 const SESSION_MUTATION = 'public/src/modules/session-mutation.js';
 
-/** 本批注销的 6 个桥键 → 提供命名导出的 owner（domain 已随注册行删除）。 */
+/** 已注销的桥键 → 提供命名导出的 owner（domain 已随注册行删除）。 */
 const RETIRED = [
   { key: 'applyProcessDistance', owner: 'lazyToolContent' },
   { key: 'precomputeViewportIdx', owner: 'lazyToolContent' },
+  { key: 'clearProcessDistance', owner: 'lazyToolContent' },
+  { key: 'freezeProcessWindowing', owner: 'lazyToolContent' },
+  { key: 'unfreezeProcessWindowing', owner: 'lazyToolContent' },
+  { key: 'runLandingCollapseScan', owner: 'lazyToolContent' },
+  { key: 'setProcessWindowingDisabled', owner: 'lazyToolContent' },
+  { key: 'refreshMeasuredChatRows', owner: 'chatRowVisibility' },
+  { key: 'revealMeasuredChatRow', owner: 'chatRowVisibility' },
   { key: 'markSessionArchivedForMutation', owner: 'sessionMutation' },
   { key: 'navigateToSessionMutationTarget', owner: 'sessionMutation' },
   { key: 'reconcileArchivedSourceRuntime', owner: 'sessionMutation' },
@@ -50,14 +56,12 @@ const RETIRED = [
 
 /** 仍有 classic 消费面的键（不得顺手删）：domain → 键清单。 */
 const RETAINED = {
-  'lazy-tool-content': [
-    'clearProcessDistance', 'freezeProcessWindowing', 'unfreezeProcessWindowing',
-    'runLandingCollapseScan', 'setProcessWindowingDisabled',
-  ],
-  'chat-row-visibility': ['refreshMeasuredChatRows', 'revealMeasuredChatRow'],
   'session-ui': ['getWorkspaceSessions'],
   'session-mutation': ['getSessionReplacementMutation'],
 };
+
+/** 全部桥键都已注销的域：不得再有 defineKey 或 claim。 */
+const RETIRED_DOMAINS = ['lazy-tool-content', 'chat-row-visibility'];
 
 /** 包裹 kernel-state 的注册/认领，记录 case 装载期的 (domain, key)。 */
 function recordKernelRegistrations(kernel) {
@@ -97,8 +101,6 @@ async function withChatSessionCase(options, fn) {
     try {
       const lazyToolContent = await c.load(LAZY_TOOL_CONTENT);
       const chatRowVisibility = await c.load(CHAT_ROW_VISIBILITY);
-      // host 只注册桥（实现模块本身零桥），首屏链之后装载才是生产时相
-      await c.load(WINDOWING_HOST);
       const sessionUi = await c.load(SESSION_UI);
       const sessionMutation = await c.load(SESSION_MUTATION);
       const result = await fn({
@@ -118,10 +120,11 @@ async function withChatSessionCase(options, fn) {
   });
 }
 
-test('六个键注销：window 无访问器、classic 裸标识符不可解析、命名导出仍在', async () => {
+test('已注销键：window 无访问器、classic 裸标识符不可解析、命名导出仍在', async () => {
   await withChatSessionCase({}, async (scope) => {
     const owners = {
       lazyToolContent: scope.lazyToolContent,
+      chatRowVisibility: scope.chatRowVisibility,
       sessionUi: scope.sessionUi,
       sessionMutation: scope.sessionMutation,
     };
@@ -143,8 +146,6 @@ test('六个键注销：window 无访问器、classic 裸标识符不可解析�
 test('保留键仍上桥：classic 消费面取到同一实现（注销没有误删活桥）', async () => {
   await withChatSessionCase({}, async (scope) => {
     const namespaces = {
-      'lazy-tool-content': scope.lazyToolContent,
-      'chat-row-visibility': scope.chatRowVisibility,
       'session-ui': scope.sessionUi,
       'session-mutation': scope.sessionMutation,
     };
@@ -160,10 +161,11 @@ test('保留键仍上桥：classic 消费面取到同一实现（注销没有误
   });
 });
 
-test('注册全集：四个 domain 的桥键集合与声明清单等值，且每域匹配一次 claim', async () => {
+test('注册全集：仍在使用域外的桥键集合与声明清单等值，每域匹配一次 claim', async () => {
   await withChatSessionCase({ record: true }, async ({ recorded }) => {
-    const domains = Object.keys(RETAINED);
-    const expectedAll = domains.flatMap((domain) => RETAINED[domain].map((key) => `${domain}:${key}`));
+    const domains = [...Object.keys(RETAINED), ...RETIRED_DOMAINS];
+    const expectedAll = Object.keys(RETAINED)
+      .flatMap((domain) => RETAINED[domain].map((key) => `${domain}:${key}`));
     const recordedKeys = recorded.keys.filter((entry) => domains.includes(entry.split(':')[0]));
 
     // 多注册一个无消费键（正是本批注销的形态）或多漏一个活桥都会在这里变红
@@ -171,7 +173,9 @@ test('注册全集：四个 domain 的桥键集合与声明清单等值，且每
     assert.equal(recordedKeys.length, new Set(recordedKeys).size, '同一桥键不得注册两次');
 
     const claims = recorded.claims.filter((domain) => domains.includes(domain));
-    assert.deepEqual([...claims].sort(), [...domains].sort(), '每个域恰好 claim 一次');
+    const retainedDomains = Object.keys(RETAINED);
+    assert.deepEqual([...claims].sort(), [...retainedDomains].sort(),
+      '仍在使用域恰好 claim 一次；注销域不再 claim');
 
     // 注销键不得以任何 domain 形态出现（防止换个 domain 重新上桥）
     for (const { key } of RETIRED) {
@@ -181,9 +185,15 @@ test('注册全集：四个 domain 的桥键集合与声明清单等值，且每
   });
 });
 
-test('静态守卫：三个 owner 源码不再为注销键调用 defineKey', () => {
+test('静态守卫：注销域与 owner 源码不再为注销键调用 defineKey', () => {
+  // 注销域（lazy-tool-content / chat-row-visibility）不得再有 defineKey 或 claim。
+  for (const [domain, file] of [['lazy-tool-content', 'lazy-tool-content.js'],
+    ['chat-row-visibility', 'chat-row-visibility.js']]) {
+    const text = readFileSync(MODULE(file), 'utf8');
+    assert.equal(text.includes(`defineKey('${domain}'`), false, `${domain} 域不得再注册桥键`);
+    assert.equal(text.includes(`claim('${domain}'`), false, `${domain} 域不得再认领桥键`);
+  }
   const owners = {
-    'p2-w2-1-chat-windowing-host.js': ['applyProcessDistance', 'precomputeViewportIdx'],
     'session-mutation.js': [
       'markSessionArchivedForMutation',
       'navigateToSessionMutationTarget',
@@ -199,11 +209,6 @@ test('静态守卫：三个 owner 源码不再为注销键调用 defineKey', () 
     }
   }
   // 反向守卫：保留键的注册行确实还在（防止把整块兼容面删掉）
-  const hostText = readFileSync(MODULE('p2-w2-1-chat-windowing-host.js'), 'utf8');
-  for (const key of RETAINED['lazy-tool-content']) {
-    assert.match(hostText, new RegExp(`defineKey\\('lazy-tool-content', '${key}'`),
-      `${key} 仍为 classic 消费面保留桥键`);
-  }
   const mutationText = readFileSync(MODULE('session-mutation.js'), 'utf8');
   assert.match(mutationText, /defineKey\('session-mutation', 'getSessionReplacementMutation'/,
     'getSessionReplacementMutation 仍为 classic runtime-status 保留桥键');

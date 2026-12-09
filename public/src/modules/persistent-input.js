@@ -17,9 +17,8 @@
  *
  * 状态归属（P4 本批起）：
  *   - 排队投影五键（域 input-queue）、结束时间一键（域 input-call-elapsed）的
- *     owner 在各自 p2-w2-3a-* 模块；本文件原声明位置的 defineKey 保留为
- *     **注册行**（未迁移消费方经访问器读写同一份状态），注册随本模块在模块相
- *     执行，走 kernel-state 的「认领后补注册」路径，初值直接落进 owner 状态。
+ *     owner 在各自 p2-w2-3a-* 模块，消费方 import 其活绑定与 setter；
+ *     window 上不注册这些状态键。
  *   - 跨文件语音状态（域 voice-input）owner 是 p2-w2-3a-voice-state.js，import。
  *   - 其余全部模块私有：发送重入 / 反馈窗口计时、图片桶、胶囊计时、附件预览、
  *     动作按钮状态机、_callFinishTimerInterval。
@@ -80,10 +79,9 @@
 // 路径（p2-w2-3a-queue-projection 的 applyQueuedInputsTexts / submitQueuedInput
 // 乐观态）一律带归属校验，旧会话的排队气泡不进入新会话的输入面。
 //
-// 注册行（保持原声明位置）：owner 已由 p2-w2-3a-* 模块 claim，故这里的注册按
-// 「认领后补注册」把初值推入 owner 状态；尚未迁移的 classic 消费方
-// （runtime-status 的 call.finish 归零与结束时间写入）继续经访问器读写同一份
-// 状态，无双存储。注销条件：runtime-status 迁 ESM 并改 import 之后。
+// 状态 owner 唯一物理持有方是 p2-w2-3a-input-queue-state.js 的模块绑定，本文件
+// 与 input-composer / runtime-status 都经 import 活绑定与 setter 读写同一份状态，
+// 不再注册 window 访问器。
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { currentMessages, currentInputRequests } from './session-view-storage.js';
@@ -137,12 +135,8 @@ import {
   TOPIC_REF_METADATA_KEY,
 } from './topic-reference-picker.js';
 
-window.KernelState.defineKey('input-queue', '_pendingQueuedCount', 0);
-window.KernelState.defineKey('input-queue', '_queuedTexts', []); // 仅用于气泡展示
-window.KernelState.defineKey('input-queue', '_localQueuedInputPending', false);
-window.KernelState.defineKey('input-queue', '_lastQueueBubbleSignature', '');
-window.KernelState.defineKey('input-queue', '_queuedProjectionRuntimeId', null);
-window.KernelState.defineKey('input-call-elapsed', '_lastCallFinishTime', 0);
+// 排队投影与通话结束时间的状态 owner 在 p2-w2-3a-* 模块（import 活绑定 + setter
+// 消费），window 上不再注册这些状态键。
 let _submitInFlight = false;       // 发送重入保护：fetch 期间阻止二次提交/中断
 
 // 待发送的图片附件：按会话隔离存储（与 SessionReference 的会话引用同套路）。
@@ -180,8 +174,7 @@ export function migratePendingInputImages(fromKey, toKey) {
 
 // ── 上次对话结束时间显示 ──────────────────────────────────────────
 // _lastCallFinishTime 的 owner 在 p2-w2-3a-call-elapsed-state.js（import 活绑定
-// 与语义 clear），注册行见上方状态区块。下面两个起始时间键零跨文件消费面，
-// 留在本文件。
+// 与语义 clear）。下面两个起始时间键零跨文件消费面，留在本文件。
 let _callFinishTimerInterval = null;
 let _runCapsuleStartAt = 0; // 运行期间胶囊使用的本轮 call 起始时间
 let _runCapsuleStartConfirmed = false; // 起始时间是否已由运行时快照确认（未确认前允许快照值回拨纠正）
@@ -1083,7 +1076,6 @@ const BRIDGE_FUNCTIONS = {
   migratePendingInputImages,
   _syncPersistentActionButton,
   submitQueuedInput,
-  interruptAgent,
 };
 
 // 逐键消费方（grep public/，排除定义方）与注销条件：
@@ -1099,7 +1091,6 @@ const BRIDGE_FUNCTIONS = {
 //   _syncPersistentActionButton      ← app-main / sidebar-render（闭包内裸调用）/
 //                                      input-actions / generative-ui-panel（window.）
 //   submitQueuedInput                ← voice-input（window.）
-//   interruptAgent                   ← rollback-dialog-runtime（window.）
 // 注销条件：以上消费方迁 ESM 并改为 import 之后。
 window.KernelState.defineKey('persistent-input-api', 'renderPersistentInput', renderPersistentInput);
 window.KernelState.defineKey('persistent-input-api', 'rebindQueueProjectionForRuntime', rebindQueueProjectionForRuntime);
@@ -1112,7 +1103,6 @@ window.KernelState.defineKey('persistent-input-api', '_renderAttachmentPreview',
 window.KernelState.defineKey('persistent-input-api', 'migratePendingInputImages', migratePendingInputImages);
 window.KernelState.defineKey('persistent-input-api', '_syncPersistentActionButton', _syncPersistentActionButton);
 window.KernelState.defineKey('persistent-input-api', 'submitQueuedInput', submitQueuedInput);
-window.KernelState.defineKey('persistent-input-api', 'interruptAgent', interruptAgent);
 
 window.KernelState.claim('persistent-input-api', {
   get(key) {

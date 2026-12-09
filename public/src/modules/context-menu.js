@@ -133,7 +133,7 @@ export function openAgentContextMenu(agentId, x, y, mode) {
 }
 
 // —— 桥接期兼容面（kernel-state 访问器桥）——
-// 保留原因：以下四个入口仍有消费方在调用时点取用（全部位于事件回调或晚绑定
+// 保留原因：以下三个入口仍有消费方在调用时点取用（全部位于事件回调或晚绑定
 // 工厂内，无 classic 顶层调用，R1 零触线）；逐键消费面与注销条件：
 //   closeAgentContextMenu   ← classic sidebar-render（会话项 ⋯ 入口）、
 //     app-main（切换事务宿主工厂的 closeContextMenu，裸标识符）；
@@ -142,23 +142,20 @@ export function openAgentContextMenu(agentId, x, y, mode) {
 //     ESM ph-session-list（window.*）
 //   closeCompactMenu        ← classic sidebar-render（裸标识符）；
 //     ESM ph-session-list / trim-page / session-dialogs（window.closeCompactMenu）
-//   openCompactMenu         ← classic app-main（精简入口，裸标识符）
 // 零 production 消费面（只作命名导出，不上桥）：openAgentContextMenu /
 // openProjectContextMenu / openFeatureRepoContextMenu /
-// closeFeatureRepoContextMenu——唯一消费方是本批迁移的 ctx-menu-handlers.js，
-// 已改 import。
+// closeFeatureRepoContextMenu——唯一消费方是 ctx-menu-handlers.js，已改 import；
+// openCompactMenu 的唯一消费方是 app-main 的精简入口（具名 import）。
 // 注销条件：上列消费方全部改用 import 后，删除对应 defineKey 并下调桥债基线
 // （已 ESM 的三处先改 window.* → import，classic 的两处随各自批次迁移）。
 const bridgeApi = {
   closeAgentContextMenu,
   closeProjectContextMenu,
   closeCompactMenu,
-  openCompactMenu,
 };
 window.KernelState.defineKey('context-menu', 'closeAgentContextMenu', closeAgentContextMenu);
 window.KernelState.defineKey('context-menu', 'closeProjectContextMenu', closeProjectContextMenu);
 window.KernelState.defineKey('context-menu', 'closeCompactMenu', closeCompactMenu);
-window.KernelState.defineKey('context-menu', 'openCompactMenu', openCompactMenu);
 window.KernelState.claim('context-menu', {
   get: (key) => bridgeApi[key],
   set: (key, value) => { bridgeApi[key] = value; },

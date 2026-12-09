@@ -528,7 +528,7 @@ async function reloadRuntimeForSessionSwitch(runtimeId) {
 
 ### 过程显隐按对话归属（ADR-0064 §2）
 
-「显示过程」是对话的编辑状态，与阅读位置同一归属：记录在 `modules/chat-process-preference.js`，键就是导航选定的 `activeVisit.key`（线程对话跨代同键，独立 Session 各自成键），页面内有效、容量有界。读写口只有一个——`createP2BootstrapChatSurfaceHost().showChatProcess` 及其 `app-core` 桥键，get 按当前可编辑对话解析、记录缺席即隐藏（新对话保留欢迎态），set 只在用户显式切换时写该对话。没有可编辑对话的视图（只读浏览、工作空间首页）沿用原单一全局偏好（`agentdev-chat-show-process`）且不碰任何对话记录。因此导航、轮询与渲染回放都不得写这个键：到达时的第一帧就按该对话的显隐渲染，阅读锚点也作用在同一份布局上。`resetScroll` 仍保留原语义，只是按到达目标分流——`switchAgent` 把 `selectEditableConversation` 的结果透传为 `{ editableConversation }`，可编辑对话不重置（显隐来自它自己的记录），没有可编辑对话的运行时照旧回到隐藏，避免旧全局开关覆盖对话偏好。阅读记录同时在采集时记下过程显隐，只作布局匹配凭据：展开与隐藏是两份布局，行号不能互相套用。两处容量不同（偏好 8、记录 4），偏好被淘汰后记录可能仍在，因此恢复要求代次与显隐都一致，否则回到跟随最新；记录不写回显隐，偏好仍只有 `chat-process-preference` 一个真源。回归脚本 `test/chat-reading-position-browser-check.mjs --process`（真实浏览器）钉住 A 显示 / B 隐藏来回保持与 A 的位置精确恢复。
+「显示过程」是对话的编辑状态，与阅读位置同一归属：记录在 `modules/chat-process-preference.js`，键就是导航选定的 `activeVisit.key`（线程对话跨代同键，独立 Session 各自成键），页面内有效、容量有界。读写口只有一个——`createP2BootstrapChatSurfaceHost().showChatProcess`，get 按当前可编辑对话解析、记录缺席即隐藏（新对话保留欢迎态），set 只在用户显式切换时写该对话。没有可编辑对话的视图（只读浏览、工作空间首页）沿用原单一全局偏好（`agentdev-chat-show-process`）且不碰任何对话记录。因此导航、轮询与渲染回放都不得写这个键：到达时的第一帧就按该对话的显隐渲染，阅读锚点也作用在同一份布局上。`resetScroll` 仍保留原语义，只是按到达目标分流——`switchAgent` 把 `selectEditableConversation` 的结果透传为 `{ editableConversation }`，可编辑对话不重置（显隐来自它自己的记录），没有可编辑对话的运行时照旧回到隐藏，避免旧全局开关覆盖对话偏好。阅读记录同时在采集时记下过程显隐，只作布局匹配凭据：展开与隐藏是两份布局，行号不能互相套用。两处容量不同（偏好 8、记录 4），偏好被淘汰后记录可能仍在，因此恢复要求代次与显隐都一致，否则回到跟随最新；记录不写回显隐，偏好仍只有 `chat-process-preference` 一个真源。回归脚本 `test/chat-reading-position-browser-check.mjs --process`（真实浏览器）钉住 A 显示 / B 隐藏来回保持与 A 的位置精确恢复。
 
 ---
 

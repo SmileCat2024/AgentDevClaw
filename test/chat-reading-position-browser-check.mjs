@@ -366,17 +366,15 @@ const readState = (page) => page.evaluate(() => {
   }
   // 键只作诊断用：对话键与运行时上下文键不是同一套（线程对话是 thread:<id>）。
   let key = null;
-  let viewportKey = null;
   try {
     key = typeof window.getRuntimeContextKey === 'function' ? window.getRuntimeContextKey() : null;
-    viewportKey = typeof window.getChatViewportContextKey === 'function' ? window.getChatViewportContextKey() : null;
   } catch { /* 诊断字段，读不到就留空 */ }
   return {
     sessionId: view.identity?.sessionId ?? null,
     rows: el.querySelectorAll('.message-row').length,
     scrollTop: Math.round(el.scrollTop),
     gap: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop),
-    first, key, viewportKey,
+    first, key,
   };
 });
 
@@ -571,7 +569,7 @@ async function runSequence(browser, url, label, seq) {
       const after = await settle(page);
       const expected = leave.get(key);
       const row = { step: i + 1, key, revisit: Boolean(expected), arrival: fmt(arrival), after: fmt(after),
-        keyCtx: after.key, viewportKey: after.viewportKey,
+        keyCtx: after.key,
         drift: timeline.max - timeline.min, expected: expected ? fmt(expected) : '' };
       if (expected) {
         row.ok = sameReadingPosition(after, expected);
@@ -593,7 +591,7 @@ async function runSequence(browser, url, label, seq) {
   console.log(`\n== ${label}: ${seq.join(' → ')}  [${mismatches.length === 0 ? 'PASS' : 'FAIL'}]`);
   for (const row of report) {
     console.log(`  ${row.step}. open ${row.key}${row.revisit ? ' (revisit)' : ''}`);
-    console.log(`     cacheKey=${row.keyCtx}  viewportKey=${row.viewportKey}`);
+    console.log(`     cacheKey=${row.keyCtx}`);
     console.log(`     arrival: ${row.arrival}`);
     if (row.revisit) {
       console.log(`     expect: ${row.expected}  → ${row.ok ? 'OK' : 'MISMATCH'}`

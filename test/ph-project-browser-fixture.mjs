@@ -238,10 +238,11 @@ export async function startPhProjectFixture(port = 0) {
     function renderCurrentMainView() {
       const agent = getCurrentAgentRecord();
       lastRenderedWorkspaceHtml = '';
-      // 会话列表渲染已迁 ESM（session-list-render.js）：classic 侧经兼容桥键
-      // 调用同一实现（生产 app-ui 的 ClawHost block 回调同此路径）。
+      // 会话列表渲染住在 session-list-render.js（ESM，零桥键）：模块脚本装载后把
+      // 真实导出挂到本 fixture 的私有槽位，classic 侧调用同一实现（生产 app-ui 的
+      // ClawHost block 回调走具名 import）。
       document.getElementById('fixture-inner').innerHTML =
-        renderWorkspaceSessionList(agent, { description: 'fixture' });
+        window.__fixtureRenderWorkspaceSessionList(agent, { description: 'fixture' });
     }
     // classic 相的动作入口（生产 workspace-actions.js）：会话列表渲染的动作按钮经
     // data-action="sessions.workspaceAction" 分发到这里，fixture 只记录不执行。
@@ -259,6 +260,12 @@ export async function startPhProjectFixture(port = 0) {
     <script type="module" src="/src/modules/feature-config-editor.js"></script>
     <script type="module" src="/src/modules/dir-config-dialog.js"></script>
     <script type="module" src="/src/modules/session-list-render.js"></script>
+    <script type="module">
+    // fixture 私有槽位：把真实导出交给 classic 侧的首屏渲染函数（生产消费方是
+    // app-ui 的具名 import，不在 window 上）。
+    import { renderWorkspaceSessionList } from '/src/modules/session-list-render.js';
+    window.__fixtureRenderWorkspaceSessionList = renderWorkspaceSessionList;
+    </script>
     <script>
     // 首屏对齐真实 loadAgentData 时序：实体清单 + 目录切片就绪后再渲染
     //（真实应用里轮询会自然重渲染；fixture 无轮询，采用 await 后一次到位）。

@@ -474,8 +474,12 @@ test('remote-claw-settings：名片内联事件所需的 window 函数与命名�
   const documentStub = createDocumentStub();
   await withBatch3Case({ documentStub }, async (c) => {
     const mod = await c.load(MODULES.remoteClaw);
+    // 名片模板的内联 onclick 串按全局名调用，这些键必须保持 window 可达；
+    // openRemoteClawSettings 不在此列：它的唯一消费方 app-ui 走具名 import。
+    assert.equal(typeof mod.openRemoteClawSettings, 'function', '缺少导出 openRemoteClawSettings');
+    assert.equal(typeof c.window.openRemoteClawSettings, 'undefined',
+      'openRemoteClawSettings 不在窗口上');
     const pairs = {
-      openRemoteClawSettings: 'openRemoteClawSettings',
       closeRemoteClawSettings: 'closeRemoteClawSettings',
       connectRemoteClaw: 'connectRemoteClaw',
       createRemoteClawPairing: 'createRemoteClawPairing',

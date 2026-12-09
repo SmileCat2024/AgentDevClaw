@@ -349,18 +349,7 @@ async function _testProxy() {
   renderState();
 }
 
-// ── 兼容桥（KernelState defineKey + claim）────────────────────────────
-// openProxySettings 仍是 classic app-ui.js 设置菜单按钮的裸标识符调用目标；
-// 桥键让该调用点语义不变。收敛条件：app-ui.js 迁入 ESM 并 import 本函数后
-// 删除 defineKey/claim（桥债审计见 .kernel-bridge-baseline.json）。
-const bridgeState = {
-  openProxySettings,
-};
-window.KernelState.defineKey('proxy-overlay', 'openProxySettings', openProxySettings);
-window.KernelState.claim('proxy-overlay', {
-  get: (key) => bridgeState[key],
-  set: (key, value) => { bridgeState[key] = value; },
-});
+// openProxySettings 的消费方是 app-ui 设置菜单按钮的具名 import，不经桥。
 
 // ── 分发器动作（原模板内联事件收编，命名空间 proxy.*）─────────────
 window.ClawFW.actions.registerMany({

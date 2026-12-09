@@ -266,21 +266,18 @@ export function syncToolProgressDom() {
 }
 
 // ── 兼容桥（桥接期）─────────────────────────────────────────────────
-// 未迁移的 classic 消费方仍以裸标识符调用这四个函数：
-// - runtime-status：applyToolProgressNotification（通知主逻辑）、
-//   clearToolProgressState（会话/运行时切换复位）、syncToolProgressDom（200ms 时钟 tick）；
-// - chat-renderer：resolveToolProgressForCall（call 卡片渲染）。
-// 四处都是调用时点晚绑定（classic 顶层无触达点），注册行放在模块执行相即可；
-// 注销条件 = 上述两个 classic 消费方迁移到 import。
+// 未迁移的 runtime-status 仍经 window 调用这三个函数：
+// applyToolProgressNotification（通知主逻辑）、clearToolProgressState（会话/运行时
+// 切换复位）、syncToolProgressDom（200ms 时钟 tick）。三处都是调用时点晚绑定
+// （classic 顶层无触达点），注册行放在模块执行相即可。
+// resolveToolProgressForCall 由 chat-renderer 具名 import，不上桥。
 const toolProgressBridge = {
   applyToolProgressNotification,
   clearToolProgressState,
-  resolveToolProgressForCall,
   syncToolProgressDom,
 };
 window.KernelState.defineKey('tool-progress', 'applyToolProgressNotification', applyToolProgressNotification);
 window.KernelState.defineKey('tool-progress', 'clearToolProgressState', clearToolProgressState);
-window.KernelState.defineKey('tool-progress', 'resolveToolProgressForCall', resolveToolProgressForCall);
 window.KernelState.defineKey('tool-progress', 'syncToolProgressDom', syncToolProgressDom);
 window.KernelState.claim('tool-progress', {
   get: (key) => toolProgressBridge[key],

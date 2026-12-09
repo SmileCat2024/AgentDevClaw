@@ -487,16 +487,12 @@ export {
   useRemoteClawMobileUrl,
 };
 
-// ── 兼容面：模板内联事件 + app-ui 设置菜单 ─────────────────────────────────
-// 两条通道：
-// 1) 本模块生成的名片 HTML 用内联 onclick 属性（函数调用串）声明行为，内联事件在全局
-//    作用域求值，必须保持 window 可达——这是 inline-events 迁移线的既有协议
-//    （模板字符串引用不转），不在 ESM 配方改动面；收敛条件：名片改用
-//    data-action 分发后删除对应赋值。
-// 2) app-ui.js 设置菜单裸调用 openRemoteClawSettings —— classic 消费方，
-//    走统一 KernelState 桥（domain: remote-claw-settings），桥债可计量。
-const bridgeState = { openRemoteClawSettings };
-window.KernelState.defineKey('remote-claw-settings', 'openRemoteClawSettings', bridgeState.openRemoteClawSettings);
+// ── 兼容面：模板内联事件 ────────────────────────────────────────────────────
+// 本模块生成的名片 HTML 用内联 onclick 属性（函数调用串）声明行为，内联事件在全局
+// 作用域求值，必须保持 window 可达——这是 inline-events 迁移线的既有协议
+// （模板字符串引用不转），不在 ESM 配方改动面；收敛条件：名片改用
+// data-action 分发后删除对应赋值。
+// openRemoteClawSettings 的消费方是 app-ui 设置菜单的具名 import，不经桥。
 window.closeRemoteClawSettings = closeRemoteClawSettings;
 window.connectRemoteClaw = connectRemoteClaw;
 window.createRemoteClawPairing = createRemoteClawPairing;
@@ -505,8 +501,3 @@ window.unregisterRemoteClaw = unregisterRemoteClaw;
 window.remoteClawSetView = setView; // 公开键名不变：模板内联事件按此名调用
 window.remoteClawResetPairing = remoteClawResetPairing;
 window.useRemoteClawMobileUrl = useRemoteClawMobileUrl;
-
-window.KernelState.claim('remote-claw-settings', {
-  get: (key) => bridgeState[key],
-  set: (key, value) => { bridgeState[key] = value; },
-});

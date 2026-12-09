@@ -135,12 +135,14 @@ test('bindStaticToggleButtons 幂等：只绑一次，点击才翻转主题 / �
   });
 });
 
-test('桥键与命名导出同源；classic 侧对该域的写入经 claim 转发', async () => {
+test('三个入口只作命名导出；classic 侧对该域状态的写入经 claim 转发', async () => {
   await withEnvironment({
     run: async ({ mod, c }) => {
-      assert.equal(typeof c.window.applyTheme, 'function', 'applyTheme 桥键已注册');
-      assert.equal(typeof c.window.applyLanguage, 'function', 'applyLanguage 桥键已注册');
-      assert.equal(typeof c.window.showAgentStartError, 'function', 'showAgentStartError 桥键已注册');
+      // 三个入口的消费方是具名 import（boot.js / app-main.js），window 上没有产品桥。
+      for (const key of ['applyTheme', 'applyLanguage', 'showAgentStartError']) {
+        assert.equal(hasBridgeAccessor(c.window, key), false, `${key} 不经 defineKey 注册`);
+        assert.equal(typeof mod[key], 'function', `${key} 仍是命名导出`);
+      }
       c.read('currentLanguage = "en"');
       assert.equal(mod.getCurrentLanguage(), 'en', 'classic 写方经 setter 落进域状态');
       // currentTheme 的真源是 owner 模块：窗口上没有产品桥访问器（owner 进图后

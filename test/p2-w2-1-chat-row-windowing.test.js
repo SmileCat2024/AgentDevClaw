@@ -24,7 +24,6 @@ import { pathToFileURL } from 'node:url';
 import { installBrowserStubs, loadModuleOnce } from './helpers/esm-module-loader.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
-const HOST = 'public/src/modules/p2-w2-1-chat-windowing-host.js';
 const LAZY = 'public/src/modules/lazy-tool-content.js';
 const ROWS = 'public/src/modules/chat-row-visibility.js';
 const MODE = 'public/src/modules/p2-w2-1-process-windowing-mode.js';
@@ -266,8 +265,6 @@ before(async () => {
   windowingContainer = createContainer();
   domHost.container = windowingContainer;
   await loadModuleOnce('public/src/modules/kernel-state.js', { installGlobals: false });
-  // host 只装载一次：7 个桥键的 defineKey 唯一注册制（实现模块本身零桥）
-  await loadModuleOnce(HOST, { installGlobals: false });
   lazy = await import(plainUrl(LAZY));
   rows = await import(plainUrl(ROWS));
   mode = await import(plainUrl(MODE));
@@ -564,32 +561,25 @@ test('lazy-tool-content：precomputeViewportIdx 作为落位窗口的视口锚�
 
 // ── 兼容桥（classic 消费面）─────────────────────────────────────────
 
-test('桥：7 个键注册并被认领，classic 写入经 setter 转发、读回同一实现', async () => {
+test('桥：7 个窗口域键已注销——只经命名导出可达，window 上不留访问器', async () => {
   await withP2EsmCase(async ({ lazy: lazyApi, rows: rowApi }) => {
-    assert.equal(window.clearProcessDistance, lazyApi.clearProcessDistance);
-    assert.equal(window.freezeProcessWindowing, lazyApi.freezeProcessWindowing);
-    assert.equal(window.unfreezeProcessWindowing, lazyApi.unfreezeProcessWindowing);
-    assert.equal(window.runLandingCollapseScan, lazyApi.runLandingCollapseScan);
-    assert.equal(window.setProcessWindowingDisabled, lazyApi.setProcessWindowingDisabled);
-    assert.equal(window.refreshMeasuredChatRows, rowApi.refreshMeasuredChatRows);
-    assert.equal(window.revealMeasuredChatRow, rowApi.revealMeasuredChatRow);
-    // 7 个窗口域桥键 + dom-refs 域的 3 个（container / currentAgentTitle /
-    // featurePanelBody，P4 T1）
-    assert.deepEqual(window.KernelState.stats(), { registeredKeys: 10, claimedKeys: 10 });
-
-    try {
-      // classic 写方经 setter 转发；桥的 getter 是 live 的——写一个函数后，
-      // 后续经 window 的调用必须调到新函数（不是注册时的快照）
-      const calls = [];
-      const replacement = (reason) => { calls.push(reason); };
-      window.refreshMeasuredChatRows = replacement;
-      assert.equal(window.refreshMeasuredChatRows, replacement, 'claim 后的写必须落进桥状态');
-      window.refreshMeasuredChatRows('classic-write');
-      assert.deepEqual(calls, ['classic-write'], '桥读必须取到 classic 写入的 live 值');
-    } finally {
-      window.refreshMeasuredChatRows = rowApi.refreshMeasuredChatRows;
+    const retired = {
+      clearProcessDistance: lazyApi.clearProcessDistance,
+      freezeProcessWindowing: lazyApi.freezeProcessWindowing,
+      unfreezeProcessWindowing: lazyApi.unfreezeProcessWindowing,
+      runLandingCollapseScan: lazyApi.runLandingCollapseScan,
+      setProcessWindowingDisabled: lazyApi.setProcessWindowingDisabled,
+      refreshMeasuredChatRows: rowApi.refreshMeasuredChatRows,
+      revealMeasuredChatRow: rowApi.revealMeasuredChatRow,
+    };
+    for (const [key, exported] of Object.entries(retired)) {
+      assert.equal(Object.getOwnPropertyDescriptor(window, key), undefined, `${key} 的桥已注销`);
+      assert.equal(key in window, false, `${key} 不得以任何形态挂在 window 上`);
+      assert.equal(typeof exported, 'function', `${key} 必须仍是命名导出`);
     }
-    assert.equal(window.refreshMeasuredChatRows, rowApi.refreshMeasuredChatRows, '还原后读回实现');
+    // 窗口域已零桥：仅剩 dom-refs 的 featurePanelBody（面板插件的宿主全局契约，
+    // 经 p2-bootstrap-dom 传递装载），窗口分级两个域不再贡献任何键。
+    assert.deepEqual(window.KernelState.stats(), { registeredKeys: 1, claimedKeys: 1 });
   });
 });
 

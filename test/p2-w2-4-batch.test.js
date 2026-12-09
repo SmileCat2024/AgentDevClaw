@@ -130,9 +130,9 @@ function resetCase() {
   env.modules.sessionViewStorage.setCurrentMessages([]);
   env.modules.renderEntry.setLastRenderedChatSig('');
   env.modules.sessionViewStorage.setToolNames({});
-  // classic 顶层 let：只能经沙箱全局词法环境读写（window 属性看不到它）。
-  env.ctx.run('selectedFeatureName = null');
-  env.ctx.run('templateWarmupToken = 0');
+  // app-core 的两个状态键经各自的宿主面复位（工厂转发到同一声明）。
+  env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName = null;
+  env.ctx.createP2BootstrapSessionSwitchHost().templateWarmupToken = 0;
 }
 
 describe('P2-4 接口面：四个模块的公开导出', () => {
@@ -206,14 +206,24 @@ describe('P2-4 兼容桥：仍有 classic 消费方的入口', () => {
     const bridged = [
       'markAutoTitleCandidate', 'findFirstChangedMessageIndex',
       'tryAutoTitleGeneration', 'checkGlobalChoiceAlerts',
+      'getToolDisplayName',
+      'getEmptyOverviewSnapshot',
+      'setCurrentHookInspector', 'setCurrentOverviewSnapshot',
+    ];
+    // 只经具名 import 消费的入口不下桥：message-timeline 五个、template-engine 的
+    // 截断/高亮/模板入口、overview-data 的路径与归一/签名入口。
+    const esmOnly = [
       'attachMessagesTimestamps', 'resolveEchoTimeSeparator', 'formatChatTimestamp',
       'renderTimeSeparatorHtml', 'prependTimeSeparatorHtml',
-      'clearTruncatedHighlightData', 'renderJsonHighlight',
-      'applyTemplate', 'parseToolResult', 'getToolRenderTemplate', 'getToolDisplayName',
-      'shortenSourcePath', 'getHookInspectorSignature', 'getEmptyOverviewSnapshot',
-      'normalizeOverviewSnapshot', 'getOverviewSignature',
-      'normalizeHookInspector', 'setCurrentHookInspector', 'setCurrentOverviewSnapshot',
+      'clearTruncatedHighlightData', 'renderJsonHighlight', 'applyTemplate',
+      'parseToolResult', 'getToolRenderTemplate',
+      'shortenSourcePath', 'getHookInspectorSignature', 'normalizeOverviewSnapshot',
+      'getOverviewSignature', 'normalizeHookInspector',
     ];
+    for (const key of esmOnly) {
+      assert.equal(Object.getOwnPropertyDescriptor(window, key), undefined,
+        `${key} 只有具名 import 消费方，不应上桥`);
+    }
     for (const key of bridged) {
       const descriptor = Object.getOwnPropertyDescriptor(window, key);
       assert.ok(descriptor, `${key} 应经桥键注册`);
@@ -249,22 +259,30 @@ describe('P2-4 兼容桥：仍有 classic 消费方的入口', () => {
     assert.equal(window.getAgentRuntimeId, env.ctx.run('getAgentRuntimeId'));
   });
 
-  it('todo-plan 的桥键由自身 ESM 模块注册（P4 L1）：本批不为它造桥', () => {
-    // 本批（W2-4）不替 todo-plan 造桥；P4 L1 之后它自己的 ESM 模块在模块相注册
-    // 六个经典消费方键。编排域（app-main，P4 T3 收尾迁 ESM）会静态 import
-    // todo-plan，因此本批环境里访问器**在位**是预期事实——本用例钉的是
+  it('todo-plan 仍经 window 取用的入口由自身 ESM 模块注册：本批不为它造桥', () => {
+    // 本批（W2-4）不替 todo-plan 造桥；它自己的 ESM 模块在模块相注册仍被
+    // classic 消费方经 window 取用的入口。编排域（app-main，P4 T3 收尾迁 ESM）会
+    // 静态 import todo-plan，因此本批环境里访问器**在位**是预期事实——本用例钉的是
     // 「唯一注册者是 todo-plan.js 自身」：其余源码不得出现同名 defineKey。
-    const keys = ['getEmptyTodoPlan', 'normalizeTodoPlan', 'setCurrentTodoPlan',
-      'updatePlanBadge', 'renderPlanPanel', 'getTodoPlanSignature'];
+    const keys = ['getEmptyTodoPlan', 'getTodoPlanSignature', 'setCurrentTodoPlan', 'updatePlanBadge'];
     for (const key of keys) {
       const descriptor = Object.getOwnPropertyDescriptor(window, key);
       assert.equal(typeof descriptor?.get, 'function', `${key} 应由 todo-plan.js 注册为桥键`);
       assert.equal(typeof window[key], 'function', `${key} 应解析到实现`);
     }
+    // 只经具名 import 消费的两个入口不下桥
+    for (const key of ['normalizeTodoPlan', 'renderPlanPanel']) {
+      assert.equal(Object.getOwnPropertyDescriptor(window, key), undefined,
+        `${key} 只有具名 import 消费方，不应上桥`);
+    }
     const source = readFileSync(new URL('../public/src/modules/todo-plan.js', import.meta.url), 'utf8');
     for (const key of keys) {
-      assert.match(source, new RegExp(`defineKey\\('todo-plan', '${key}'`),
+      assert.equal(source.includes(`defineKey('todo-plan', '${key}'`), true,
         `${key} 应由 todo-plan.js 注册（domain todo-plan）`);
+    }
+    for (const key of ['normalizeTodoPlan', 'renderPlanPanel']) {
+      assert.equal(source.includes(`defineKey('todo-plan', '${key}'`), false,
+        `${key} 不应再注册`);
     }
   });
 
@@ -283,19 +301,20 @@ describe('P2-4 兼容桥：仍有 classic 消费方的入口', () => {
     // app-core 自 P4 T5 起是 ESM：实现移到模块相，但仍经 domain `app-core` 的桥键
     // 同步可达——裸标识符与 `window.setCurrentLogs` 读写的是同一份实现与同一份状态。
     env.ctx.run('setCurrentLogs([{ id: 3 }, { id: 7 }])');
-    assert.deepEqual(Array.from(env.ctx.run('currentLogs'), (entry) => entry.id), [3, 7]);
-    assert.equal(env.ctx.run('currentLogsSignature'), JSON.stringify({ count: 2, last: 7 }));
+    const debugPanel = env.ctx.createP2BootstrapDebugPanelHost();
+    assert.deepEqual(Array.from(debugPanel.currentLogs, (entry) => entry.id), [3, 7]);
+    assert.equal(debugPanel.currentLogsSignature, JSON.stringify({ count: 2, last: 7 }));
     const descriptor = Object.getOwnPropertyDescriptor(window, 'setCurrentLogs');
     assert.equal(typeof descriptor.get, 'function', '经 KernelState 桥键（domain app-core）访问');
     assert.equal(typeof window.setCurrentLogs, 'function');
 
     // feature 选择在提交的 inspector 里消失时才被清空（原语义）。
-    env.ctx.run("selectedFeatureName = 'ghost'");
+    env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName = 'ghost';
     env.modules.overviewData.setCurrentHookInspector({ features: [{ name: 'other', tools: [] }], hooks: [] });
-    assert.equal(env.ctx.run('selectedFeatureName'), null);
-    env.ctx.run("selectedFeatureName = 'other'");
+    assert.equal(env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName, null);
+    env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName = 'other';
     env.modules.overviewData.setCurrentHookInspector({ features: [{ name: 'other', tools: [] }], hooks: [] });
-    assert.equal(env.ctx.run('selectedFeatureName'), 'other');
+    assert.equal(env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName, 'other');
   });
 });
 
@@ -474,7 +493,7 @@ describe('P2-4 异步过期：后台模板预热的代次与焦点校验', () =>
   it('预热代次被切换推进后，晚到的预热结果不重绘', async () => {
     warmHarness();
     env.modules.templateEngine.warmTemplatesInBackground(['user-input'], 'runtime-a');
-    env.ctx.run('templateWarmupToken += 1');
+    env.ctx.createP2BootstrapSessionSwitchHost().templateWarmupToken += 1;
     await tick();
     await tick();
     assert.deepEqual(env.renders, []);

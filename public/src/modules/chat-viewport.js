@@ -1065,19 +1065,13 @@ export {
    逐键消费面证据（仍未迁移的 classic 消费方 / 本批清单外的已迁 ESM 晚绑定取用）：
    - updateAssemblySideRailPosition   ← app-ui.js（renderCurrentMainView 两处 rAF）、
                                         ctx-menu-handlers.js（window）
-   - updateFollowLatestButton         ← app-ui.js、chat-renderer.js（bare）
-   - getToggleButtonLabel             ← chat-renderer.js（bare，折叠按钮文案）
    - isNearBottom                     ← chat-scroll.js（window）
-   - cancelChatScrollSettlement       ← app-ui.js、chat-renderer.js（bare）
    - notifyChatViewportMutation       ← chat-renderer / chat-context-bar /
-                                        chat-process-visibility / input-render /
-                                        p2-w2-1-chat-windowing-host 链路
+                                        chat-process-visibility / input-render
    - runWithSuppressedChatViewportObservers ← chat-renderer / input-composer /
                                         lazy-tool-content / tool-progress / input-render
    - suppressChatViewportObservers / resumeChatViewportObservers ← app-ui.js、
                                         debug-panel-host.js
-   - ensureChatViewportObservers      ← app-ui.js（renderCurrentMainView 无条件）
-   - lockChatViewportToBottomNow      ← chat-renderer.js（render 首屏锁底）
    - registerManualScrollIntent       ← chat-scroll / chat-nav-timeline /
                                         ph-search-locate；hasRecentManualScrollIntent
                                         ← chat-scroll
@@ -1088,12 +1082,11 @@ export {
                                         debug-panel-host、ph-search-locate 等
    - captureChatViewportAnchor / applyChatViewportAnchor ← app-ui / chat-renderer /
                                         chat-row-visibility / debug-panel-host
-   - getChatViewportContextKey        ← chat-renderer.js（render 的 context 比对）
    - commitChatReadingPosition / openChatReadingPosition ← app-main（导航宿主）/
                                         app-ui（标签往返）、chat-viewport 自身兜底
-   - setPendingChatViewportAnchor / consumePendingChatViewportAnchor ← app-main /
-                                        thread-store / app-ui / app-core / chat-renderer
-   - getChatScrollContextKey          ← chat-renderer.js（render 的 context 比对）
+   - setPendingChatViewportAnchor ← app-main / thread-store / app-ui / app-core
+   getChatViewportContextKey / getChatScrollContextKey / consumePendingChatViewportAnchor
+   只在本模块内使用（provider 自身），不上桥。
 
    注销条件（逐批随消费方收敛）：
    - chat-renderer / app-ui / app-main / app-core 四件迁 ESM 并改 import 后，上述对应
@@ -1107,16 +1100,11 @@ export {
    生产代码里零 window 消费面，只作命名导出（实验脚本与测试消费）。 */
 const bridged = {
   updateAssemblySideRailPosition,
-  updateFollowLatestButton,
-  getToggleButtonLabel,
   isNearBottom,
-  cancelChatScrollSettlement,
   notifyChatViewportMutation,
   runWithSuppressedChatViewportObservers,
   suppressChatViewportObservers,
   resumeChatViewportObservers,
-  ensureChatViewportObservers,
-  lockChatViewportToBottomNow,
   registerManualScrollIntent,
   hasRecentManualScrollIntent,
   beginFollowLatestCooldown,
@@ -1126,26 +1114,18 @@ const bridged = {
   scheduleFollowLatestSettlePass,
   captureChatViewportAnchor,
   applyChatViewportAnchor,
-  getChatViewportContextKey,
   commitChatReadingPosition,
   openChatReadingPosition,
   setPendingChatViewportAnchor,
-  consumePendingChatViewportAnchor,
-  getChatScrollContextKey,
 };
-// 逐键显式注册（不用循环）：桥债口径按 defineKey 调用点数计量，循环会把 29 个
+// 逐键显式注册（不用循环）：桥债口径按 defineKey 调用点数计量，循环会把多个
 // 桥键压成 1 个调用点，等于在指标上做口径游戏。
 window.KernelState.defineKey('chat-viewport', 'updateAssemblySideRailPosition', bridged.updateAssemblySideRailPosition);
-window.KernelState.defineKey('chat-viewport', 'updateFollowLatestButton', bridged.updateFollowLatestButton);
-window.KernelState.defineKey('chat-viewport', 'getToggleButtonLabel', bridged.getToggleButtonLabel);
 window.KernelState.defineKey('chat-viewport', 'isNearBottom', bridged.isNearBottom);
-window.KernelState.defineKey('chat-viewport', 'cancelChatScrollSettlement', bridged.cancelChatScrollSettlement);
 window.KernelState.defineKey('chat-viewport', 'notifyChatViewportMutation', bridged.notifyChatViewportMutation);
 window.KernelState.defineKey('chat-viewport', 'runWithSuppressedChatViewportObservers', bridged.runWithSuppressedChatViewportObservers);
 window.KernelState.defineKey('chat-viewport', 'suppressChatViewportObservers', bridged.suppressChatViewportObservers);
 window.KernelState.defineKey('chat-viewport', 'resumeChatViewportObservers', bridged.resumeChatViewportObservers);
-window.KernelState.defineKey('chat-viewport', 'ensureChatViewportObservers', bridged.ensureChatViewportObservers);
-window.KernelState.defineKey('chat-viewport', 'lockChatViewportToBottomNow', bridged.lockChatViewportToBottomNow);
 window.KernelState.defineKey('chat-viewport', 'registerManualScrollIntent', bridged.registerManualScrollIntent);
 window.KernelState.defineKey('chat-viewport', 'hasRecentManualScrollIntent', bridged.hasRecentManualScrollIntent);
 window.KernelState.defineKey('chat-viewport', 'beginFollowLatestCooldown', bridged.beginFollowLatestCooldown);
@@ -1155,12 +1135,9 @@ window.KernelState.defineKey('chat-viewport', 'requestFollowLatest', bridged.req
 window.KernelState.defineKey('chat-viewport', 'scheduleFollowLatestSettlePass', bridged.scheduleFollowLatestSettlePass);
 window.KernelState.defineKey('chat-viewport', 'captureChatViewportAnchor', bridged.captureChatViewportAnchor);
 window.KernelState.defineKey('chat-viewport', 'applyChatViewportAnchor', bridged.applyChatViewportAnchor);
-window.KernelState.defineKey('chat-viewport', 'getChatViewportContextKey', bridged.getChatViewportContextKey);
 window.KernelState.defineKey('chat-viewport', 'commitChatReadingPosition', bridged.commitChatReadingPosition);
 window.KernelState.defineKey('chat-viewport', 'openChatReadingPosition', bridged.openChatReadingPosition);
 window.KernelState.defineKey('chat-viewport', 'setPendingChatViewportAnchor', bridged.setPendingChatViewportAnchor);
-window.KernelState.defineKey('chat-viewport', 'consumePendingChatViewportAnchor', bridged.consumePendingChatViewportAnchor);
-window.KernelState.defineKey('chat-viewport', 'getChatScrollContextKey', bridged.getChatScrollContextKey);
 window.KernelState.claim('chat-viewport', {
   get: (key) => bridged[key],
   set: (key, value) => { bridged[key] = value; },

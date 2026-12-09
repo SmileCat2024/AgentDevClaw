@@ -51,7 +51,7 @@
  *     window.stopVoiceRecording / _cancelVoiceRecording / _shouldPreserveVoiceInputForRender /
  *     window._injectPendingVoiceResult
  *   window.isChoiceInputRequest / renderChoiceInputRequest（choice-input 桥键）
- *   window.autoResize（input-actions 桥键）/ window._renderRecapHint（recap-hint 桥键）
+ *   window._renderRecapHint（recap-hint 桥键）
  *   window.escapeHtml（markdown-utils 桥键）/ window.ClawToast
  */
 import { t } from '../i18n.js';

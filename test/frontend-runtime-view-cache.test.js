@@ -23,7 +23,7 @@ test('cache restores the session body with identity and bounded eviction, withou
     globals: {
       getCurrentAgentRecord: () => ({ id: 'host' }),
       notifyInputSurfaceChanged: () => events.push({
-        follow: sandbox.run('followLatestEnabled'), view: sandbox.readCurrentSessionViewState(),
+        follow: sandbox.createP2BootstrapChatSurfaceHost().followLatestEnabled, view: sandbox.readCurrentSessionViewState(),
       }),
     },
   }, async (c) => {
@@ -33,12 +33,12 @@ test('cache restores the session body with identity and bounded eviction, withou
     ctx.run(`currentRuntimeAgentId = 'runtime'; focusedAgentId = 'host';
       applySessionViewPatch({ identity: { agentId: 'host', sessionId: 'a' } });
       applySessionViewPatch({ messages: [{ role: 'assistant', content: 'A' }],
-        inputRequests: [{ requestId: 'a' }] });
-      followLatestEnabled = false;`);
+        inputRequests: [{ requestId: 'a' }] });`);
+    ctx.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
     const messages = ctx.currentMessages;
     module.saveCurrentRuntimeToCache('runtime', 'host:host|session:a');
-    ctx.run(`applySessionViewPatch({ identity: { agentId: 'host', sessionId: 'b' } });
-      followLatestEnabled = true;`);
+    ctx.run(`applySessionViewPatch({ identity: { agentId: 'host', sessionId: 'b' } });`);
+    ctx.createP2BootstrapChatSurfaceHost().followLatestEnabled = true;
     events.length = 0;
     const restored = module.restoreRuntimeFromCache('runtime', 'host:host|session:a');
     assert.strictEqual(restored, true, 'restoration is not a Promise');

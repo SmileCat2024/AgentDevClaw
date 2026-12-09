@@ -1101,22 +1101,12 @@ window.ClawFW.actions.registerMany({
   'features.closeDetails': () => closeFeatureDetails(),
 });
 
-// ── 兼容桥（仍有 classic 消费方的入口）────────────────────────────────
-// renderFeaturesPanel / renderReverseHooksPanel ← app-ui.js 的 ClawPanels 注册
-//   闭包（hooks / inspector 面板 render）。
-// 注册相位：模块顶层（deferred ESM 相）。两个 app-ui 消费点都在函数体内，由
-// 面板打开时调用；rail 按钮由首屏渲染的 syncRailButtons 生成（与模块同相或更晚）。
-// 注销条件：app-ui 的 ClawPanels 注册转 ESM 并改 import。
-// renderFeatureDetailOverlay 的唯一消费方是同批 debug-panel-host（已改命名导出
-// import），故不上桥；其余入口（setFeaturePanelFilter / setFeaturePanelCapFilter /
-// featureGroupToggled / rhGroupToggled / openFeatureSkill / retryFeatureSkill /
-// closeFeatureSkill / toggleToolSchema / toggleToolState / toggleHookState /
-// setFeatureDetailTab 等）生产消费面只有模板里的 data-action，分发器注册表是
-// 唯一入口，保持模块私有。
-const bridged = { renderFeaturesPanel, renderReverseHooksPanel };
-window.KernelState.defineKey('debug-features-hooks', 'renderFeaturesPanel', renderFeaturesPanel);
-window.KernelState.defineKey('debug-features-hooks', 'renderReverseHooksPanel', renderReverseHooksPanel);
-window.KernelState.claim('debug-features-hooks', {
-  get: (key) => bridged[key],
-  set: (key, value) => { bridged[key] = value; },
-});
+// ── 入口面（零桥键）──────────────────────────────────────────────────
+// 全部入口只经具名 import 消费：
+//   renderFeaturesPanel / renderReverseHooksPanel / renderFeatureDetailOverlay
+//     ← app-ui 的 ClawPanels render 箭头、debug-panel-host 的面板切换；
+//   其余入口（setFeaturePanelFilter / setFeaturePanelCapFilter /
+//   featureGroupToggled / rhGroupToggled / openFeatureSkill / retryFeatureSkill /
+//   closeFeatureSkill / toggleToolSchema / toggleToolState / toggleHookState /
+//   setFeatureDetailTab 等）生产消费面只有模板里的 data-action，分发器注册表是
+//   唯一入口，保持模块私有。

@@ -9,8 +9,7 @@
  *      既不读也不写任何对话的记录；
  *   4. 记录有界，超界按写入时间淘汰最旧（被淘汰的对话回到默认隐藏）。
  *
- * 读写口就是生产里唯一的那一个：`createP2BootstrapChatSurfaceHost().showChatProcess`
- * （chatSurface 宿主）与 app-core 桥键共用同一投影。
+ * 测试经生产使用的 `createP2BootstrapChatSurfaceHost().showChatProcess` 读写。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
