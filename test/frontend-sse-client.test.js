@@ -317,6 +317,7 @@ async function withSseCase(opts, fn) {
     // 输入面实现（P4 输入面批次）：排队投影经 window 直调 rebindQueueProjectionForRuntime
     // / _interactiveSurfaceOccupiesInput 等桥键，必须同图装载。
     await c.load('public/src/modules/persistent-input.js');
+    const queueState = await c.load('public/src/modules/p2-w2-3a-input-queue-state.js');
     // plan 快照归一 / 成对签名（已迁 ESM，P4 L1）：经典侧经桥键调用它的命名导出。
     await c.load('public/src/modules/todo-plan.js');
     // 焦点 runtime：生产由切换链写入 orchestration owner
@@ -344,6 +345,7 @@ async function withSseCase(opts, fn) {
       return await fn({
         c,
         sse,
+        queueState,
         calls,
         toasts,
         document,
@@ -684,7 +686,7 @@ describe('sse-client: 事件分发焦点路由', () => {
   });
 
   it('queued-inputs 事件更新快照缓存并消费文本', async () => {
-    await withSseCase(async ({ c, sse }) => {
+    await withSseCase(async ({ sse, queueState }) => {
       sse.bootSseClient();
       latestSource().emit('hello', { hello: true });
       latestSource().emit('queued-inputs', {
@@ -692,9 +694,9 @@ describe('sse-client: 事件分发焦点路由', () => {
         data: [{ id: 'q-1', text: '排队A' }],
       });
       // 消费面是真实排队投影（sse-client 已具名 import applyQueuedInputsTexts）：
-      // 看它写入的排队气泡 state（KernelState 桥键读的就是 owner 的活绑定）。
-      assert.deepEqual(JSON.parse(c.read('JSON.stringify(_queuedTexts)')), ['排队A']);
-      assert.equal(c.read('_pendingQueuedCount'), 1);
+      // 看它写进 owner 活绑定的排队气泡状态（模块导出，不经 window）。
+      assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['排队A']);
+      assert.equal(queueState.pendingQueuedCount, 1);
       const snap = sse.getLastQueuedSnapshot('rt-focus');
       assert.equal(snap.items.length, 1);
       // runtime 不匹配时无缓存
@@ -703,7 +705,7 @@ describe('sse-client: 事件分发焦点路由', () => {
   });
 
   it('非焦点 runtime 的队列消费事件更新缓存，切回时不复用过期气泡', async () => {
-    await withSseCase(async ({ c, sse, setFocus }) => {
+    await withSseCase(async ({ sse, setFocus, queueState }) => {
       sse.bootSseClient();
       latestSource().emit('hello', { hello: true });
 
@@ -716,7 +718,7 @@ describe('sse-client: 事件分发焦点路由', () => {
         kind: 'queued-inputs', agentId: 'rt-focus', data: [],
       });
 
-      assert.deepEqual(JSON.parse(c.read('JSON.stringify(_queuedTexts)')), ['已送达的消息'],
+      assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['已送达的消息'],
         '非焦点队列快照不能直接改当前输入框');
       setFocus('rt-focus');
       const snapshot = sse.getLastQueuedSnapshot('rt-focus');
@@ -726,7 +728,7 @@ describe('sse-client: 事件分发焦点路由', () => {
   });
 
   it('queued-inputs 事件按身份过滤：reminder 不进气泡文本与待发送计数', async () => {
-    await withSseCase(async ({ c, sse }) => {
+    await withSseCase(async ({ sse, queueState }) => {
       sse.bootSseClient();
       latestSource().emit('hello', { hello: true });
       latestSource().emit('queued-inputs', {
@@ -737,8 +739,8 @@ describe('sse-client: 事件分发焦点路由', () => {
           { id: 'q-3', text: '下一条用户消息' },
         ],
       });
-      assert.deepEqual(JSON.parse(c.read('JSON.stringify(_queuedTexts)')), ['用户消息', '下一条用户消息']);
-      assert.equal(c.read('_pendingQueuedCount'), 2);
+      assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['用户消息', '下一条用户消息']);
+      assert.equal(queueState.pendingQueuedCount, 2);
       // 快照缓存保留全量（对账/调试事实），过滤只发生在展示层
       const snap = sse.getLastQueuedSnapshot('rt-focus');
       assert.equal(snap.items.length, 3);

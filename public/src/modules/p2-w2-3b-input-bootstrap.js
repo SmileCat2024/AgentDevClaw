@@ -6,10 +6,11 @@
 //      compact 记账的行为桥键（readPartialCompactStartedAt /
 //      writePartialCompactStartedAt / clearPartialCompactState）。
 //   2. input-actions —— 输入面动作提交与回退/压缩动作可用性（原 input-helpers.js
-//      的非首屏实现）：注册 updateRollbackActionVisibility / canRollbackMessage /
-//      autoResize 三个 classic 兼容键。
-//   3. chat-process-visibility —— 过程显隐：注册 applyConversationProcessState /
-//      toggleChatProcessVisibility 两个 classic 消费方桥键（函数值原样转发）。
+//      的非首屏实现）：只注册 updateRollbackActionVisibility 这一个 classic 兼容键
+//      （canRollbackMessage / autoResize 都只有具名 import 消费方）。
+//   3. chat-process-visibility —— 过程显隐：注册 toggleChatProcessVisibility 这一个
+//      classic 消费方桥键（函数值原样转发；applyConversationProcessState 只有具名
+//      import 消费方）。
 //   4. rollback-dialog-runtime —— 回退/压缩对话框与运行期回退编排（原
 //      rollback-dialog.js 的对话框与运行时部分）：rollbackLeaseTiming 为模块
 //      私有（400ms / 30s），requestRollbackEdit 经桥键服务 chat-renderer。

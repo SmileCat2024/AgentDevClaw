@@ -203,10 +203,10 @@ export function toggleChatProcessVisibility() {
 }
 
 // 函数键按值转发：classic 侧若整体替换该全局（诊断 / 测试接管），语义与原顶层
-// function 声明一致——后续裸调命中替换后的实现。
-const bridgeValues = { applyConversationProcessState, toggleChatProcessVisibility };
+// function 声明一致——后续裸调命中替换后的实现。applyConversationProcessState
+// 只有 chat-renderer 的具名 import 消费方，不上桥。
+const bridgeValues = { toggleChatProcessVisibility };
 
-window.KernelState.defineKey('chat-process-visibility', 'applyConversationProcessState', applyConversationProcessState);
 window.KernelState.defineKey('chat-process-visibility', 'toggleChatProcessVisibility', toggleChatProcessVisibility);
 window.KernelState.claim('chat-process-visibility', {
   get(key) {

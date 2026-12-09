@@ -8,21 +8,17 @@
  *     查询与原 const 等价重建（配方 R3）；元素从不替换，引用身份不变。
  *   - ESM 消费方经 `domRefs` 取用（适配模块 p2-bootstrap-dom.js 转发本模块导出，
  *     消费方 import 路径不变）。
- *   - 仍有 window 面消费方的三键经 KernelState 桥键（domain `dom-refs`）暴露：
- *     app-main 的顶栏标题（currentAgentTitle）、聊天容器（container，含 app-core
- *     的 createRuntimeViewCacheHost 读 scrollTop），以及一等面板插件
- *     （panel-plugins/git.js、session-controls.js）的事件委托目标
+ *   - 仍有 window 面消费方的一键经 KernelState 桥键（domain `dom-refs`）暴露：
+ *     一等面板插件（panel-plugins/git.js、session-controls.js）的事件委托目标
  *     featurePanelBody——它们按 ADR-0044 的宿主全局契约保留裸引用，桥键是这些
- *     引用的唯一来源。其余 34 键零外部消费面，收敛为模块私有，不进桥债台账。
+ *     引用的唯一来源。其余键零外部消费面，收敛为模块私有，不进桥债台账。
  *   - app-core 原声明里的 6 个元素引用（prebuilt-agent-list / tool-agent-list /
  *     prebuilt-group / tool-group / prebuilt-count / tool-count）全库零消费方
  *     （连 classic 工厂都没交出），随搬迁删除，不留死键。
  *   - 三条顶层 click 监听同步搬到模块相。语义与其余已迁域一致：解析完成到模块
  *     求值之间点这三个静态按钮不再有任何效果（此前会走 classic 实现）。
  *
- * 注销条件：app-main 迁 ESM 后改为具名 import，`container` 与 `currentAgentTitle`
- * 两个桥键随之下桥（届时 app-core 的 createRuntimeViewCacheHost 一并改具名取用）；
- * 面板插件改从 domRefs 取用后 `featurePanelBody` 下桥。
+ * 注销条件：面板插件改从 domRefs 取用后 `featurePanelBody` 下桥。
  */
 
 const container = document.getElementById('chat-container');
@@ -124,15 +120,10 @@ if (projectDocsetOverlay) {
   });
 }
 
-// 仍 classic 的消费方（app-main 顶栏标题 / 聊天容器、app-core 的 runtime view
-// cache）与面板插件读这三个键；其余 34 键零 window 面消费面，不注册。
+// 面板插件读 featurePanelBody 这一键；其余键零 window 面消费面，不注册。
 const bridgeState = {
-  container: domRefs.container,
-  currentAgentTitle: domRefs.currentAgentTitle,
   featurePanelBody: domRefs.featurePanelBody,
 };
-window.KernelState.defineKey('dom-refs', 'container', bridgeState.container);
-window.KernelState.defineKey('dom-refs', 'currentAgentTitle', bridgeState.currentAgentTitle);
 window.KernelState.defineKey('dom-refs', 'featurePanelBody', bridgeState.featurePanelBody);
 window.KernelState.claim('dom-refs', {
   get: (key) => bridgeState[key],

@@ -608,8 +608,9 @@ test('ph-search-locate：prepare 捕获后 back 走真实 workspace-surface 宿�
     const locate = await c.load(MODULES.locate);
     const list = await c.load(MODULES.list);
 
-    // prepare：搜索列表滚动位置写进共享的 _phSearch
-    c.read('container.scrollTop = 42');
+    // prepare：搜索列表滚动位置写进共享的 _phSearch（容器取自 dom-refs 的同一节点）
+    const domRefs = await c.load('public/src/modules/dom-refs.js');
+    domRefs.domRefs.container.scrollTop = 42;
     locate.phSearchLocatePrepare({ sessionId: 's1', messageIndex: 3 });
     assert.equal(list._phSearch.homeScrollTop, 42);
 

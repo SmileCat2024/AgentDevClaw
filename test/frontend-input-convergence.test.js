@@ -722,7 +722,8 @@ function it(name, body) {
       await c.load('public/src/modules/agent-data-loader.js');
       // 排队气泡投影域（P2 W2-3a 已迁出 persistent-input）：气泡渲染与后端队列
       // 同步的真实实现，classic 消费方经 input-queue 桥键继续调用
-      await c.load('public/src/modules/p2-w2-3a-input-queue-state.js');
+      // 排队投影状态 owner：状态键已不在 window 上，夹具按 case 注入真实模块导出。
+      c.expose('__queueState', await c.load('public/src/modules/p2-w2-3a-input-queue-state.js'));
       await c.load('public/src/modules/p2-w2-3a-queue-projection.js');
       // 输入面动作与选择卡（本批收尾批次已迁 ESM）：动作提交、回退按钮可见性与
       // 选择卡谓词/渲染在生产里就是这两个模块，classic 消费方经桥键取用谓词。
@@ -1015,8 +1016,8 @@ describe('contract §8 event->display mapping after convergence (ticket 037)', (
   it('interactive surface takeover removes staged queue bubbles', () => {
     const ctx = createConvergenceSandbox();
     ctx.run(`
-      var _queuedTexts = ['queued text'];
-      var _lastQueueBubbleSignature = '';
+      __queueState.setQueuedTexts(['queued text']);
+      __queueState.setLastQueueBubbleSignature('');
       window.getThreadPendingTexts = () => ['staged text'];
     `);
     // 气泡渲染与交互面守卫都是真实 ESM 实现的桥键（P4 输入面批次后不再切片重放）：
@@ -1109,16 +1110,16 @@ describe('contract §8 event->display mapping after convergence (ticket 037)', (
     assert.equal(ctx.run("document.getElementById('input-q-1')"), null);
     // 本地排队乐观态写入 + 声明（persistent-input 的队列同步收敛路径）
     ctx.run(`
-      _localQueuedInputPending = true;
-      _pendingQueuedCount = 1;
+      __queueState.setLocalQueuedInputPending(true);
+      __queueState.setPendingQueuedCount(1);
       notifyInputSurfaceChanged(currentInputRequests || []);
     `);
     // 级 6：本地排队乐观态 → persistent（请求卡被压住，不弹卡）
     assert.equal(composerMode(ctx), 'persistent');
     // 排空只清理队列反馈，普通发言输入面仍不受文本 lease 影响。
     ctx.run(`
-      _localQueuedInputPending = false;
-      _pendingQueuedCount = 0;
+      __queueState.setLocalQueuedInputPending(false);
+      __queueState.setPendingQueuedCount(0);
       notifyInputSurfaceChanged(currentInputRequests || []);
     `);
     assert.equal(composerMode(ctx), 'persistent');
@@ -1130,10 +1131,10 @@ describe('contract §8 event->display mapping after convergence (ticket 037)', (
     // 会话 A：请求卡在场，但排队乐观态按级 6 压住 → persistent
     ctx.run(`applySessionViewPatch({ inputRequests: [{ requestId: 'q-1' }] })`);
     ctx.run(`
-      _queuedTexts = ['A 会话的排队文本'];
-      _pendingQueuedCount = 1;
-      _localQueuedInputPending = true;
-      _queuedProjectionRuntimeId = 'agent-1';
+      __queueState.setQueuedTexts(['A 会话的排队文本']);
+      __queueState.setPendingQueuedCount(1);
+      __queueState.setLocalQueuedInputPending(true);
+      __queueState.setQueuedProjectionRuntimeId('agent-1');
       notifyInputSurfaceChanged(currentInputRequests || []);
     `);
     assert.equal(composerMode(ctx), 'persistent', '会话 A 内排队乐观态压住请求卡（级 6）');
@@ -1144,9 +1145,9 @@ describe('contract §8 event->display mapping after convergence (ticket 037)', (
     ctx.state.liveKey = 'session-b';
     ctx.run('renderInputRequests(currentInputRequests || [])');
 
-    assert.equal(ctx.run('_queuedTexts.length'), 0, '旧会话排队文本被重绑清空');
-    assert.equal(ctx.run('_localQueuedInputPending'), false);
-    assert.equal(ctx.run('String(_queuedProjectionRuntimeId)'), 'agent-2');
+    assert.equal(ctx.run('__queueState.queuedTexts.length'), 0, '旧会话排队文本被重绑清空');
+    assert.equal(ctx.run('__queueState.localQueuedInputPending'), false);
+    assert.equal(ctx.run('String(__queueState.queuedProjectionRuntimeId)'), 'agent-2');
     assert.equal(composerMode(ctx), 'persistent',
       '投影重绑不会让新会话输入面进入 lease 应答模式');
     assert.equal(ctx.run("document.getElementById('input-q-1')"), null);
@@ -1321,13 +1322,13 @@ it('empty queue response clears a bubble added while the response was in flight'
   const response = deferred();
   ctx.fetch = () => response.promise;
   const sync = ctx.run('_syncPersistentInputUi()');
-  ctx.run(`_queuedTexts = ['already consumed']; _pendingQueuedCount = 1;
-    _localQueuedInputPending = true; _queuedProjectionRuntimeId = 'agent-1'; updateQueueIndicator();`);
+  ctx.run(`__queueState.setQueuedTexts(['already consumed']); __queueState.setPendingQueuedCount(1);
+    __queueState.setLocalQueuedInputPending(true); __queueState.setQueuedProjectionRuntimeId('agent-1'); updateQueueIndicator();`);
   assert.deepEqual(queueBubbleTexts(ctx), ['already consumed']);
   response.resolve({ ok: true, json: async () => [] });
   await sync;
   assert.deepEqual(queueBubbleTexts(ctx), [], 'compare the response against live state, not the pre-request signature');
-  assert.equal(ctx.run('_localQueuedInputPending'), false);
+  assert.equal(ctx.run('__queueState.localQueuedInputPending'), false);
 });
 
 it('late HTTP queue snapshot cannot restore bubbles consumed by a newer SSE event', async () => {

@@ -223,6 +223,7 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
     toasts: [],
     calls: { interruptAgent: [], requests: [], surfaceNotices: 0, prefill: [] },
     interruptPending: new Map(),
+    gates: { manualStop: null },
     flags: { runtimeCalling: false, interruptResult: { ok: true }, submitOk: true },
     sessionKey: 'test-session',
   };
@@ -283,6 +284,8 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
         }
         if (String(url).endsWith('/manual-stop')) {
           state.calls.interruptAgent.push(body);
+          // 打断请求的挂起点：默认不等待，用例可临时插一个 gate 观察等待链的重入保护。
+          if (state.gates.manualStop) await state.gates.manualStop;
           return { ...state.flags.interruptResult, status: state.flags.interruptResult.ok ? 200 : 503,
             json: async () => ({ ok: state.flags.interruptResult.ok, receipt: {
               operationId: body.operationId, admission: 'accepted',
@@ -681,23 +684,23 @@ describe('rollback prefill is owned by the page, not the runtime', () => {
 describe('rollback lease await re-entrancy guard', () => {
   it('second confirm while one await is in flight gets a busy toast and no second submit', async () => {
     await withRollbackCase({ messages: [{ role: 'user', turn: 0, content: 'x' }] },
-      async ({ openDialog, state, c, advance }) => {
+      async ({ openDialog, state, advance }) => {
         let releaseInterrupt;
-        const gate = new Promise((resolve) => { releaseInterrupt = resolve; });
+        state.gates.manualStop = new Promise((resolve) => { releaseInterrupt = resolve; });
         state.flags.runtimeCalling = true;
-        c.window.interruptAgent = async () => { await gate; return { ok: true }; };
 
         openDialog();
         const card = state.choiceContainer.children[0];
         const button = card.querySelector('[data-mode="rollback"]');
         const first = button.dispatch('click');
         await drainMicrotasks();
-        // 首次确认挂在 interruptAgent 的 gate 上，此时再次点击同一个按钮
+        // 首次确认挂在打断请求上，此时再次点击同一个按钮
         await button.dispatch('click');
         assert.ok(state.toasts.some((t) => t.title.includes('等待轮次结束')),
           '重入给出「已在等待」提示');
 
         releaseInterrupt();
+        state.gates.manualStop = null;
         await drainMicrotasks(); // 首个等待链进入轮询
         await advance(30000);    // 无 lease 到达 → 私有 30s 上限超时
         await first;
