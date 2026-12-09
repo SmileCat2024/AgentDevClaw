@@ -2,11 +2,9 @@ import express from 'express';
 import compression from 'compression';
 import zlib from 'node:zlib';
 import { execFile } from 'child_process';
-import { existsSync, readFileSync, promises as fs } from 'fs';
-import os from 'os';
+import { existsSync } from 'fs';
 import path from 'path';
 import process from 'process';
-import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import { ViewerWorker } from '@agentdevjs/viewer';
@@ -60,8 +58,8 @@ import {
   FEATURE_MANIFEST_NAME,
   WORKSPACE_SESSION_AGENT_IDS, HIDDEN_PREBUILT_AGENT_IDS,
   PROJECT_DOCSET_SUBPATH, APP_CONFIG_ROOT, DEFAULT_MODEL_CONFIG_TEMPLATE_PATH,
-  MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, REMOTE_CLAW_CONFIG_PATH,
-  APP_ORIGIN, resolveInstanceUdsPath, resolveUserDataDir,
+  MODEL_CONFIG_PATH, MODEL_PRESETS_PATH,
+  resolveInstanceUdsPath, resolveUserDataDir,
 } from './server/shared/constants.js';
 import { sanitizeSessionFragment, cleanSessionText, isWorkspaceSessionAgent, log, getAssemblyWorkspaceDir, normalizeClientAgentId, parseListField } from './server/shared/string-helpers.js';
 import { createMemorySampler, resolveSampleIntervalMs } from './server/shared/memory-diagnostics.js';
@@ -204,7 +202,7 @@ import { setupSpeechStreamProxy } from './server/routes/speech-stream.js';
 import { setupWorkspaceCreatorRoutes } from './server/routes/workspace-creators.js';
 import { createAgentDiscoveryModule } from './server/routes/agent-discovery.js';
 import { createAgentLifecycleModule } from './server/routes/agent-lifecycle.js';
-import { startEmbeddedRemoteClawConnector } from './server/remote-claw/embedded-connector.js';
+import { mountRetiredRemoteClawRoutes } from './server/remote-claw/retired-routes.js';
 import { createTunnelManager } from './server/remote-connections/tunnel-manager.js';
 import { createConnectionStore, ConnectionConfigError } from './server/remote-connections/connection-store.js';
 import { createConnectionHealth } from './server/remote-connections/connection-health.js';
@@ -281,9 +279,6 @@ const threadControl = getThreadControl({ commandJournal: manualStop.commandJourn
 const threadIntegration = getThreadIntegration();
 const clawMcp = new ClawMCPServer();
 const tunnelManager = createTunnelManager();
-let remoteClawConnector = null;
-let remoteClawContext = null;
-const REMOTE_CLAW_CONFIG_FILE = REMOTE_CLAW_CONFIG_PATH;
 // 停机时 httpServer.close 对在途请求的收尾窗口：SSE 与 runtime 已先行收口，
 // 超过此窗口的活跃连接由 closeAllConnections 强断，close() 的完成不依赖外部连接。
 const HTTP_CLOSE_GRACE_MS = 2000;
@@ -1562,113 +1557,11 @@ app.delete('/api/agents/:agentId', (req, res, next) => {
 // uploads are forwarded to the remote host's own store (routes/images.js).
 setupImageRoutes(app, { imagesDir: path.join(USER_DATA_ROOT, 'images') });
 
-app.get('/protoclaw/remote_claw/config', async (_req, res) => {
-  const config = await readRemoteClawConfig();
-  res.json({
-    ok: true,
-    config: sanitizeRemoteClawConfig(config),
-    runtime: {
-      enabled: remoteClawConnector?.enabled === true,
-      appOrigin: APP_ORIGIN,
-      lanUrls: getLanRelayCandidates(config.relayUrl),
-    },
-  });
-});
-
-app.get('/protoclaw/remote_claw/devices', async (_req, res, next) => {
-  try {
-    const config = await readRemoteClawConfig();
-    if (!config?.relayUrl || !config?.connectorToken) return res.json({ ok: true, devices: [] });
-    const data = await relayGet(config.relayUrl, '/api/devices', config.connectorToken);
-    res.json({ ok: true, devices: data.devices || [] });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post('/protoclaw/remote_claw/connect', express.json(), async (req, res, next) => {
-  try {
-    const relayUrl = cleanRemoteUrl(req.body?.relayUrl);
-    if (!relayUrl) return res.status(400).json({ ok: false, error: 'relayUrl is required' });
-    const workspaceName = String(req.body?.workspaceName || 'AgentDevClaw').trim() || 'AgentDevClaw';
-    const currentConfig = await readRemoteClawConfig();
-    const installationId = String(currentConfig?.installationId || `claw_${randomUUID()}`);
-    if (currentConfig?.connectorToken && cleanRemoteUrl(currentConfig.relayUrl) === relayUrl) {
-      const config = { ...currentConfig, enabled: true, workspaceName, installationId };
-      await writeRemoteClawConfig(config);
-      restartRemoteClawConnector();
-      return res.json({ ok: true, config: sanitizeRemoteClawConfig(config), reusedDevice: true });
-    }
-    const registerResp = await relayPost(relayUrl, '/api/devices/register', null, {
-      schemaVersion: 1,
-      type: 'connector',
-      name: workspaceName,
-      installationId,
-    });
-    const connectorToken = registerResp?.deviceToken;
-    if (!connectorToken) return res.status(502).json({ ok: false, error: 'relay did not return connector token' });
-    const config = {
-      enabled: true,
-      relayUrl,
-      connectorToken,
-      installationId,
-      workspaceName,
-      heartbeatMs: positiveInt(req.body?.heartbeatMs, 15_000),
-      snapshotMs: positiveInt(req.body?.snapshotMs, 5_000),
-      commandMs: positiveInt(req.body?.commandMs, 2_000),
-    };
-    await writeRemoteClawConfig(config);
-    restartRemoteClawConnector();
-    res.json({ ok: true, config: sanitizeRemoteClawConfig(config), deviceId: registerResp.deviceId, userId: registerResp.userId });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post('/protoclaw/remote_claw/pairing', express.json(), async (req, res, next) => {
-  try {
-    const config = await readRemoteClawConfig();
-    if (!config?.enabled || !config?.relayUrl || !config?.connectorToken) {
-      return res.status(400).json({ ok: false, error: 'Remote Claw is not connected' });
-    }
-    const mobileRelayUrl = cleanRemoteUrl(req.body?.mobileRelayUrl) || pickMobileRelayUrl(config.relayUrl);
-    const data = await relayPost(config.relayUrl, '/api/pairings', config.connectorToken, {
-      schemaVersion: 1,
-      relayUrl: config.relayUrl,
-      mobileRelayUrl,
-      workspaceName: config.workspaceName || 'AgentDevClaw',
-      name: `Connect ${os.hostname()} phone`,
-    });
-    res.json({ ok: true, pairing: data, mobileRelayUrl });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post('/protoclaw/remote_claw/disconnect', express.json(), async (_req, res, next) => {
-  try {
-    const config = await readRemoteClawConfig();
-    await writeRemoteClawConfig({ ...config, enabled: false });
-    restartRemoteClawConnector();
-    res.json({ ok: true });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.delete('/protoclaw/remote_claw/registration', async (_req, res, next) => {
-  try {
-    const config = await readRemoteClawConfig();
-    if (config?.relayUrl && config?.connectorToken) {
-      await relayDelete(config.relayUrl, '/api/me', config.connectorToken);
-    }
-    await writeRemoteClawConfig({ enabled: false, installationId: config?.installationId || `claw_${randomUUID()}` });
-    restartRemoteClawConnector();
-    res.json({ ok: true, removed: true });
-  } catch (error) {
-    next(error);
-  }
-});
+// 手机扫码连接本机 Claw（旧 Remote Claw 中继 connector）已停用：产品宿主不再装配
+// 连接器，历史 enabled 配置与 REMOTE_CLAW_* 环境变量都不再启动连接或扫描会话。
+// 连接器核心 server/remote-claw/embedded-connector.js 与用户既有配置原处保留，
+// 这里只挂停用答复（零副作用，见该文件头注）。
+mountRetiredRemoteClawRoutes(app);
 
 // ── ADR-0008 远程连接：工作空间目录聚合（R1-05）──
 const connectionStore = createConnectionStore();
@@ -1852,116 +1745,12 @@ app.use((error, req, res, _next) => {
   res.status(status).json(buildLocalFailureResponse(error, readOperationMetadata(req)));
 });
 
-async function readRemoteClawConfig() {
-  try {
-    return await readJsonSafe(REMOTE_CLAW_CONFIG_FILE, {});
-  } catch {
-    return {};
-  }
-}
-
-async function writeRemoteClawConfig(config) {
-  await ensureDir(path.dirname(REMOTE_CLAW_CONFIG_FILE));
-  await fs.writeFile(REMOTE_CLAW_CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-}
-
-function sanitizeRemoteClawConfig(config = {}) {
-  return {
-    enabled: config.enabled === true,
-    relayUrl: config.relayUrl || '',
-    workspaceName: config.workspaceName || 'AgentDevClaw',
-    hasConnectorToken: Boolean(config.connectorToken),
-    heartbeatMs: config.heartbeatMs || 15_000,
-    snapshotMs: config.snapshotMs || 5_000,
-    commandMs: config.commandMs || 2_000,
-  };
-}
-
-function restartRemoteClawConnector() {
-  remoteClawConnector?.stop?.();
-  remoteClawConnector = remoteClawContext ? startEmbeddedRemoteClawConnector(remoteClawContext) : null;
-}
-
-async function relayPost(relayUrl, pathname, token, body) {
-  const response = await fetch(`${cleanRemoteUrl(relayUrl)}${pathname}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(body || {}),
-  });
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok || json.ok === false) {
-    const message = json?.error?.message || json?.error || `Relay HTTP ${response.status}`;
-    const error = new Error(message);
-    error.statusCode = response.ok ? 502 : response.status;
-    throw error;
-  }
-  return json.data || json;
-}
-
-async function relayGet(relayUrl, pathname, token) {
-  const response = await fetch(`${cleanRemoteUrl(relayUrl)}${pathname}`, {
-    headers: { 'Authorization': `Bearer ${token}`, 'X-Remote-Claw-Protocol': '1' },
-  });
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok || json.ok === false) throw new Error(json?.error?.message || json?.error || `Relay HTTP ${response.status}`);
-  return json.data || json;
-}
-
-async function relayDelete(relayUrl, pathname, token) {
-  const response = await fetch(`${cleanRemoteUrl(relayUrl)}${pathname}`, {
-    method: 'DELETE',
-    headers: {
-      'Authorization': `Bearer ${token}`,
-      'X-Remote-Claw-Protocol': '1',
-    },
-  });
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok || json.ok === false) throw new Error(json?.error?.message || json?.error || `Relay HTTP ${response.status}`);
-  return json.data || json;
-}
-
-function cleanRemoteUrl(value) {
-  return String(value || '').trim().replace(/\/+$/, '');
-}
-
-function positiveInt(value, fallback) {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function getLanRelayCandidates(relayUrl) {
-  const cleaned = cleanRemoteUrl(relayUrl);
-  const candidates = [];
-  if (cleaned && !/\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(cleaned)) candidates.push(cleaned);
-  let parsed = null;
-  try { parsed = cleaned ? new URL(cleaned) : null; } catch { parsed = null; }
-  const port = parsed?.port || (parsed?.protocol === 'https:' ? '443' : '8080');
-  const protocol = parsed?.protocol || 'http:';
-  for (const [interfaceName, iface] of Object.entries(os.networkInterfaces())) {
-    if (/docker|vethernet|wsl|vmware|virtualbox|loopback/i.test(interfaceName)) continue;
-    for (const addr of iface || []) {
-      if (addr.family !== 'IPv4' || addr.internal || /^169\.254\./.test(addr.address)) continue;
-      candidates.push(`${protocol}//${addr.address}${port ? `:${port}` : ''}`);
-    }
-  }
-  return [...new Set(candidates)];
-}
-
-function pickMobileRelayUrl(relayUrl) {
-  const candidates = getLanRelayCandidates(relayUrl);
-  return candidates.find((url) => !/\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(url)) || candidates[0] || relayUrl;
-}
-
 async function shutdown(exitCode = 0) {
   try {
     await serviceLifecycle.shutdown(async () => {
       // OOM 取证采样收尾：落最后一行（有序停机标记）并停表，排空写队列
       memorySampler.record();
       await memorySampler.stop();
-      remoteClawConnector?.stop?.();
       connectionHealth.stop();
       await Promise.all([
         tunnelManager.stopAll(),
@@ -2397,17 +2186,6 @@ async function main() {
   }
   log('server', `product ui: http://127.0.0.1:${APP_PORT}`);
   log('server', `viewer worker: ${VIEWER_ORIGIN}`);
-  remoteClawContext = {
-    submitManualStop: manualStop.submit,
-    getAgentsLight,
-    getConnectedAgents,
-    listPrebuiltSessions,
-    requireAgentLight,
-    activatePrebuiltSession,
-    startManagedAgent,
-    waitForManagedRuntimeReady,
-  };
-  restartRemoteClawConnector();
   setInterval(() => {
     if (serviceLifecycle.getState() !== 'ready') return;
     try { reconcileScheduledInputs(); }

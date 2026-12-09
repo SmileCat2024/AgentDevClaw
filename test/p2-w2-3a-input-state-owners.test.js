@@ -80,7 +80,7 @@ const BOOTSTRAP_ELEMENT_IDS = [
   'project-docset-toggle', 'restart-agent-action', 'settings-flyout-auth',
   'settings-flyout-config', 'settings-flyout-exit', 'settings-flyout-mcp-gateway',
   'settings-flyout-menu', 'settings-flyout-plugins', 'settings-flyout-proxy',
-  'settings-flyout-remote', 'settings-flyout-remote-servers', 'settings-flyout-usage',
+  'settings-flyout-remote-servers', 'settings-flyout-usage',
   'settings-flyout-workspace', 'settings-toggle', 'sidebar', 'sidebar-collapse-hint',
   'sidebar-resizer', 'sidebar-toggle', 'stop-agent-action', 'theme-toggle',
   'tool-agent-list', 'tool-count', 'tool-group', 'workspace-tabs-bar',

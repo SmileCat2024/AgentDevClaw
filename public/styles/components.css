@@ -7661,8 +7661,8 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .ph-mc-info { font-size: 11px; color: var(--text-secondary); }
 
 /* ── PH Container Images 页（工作空间设置） ──
-   本页主体是环境观测与镜像清单，不是配置项：环境结论用状态卡（rc-status-card
-   结构：指示点 + 结论/细节 + 状态徽标），镜像与容器用列表行（gateway-list 族，
+   本页主体是环境观测与镜像清单，不是配置项：环境结论用状态行（ci-dot 指示点
+   + 事实/依据 + ci-badge 状态徽标），镜像与容器用列表行（gateway-list 族，
    与同一设置窗的 MCP 网关页同配方），诊断事实用 gateway-detail-row。
    页面专属的只有「分组标题 + 空态 + 构建日志」三处结构，其余全复用。 */
 

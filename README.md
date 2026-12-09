@@ -242,7 +242,7 @@ server.js                      Express 服务端入口
   agent-configs/                Agent 身份级模型与宿主设置
   *-bot.config.json             IM 渠道凭据与线路配置
   mcp-gateway.json              集中托管的 MCP 服务器配置
-  remote-claw.json              Embedded Remote Claw 设置
+  remote-claw.json              Embedded Remote Claw 设置（手机扫码中继已停用，配置仅保留）
 bin/claw.mjs                   工作空间 CLI 工具
 bin/advclaw.mjs                全局启动器（advclaw 命令入口）
 bin/advclaw-update.mjs         自动更新模块（GitHub Releases）

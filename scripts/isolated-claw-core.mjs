@@ -27,7 +27,9 @@ export const ISOLATED_ENV_KEYS = Object.freeze(['AGENTDEV_DATA_DIR', 'PORT', 'AG
 /**
  * 默认从继承环境剥离的键。前缀就是平台的命名空间：宿主 runtime 与正式服务用这些前缀
  * 承载自己的寻址（UDS 地址、Viewer 端口）、会话身份和运行配置，隔离实例一律不继承。
- * REMOTE_CLAW_* 是远程连接中继的地址与令牌，继承进来会让隔离实例连上正式服务的远端。
+ * REMOTE_CLAW_* 是手机扫码中继（embedded connector）的地址与令牌——该中继虽已从
+ * 产品宿主停用，剥离仍保留：它记录的是「本机作为被访问方」的外部端点，与远程连接
+ * （本机访问另一台 Claw）不是同一个面，将来复用连接器时也不该被隔离实例继承。
  * 需要其中某一项时用 --keep-env 按键放回（不必知道值），或用 --env 显式给值。
  */
 export const STRIP_ENV_PREFIXES = Object.freeze(['AGENTDEV_', 'PROTOCLAW_', 'CLAW_', 'REMOTE_CLAW_']);

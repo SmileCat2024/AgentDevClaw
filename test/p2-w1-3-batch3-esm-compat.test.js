@@ -1,9 +1,12 @@
 /**
  * P2 第一波批次 3（设置覆盖层与面板）——ESM 化后的真实行为与兼容面。
  *
- * 覆盖本批 6 个原位 ESM 化的模块：
+ * 覆盖本批 5 个原位 ESM 化的模块：
  *   app-info / workspace-settings / container-images / usage-info-overlay /
- *   annotations / remote-claw-settings
+ *   annotations
+ *
+ * remote-claw-settings（手机扫码中继设置面）已随该功能停用整体撤下：模块、设置
+ * 入口与装载清单都删除，本批不再覆盖它。
  *
  * bg-panel 不在本批迁移范围：它的首屏注册（rail 按钮由注册表派生）与交互、
  * 生命周期同处 classic 相，拆成"classic 注册 + ESM 实现"必然引入 ready 等待，
@@ -47,7 +50,6 @@ const MODULES = {
   containerImages: 'public/src/modules/container-images.js',
   usageInfo: 'public/src/modules/usage-info-overlay.js',
   annotations: 'public/src/modules/annotations.js',
-  remoteClaw: 'public/src/modules/remote-claw-settings.js',
   markdownUtils: 'public/src/modules/markdown-utils.js',
   i18n: 'public/src/modules/i18n-environment-state.js',
   agentStore: 'public/src/modules/agent-store-state.js',
@@ -465,68 +467,5 @@ test('annotations：window.ClawAnnotations 指向命名导出，Toast 走 ESM �
       'findOccurrence', 'occurrenceFor', 'buildTextModel']) {
       assertNotGlobal(c, key, `${key} 不应再是全局键`);
     }
-  });
-});
-
-// ── remote-claw-settings ──────────────────────────────────────────
-
-test('remote-claw-settings：名片内联事件所需的 window 函数与命名导出一一对应', async () => {
-  const documentStub = createDocumentStub();
-  await withBatch3Case({ documentStub }, async (c) => {
-    const mod = await c.load(MODULES.remoteClaw);
-    // 名片模板的内联 onclick 串按全局名调用，这些键必须保持 window 可达；
-    // openRemoteClawSettings 不在此列：它的唯一消费方 app-ui 走具名 import。
-    assert.equal(typeof mod.openRemoteClawSettings, 'function', '缺少导出 openRemoteClawSettings');
-    assert.equal(typeof c.window.openRemoteClawSettings, 'undefined',
-      'openRemoteClawSettings 不在窗口上');
-    const pairs = {
-      closeRemoteClawSettings: 'closeRemoteClawSettings',
-      connectRemoteClaw: 'connectRemoteClaw',
-      createRemoteClawPairing: 'createRemoteClawPairing',
-      disconnectRemoteClaw: 'disconnectRemoteClaw',
-      unregisterRemoteClaw: 'unregisterRemoteClaw',
-      remoteClawSetView: 'setView',
-      remoteClawResetPairing: 'remoteClawResetPairing',
-      useRemoteClawMobileUrl: 'useRemoteClawMobileUrl',
-    };
-    for (const [windowKey, exportName] of Object.entries(pairs)) {
-      assert.equal(typeof mod[exportName], 'function', `缺少导出 ${exportName}`);
-      assert.equal(c.window[windowKey], mod[exportName], `window.${windowKey} 必须指向同一实现`);
-    }
-    for (const key of ['state', 'render', 'renderSetup', 'ensureHost', 'el']) {
-      assertNotGlobal(c, key, `${key} 不应再是全局键`);
-    }
-  });
-});
-
-test('remote-claw-settings：打开未连接态渲染配置表单并读取 connector 配置', async () => {
-  const documentStub = createDocumentStub();
-  const host = documentStub.ensure('remote-claw-overlay-host');
-  await withBatch3Case({
-    documentStub,
-    fetch: async (url) => {
-      if (String(url) === '/protoclaw/remote_claw/config') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            config: { relayUrl: 'https://relay.example.test', workspaceName: 'MyClaw' },
-            runtime: { lanUrls: ['http://192.168.1.9:8080'] },
-          }),
-        };
-      }
-      return { ok: true, status: 200, json: async () => ({}) };
-    },
-  }, async (c) => {
-    const mod = await c.load(MODULES.remoteClaw);
-
-    await mod.openRemoteClawSettings();
-    assert.match(host.innerHTML, /rc-overlay/);
-    assert.match(host.innerHTML, /开启远程访问/, '未连接时进入 setup 视图');
-    assert.match(host.innerHTML, /https:\/\/relay\.example\.test/, '表单填入服务端返回的 relayUrl');
-    assert.match(host.innerHTML, /MyClaw/);
-
-    mod.closeRemoteClawSettings();
-    assert.equal(host.innerHTML, '');
   });
 });

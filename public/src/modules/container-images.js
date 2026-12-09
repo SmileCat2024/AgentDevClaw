@@ -8,7 +8,7 @@
  *
  * 页面性质：这是**观测页**，主体是环境事实与镜像清单，不是配置项——所以不套
  * 配置行（左标签 + 右控件）形态。配方全部取既有先例（design-system.md §2）：
- * - 环境结论 → 状态卡（rc-status-card 结构：指示点 + 结论/细节 + 状态徽标）
+ * - 环境结论 → 状态卡（指示点 + 结论/细节 + 状态徽标，ci-dot / ci-badge 自持样式）
  * - 镜像/容器 → 列表行（gateway-list 族，与同一设置窗的 MCP 网关页同配方）
  * - 诊断事实 → gateway-detail-row（label / value 两列）
  * - 按钮 → settings-btn 族；行内图标钮 → settings-icon-btn

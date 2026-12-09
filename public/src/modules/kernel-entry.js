@@ -175,7 +175,6 @@ import './proxy-overlay.js';
 import './workspace-settings.js';
 import './model-settings.js';
 import './mcp-gateway-ui.js';
-import './remote-claw-settings.js';
 import './context-guard-toggle.js';
 import './conversation-export-dialog.js';
 import './generative-ui-renderer.js';

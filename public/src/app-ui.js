@@ -174,7 +174,6 @@ import { filesSceneCapability } from './modules/files-scenes.js';
 import { createSceneContextSource } from './react-panels/workspace-files/scene-context.js';
 import { openSettings, renderSettingsOverlay } from './modules/model-settings.js';
 import { openProxySettings } from './modules/proxy-overlay.js';
-import { openRemoteClawSettings } from './modules/remote-claw-settings.js';
 import { openRemoteConnectionsManager } from './modules/remote-connections.js';
 import { openUsageInfo } from './modules/usage-info-overlay.js';
 import { openMcpGateway } from './modules/mcp-gateway-ui.js';
@@ -2101,13 +2100,6 @@ document.getElementById('settings-flyout-proxy')?.addEventListener('click', () =
   settingsFlyout.classList.remove('open');
   if (typeof openProxySettings === 'function') {
     openProxySettings();
-  }
-});
-
-document.getElementById('settings-flyout-remote')?.addEventListener('click', () => {
-  settingsFlyout.classList.remove('open');
-  if (typeof openRemoteClawSettings === 'function') {
-    openRemoteClawSettings();
   }
 });
 

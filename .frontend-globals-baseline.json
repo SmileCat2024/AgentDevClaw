@@ -340,19 +340,6 @@
       "ClawFW"
     ]
   },
-  "public/src/modules/remote-claw-settings.js": {
-    "state": [],
-    "behavior": [
-      "closeRemoteClawSettings",
-      "connectRemoteClaw",
-      "createRemoteClawPairing",
-      "disconnectRemoteClaw",
-      "remoteClawResetPairing",
-      "remoteClawSetView",
-      "unregisterRemoteClaw",
-      "useRemoteClawMobileUrl"
-    ]
-  },
   "public/src/modules/right-panel-registry.js": {
     "state": [],
     "behavior": [

@@ -50,11 +50,11 @@
 - 读写：`server/mcp-gateway/manager.js` 的 `MCPGatewayManager` 默认加载并持久化该文件；其 stdio server 定义还可包含子进程命令、参数和环境变量。
 - 配置中的环境变量可能含密钥，命令路径可能依赖用户机器；不要把 Gateway 配置与项目 `.agentdev/mcps` 发现目录合并。
 
-### Embedded Remote Claw 配置
+### Embedded Remote Claw 配置（连接器已从产品宿主停用）
 
-- 路径：`server/shared/constants.js` 的 `REMOTE_CLAW_CONFIG_PATH` 指向 `USER_DATA_ROOT/remote-claw.json`，由服务端和 embedded connector 共用。
-- 读写：`server.js` 的连接/配置路由写入，embedded connector 独立读取以启动连接。启动迁移会在目标缺失时从仓库 `.agentdev/remote-claw.json` 复制；运行时不再读取旧位置。
-- 配置含 relay token，属于敏感应用凭据；服务路由与 connector 共用同一配置文件。
+- 路径：`server/shared/constants.js` 的 `REMOTE_CLAW_CONFIG_PATH` 指向 `USER_DATA_ROOT/remote-claw.json`，由连接器核心与（历史）服务端路由共用。
+- 读写：**2026-12-09 起停用，产品宿主不再读写该文件**——`server.js` 的旧连接/配置路由已撤下（历史路径只回 `410 remote_claw_retired`，不读不写、不向中继出站），连接器也不再被装配，因此没有任何生产代码会读它启动连接。启动迁移条目（`server/app-config-migration.js`）保留，仍会在目标缺失时从仓库 `.agentdev/remote-claw.json` 复制：这条路径只保证既有用户的文件留在原处，不代表会被消费。详见 [embedded connector 状态说明](remote-claw-embedded-connector.md)。
+- 配置含 relay token，属于敏感应用凭据；停用后它仅为存量数据，重新启用连接器前不应假设其内容仍有效。
 
 ## 不应迁移的 `.agentdev` 路径
 
