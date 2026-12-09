@@ -31,6 +31,29 @@ const { createSessionHelpers } = await import('../server/routes/session-helpers.
 
 const AGENT = 'reconcile-agent';
 
+/**
+ * 接续目录（context-handoffs/<agentId>）的 I/O 探针。
+ *
+ * 只统计指向该目录的 readdir 与文件正文读取：`buildSessionSummaryMap` 的整扫
+ * 是这条路径上唯一的来源，用它把「仅有缺失记录时是否需要派生上下文」变成可
+ * 断言的事实（不需要引入生产接口）。
+ */
+function spyHandoffIo(t, agentId) {
+  const handoffDir = join(DATA_ROOT, 'context-handoffs', agentId);
+  const io = { readdir: 0, readFile: 0 };
+  const readdir = fs.readdir;
+  const readFile = fs.readFile;
+  t.mock.method(fs, 'readdir', async (dir, ...args) => {
+    if (dir === handoffDir) io.readdir += 1;
+    return readdir(dir, ...args);
+  });
+  t.mock.method(fs, 'readFile', async (target, ...args) => {
+    if (typeof target === 'string' && target.startsWith(handoffDir)) io.readFile += 1;
+    return readFile(target, ...args);
+  });
+  return io;
+}
+
 function transcriptFile(sessionId, { messages, savedAt, usage } = {}) {
   const filePath = getPrebuiltSessionFilePath(AGENT, sessionId);
   mkdirSync(join(filePath, '..'), { recursive: true });
@@ -186,6 +209,81 @@ describe('对账：登记（文件缺失）', () => {
     const index = await readSessionIndex(AGENT);
     assert.equal(index.sessions.length, 1, '文件缺失的记录不得被删除');
     assert.equal(index.revision, 15, '登记不写索引');
+  });
+
+  it('只有缺失记录、没有待修派生：不读接续目录、不写索引', async (t) => {
+    const steadyId = 'missing-steady-1';
+    const missingId = 'missing-gone-1';
+    const filePath = transcriptFile(steadyId, { messages: [{ role: 'user', content: 'steady' }] });
+    const { mtimeMs, size } = statSync(filePath);
+    // 接续目录里放一条真实 handoff：旧实现会整扫并读正文，探针必须能看见。
+    const handoffDir = join(DATA_ROOT, 'context-handoffs', AGENT);
+    mkdirSync(handoffDir, { recursive: true });
+    writeFileSync(join(handoffDir, 'handoff-steady.json'), JSON.stringify({
+      sourceSessionId: steadyId,
+      createdAt: '2026-01-02T00:00:00.000Z',
+      compactOutput: { sessionTitle: 'Steady compact' },
+    }), 'utf8');
+    await writeSessionIndex(AGENT, {
+      revision: 17,
+      activeSessionId: steadyId,
+      sessions: [
+        completeRecord(steadyId, { fileMtimeMs: mtimeMs, fileSize: size, messageCount: 1, preview: 'steady' }),
+        legacyRecord(missingId),
+      ],
+    });
+    const before = await readSessionIndex(AGENT);
+    const io = spyHandoffIo(t, AGENT);
+
+    const reconcile = createSessionReconcile({ readWorkspaceState: async () => ({ forms: {}, openDirectory: '' }) });
+    const outcome = await reconcile.reconcileAgent(AGENT);
+
+    assert.equal(outcome.missing, 1, '缺失诊断计数保留');
+    assert.equal(outcome.repaired, 0);
+    assert.equal(io.readdir, 0, '无需派生时不得扫描接续目录');
+    assert.equal(io.readFile, 0, '无需派生时不得读取 handoff 正文');
+
+    const after = await readSessionIndex(AGENT);
+    assert.equal(after.revision, before.revision, '登记不推进 revision');
+    assert.deepEqual(after.sessions, before.sessions, '记录与派生字段保持原样');
+  });
+
+  it('缺失记录与真实待修记录混合：仍按接续摘要派生', async (t) => {
+    const pendingId = 'mixed-pending-1';
+    const missingId = 'mixed-gone-1';
+    transcriptFile(pendingId, { messages: [{ role: 'user', content: 'fresh' }] });
+    const handoffDir = join(DATA_ROOT, 'context-handoffs', AGENT);
+    mkdirSync(handoffDir, { recursive: true });
+    writeFileSync(join(handoffDir, 'handoff-mixed.json'), JSON.stringify({
+      sourceSessionId: pendingId,
+      createdAt: '2026-01-03T00:00:00.000Z',
+      compactOutput: { sessionTitle: 'Mixed compact' },
+    }), 'utf8');
+    // 待修记录：文件指纹过期（保存后通知丢失）→ 需要重新派生。
+    await writeSessionIndex(AGENT, {
+      revision: 19,
+      activeSessionId: pendingId,
+      sessions: [
+        completeRecord(pendingId, { title: '', fileMtimeMs: 1, fileSize: 1, messageCount: 1, preview: 'stale' }),
+        legacyRecord(missingId),
+      ],
+    });
+    const io = spyHandoffIo(t, AGENT);
+
+    const reconcile = createSessionReconcile({ readWorkspaceState: async () => ({ forms: {}, openDirectory: '' }) });
+    const outcome = await reconcile.reconcileAgent(AGENT);
+
+    assert.equal(outcome.repaired, 1);
+    assert.equal(outcome.missing, 1);
+    assert.ok(io.readdir > 0, '有待修记录时仍要读接续目录');
+
+    const index = await readSessionIndex(AGENT);
+    const repaired = index.sessions.find((record) => record.id === pendingId);
+    assert.equal(repaired.preview, 'fresh', '真实待修记录照常回填');
+    // 摘要表只影响 hasSummary / compact 标题（标题不回写索引），读没读到看这里。
+    assert.equal(repaired.hasSummary, true, '有待修记录时仍消费接续摘要');
+    assert.ok(index.revision > 19);
+    assert.ok(index.sessions.some((record) => record.id === missingId), '缺失记录仍不得被删除');
   });
 });
 

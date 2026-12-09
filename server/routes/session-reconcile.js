@@ -377,17 +377,21 @@ export function createSessionReconcile(deps) {
       return { repaired: 0, missing: 0, skipped: 0, totalMs: Date.now() - startedAt };
     }
 
-    const context = await deriveContext(agentId);
-    const derived = await mapWithConcurrency(pending, RECONCILE_CONCURRENCY, async ({ record, stat }) => ({
-      record,
-      display: await deriveSessionDisplayRecord(agentId, record, { ...context, stat })
-        .catch(() => null),
-    }));
-
+    // 派生上下文（接续目录整扫 + 逐 handoff 读正文、模型配置、工作空间状态）
+    // 只为重新派生准备。只有缺失记录时没有派生消费方：登记本身不需要它，
+    // 而整扫接续目录是这条路径上最重的 I/O。
     const patches = new Map();
-    for (const { record, display } of derived) {
-      if (!display || display.exists === false) continue;
-      patches.set(record.id, { before: record, patch: buildIndexPatchFromDisplay(display, record) });
+    if (pending.length > 0) {
+      const context = await deriveContext(agentId);
+      const derived = await mapWithConcurrency(pending, RECONCILE_CONCURRENCY, async ({ record, stat }) => ({
+        record,
+        display: await deriveSessionDisplayRecord(agentId, record, { ...context, stat })
+          .catch(() => null),
+      }));
+      for (const { record, display } of derived) {
+        if (!display || display.exists === false) continue;
+        patches.set(record.id, { before: record, patch: buildIndexPatchFromDisplay(display, record) });
+      }
     }
 
     let repaired = 0;
