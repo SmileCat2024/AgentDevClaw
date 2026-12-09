@@ -28,7 +28,11 @@
  *       [--latency-b=0]       目录 b 对话的运行时数据响应延迟（毫秒）
  *       [--same-heights]      四个对话的消息高度相同
  *       [--follow]            阴性对照：不上翻，停在底部（跟随最新）就切走
- * 退出码 0 = 所有回访的阅读位置与离开时一致，且没有页面异常。
+ *       [--process]           过程显隐场景（替代默认四序列）：消息带真实 reasoning，
+ *                             A 显示 / B 隐藏来回各自保持、A 上翻位置精确恢复
+ *       [--process-shown=a1]  --process 下选「显示过程」的对话
+ *       [--process-hidden=b2] --process 下保持隐藏的对话
+ * 退出码 0 = 所有回访的阅读位置与离开时一致，过程显隐各自保持，且没有页面异常。
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -70,6 +74,9 @@ const config = {
   latencyB: Number(flag('latency-b')) || 0,
   sameHeights: argv.includes('--same-heights'),
   follow: argv.includes('--follow'),
+  // 过程显隐场景：消息带真实可显隐的 reasoning（过程内容），驱动
+  // 「A 显示 / B 隐藏、来回各自保持、A 上翻位置精确恢复」。
+  process: argv.includes('--process'),
 };
 
 // ── 场景数据 ───────────────────────────────────────────────────────────────
@@ -95,7 +102,12 @@ const MESSAGES = new Map(CONVERSATIONS.map((c) => [c.key, Array.from({ length: M
   role: i % 2 === 0 ? 'user' : 'assistant',
   content: `**${c.key} message ${i}**\n\n` + Array.from({ length: 5 + (config.sameHeights ? 0 : c.index) },
     (_, j) => `${c.key}-${i}-${j} ${LOREM.repeat(2)}`).join('\n\n'),
+  // 过程显隐场景：assistant 行带 reasoning（真实过程内容），显示/隐藏会改变行高。
+  ...(config.process && i % 2 === 1
+    ? { reasoning: `${c.key}-${i}-reasoning ` + LOREM.repeat(3) }
+    : {}),
 }))]));
+
 
 const world = {
   primary: flag('primary') || 'b2',
@@ -420,6 +432,127 @@ const sameReadingPosition = (a, b) => a.first?.text === b.first?.text
   && Math.abs((a.first?.offset ?? NaN) - (b.first?.offset ?? NaN)) <= 1
   && Math.abs(a.scrollTop - b.scrollTop) <= 1;
 
+// ── 过程显隐场景 ───────────────────────────────────────────────────────────
+// 回归对象：A 对话选「显示过程」、B 对话保持隐藏，左栏来回各自保持；回到 A 时
+// 布局按显示过程展开，阅读位置回到离开时的同一行与同一偏移。判据看真实的
+// 过程节点（.reasoning-block 是否有布局矩形）、行高与 scrollHeight，不只看按钮。
+const readProcessState = (page) => page.evaluate(() => {
+  const el = document.getElementById('chat-container');
+  const button = document.getElementById('chat-process-toggle');
+  const blocks = [...el.querySelectorAll('.assistant .reasoning-block')];
+  return {
+    toggleActive: Boolean(button?.classList.contains('active')),
+    toggleLabel: String(button?.textContent || '').trim(),
+    reasoningBlocks: blocks.length,
+    visibleReasoningBlocks: blocks.filter((block) => block.getClientRects().length > 0).length,
+    assistantRowHeights: [...el.querySelectorAll('.message-row.assistant')]
+      .slice(0, 3).map((row) => Math.round(row.getBoundingClientRect().height)),
+    scrollHeight: el.scrollHeight,
+  };
+});
+
+/** 等过程节点布局与按钮态同时到达期望状态，再等视口稳定。 */
+async function setProcessVisible(page, shown) {
+  const state = await readProcessState(page);
+  if (state.toggleActive === shown) return settle(page);
+  await page.locator('#chat-process-toggle').click();
+  await page.waitForFunction((visible) => {
+    const container = document.getElementById('chat-container');
+    const blocks = [...container.querySelectorAll('.assistant .reasoning-block')];
+    const laidOut = blocks.filter((block) => block.getClientRects().length > 0).length;
+    const active = Boolean(document.getElementById('chat-process-toggle')?.classList.contains('active'));
+    return active === visible && (visible ? laidOut === blocks.length && blocks.length > 0 : laidOut === 0);
+  }, shown);
+  return settle(page);
+}
+
+async function runProcessScenario(browser, url) {
+  const [shownKey, hiddenKey] = [flag('process-shown') || 'a1', flag('process-hidden') || 'b2'];
+  const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  page.setDefaultTimeout(20000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const failures = [];
+  const check = (label, ok, detail) => {
+    console.log(`     ${ok ? 'OK  ' : 'FAIL'} ${label}${detail ? ` — ${detail}` : ''}`);
+    if (!ok) failures.push(label);
+  };
+  try {
+    await page.goto(`${url}/?${config.sse ? '' : 'sse=0'}`);
+    await page.waitForFunction((keys) => keys.every((key) => document
+      .querySelector(`[data-agent-id="rt-${key}"]`)?.dataset.threadId), CONVERSATIONS.map((c) => c.key));
+
+    console.log(`\n== 过程显隐: ${shownKey} 显示 / ${hiddenKey} 隐藏，来回保持 + A 位置恢复`);
+
+    // 1. A 到达：新对话默认隐藏，过程节点不占布局。
+    const arrivalA = await openConversation(page, shownKey);
+    const beforeA = await readProcessState(page);
+    console.log(`  1. open ${shownKey}（默认）: blocks=${beforeA.reasoningBlocks} visible=${beforeA.visibleReasoningBlocks}`
+      + ` active=${beforeA.toggleActive} h=${beforeA.scrollHeight} ${fmt(arrivalA)}`);
+    check('A 默认隐藏过程', beforeA.reasoningBlocks > 0 && beforeA.visibleReasoningBlocks === 0
+      && beforeA.toggleActive === false, `visible=${beforeA.visibleReasoningBlocks} active=${beforeA.toggleActive}`);
+
+    // 2. A 显式选择显示过程：布局必须真的展开（过程节点可测、行高与总高增加）。
+    await setProcessVisible(page, true);
+    const shownA = await readProcessState(page);
+    console.log(`     show ${shownKey}: visible=${shownA.visibleReasoningBlocks}/${shownA.reasoningBlocks}`
+      + ` rowH=${shownA.assistantRowHeights.join(',')} h=${shownA.scrollHeight}`);
+    check('A 显示过程后布局展开', shownA.visibleReasoningBlocks === shownA.reasoningBlocks
+      && shownA.toggleActive === true && shownA.scrollHeight > beforeA.scrollHeight,
+      `visible=${shownA.visibleReasoningBlocks} h=${beforeA.scrollHeight}→${shownA.scrollHeight}`);
+
+    // 3. A 上翻到中途阅读位置，然后离开。
+    const { final: leftA } = await scrollUp(page, 2600);
+    console.log(`     leave ${shownKey}: ${fmt(leftA)}`);
+
+    // 4. B 到达：独立对话，保持默认隐藏；覆盖一次轮询不得被 A 的选择带偏。
+    const arrivalB = await openConversation(page, hiddenKey);
+    const beforeB = await readProcessState(page);
+    await watch(page, POLL_WATCH_MS);
+    const afterB = await readProcessState(page);
+    console.log(`  2. open ${hiddenKey}: blocks=${beforeB.reasoningBlocks} visible=${afterB.visibleReasoningBlocks}`
+      + ` active=${afterB.toggleActive} h=${afterB.scrollHeight} ${fmt(arrivalB)}`);
+    check('B 保持隐藏（到达即轮询后）', beforeB.reasoningBlocks > 0
+      && beforeB.visibleReasoningBlocks === 0 && afterB.visibleReasoningBlocks === 0
+      && afterB.toggleActive === false, `visible=${beforeB.visibleReasoningBlocks}/${afterB.visibleReasoningBlocks}`);
+
+    // 5. B 也上翻并离开，再回 A：A 必须仍显示过程，且阅读位置精确恢复。
+    const { final: leftB } = await scrollUp(page, 2400);
+    console.log(`     leave ${hiddenKey}: ${fmt(leftB)}`);
+
+    const arrivalA2 = await openConversation(page, shownKey);
+    const arrivalProcess = await readProcessState(page);
+    await watch(page, POLL_WATCH_MS);
+    const afterA2 = await settle(page);
+    const afterProcess = await readProcessState(page);
+    console.log(`  3. revisit ${shownKey}: visible=${arrivalProcess.visibleReasoningBlocks}/${arrivalProcess.reasoningBlocks}`
+      + ` active=${arrivalProcess.toggleActive} h=${arrivalProcess.scrollHeight}`);
+    console.log(`     arrival: ${fmt(arrivalA2)}`);
+    console.log(`     expect : ${fmt(leftA)}`);
+    check('A 回访到达即显示过程（布局已展开）', arrivalProcess.visibleReasoningBlocks > 0
+      && arrivalProcess.toggleActive === true, `visible=${arrivalProcess.visibleReasoningBlocks}`);
+    check('A 阅读位置恢复（行 + 偏移 + scrollTop）', sameReadingPosition(arrivalA2, leftA)
+      && sameReadingPosition(afterA2, leftA), `arrival=${fmt(arrivalA2)}`);
+    check('A 回访后过程保持显示（轮询后）', afterProcess.visibleReasoningBlocks > 0
+      && afterProcess.toggleActive === true, `visible=${afterProcess.visibleReasoningBlocks}`);
+
+    // 6. 再回 B：B 仍隐藏，且不受 A 显示状态影响。
+    const arrivalB2 = await openConversation(page, hiddenKey);
+    const processB2 = await readProcessState(page);
+    console.log(`  4. revisit ${hiddenKey}: visible=${processB2.visibleReasoningBlocks}/${processB2.reasoningBlocks}`
+      + ` active=${processB2.toggleActive} ${fmt(arrivalB2)}`);
+    check('B 回访保持隐藏', processB2.visibleReasoningBlocks === 0 && processB2.toggleActive === false,
+      `visible=${processB2.visibleReasoningBlocks} active=${processB2.toggleActive}`);
+    check('B 阅读位置恢复', sameReadingPosition(arrivalB2, leftB), `arrival=${fmt(arrivalB2)}`);
+
+    if (errors.length) console.log(`  pageerrors: ${JSON.stringify(errors)}`);
+    console.log(`  [${failures.length === 0 && errors.length === 0 ? 'PASS' : 'FAIL'}] 过程显隐场景`);
+  } finally {
+    await page.close();
+  }
+  return { failures, errors };
+}
+
 async function runSequence(browser, url, label, seq) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
   page.setDefaultTimeout(15000);
@@ -481,25 +614,32 @@ async function run() {
   try {
     const port = mock.server.address().port;
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
-    const sequences = seqArg
-      ? [['custom', seqArg.split(',').map((s) => s.trim()).filter(Boolean)]]
-      : [
-        ['同目录', ['a1', 'a2', 'a1']],
-        ['跨目录', ['a1', 'b1', 'a1']],
-        ['跨目录二', ['a1', 'b1', 'b2', 'a1']],
-        ['同跨混合', ['a1', 'a2', 'b1', 'b2', 'a1']],
-      ];
+    const sequences = config.process
+      ? []
+      : (seqArg
+        ? [['custom', seqArg.split(',').map((s) => s.trim()).filter(Boolean)]]
+        : [
+          ['同目录', ['a1', 'a2', 'a1']],
+          ['跨目录', ['a1', 'b1', 'a1']],
+          ['跨目录二', ['a1', 'b1', 'b2', 'a1']],
+          ['同跨混合', ['a1', 'a2', 'b1', 'b2', 'a1']],
+        ]);
     console.log(`world: dirs=${JSON.stringify(DIRS)} primary=${world.primary} openDirectory=${world.openDirectory}`
       + ` config=${JSON.stringify(config)}`);
     for (const [label, seq] of sequences) {
       const result = await runSequence(browser, `http://127.0.0.1:${port}`, label, seq);
       if (result.mismatches.length > 0 || result.errors.length > 0) failed = true;
     }
+    if (config.process) {
+      const result = await runProcessScenario(browser, `http://127.0.0.1:${port}`);
+      if (result.failures.length > 0 || result.errors.length > 0) failed = true;
+    }
     const unhandledSeen = [...new Set(mock.unhandled)];
     if (unhandledSeen.length) console.log(`\nunhandled requests (${mock.unhandled.length}): \n  ${unhandledSeen.slice(0, 40).join('\n  ')}`);
+    // --process 替代默认序列，汇报的是那个场景而不是「四个序列」。
     console.log(failed
-      ? '\nRESULT: FAIL — 至少一次回访的阅读位置与离开时不一致，或有页面异常'
-      : '\nRESULT: PASS — 四个序列的回访位置都与离开时一致，无页面异常');
+      ? `\nRESULT: FAIL — ${config.process ? '过程显隐场景' : '至少一次回访的阅读位置'}与期望不一致，或有页面异常`
+      : `\nRESULT: PASS — ${config.process ? '过程显隐场景' : '四个序列的回访位置'}与离开时一致，无页面异常`);
     process.exitCode = failed ? 1 : 0;
   } finally {
     if (browser) await browser.close().catch(() => {});

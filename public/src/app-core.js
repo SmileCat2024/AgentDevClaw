@@ -63,6 +63,14 @@ import {
   setNavigationGuardEpoch,
   setPendingSessionNavigation,
 } from './modules/orchestration-state.js';
+// 过程显隐偏好按可编辑对话归属（ADR-0064 §2）：chatSurface 的读写口就是投影，
+// 不是第二份状态。两个模块都是叶子（偏好模块只 import conversation-visit），
+// 不把聊天重模块或环拉进本文件的求值相。
+import {
+  activeProcessPreferenceKey,
+  isConversationProcessVisible,
+  setConversationProcessVisible,
+} from './modules/chat-process-preference.js';
 
 // The const Set remains the unique classic reference until its consumers migrate.
 export const loadedAgentDetailIds = new Set();
@@ -126,6 +134,9 @@ let assemblyLaunchInProgress = false;
 let assemblyControlPanelOpen = false;
 let assemblySideRailRevealTimer = null;
 window.KernelState.defineKey('i18n-environment', 'currentLanguage', localStorage.getItem('agentdev-language') || 'zh');
+// 过程显隐：可编辑对话按对话键归属（偏好模块），没有可编辑对话的视图（只读浏览、
+// 工作空间首页）沿用原单一全局偏好。持久化的全局偏好只服务这些未迁移视图——它不是
+// 新对话的初始值：新对话在该模块里没有记录，缺席即隐藏，欢迎态因此保留。
 const CHAT_PROCESS_VISIBILITY_KEY = 'agentdev-chat-show-process';
 function loadChatProcessVisibility() {
   try {
@@ -136,6 +147,22 @@ function loadChatProcessVisibility() {
   }
 }
 let showChatProcess = loadChatProcessVisibility();
+
+/**
+ * 聊天表面读写口「显示过程」的唯一实现：可编辑对话按对话键投影（偏好模块，
+ * 缺席即隐藏），没有可编辑对话的视图读本文件的全局偏好。chatSurface 宿主与
+ * app-core 桥键共用这两个函数，读到的永远是同一值。
+ */
+function readShowChatProcess() {
+  const conversationKey = activeProcessPreferenceKey();
+  return conversationKey ? isConversationProcessVisible(conversationKey) : showChatProcess;
+}
+
+function writeShowChatProcess(value) {
+  const conversationKey = activeProcessPreferenceKey();
+  if (conversationKey) setConversationProcessVisible(conversationKey, value === true);
+  else showChatProcess = value;
+}
 window.KernelState.defineKey('session-view-storage', 'currentHookInspector', { lifecycleOrder: [], features: [], hooks: [] });
 window.KernelState.defineKey('session-view-storage', 'currentHookInspectorSignature', '');
 window.KernelState.defineKey('session-view-storage', 'currentOverviewSignature', '');
@@ -551,8 +578,9 @@ export function resolveWorkspaceFallbackAgentId(agent = window.getCurrentAgentRe
 export function createP2BootstrapChatSurfaceHost() {
   return Object.freeze({
     CHAT_PROCESS_VISIBILITY_KEY, // 只读：localStorage 键名常量
-    get showChatProcess() { return showChatProcess; },
-    set showChatProcess(value) { showChatProcess = value; },
+    // 过程显隐的唯一投影（见 readShowChatProcess 头注）。
+    get showChatProcess() { return readShowChatProcess(); },
+    set showChatProcess(value) { writeShowChatProcess(value); },
     get followLatestEnabled() { return followLatestEnabled; },
     set followLatestEnabled(value) { followLatestEnabled = value; },
     get suppressFollowScrollEvent() { return suppressFollowScrollEvent; },
@@ -938,7 +966,9 @@ const bridgeSlots = {
   suppressFollowScrollEvent: letSlot(() => suppressFollowScrollEvent, (value) => { suppressFollowScrollEvent = value; }),
   suppressSidebarRerender: letSlot(() => suppressSidebarRerender, (value) => { suppressSidebarRerender = value; }),
   lastManualScrollIntentAt: letSlot(() => lastManualScrollIntentAt, (value) => { lastManualScrollIntentAt = value; }),
-  showChatProcess: letSlot(() => showChatProcess, (value) => { showChatProcess = value; }),
+  // 与 chatSurface 同一投影：桥面上的读写也按对话键解析，classic 侧与 ESM 侧读到的
+  // 不会分叉（只有一个记录来源）。
+  showChatProcess: letSlot(readShowChatProcess, writeShowChatProcess),
   chatViewportObserversReady: letSlot(() => chatViewportObserversReady, (value) => { chatViewportObserversReady = value; }),
   chatViewportObserverSuppressDepth: letSlot(() => chatViewportObserverSuppressDepth, (value) => { chatViewportObserverSuppressDepth = value; }),
   chatViewportObserverQuietUntil: letSlot(() => chatViewportObserverQuietUntil, (value) => { chatViewportObserverQuietUntil = value; }),

@@ -79,11 +79,13 @@ export function createRuntimeSwitch(host) {
         : (host.isRemote(newAgentId) || host.isRemote(runtimeId))
           && host.remote()?.isRemoteWriteEnabled?.(newAgentId) !== true;
       if (host.browseOnly()) state.readOnlyMode = true;
-      selectEditableConversation({ agentId: hostId, sessionId, readOnly: state.readOnlyMode,
+      const visit = selectEditableConversation({ agentId: hostId, sessionId, readOnly: state.readOnlyMode,
         threadId: options.threadId ?? host.threadForSession?.(hostId, sessionId)?.threadId });
       host.updateThreadIndicators();
       host.resetSurface();
-      host.resetScroll();
+      // 没有可编辑对话的运行时保留原语义（进入即重置过程显隐）；可编辑对话的显隐
+      // 来自它自己的记录，重置会覆盖这个选择。
+      host.resetScroll({ editableConversation: Boolean(visit) });
       host.resetStatus();
       host.activateCollapse(host.contextKey(runtimeId));
       const restored = host.restoreCache(runtimeId);

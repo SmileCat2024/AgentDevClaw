@@ -10,6 +10,11 @@
  * 其余属性成对提供 get/set；写入就是原 classic 赋值，不附加任何持久化副作用
  * （例如过程可见性仍由调用方自行 saveChatProcessVisibility）。
  *
+ * 例外：`showChatProcess` 是投影而非字段——有可编辑对话时读写该对话在
+ * modules/chat-process-preference.js 的记录（缺席即隐藏），否则读写 app-core 的
+ * 全局偏好。这是 ADR-0064 §2「编辑状态属于对话」在过程显隐上的落点，本适配面
+ * 因此仍是唯一读写口。
+ *
  * 消费方（P2 转换后 import）：chat-viewport / chat-scroll / chat-renderer /
  * chat-row-visibility / lazy-tool-content / input-helpers / chat-context-bar /
  * input-render / runtime-status / app-main。

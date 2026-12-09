@@ -86,7 +86,7 @@ function bottomTop(container) {
   return Math.max(0, container.scrollHeight - container.clientHeight);
 }
 
-async function withHandoffHarness({ cache = {} } = {}, fn) {
+async function withHandoffHarness({ cache = {}, hostId = HOST_ID } = {}, fn) {
   const container = createFakeContainer();
   // 跟随按钮：模块在求值期经 document.getElementById 取到它（避让定位 observer
   // 在本夹具里因缺少 .main-content 而保持空操作）。
@@ -114,6 +114,9 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
   const refs = { window: null, viewport: null, storage: null };
   const viewportState = {
     followLatestEnabled: true,
+    // 过程显隐的唯一槽（生产里是 app-core 全局偏好 ↔ 偏好的投影，本夹具不装载
+    // app-core，classic 侧与 chatSurface 宿主共用这一个值）。
+    showChatProcess: false,
     suppressFollowScrollEvent: false,
     lastManualScrollIntentAt: 0,
     _progScrollCooldownUntil: 0,
@@ -260,7 +263,6 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     currentProjectDocsetPage: 'requirement',
     currentWorkspaceTab: 'chat',
     _lastRenderedChatSig: '',
-    showChatProcess: false,
     lastRenderedWorkspaceHtml: '',
     _switchEpoch: 0,
     _navigationGuardEpoch: 0,
@@ -273,7 +275,7 @@ async function withHandoffHarness({ cache = {} } = {}, fn) {
     closeAgentContextMenu: () => {},
     // A host record whose runtime is the requested id, so navigation selects an
     // editable conversation under the host agent exactly like the real app.
-    findAgentByIdentity: (id) => ({ id: HOST_ID, runtimeId: id, source: 'prebuilt' }),
+    findAgentByIdentity: (id) => ({ id: hostId, runtimeId: id, source: 'prebuilt' }),
     // switchAgent's remote read-only branch (ADR-0008 Phase 1) consults this
     // namespace check when no local record matches the requested id.
     isRemoteNamespaceAgentId: (value) => String(value || '').startsWith('remote:'),
@@ -503,6 +505,47 @@ test('inside one conversation, a tab round trip restores the reading position', 
     switchTab('chat', null);
     assert.equal(h.sandbox.followLatestEnabled, true, 'no record means follow latest');
     assert.equal(h.viewport.consumePendingChatViewportAnchor(), null, 'nothing is left to restore');
+  });
+});
+
+test('entering a runtime without an editable conversation still resets process visibility', async () => {
+  // 原语义保留：过程显隐的全局槽在进入运行时被置 false。可编辑对话（编程小助手）
+  // 例外——它的显隐来自自己的记录，重置会用全局开关覆盖对话偏好。
+  await withHandoffHarness({ hostId: 'agent-studio', cache: { R: { messages: Array.from({ length: 8 }) } } }, async (h) => {
+    h.sandbox.showChatProcess = true;
+    await h.settleViewport(h.switchAgent('R'));
+    assert.equal(h.visit.readConversationVisit(), null, '该运行时没有可编辑对话');
+    assert.equal(h.sandbox.showChatProcess, false, '没有可编辑对话的运行时进入后仍隐藏过程');
+  });
+});
+
+test('a record captured under the other process layout is not reused, so the view follows', async () => {
+  // 显示偏好容量（8）大于阅读记录容量（4）：偏好被淘汰后锚点还在，但它是在展开过的
+  // 布局上采集的，隐藏布局里套用它会落错行。显隐不一致即视为无效记录。
+  await withHandoffHarness({}, (h) => {
+    h.openConversation('sess-A');
+    h.layOutRows(30);
+    h.viewport.openChatReadingPosition('sess-A');
+    h.sandbox.showChatProcess = true; // 展开过程后上翻
+    h.scrollUpTo(10 * ROW_HEIGHT + 40);
+    h.viewport.commitChatReadingPosition();
+
+    // 偏好被淘汰：该对话回到默认隐藏，锚点仍在。
+    h.sandbox.showChatProcess = false;
+    h.layOutRows(30);
+    h.viewport.openChatReadingPosition('sess-A');
+    assert.equal(h.sandbox.followLatestEnabled, true, '布局不同则不使用锚点，回到跟随最新');
+    assert.equal(h.viewport.consumePendingChatViewportAnchor(), null, '没有待恢复锚点');
+
+    // 同一对话、同一布局下记录仍有效。
+    h.sandbox.showChatProcess = true;
+    h.layOutRows(30);
+    h.viewport.openChatReadingPosition('sess-A');
+    assert.equal(h.sandbox.followLatestEnabled, false);
+    assert.deepEqual(
+      h.viewport.consumePendingChatViewportAnchor(),
+      { mode: 'anchor', rowIdx: 10, offset: 40, scrollTop: 1040 },
+    );
   });
 });
 

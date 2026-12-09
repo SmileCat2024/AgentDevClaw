@@ -462,9 +462,15 @@ function cancelChatScrollSettlement() {
 /* ── 阅读位置记录（单一权威）──────────────────────────────────────────────
    ADR-0064：视口状态按对话键归属，且阅读位置只在记录它的那一代正文内有效。
 
-   一条记录（`{ generation, anchor }`）表达「离开这个对话时，视口顶部是哪条消息、
-   偏移多少」。语义是**缺席即跟随**：没有记录 = 上次离开时正在跟随最新（或从未打开
-   过）。跟随状态本身不入记录，它由到达动作决定。
+   一条记录（`{ generation, processVisible, anchor }`）表达「离开这个对话时，视口顶部
+   是哪条消息、偏移多少」。语义是**缺席即跟随**：没有记录 = 上次离开时正在跟随最新
+   （或从未打开过）。跟随状态本身不入记录，它由到达动作决定。
+
+   `processVisible` 是采集那一刻的过程显隐，只作**布局匹配凭据**：行号与偏移只在同一
+   份布局上成立，而展开/隐藏过程会整段改变行位置。它不是偏好的第二真源——偏好按
+   对话键存在 chat-process-preference 模块，记录从不写回显隐；两者可以因容量不同而
+   脱节（偏好容量 8、本记录容量 4，反向也可能），所以恢复时代次与显隐都一致才用
+   锚点，否则跟随最新。
 
    只有本模块读写这份记录：导航离开时提交，到达时恢复；视图缓存只存正文快照。
    anchor 是 `serializeChatViewportAnchor` 的产物（anchor / pixel 两种）；DOM 节点
@@ -499,11 +505,12 @@ function forgetChatReadingPosition(contextKey) {
 }
 
 /** 写入一条记录并执行容量淘汰：最近使用以写入时间为准，当前键永不淘汰。 */
-function writeChatReadingPosition(contextKey, generation, anchor) {
+function writeChatReadingPosition(contextKey, generation, anchor, processVisible) {
   if (!contextKey || !anchor) return;
   chatReadingPositionByContext.delete(contextKey);
   chatReadingPositionByContext.set(contextKey, {
     generation: generation === null || generation === undefined ? null : String(generation),
+    processVisible: processVisible === true,
     anchor,
   });
   while (chatReadingPositionByContext.size > MAX_CHAT_READING_POSITIONS) {
@@ -534,6 +541,8 @@ export function commitChatReadingPosition() {
     chatViewportAnchorSaveTimer = null;
   }
   const following = chatSurface.followLatestEnabled;
+  // 显隐与锚点同一次采集：行号只对采集时这份布局有意义。
+  const processVisible = chatSurface.showChatProcess === true;
   const serialized = following ? null : serializeChatViewportAnchor(captureChatViewportAnchor());
   // 采集读的是布局：期间访问标记若已换人，这次提交属于已经离开的对话，
   // 一律拒绝（迟到的提交不得写进任何记录）。
@@ -543,14 +552,16 @@ export function commitChatReadingPosition() {
     return;
   }
   if (!serialized || serialized.mode === 'follow') return;
-  writeChatReadingPosition(contextKey, chatDisplayedGeneration, serialized);
+  writeChatReadingPosition(contextKey, chatDisplayedGeneration, serialized, processVisible);
 }
 
 /**
  * 恢复：到达一个对话时调用（访问标记已选定、当前运行时已切换、渲染之前）。
  *
- * 记录存在且代次与本次打开的会话一致才有效：按记录摆位并退出跟随；否则进入跟随
- * 最新（不延续上一代的阅读位置）。不传 sessionId 表示「仍是当前展示的会话」，
+ * 记录存在、代次与本次打开的会话一致、且采集时的过程显隐与当前一致才有效：按记录
+ * 摆位并退出跟随；否则进入跟随最新（不延续上一代的阅读位置，也不在另一份布局上
+ * 套用记录的行号）。显隐比的是 `chatSurface.showChatProcess` 的投影值——它已经按到达
+ * 的对话解析过，记录里的字段只是凭据，不写回这里。不传 sessionId 表示「仍是当前展示的会话」，
  * 用于同一对话内的标签往返。
  */
 export function openChatReadingPosition(sessionId) {
@@ -559,7 +570,8 @@ export function openChatReadingPosition(sessionId) {
     : (sessionId === null ? null : String(sessionId));
   chatDisplayedGeneration = generation;
   const record = readChatReadingPosition(getChatViewportContextKey());
-  if (record && normalizeChatGeneration(record.generation) === normalizeChatGeneration(generation)) {
+  if (record && normalizeChatGeneration(record.generation) === normalizeChatGeneration(generation)
+    && record.processVisible === (chatSurface.showChatProcess === true)) {
     setFollowLatest(false, { behavior: 'auto' });
     setPendingChatViewportAnchor(record.anchor);
     return;
@@ -631,7 +643,7 @@ function saveChatReadingPositionOnScrollPause(contextKey) {
   if (!contextKey) return;
   const serialized = serializeChatViewportAnchor(captureChatViewportAnchor());
   if (!serialized || serialized.mode === 'follow') return;
-  writeChatReadingPosition(contextKey, chatDisplayedGeneration, serialized);
+  writeChatReadingPosition(contextKey, chatDisplayedGeneration, serialized, chatSurface.showChatProcess);
 }
 
 // Session/tab switches also capture synchronously at the cache boundary.

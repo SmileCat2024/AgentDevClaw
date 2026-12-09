@@ -6,6 +6,11 @@
  * 按 R1 只保留唯一 classic 实现 `updateChatProcessToggle`（首屏同步链触达，见
  * input-helpers.js 头注）。搬移不改行为：函数体逐行保留。
  *
+ * 偏好归属（ADR-0064 §2）：显隐选择按可编辑对话记在
+ * modules/chat-process-preference.js（chatSurface.showChatProcess 的投影就写它），
+ * 只有没有可编辑对话的视图才落这里的 localStorage 全局偏好。本模块因此只是
+ * 用户显式切换的入口，不参与导航 / 渲染回放。
+ *
  * 时序审计（R1/R2/R4）：
  *   - 本文件的键在 classic 相零触达：`applyConversationProcessState` 的唯一
  *     classic 消费方是 chat-renderer 的渲染函数（消息上屏后才调用），
@@ -48,8 +53,13 @@ import {
 } from './lazy-tool-content.js';
 import { setLastRenderedChatSig } from './render-entry-state.js';
 import { currentMessages } from './session-view-storage.js';
+import { activeProcessPreferenceKey } from './chat-process-preference.js';
 
+// 可编辑对话的选择已经落在该对话的记录里（chatSurface 的 setter 写对话键，页面内
+// 有效），这里只维护没有可编辑对话的视图（只读浏览等）沿用的全局持久化偏好——
+// 否则一次对话内的切换会改写其它视图的初始值。
 function saveChatProcessVisibility() {
+  if (activeProcessPreferenceKey()) return;
   try {
     localStorage.setItem(chatSurface.CHAT_PROCESS_VISIBILITY_KEY, chatSurface.showChatProcess ? 'true' : 'false');
   } catch (error) {

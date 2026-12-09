@@ -757,9 +757,12 @@ function createRuntimeSwitchHost() {
       setCurrentWorkspaceTab('chat');
       setLastRenderedChatSig('');
     },
-    resetScroll: () => {
+    resetScroll: ({ editableConversation } = {}) => {
       if (typeof window.setPendingChatViewportAnchor === 'function') window.setPendingChatViewportAnchor(null);
-      chatSurface.showChatProcess = false;
+      // 可编辑对话的过程显隐是它自己的选择（ADR-0064 §2），由 chatSurface 的投影
+      // 在正文渲染与锚点应用之前给出，这里不写；没有可编辑对话的运行时沿用原
+      // 语义——进入即隐藏，所以旧全局槽仍然重置。
+      if (!editableConversation) chatSurface.showChatProcess = false;
     },
     // 阅读位置的两个导航动作：离开提交、到达恢复（ADR-0064）。
     commitReadingPosition: () => window.commitChatReadingPosition(),
