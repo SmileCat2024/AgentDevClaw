@@ -1,4 +1,4 @@
-/* global window, document, getComputedStyle, allAgents: writable, focusedAgentId: writable, currentRuntimeAgentId: writable, currentMessages: writable, applySessionViewPatch, getEmptyStateHtml, _renderLastCallElapsed, resetRuntimeStatusForSwitch, updateFollowLatestButton, updateFollowLatestButtonPosition, applyComposerMode, _agentCallActive, ensurePersistentComposerCard */
+/* global window, document, getComputedStyle, allAgents: writable, focusedAgentId: writable, currentRuntimeAgentId: writable, currentMessages: writable, applySessionViewPatch, getEmptyStateHtml, _renderLastCallElapsed, resetRuntimeStatusForSwitch, updateFollowLatestButton, updateFollowLatestButtonPosition, applyComposerMode, ensurePersistentComposerCard */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -223,7 +223,11 @@ try {
       await page.setViewportSize({ width, height });
       for (const panelOpen of [false, true]) {
         for (const mode of ['persistent', 'requests']) {
-          const metrics = await page.evaluate(({ mode, panelOpen }) => {
+          const metrics = await page.evaluate(async ({ mode, panelOpen }) => {
+            // _agentCallActive 的唯一 owner 是 app-core 模块的导出（步骤 2 已撤桥）：
+            // 从页面同一 URL 的真实模块取同一 Map 实例，生产侧 callActivity 持有的
+            // 就是它，不往 window 重新挂键。
+            const { _agentCallActive } = await import('/src/app-core.js');
             document.querySelector('.main-content').classList.toggle('panel-open', panelOpen);
             const host = document.getElementById('user-input-container');
             const card = host.querySelector('.user-input-card');
