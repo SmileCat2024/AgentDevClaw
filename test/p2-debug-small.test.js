@@ -4,15 +4,17 @@
  * P4 T2 渲染层批次把 debug-logs 转为 ESM（首屏渲染已在模块相由 boot.js 触发，
  * rail 按钮与它也同相或更晚，classic 相同步可用性不再是转换阻碍）：
  *   - debug-logs 走**真实 ESM import**（c.load）：入口收敛为命名导出，仍有
- *     classic 消费方的三个入口（renderLogsPanel / loadLogs / safePrettyJson）
- *     经 KernelState 访问器服务 classic 裸标识符；
+ *     classic 消费方的两个入口（loadLogs / safePrettyJson）经 KernelState
+ *     访问器服务 classic 裸标识符；renderLogsPanel 只经 app-ui 的具名 import
+ *     消费，不上桥；
  *   - debug-preflight / debug-mcp 走**真实 ESM import**（c.load），落到同一个
  *     window / 同一个 KernelState 上（debug-mcp 的 safePrettyJson 取用面即
  *     debug-logs 的桥键）。
  *
  * 钉住五件事：
- *   1. 接口面：debug-logs 的三个跨文件入口是命名导出 + 桥键（classic 裸标识符
- *      经访问器解析到同一实现）；零跨文件消费的 helper 一律模块私有。
+ *   1. 接口面：debug-logs 的 loadLogs / safePrettyJson 是命名导出 + 桥键
+ *      （classic 裸标识符经访问器解析到同一实现），renderLogsPanel 只有命名导出；
+ *      零跨文件消费的 helper 一律模块私有。
  *   2. 桥语义：claim 后 classic 写方经 impl.set 转发，不反向改写 ESM 导出。
  *   3. 原行为：日志全量渲染 / 筛选 / JSON 展开 / 渲染上限截断 / 增量 prepend /
  *      DOM 条目封顶 / 网络失败清空；MCP 面板与取数三态；预检状态生命周期
@@ -35,7 +37,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Renderer } from 'marked';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
-import { APP_CORE_DOMAIN, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
+import { APP_CORE_DOMAIN, hasBridgeAccessor, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
 
 const DEBUG_LOGS = 'public/src/modules/debug-logs.js';
 const DEBUG_MCP = 'public/src/modules/debug-mcp.js';
@@ -309,25 +311,27 @@ describe('debug 批次：模块求值相与 classic 消费方可达性', () => {
       const env = createCaseEnv();
       await withP2EsmCase(env.options, async (c) => {
         // 模块求值前：debug 桥键一律不存在（deferred ESM 相才有）。
-        for (const name of ['renderLogsPanel', 'loadLogs', 'safePrettyJson',
-          'renderMcpPanel', 'renderPreflightPanel']) {
+        for (const name of ['loadLogs', 'safePrettyJson', 'loadMcpInfo']) {
           assert.equal(c.read(`typeof window.${name}`), 'undefined', `${name} 在模块求值前不存在`);
         }
 
         const logs = await loadDebugBatch(c);
 
-        // 三个跨文件入口：命名导出是调用方入口，classic 消费方经访问器读同一实现。
-        for (const name of ['renderLogsPanel', 'loadLogs', 'safePrettyJson']) {
+        // 两个跨文件入口：命名导出是调用方入口，classic 消费方经访问器读同一实现。
+        for (const name of ['loadLogs', 'safePrettyJson']) {
           assert.equal(typeof logs[name], 'function', `必须导出 ${name}`);
           const descriptor = Object.getOwnPropertyDescriptor(c.window, name);
           assert.equal(descriptor?.get !== undefined, true, `${name} 必须经 KernelState 访问器提供`);
           assert.equal(c.read(`typeof ${name}`), 'function');
           assert.equal(c.window[name], logs[name], `${name} 的窗口面与命名导出同一实现`);
         }
+        // renderLogsPanel 只经 app-ui 的具名 import 消费。
+        assert.equal(typeof logs.renderLogsPanel, 'function', '必须导出 renderLogsPanel');
+        assert.equal(hasBridgeAccessor(c.window, 'renderLogsPanel'), false, 'renderLogsPanel 不经 defineKey 注册');
+        assert.equal(c.read('typeof renderLogsPanel'), 'undefined', 'renderLogsPanel 不是 classic 全局');
 
-        // 面板注册闭包（app-ui registerFeaturePanel('logs').render）在浏览器里就是
-        // 这条路径：裸标识符 → 访问器 → 同一个渲染实现。
-        const html = c.read('renderLogsPanel()');
+        // 面板渲染入口在浏览器里由 app-ui 的 ClawPanels 闭包具名 import 调用。
+        const html = logs.renderLogsPanel();
         assert.match(html, /class="log-panel"/);
         assert.match(html, /data-filter-key="level"/);
         assert.match(html, /feature-panel-empty/, '空数据集落空态（与迁移前同结果）');
@@ -403,14 +407,17 @@ describe('debug 批次：接口面与兼容桥', () => {
           assert.equal(typeof preflight[name], 'function', `debug-preflight 缺少导出 ${name}`);
         }
 
-        // debug-logs 的三个跨文件入口：命名导出 + KernelState 访问器（同一实现）。
-        for (const name of ['renderLogsPanel', 'loadLogs', 'safePrettyJson']) {
+        // debug-logs 的两个跨文件入口：命名导出 + KernelState 访问器（同一实现）。
+        for (const name of ['loadLogs', 'safePrettyJson']) {
           assert.equal(typeof logs[name], 'function', `debug-logs 缺少导出 ${name}`);
           const descriptor = Object.getOwnPropertyDescriptor(c.window, name);
           assert.equal(typeof descriptor?.get, 'function', `${name} 必须经 KernelState 访问器提供`);
           assert.equal(c.window[name], logs[name], `${name} 的窗口面与命名导出同一实现`);
           assert.equal(c.read(`typeof ${name}`), 'function');
         }
+        assert.equal(typeof logs.renderLogsPanel, 'function', 'debug-logs 仍导出 renderLogsPanel');
+        assert.equal(hasBridgeAccessor(c.window, 'renderLogsPanel'), false,
+          'renderLogsPanel 不经 defineKey 注册（app-ui 具名 import）');
         // safePrettyJson 单份实现：debug-logs 即 debug-mcp 的取用出处。
         assert.equal(c.window.safePrettyJson({ a: 1 }), '{\n  "a": 1\n}');
         assert.equal(c.window.safePrettyJson(undefined), undefined);
@@ -418,11 +425,15 @@ describe('debug 批次：接口面与兼容桥', () => {
         cyclic.self = cyclic;
         assert.equal(c.window.safePrettyJson(cyclic), '[object Object]', '不可序列化时回落 String(value)');
 
-        // mcp / preflight 仍服务 classic 消费方的桥键：访问器 → claim → 模块导出。
-        assert.equal(c.window.renderMcpPanel, mcp.renderMcpPanel);
+        // loadMcpInfo 仍服务 classic 消费方的桥键：访问器 → claim → 模块导出。
         assert.equal(c.window.loadMcpInfo, mcp.loadMcpInfo);
-        assert.equal(c.window.renderPreflightPanel, preflight.renderPreflightPanel);
-        assert.equal(c.read('renderMcpPanel') === mcp.renderMcpPanel, true);
+        // 渲染入口只经 app-ui 的具名 import 消费，不上桥。
+        for (const name of ['renderMcpPanel', 'renderPreflightPanel']) {
+          assert.equal(typeof (name === 'renderMcpPanel' ? mcp : preflight)[name], 'function',
+            `${name} 仍是命名导出`);
+          assert.equal(hasBridgeAccessor(c.window, name), false, `${name} 不经 defineKey 注册`);
+          assert.equal(c.read(`typeof ${name}`), 'undefined', `${name} 不是 classic 全局`);
+        }
         // loadPreflight 零消费 → 不上桥（不为测试保留生产桥）。
         assert.equal('loadPreflight' in c.window, false, 'loadPreflight 不得挂 window');
         assert.equal(c.read('typeof loadPreflight'), 'undefined');
@@ -455,12 +466,12 @@ describe('debug 批次：接口面与兼容桥', () => {
         assert.equal(c.read('loadMcpInfo'), original);
 
         // debug-logs 的同一语义：窗口写方落回域状态，命名导出不变。
-        const logsReplacement = () => '<div>replaced</div>';
-        c.window.renderLogsPanel = logsReplacement;
-        assert.equal(c.read('renderLogsPanel()'), '<div>replaced</div>');
-        assert.equal(logs.renderLogsPanel !== logsReplacement, true, '命名导出保持自身实现');
-        c.window.renderLogsPanel = logs.renderLogsPanel;
-        assert.equal(c.read('renderLogsPanel()'), logs.renderLogsPanel());
+        const safeReplacement = () => 'replaced';
+        c.window.safePrettyJson = safeReplacement;
+        assert.equal(c.read('safePrettyJson()'), 'replaced');
+        assert.equal(logs.safePrettyJson !== safeReplacement, true, '命名导出保持自身实现');
+        c.window.safePrettyJson = logs.safePrettyJson;
+        assert.equal(c.read('safePrettyJson({a:1})'), logs.safePrettyJson({ a: 1 }));
       });
     });
   });
@@ -778,7 +789,7 @@ describe('debug 批次：debug-preflight 状态生命周期', () => {
         // 首渲染走 classic 消费方的那条路（app-ui registerFeaturePanel 闭包的
         // 裸标识符 → 桥访问器），而不是只调模块导出自证。
         env.fetchStub.setResponder(() => ({ ok: false, status: 0, json: async () => ({}) }));
-        const emptyHtml = c.read('renderPreflightPanel()');
+        const emptyHtml = preflight.renderPreflightPanel();
         assert.match(emptyHtml, /data-action="debugPreflight\.reload"/);
         assert.match(emptyHtml, /feature-panel-empty/);
         assert.equal(env.fetchStub.calls.length, 1);

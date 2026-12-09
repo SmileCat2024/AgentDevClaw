@@ -25,22 +25,16 @@
  *
  * 跨文件消费面（逐键证据见文件尾兼容桥注释）：
  *   - renderStructurePanel / renderMonitorPanel：app-ui.js 的 ClawPanels 注册
- *     元数据仍是 classic（render: () => renderXxxPanel()）→ 桥键。两者所属面板
- *     （workspace / monitor）注册元数据没有 `order`，rail-customize 强制隐藏按钮，
- *     首屏不可点击；入口只在面板被打开时由 renderFeaturePanel 调用（boot 之后）。
- *   - openFeatureDetails / closeFeatureDetails：debug-features-hooks.js 按 R4 保持
- *     classic 唯一实现（hooks / inspector rail 按钮首屏可点，见该文件头注），其
- *     data-action 处理器经 window 转调 → 桥键。
- *   - openRepositoryPackageDetails：app-ui.js（classic）→ 桥键；
- *     workspace-blocks.js 的 repo 详情动作已改命名导出 import。
- *   - closeRepositoryPackageDetails：消费方已全部 import（workspace-blocks），
- *     桥键已注销。
+ *     元数据（render: () => renderXxxPanel()）用具名 import。
+ *   - openFeatureDetails / closeFeatureDetails：debug-features-hooks.js 的
+ *     data-action 处理器用具名 import。
+ *   - openRepositoryPackageDetails：app-ui.js（classic）→ 唯一桥键。
+ *   - closeRepositoryPackageDetails：workspace-blocks.js 命名导出 import。
  *
- * 时序审计（R4）：本文件没有「首屏可点」的入口。hooks / inspector 的可点入口住
- * classic 的 debug-features-hooks（不在本文件）；本文件的入口分别被 rail-customize
- * 隐藏（无 order 的 workspace / monitor）或只由 boot 之后的用户动作触达（repo /
- * feature 详情）。不能以「面板体尚未渲染」论证不可点击，也不能以「注册发生在
- * DOMContentLoaded 之前」论证任何点击都更晚——真实早期入口按文件逐个核对。
+ * 时序审计（R4）：本文件入口分别被 rail-customize 隐藏（无 order 的 workspace /
+ * monitor）或只由 boot 之后的用户动作触达（repo / feature 详情）。不能以「面板体
+ * 尚未渲染」论证不可点击，也不能以「注册发生在 DOMContentLoaded 之前」论证任何
+ * 点击都更晚——真实早期入口按文件逐个核对。
  */
 import { escapeHtml, renderMarkdown } from './markdown-utils.js';
 import { activeFeaturePanel } from './render-entry-state.js';
@@ -611,30 +605,16 @@ window.ClawFW.actions.registerMany({
 });
 
 // ── 兼容桥（仍有未迁移消费方的入口）────────────────────────────────
-// 注册相位：模块顶层（deferred ESM 相）。剩余五个键的消费点全部在函数体内、且都在
-// boot 之后：app-ui 的 ClawPanels render 箭头（workspace / monitor 面板被
-// rail-customize 隐藏，只在面板打开时调用）、classic debug-features-hooks 的
-// feature 详情动作（features.openDetails / features.closeDetails）、app-ui 的
-// repo 详情关闭动作。classic 相（加载期顶层与首屏同步链）对这些键零读写，故
-// deferred 注册安全。
-// closeRepositoryPackageDetails 已注销桥键：唯一消费方 workspace-blocks 的 repo
-// 详情动作改为命名导出 import（消费方归零 → 删 defineKey）。
-const bridged = {
-  renderStructurePanel,
-  renderMonitorPanel,
-  openFeatureDetails,
-  closeFeatureDetails,
-  openRepositoryPackageDetails,
-};
-window.KernelState.defineKey('debug-overview', 'renderStructurePanel', renderStructurePanel);
-window.KernelState.defineKey('debug-overview', 'renderMonitorPanel', renderMonitorPanel);
-window.KernelState.defineKey('debug-overview', 'openFeatureDetails', openFeatureDetails);
-window.KernelState.defineKey('debug-overview', 'closeFeatureDetails', closeFeatureDetails);
+// 注册相位：模块顶层（deferred ESM 相）。剩余一个键的消费点在函数体内、且在
+// boot 之后：app-ui 的 repo 详情打开动作。classic 相（加载期顶层与首屏同步链）
+// 对该键零读写，故 deferred 注册安全。
+// 其余入口只经具名 import 消费，不上桥：
+//   renderStructurePanel / renderMonitorPanel ← app-ui 的 ClawPanels render 箭头；
+//   openFeatureDetails / closeFeatureDetails ← debug-features-hooks 的详情动作；
+//   closeRepositoryPackageDetails            ← workspace-blocks 的 repo 详情动作。
+const bridged = { openRepositoryPackageDetails };
 window.KernelState.defineKey('debug-overview', 'openRepositoryPackageDetails', openRepositoryPackageDetails);
 // claim 后 classic 写方（window.X = ...）经 impl.set 落回 bridged，setter 语义不变。
-// 注销条件：app-ui 的 ClawPanels 注册转 ESM（renderXxxPanel 改 import）；
-// app-ui 的 repo 详情打开动作改 import；debug-features-hooks 整体
-// 转 ESM（openFeatureDetails / closeFeatureDetails 改命名导出 import）。
 window.KernelState.claim('debug-overview', {
   get: (key) => bridged[key],
   set: (key, value) => { bridged[key] = value; },

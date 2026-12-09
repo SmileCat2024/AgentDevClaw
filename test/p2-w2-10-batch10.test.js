@@ -69,15 +69,12 @@ const STATE_MODULES = {
  *   - assembly-actions 11 键 / assembly-data 3 键 / workspace-blocks 3 键：
  *     app-ui 的 assembly.* 与 workspace 动作注册、workspace-actions 的动作分派；
  *   - fw-config-panel 13 键 = 12 个 fw* 入口 + renderProjectListBlock；
- *   - workspace-docset 2 键（overlay 开关与内容渲染的 classic 转调）；
- *     feature-config 1 键（FW 详情配置区）。
+ *   - workspace-docset 2 键（overlay 开关与内容渲染的 classic 转调）。
+ *     feature-config 的 renderFWFeatureSettings 只经 app-ui 具名 import 消费，零桥键。
  * 其余键的消费方已全部改直接 import，见 IMPORT_ONLY_KEYS。
  * 多注册（造无消费桥）、少注册（漏兼容）、重复注册都会让穷举用例变红。
  */
 const BRIDGE_SURFACE = {
-  'feature-config': [
-    'renderFWFeatureSettings',
-  ],
   'workspace-docset': [
     'renderProjectDocsetContent', 'toggleProjectDocsetOverlay',
   ],
