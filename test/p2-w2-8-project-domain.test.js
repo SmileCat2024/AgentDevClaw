@@ -315,7 +315,7 @@ test('时序证据与兼容桥面：classic 相零触达，模块执行后逐键
     // 桥键与命名导出同源、不可枚举（与顶层 let 语义一致）
     const bridged = [
       [data, 'getPathLeaf'], [data, 'getAgentWorkspaceState'], [data, 'updateAgentRecord'],
-      [data, 'canEnterWorkspaceChat'], [data, 'resolveSidebarChildProjectGroup'],
+      [data, 'resolveSidebarChildProjectGroup'],
       [actions, 'phSwitchProject'],
       [actions, 'phLoadProjectSessions'], [actions, 'phSetupLoadMoreAutoScroll'],
     ];
@@ -347,6 +347,8 @@ test('时序证据与兼容桥面：classic 相零触达，模块执行后逐键
       [actions, 'phLoadMoreSessions'], [actions, 'phToggleModelSlot'],
       [move, 'phSessionMoveReset'], [move, 'phToggleSessionSelection'],
       [move, 'phOpenSessionMoveDialog'], [move, 'phSessionMoveSyncScope'],
+      // canEnterWorkspaceChat 的消费方（app-ui / workspace-blocks）已改具名 import
+      [data, 'canEnterWorkspaceChat'],
     ];
     for (const [mod, key] of withdrawn) {
       assert.equal(typeof mod[key], 'function', `${key} 仍是命名导出`);

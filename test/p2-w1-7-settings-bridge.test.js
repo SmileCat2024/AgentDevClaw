@@ -51,23 +51,31 @@ function isBridgeContractIntact(key, exported) {
 }
 
 describe('批次 7 桥接期兼容面', () => {
-  it('model-settings：设置入口三键经 KernelState 受控桥暴露', async () => {
+  it('model-settings：设置开关两键经 KernelState 受控桥暴露，渲染入口只作命名导出', async () => {
     await withBatchHarness(['modelSettings'], async (modules) => {
       const { modelSettings } = modules;
-      for (const key of ['openSettings', 'closeSettings', 'renderSettingsOverlay']) {
+      for (const key of ['openSettings', 'closeSettings']) {
         assert.ok(isBridgeContractIntact(key, modelSettings[key]), `${key} 应经 defineKey 桥暴露且值等于模块导出`);
       }
       // 桥访问器非枚举（不进 for-in / Object.keys），与已撤除的顶层 let 行为一致
       assert.equal(Object.keys(window).includes('openSettings'), false, '桥键不进 Object.keys');
+      // renderSettingsOverlay 只经 app-ui / speech-settings 宿主面的具名 import 消费
+      assert.equal(typeof modelSettings.renderSettingsOverlay, 'function');
+      assert.equal(Object.getOwnPropertyDescriptor(window, 'renderSettingsOverlay'), undefined,
+        'renderSettingsOverlay 不在窗口上');
     });
   });
 
   it('model-preset-cache：仅三个 classic 消费键上桥，认领后 classic 写入经 setter 转发', async () => {
     await withBatchHarness(['presetCache'], async (modules) => {
       const { presetCache } = modules;
-      for (const key of ['getClawModelPresets', 'setClawModelPresets', 'ensureClawModelPresets']) {
+      for (const key of ['getClawModelPresets', 'setClawModelPresets']) {
         assert.ok(isBridgeContractIntact(key, presetCache[key]), `${key} 应经 defineKey 桥暴露`);
       }
+      // ensureClawModelPresets 的消费方（app-ui 的 FW 详情）走具名 import
+      assert.equal(typeof presetCache.ensureClawModelPresets, 'function');
+      assert.equal(Object.getOwnPropertyDescriptor(window, 'ensureClawModelPresets'), undefined,
+        'ensureClawModelPresets 不再上桥');
       // 认领后 classic 写方的赋值转发进模块桥面（双向语义），兄弟键不受影响
       const replacement = () => [{ name: 'from-classic' }];
       window.setClawModelPresets = replacement;
@@ -100,7 +108,9 @@ describe('批次 7 桥接期兼容面', () => {
   it('mcp-gateway-ui：openMcpGateway 上桥，私有动作键不再泄漏到 window', async () => {
     await withBatchHarness(['mcp'], async (modules) => {
       const { mcp } = modules;
-      assert.ok(isBridgeContractIntact('openMcpGateway', mcp.openMcpGateway));
+      // openMcpGateway 的消费方是设置菜单的具名 import，窗口上不再有该键
+      assert.equal(typeof mcp.openMcpGateway, 'function');
+      assert.equal(Object.getOwnPropertyDescriptor(window, 'openMcpGateway'), undefined);
       for (const key of ['_loadGatewayData', '_gatewayRestart', '_gatewayViewDetail', '_toggleGatewaySchema', 'closeMcpGateway']) {
         assert.equal(Object.getOwnPropertyDescriptor(window, key), undefined, `${key} 已收敛为模块私有，不应挂 window`);
       }

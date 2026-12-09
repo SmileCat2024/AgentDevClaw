@@ -121,7 +121,6 @@ test('桥键与命名导出同源、私有 helper 不上桥；菜单条目、声
     //    直接 import，桥已注销 → 见下方第 2 组）
     for (const key of [
       'getCtxMenuItems', 'dispatchCtxAction',
-      'renderWorkspaceSessionList',
       'onPhSessionDragStart',
     ]) {
       const descriptor = Object.getOwnPropertyDescriptor(c.window, key);
@@ -134,7 +133,9 @@ test('桥键与命名导出同源、私有 helper 不上桥；菜单条目、声
     assert.equal(c.read('typeof sessionOpsAllowed'), 'undefined');
     assert.equal(c.read('typeof ctxTodoSession'), 'undefined');
     assert.equal(c.read('typeof renderPhSessionItemHtml'), 'undefined');
-    assert.equal(c.read('renderWorkspaceSessionList'), mod.list.renderWorkspaceSessionList);
+    // renderWorkspaceSessionList 只经 app-ui 的具名 import 消费，桥已注销
+    assert.equal(typeof mod.list.renderWorkspaceSessionList, 'function');
+    assert.equal(c.read('typeof renderWorkspaceSessionList'), 'undefined');
     // ctxArchiveSession 的桥已注销：唯一消费方 workspace-actions 已验收为 ESM 并
     // 直接 import，归档入口只经命名导出可达（不恢复同名 window 桥）
     assert.equal(typeof mod.items.ctxArchiveSession, 'function');
@@ -399,9 +400,8 @@ test('会话列表：TODO 置顶与排序模式、线程分区、转义与条目
       ? { threadId: 'wt-1', headSessionId: 'sess-active', lifeState: 'active', sessionIds: ['sess-active'] }
       : null);
     assert.equal(mod.list.phConversationArchived('programming-helper', { id: 'sess-active', archived: true }), false);
-    c.window.__phAgent = agent;
-    assert.match(c.read('renderWorkspaceSessionList(__phAgent, { title: "记录" })'), /ph-session-tabs/);
+    // 渲染入口按 app-ui 的具名 import 形态调用；拖拽入口是内联事件桥键
+    assert.match(mod.list.renderWorkspaceSessionList(agent, { title: '记录' }), /ph-session-tabs/);
     assert.equal(typeof c.read('onPhSessionDragStart'), 'function');
-    delete c.window.__phAgent;
   });
 });

@@ -22,10 +22,9 @@
  *     内联事件走的是 window 属性查找，与 KernelState 访问器是两条通道）；
  *   - 3 个仅测试/宿主工厂消费的命名导出（不上桥）：`createAgentCallStatesHost`
  *     / `createAgentSnapshotLoaderHost` / `createP2BootstrapSidebarRenderHost`；
- *   - 其余 7 键上桥（`sidebar-render` 域）：`renderAgentList`（最高 fan-out）/
+ *   - 其余 6 键上桥（`sidebar-render` 域）：`renderAgentList`（最高 fan-out）/
  *     `renderAgentGroup` / `renderAgentItems` / `getAgentIconHtml` /
- *     `getAgentListRenderSignature` / `waitForPrebuiltRuntimeSession` /
- *     `waitForTargetRuntimeSession`。
+ *     `waitForPrebuiltRuntimeSession` / `waitForTargetRuntimeSession`。
  *
  * 求值面决策：本模块由 kernel-entry 早期装载（agent-snapshot-loader-host → 本
  * 模块），对已迁 ESM 的 domain（remote-connections / sidebar-operations /
@@ -958,7 +957,7 @@ export function createP2BootstrapSidebarRenderHost() {
 }
 
 // ─── 桥接期兼容面（domain `sidebar-render`）───
-// 7 个键仍有经典相或经 window 晚绑定的 ESM 消费方（注销条件见下）：
+// 6 个键仍有经典相或经 window 晚绑定的 ESM 消费方（注销条件见下）：
 //   renderAgentList                ← 最高 fan-out：app-ui / app-main / boot.js /
 //                                     session-view-state / sse-client / thread-store /
 //                                     remote-connections / workspace-settings 等
@@ -966,7 +965,6 @@ export function createP2BootstrapSidebarRenderHost() {
 //   renderAgentGroup / renderAgentItems ← sidebar-layout.js（window.ClawSidebarLayout
 //                                     渲染分组时回调）
 //   getAgentIconHtml               ← dispatch-ui.js（悬置域，保持 classic）
-//   getAgentListRenderSignature    ← thread-store-domain.js（ESM，经 window 取）
 //   waitForPrebuiltRuntimeSession  ← app-main（classic，waitRuntime 宿主面）
 //   waitForTargetRuntimeSession    ← session-mutation / sidebar-operations /
 //                                     navigation-core（window 晚绑定）
@@ -977,7 +975,6 @@ const bridgeApi = {
   renderAgentGroup,
   renderAgentItems,
   getAgentIconHtml,
-  getAgentListRenderSignature,
   waitForPrebuiltRuntimeSession,
   waitForTargetRuntimeSession,
 };
@@ -985,7 +982,6 @@ window.KernelState.defineKey('sidebar-render', 'renderAgentList', bridgeApi.rend
 window.KernelState.defineKey('sidebar-render', 'renderAgentGroup', bridgeApi.renderAgentGroup);
 window.KernelState.defineKey('sidebar-render', 'renderAgentItems', bridgeApi.renderAgentItems);
 window.KernelState.defineKey('sidebar-render', 'getAgentIconHtml', bridgeApi.getAgentIconHtml);
-window.KernelState.defineKey('sidebar-render', 'getAgentListRenderSignature', bridgeApi.getAgentListRenderSignature);
 window.KernelState.defineKey('sidebar-render', 'waitForPrebuiltRuntimeSession', bridgeApi.waitForPrebuiltRuntimeSession);
 window.KernelState.defineKey('sidebar-render', 'waitForTargetRuntimeSession', bridgeApi.waitForTargetRuntimeSession);
 window.KernelState.claim('sidebar-render', {

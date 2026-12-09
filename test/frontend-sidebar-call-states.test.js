@@ -356,9 +356,9 @@ describe('applyCallStateToAgentRecords: 记录写入', () => {
  */
 describe('getAgentListRenderSignature: 接续窗口事实进签名', () => {
   /**
-   * P4 T2：sidebar-render 已迁 ESM，签名函数是模块实现（桥键 `sidebar-render`
-   * 域，classic 侧仍按裸名调用）。用例跑真实 classic 先行链 + 真实 ESM 域，
-   * 只把**身份/快照类输入**按契约替换成本用例的确定性事实。
+   * P4 T2：sidebar-render 已迁 ESM，签名函数是模块实现（零桥键）。用例跑真实
+   * classic 先行链 + 真实 ESM 域，只把**身份/快照类输入**按契约替换成本用例的
+   * 确定性事实。
    */
   function withSignatureCase(fn) {
     return withP2EsmCase({
@@ -374,6 +374,9 @@ describe('getAgentListRenderSignature: 接续窗口事实进签名', () => {
         sandbox.ClawSidebarLayout = { load: async () => {}, signature: () => '', isInteracting: () => false, render() {} };
       },
     }, async (c) => {
+      // 渲染签名只作命名导出（消费方是 sidebar-render 自身的 renderAgentList 与
+      // 远程刷新测试）；用例按生产调用形态注入同一实例。
+      c.expose('getAgentListRenderSignature', c.window.__esmDomain.sidebarRender.getAgentListRenderSignature);
       c.window.focusedAgentId = 'coder';
       c.window.currentRuntimeAgentId = '';
       c.window.allAgents = [{ id: 'coder', sidebar_threads: [{ threadId: 'wt-1', headSessionId: 'from', title: '工作对话', handoffStartedAt: 0 }] }];

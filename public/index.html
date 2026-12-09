@@ -456,8 +456,8 @@
        对外 API 仍是 window.ClawSidebarLayout 桥键。 -->
   <!-- sidebar-render 已迁 ESM（P4 T2 收尾批次）：classic 标签删除，由 p4-entry
        装载（经 kernel-entry → agent-snapshot-loader-host 的宿主工厂 import）。
-       7 个桥键（renderAgentList / renderAgentGroup / renderAgentItems /
-       getAgentIconHtml / getAgentListRenderSignature / waitForPrebuiltRuntimeSession /
+       6 个桥键（renderAgentList / renderAgentGroup / renderAgentItems /
+       getAgentIconHtml / waitForPrebuiltRuntimeSession /
        waitForTargetRuntimeSession）供 classic 与 window 晚绑定的消费方取用。 -->
   <!-- remote-connections 已迁 ESM（P4 T3）：classic 标签删除，由 p4-entry 装载；
        10 个桥键供侧栏投影 / 远程写链路使用。 -->
@@ -475,11 +475,11 @@
        29 个桥键供 app-ui / app-main / app-core / chat-renderer / chat-scroll 等使用。 -->
   <!-- debug-overview / debug-preflight / debug-mcp 已迁 ESM：classic 标签删除，
        由 p2-entry 的 p2-w2-11-debug-deep-bootstrap / p2-debug-small-bootstrap 装载。
-       debug-logs 与 debug-features-hooks 仍是 classic 唯一实现（render / onOpen
-       入口由 app-ui 的面板注册闭包持有，rail 按钮在 classic 相就可点），标签保留。 -->
-  <!-- debug 三件已迁 ESM（P4 T2）：classic 标签删除，由 p4-entry 装载；
-       桥键 renderFeaturePanel / renderLogsPanel / loadLogs / syncRailButtons 等
-       供 app-ui 面板注册闭包与 app-main 消费。 -->
+       debug-logs 与 debug-features-hooks 同样是 ESM（由 kernel-entry 装载）；面板的
+       render / onOpen 入口由 app-ui 的面板注册闭包经具名 import 持有。 -->
+  <!-- debug 三件已迁 ESM（P4 T2）：classic 标签删除，由 kernel-entry / p4-entry
+       装载；桥键 renderFeaturePanel / loadLogs / loadMcpInfo / syncRailButtons 等
+       供 app-ui 面板注册闭包与 app-main 消费（renderLogsPanel 只经具名 import）。 -->
   <!-- debug-features-hooks 已迁 ESM：见上条注释（debug 三件同批）。 -->
     <!-- generative-ui-panel 已迁 ESM（P4 L2）：classic 标签删除，由 p4-entry 装载；
          桥键 GenUIPanel 供 agent-data-loader 的 forceRefresh 使用。 -->

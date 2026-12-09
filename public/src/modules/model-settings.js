@@ -2013,15 +2013,14 @@ export {
 };
 
 // —— 桥接期兼容面（kernel-state 访问器桥）——
-// 三个键仍有 classic 消费方（均为事件回调内调用，classic 相无触达点）：
-//   openSettings          app-ui.js 设置入口、home-dashboard.js（悬置域）、chat-renderer.js 重配置入口
-//   closeSettings         app-ui.js 设置/工作空间入口的关闭路径
-//   renderSettingsOverlay app-ui.js 设置开关时的重渲染
-// 归档/收敛条件：上述 classic 消费方迁出后注销（app-ui / app-main 编排域批次）。
-const bridgeApi = { openSettings, closeSettings, renderSettingsOverlay };
+// 两个键仍有 classic 消费方（均为事件回调内调用，classic 相无触达点）：
+//   openSettings   app-ui.js 设置入口
+//   closeSettings  app-ui.js 设置/工作空间入口的关闭路径
+// renderSettingsOverlay 的位置只经 app-ui 与 speech-settings 宿主面的具名 import
+// 消费，不上桥。
+const bridgeApi = { openSettings, closeSettings };
 window.KernelState.defineKey('model-settings', 'openSettings', openSettings);
 window.KernelState.defineKey('model-settings', 'closeSettings', closeSettings);
-window.KernelState.defineKey('model-settings', 'renderSettingsOverlay', renderSettingsOverlay);
 window.KernelState.claim('model-settings', {
   get: (key) => bridgeApi[key],
   set: (key, value) => { bridgeApi[key] = value; },

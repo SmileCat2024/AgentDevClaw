@@ -611,8 +611,8 @@ async function runMainChain(browser, port) {
       workspaceAgents: typeof window.ClawFW?.workspaceAgents,
       sidebarRows: document.querySelectorAll('.agent-item').length,
       emptyStateText: (document.querySelector('#chat-container .empty-state')?.textContent || '').trim(),
-      classicApplyTheme: typeof window.applyTheme,
-      classicApplyLanguage: typeof window.applyLanguage,
+      themeBridge: typeof window.applyTheme,
+      languageBridge: typeof window.applyLanguage,
       bodyTheme: document.body.dataset.theme,
     }));
     assert.equal(
@@ -632,6 +632,16 @@ async function runMainChain(browser, port) {
       preRelease.bodyTheme,
       'light',
       '模块未求值时主题应已由内联预读落成 localStorage 值（applyTheme 尚未执行）',
+    );
+    assert.equal(
+      preRelease.themeBridge,
+      'undefined',
+      '模块未求值时 applyTheme 不在窗口上：它是 i18n-environment-state 的命名导出',
+    );
+    assert.equal(
+      preRelease.languageBridge,
+      'undefined',
+      '模块未求值时 applyLanguage 不在窗口上：它是 i18n-environment-state 的命名导出',
     );
     // 首屏尚未渲染（boot 被扣住）时，主题 / 语言按钮没有监听：点击无效果，
     // 且不得抛错（P4 裁决的早期事件语义——不是半生效，也不是 ReferenceError）。
@@ -804,12 +814,12 @@ async function runMainChain(browser, port) {
     const themeReleased = await page.evaluate(() => document.body.dataset.theme);
     await page.click('#theme-toggle');
     const themeFlipped = await page.evaluate(() => document.body.dataset.theme);
-    assert.notEqual(themeFlipped, themeReleased, '模块就绪后主题切换必须生效（applyTheme 桥键）');
+    assert.notEqual(themeFlipped, themeReleased, '模块就绪后主题切换必须生效（i18n-environment-state 的 applyTheme）');
     await page.click('#theme-toggle');
     const languageReleased = await page.evaluate(() => localStorage.getItem('agentdev-language'));
     await page.click('#language-toggle');
     const languageFlipped = await page.evaluate(() => localStorage.getItem('agentdev-language'));
-    assert.notEqual(languageFlipped, languageReleased, '模块就绪后语言切换必须落地（applyLanguage 桥键）');
+    assert.notEqual(languageFlipped, languageReleased, '模块就绪后语言切换必须落地（i18n-environment-state 的 applyLanguage）');
     await page.click('#language-toggle');
 
     assert.deepEqual(failures.pageErrors, [], `出现 pageerror：${failures.pageErrors.join(' | ')}`);

@@ -119,7 +119,7 @@ function withCallStateSandbox({ catalogResponses, notifications = {}, agents = [
       refreshCatalog: () => rc.refreshRemoteCatalog(),
       refreshCallStates: (localAgents, options = { force: true }) =>
         c.read('refreshAgentCallStates')(localAgents, options),
-      renderSignature: () => c.read('getAgentListRenderSignature')(),
+      renderSignature: () => c.window.__esmDomain.sidebarRender.getAgentListRenderSignature(),
     });
   });
 }

@@ -130,18 +130,10 @@ test('conversation-export-dialog：window 属性协议指向命名导出，缺�
 
 // ── proxy-overlay ──────────────────────────────────────────────────
 
-test('proxy-overlay：openProxySettings 走桥键（classic 裸调用可用）且状态收敛为模块私有', () => {
-  assert.equal(typeof window.openProxySettings, 'function');
-  assert.equal(window.openProxySettings, proxyOverlayModule.openProxySettings);
-  // classic 消费方 app-ui.js 的设置菜单按钮以裸标识符调用 → 桥键必须可写回
-  const replacement = function replacementProbe() {};
-  const original = window.openProxySettings;
-  try {
-    window.openProxySettings = replacement;
-    assert.equal(window.openProxySettings, replacement, 'claim 后 classic 写方必须经 impl.set 转发');
-  } finally {
-    window.openProxySettings = original;
-  }
+test('proxy-overlay：openProxySettings 只作命名导出（零桥键），状态收敛为模块私有', () => {
+  assert.equal(typeof proxyOverlayModule.openProxySettings, 'function');
+  // 唯一消费方 app-ui 的设置菜单按钮改为具名 import，窗口上不再有该键
+  assert.equal(typeof window.openProxySettings, 'undefined');
   // 私有 helper 与面板数据不造桥
   assert.equal('closeProxySettings' in window, false);
   assert.equal('renderProxyOverlay' in window, false);

@@ -893,7 +893,6 @@ export function getWorkspaceBlockData(agent, blockId) {
 //   ensurePhProjectEntitiesLoaded   ← classic sidebar-render
 //   getPhBrowsingTarget             ← classic app-main
 //   getPhSessionOwnershipParams     ← classic sidebar-render
-//   canEnterWorkspaceChat           ← classic app-ui
 //   getAgentWorkspaceState          ← classic app-main / app-ui / claw-host / sidebar-render
 //   updateAgentRecord               ← classic app-main
 // 已注销的桥键（classic 消费方归零，消费方全部为 ESM 直接 import）：
@@ -908,7 +907,8 @@ export function getWorkspaceBlockData(agent, blockId) {
 //   getPhDirectoryNavigationList / getWorkspaceFormStorageKey / getWorkspaceBlockData /
 //   updateAgentWorkspaceState 等）。
 // 无桥（唯一消费已改 import）：setPhBrowsingTarget / clearPhBrowsingTarget /
-//   getProjectLocalHostAgentId；phDirIdOf / normalizePhProjectEntity / 比较与活动时间 helper
+//   getProjectLocalHostAgentId / canEnterWorkspaceChat（app-ui / workspace-blocks
+//   具名 import）；phDirIdOf / normalizePhProjectEntity / 比较与活动时间 helper
 //   为模块私有。
 // 注销条件：上列剩余 classic 消费方迁移后删除对应 defineKey 并下调桥债基线。
 const bridgeApi = {
@@ -917,7 +917,6 @@ const bridgeApi = {
   ensurePhProjectEntitiesLoaded,
   getPhBrowsingTarget,
   getPhSessionOwnershipParams,
-  canEnterWorkspaceChat,
   getAgentWorkspaceState,
   updateAgentRecord,
 };
@@ -930,7 +929,6 @@ window.KernelState.defineKey('project-data', 'resolveSidebarChildProjectGroup', 
 window.KernelState.defineKey('project-data', 'ensurePhProjectEntitiesLoaded', ensurePhProjectEntitiesLoaded);
 window.KernelState.defineKey('project-data', 'getPhBrowsingTarget', getPhBrowsingTarget);
 window.KernelState.defineKey('project-data', 'getPhSessionOwnershipParams', getPhSessionOwnershipParams);
-window.KernelState.defineKey('project-data', 'canEnterWorkspaceChat', canEnterWorkspaceChat);
 window.KernelState.defineKey('project-data', 'getAgentWorkspaceState', getAgentWorkspaceState);
 window.KernelState.defineKey('project-data', 'updateAgentRecord', updateAgentRecord);
 window.KernelState.claim('project-data', {
