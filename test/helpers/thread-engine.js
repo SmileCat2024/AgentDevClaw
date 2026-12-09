@@ -131,6 +131,13 @@ export async function withThreadEngineCase({ fixtures = {}, fetch: fetchImpl, th
   }, async ({ c, requests }) => {
     // 基座已求值过该模块：同一 case 图内重复 load 拿到同一实例。
     const engine = await c.load(THREAD_ENGINE);
+    // 会话身份函数（viewer 绑定读写 / 会话推导）只经 identity 模块导出消费，窗口上
+    // 没有桥键；用例的 classic 切片与驱动串按裸名调用，这里注入同一份模块实现。
+    const identity = await c.load('public/src/modules/identity.js');
+    for (const name of ['setViewerSessionBinding', 'getViewerSessionBinding',
+      'getRuntimeWorkspaceSessionId', '_deriveRuntimeSessionIdFromAgents', 'getRuntimeContextKey']) {
+      c.expose(name, identity[name]);
+    }
     return probe({ c, ctx: c.window, engine, requests });
   });
 }

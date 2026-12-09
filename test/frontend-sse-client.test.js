@@ -310,8 +310,8 @@ async function withSseCase(opts, fn) {
     c.window.ClawFW.forceFullPollOnce = () => c.window.__sinkForceFullPoll();
     // 刷新引擎（P4 T3 起是真实 ESM）：交互域在装载期取它的窄宿主，必须先入图。
     await c.load(THREAD_STORE);
-    // 回退 / 压缩域状态键注册壳（已迁 ESM，P4 T2）：真实 import，桥键由模块自身注册。
-    await c.load('public/src/modules/rollback-dialog.js');
+    // 回退 / 压缩域状态 owner（零桥键，ESM）：消费方直读模块导出。
+    await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');
     // 刷新引擎（thread-store）先于交互域进入同一张图：交互域在装载期取它的窄宿主。
     await c.load('public/src/modules/thread-store.js');
     // 输入面实现（P4 输入面批次）：排队投影经 window 直调 rebindQueueProjectionForRuntime

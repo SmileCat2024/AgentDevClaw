@@ -125,6 +125,9 @@ async function withHeaderSandbox(fn) {
   }, async (c) => {
     // 首屏链两件（P4 L1 已迁 ESM）：模块相装载，classic 侧经桥键调用同名入口。
     await c.load('public/src/modules/todo-plan.js');
+    // 提交边界不再上桥：把真实模块导出注入沙箱，用例的驱动串按生产调用形态使用。
+    const commitHost = await c.load('public/src/modules/session-view-commit-host.js');
+    c.expose('commitSessionViewPatch', commitHost.commitSessionViewPatch);
     const contextBar = await c.load('public/src/modules/chat-context-bar.js');
     await c.load(OVERVIEW_DATA);
     return fn({ ctx: c.window, contextBar, bar: getEl('chat-context-bar'), titleEl: getEl('current-agent-name') });

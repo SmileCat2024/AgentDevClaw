@@ -23,7 +23,8 @@
  *     快照缓存）不跨用例残留，用例体经 createConvergenceSandbox() 取当前用例的
  *     沙箱外观。
  *   - 排队事件走真实公开入口：bootSseClient() + MockEventSource 的 queued-inputs 帧；
- *     选择卡与回退动作走真实分发器动作（choice.*）与 window.requestRollbackEdit。
+ *     选择卡与回退动作走真实分发器动作（choice.*）与 rollback-dialog-runtime 的
+ *     requestRollbackEdit 具名导出。
  */
 
 import fs from 'node:fs';
@@ -500,11 +501,8 @@ function convergenceCaseOptions() {
         currentInputRequests: [],
         readOnlyMode: false,
         followLatestEnabled: false,
-        _rollbackDialogOpen: false,
-        _partialCompactInFlight: false,
-        _partialCompactRuntimeId: null,
-        _partialCompactContextKey: null,
-        _compactTimerInterval: null,
+        // 回退 / 压缩域状态不播种：owner 是 p2-w2-3b-rollback-domain（零桥键），
+        // 测试基座在它进图后把同名属性接成模块读写代理。
         _agentCallActive: new Map(),
         // 语音域（默认无录音）
         _voiceRecording: false,
@@ -709,10 +707,10 @@ function it(name, body) {
       const orchestration = await c.load('public/src/modules/orchestration-state.js');
       orchestration.setCurrentRuntimeAgentId('agent-1');
       assert.equal(c.read('currentRuntimeAgentId'), 'agent-1', '焦点 runtime 经真实 setter 生效');
-      // 输入面渲染器已迁 ESM（P4 T2）：回退 / 压缩域注册壳先求值（状态键窗口
-      // 访问器 + owner claim），再真实 import 渲染入口；入口注入沙箱后，用例的
-      // 经典驱动面 ctx.run('renderInputRequests(...)') 与生产入口名保持一致。
-      await c.load('public/src/modules/rollback-dialog.js');
+      // 回退 / 压缩域状态 owner（零桥键）先入图：测试基座随即把状态键接成模块读写
+      // 代理；入口注入沙箱后，用例的经典驱动面 ctx.run('renderInputRequests(...)')
+      // 与生产入口名保持一致。
+      await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');
       // 输入面实现（P4 输入面批次起是 ESM）：模式判定 / 常驻渲染 / 提交与打断
       // 入口 / 交互面守卫的桥键全部由它注册，必须在渲染入口调用前就位。
       await c.load('public/src/modules/persistent-input.js');
@@ -729,8 +727,8 @@ function it(name, body) {
       // 选择卡谓词/渲染在生产里就是这两个模块，classic 消费方经桥键取用谓词。
       const inputActions = await c.load('public/src/modules/input-actions.js');
       const choiceInput = await c.load('public/src/modules/choice-input.js');
-      // 回退对话框与运行期编排（原 rollback-dialog.js 的 ESM 部分）
-      await c.load('public/src/modules/rollback-dialog-runtime.js');
+      // 回退对话框与运行期编排
+      const rollbackRuntime = await c.load('public/src/modules/rollback-dialog-runtime.js');
       // 渲染域（P4 T2 迁出）：回显 / 对账的真实实现，回显用例经它驱动。
       const chatRenderer = await c.load('public/src/modules/chat-renderer.js');
       const sse = await c.load('public/src/modules/sse-client.js');
@@ -739,6 +737,9 @@ function it(name, body) {
       if (source) source.emit('hello', { hello: true });
       currentConvergence = createCaseApi(c, state, sse, net, inputActions, choiceInput);
       currentConvergence.chatRenderer = chatRenderer;
+      // 「编辑此轮」入口：生产里是 chat-renderer 的 `chat.rollbackEdit` 动作按具名
+      // import 调用，零桥键（窗口上没有 requestRollbackEdit）。
+      currentConvergence.openRollbackEdit = (index) => rollbackRuntime.requestRollbackEdit(index);
       try {
         await body();
       } finally {
@@ -1037,17 +1038,18 @@ describe('contract §8 event->display mapping after convergence (ticket 037)', (
     ), null, 'interactive surface takeover removes both queued and thread-staged bubbles');
   });
 
-  it('rollback dialog renders on the interactive surface without destroying the composer', () => {
+  it('rollback dialog renders on the interactive surface without destroying the composer', async () => {
     const ctx = createConvergenceSandbox();
     ctx.run('renderInputRequests([])');
     const composer = ctx.run("document.getElementById('input-persistent')");
     assert.ok(composer, 'persistent composer is mounted before the dialog opens');
 
-    // 真实入口：回退动作 lease 在场时点击「编辑此轮」= window.requestRollbackEdit。
+    // 真实入口：回退动作 lease 在场时点击「编辑此轮」= chat.rollbackEdit 动作调用的
+    // requestRollbackEdit（具名 import，不经 window）。
     ctx.run(`currentMessages = [{ role: 'user', turn: 0, content: 'draft me' }];
       applySessionViewPatch({ inputRequests: [{ requestId: 'rb-lease',
         actions: [{ id: 'rollback_to_call', data: { availableCallIndices: [0] } }] }] });`);
-    ctx.run('window.requestRollbackEdit(0)');
+    await ctx.openRollbackEdit(0);
 
     // 渲染目标：独立交互面容器（与 Ask User 同款），输入槽不被占据、不清空
     assert.ok(ctx.run("document.getElementById('choice-input-container').children[0]"),
@@ -2232,7 +2234,7 @@ const FILES_OUTSIDE_RENDERER = [
   'public/src/modules/rollback-dialog-runtime.js',
   'public/src/modules/input-helpers.js',
   'public/src/modules/persistent-input.js',
-  'public/src/modules/rollback-dialog.js',
+  'public/src/modules/p2-w2-3b-rollback-domain.js',
   'public/src/modules/runtime-status.js',
   'public/src/modules/workspace-actions.js',
   'public/src/modules/session-view-state.js',
@@ -2421,7 +2423,7 @@ describe('ordinary text lease updates leave the persistent composer untouched', 
       && entry.url.startsWith('/api/agents/'));
 
     // 「编辑此轮」→ 对话框 → 确认「回退」
-    ctx.run('window.requestRollbackEdit(0)');
+    await ctx.openRollbackEdit(0);
     const confirm = ctx.run(`document.getElementById('choice-input-container').children[0]
       .querySelector('[data-mode="rollback"]')`);
     await confirm.dispatch('click');

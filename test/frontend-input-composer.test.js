@@ -299,12 +299,8 @@ function buildInputGlobals(doc, state, getRuntimeAgentId) {
     currentLanguage: 'zh',
     currentRuntimeAgentId: 'agent-1',
     readOnlyMode: false,
-    // 回退 / 压缩域状态键（P4 T2）：注册壳 rollback-dialog.js 在用例体首段真实
-    // import（defineKey + owner claim），不再由夹具以同名全局播种。
-    _rollbackDialogOpen: false,
-    _partialCompactInFlight: false,
-    _partialCompactRuntimeId: null,
-    _compactTimerInterval: null,
+    // 回退 / 压缩域状态：owner 是 p2-w2-3b-rollback-domain（零桥键），测试基座的
+    // 状态域通道在 owner 进图后把同名属性接成模块读写代理，夹具不再播种。
     currentInputRequests: state.requests,
     // 语音域（默认无录音）
     _voiceRecording: false,
@@ -529,10 +525,10 @@ function withInputEsmCase(options, fn) {
       ...(typeof globals === 'function' ? globals(state) : globals),
     }).filter(([, value]) => value !== undefined)),
   }, async (c) => {
-    // 输入面渲染器已迁 ESM（P4 T2）：回退 / 压缩域注册壳先求值（状态键 window
-    // 访问器 + owner claim），再真实 import 渲染入口。渲染入口经 c.expose 注入
-    // 沙箱，让用例的经典驱动面（ctx.run）与生产入口名一致。
-    await c.load('public/src/modules/rollback-dialog.js');
+    // 回退 / 压缩域状态 owner（零桥键）：先入图，测试基座随即把状态键接成模块读写
+    // 代理；渲染入口经 c.expose 注入沙箱，让用例的经典驱动面（ctx.run）与生产入口名
+    // 一致。
+    await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');
     // 输入面实现（P4 输入面批次起是 ESM）：composer 组件 + 常驻输入组件的桥键
     // （模式判定 / 草稿 / 渲染入口）必须先于渲染入口的调用就位。
     await c.load('public/src/modules/persistent-input.js');

@@ -1051,7 +1051,7 @@ function createPollCycleHost() {
 
 // ── Input helpers (rollback/process/submit) → modules/input-helpers.js (Phase B-5, 2026-07-04) ──
 
-// ── Partial Compact / Rollback Dialog → modules/rollback-dialog.js (Phase A-6, 2026-07-03) ──
+// ── Partial Compact / Rollback Dialog → modules/rollback-dialog-runtime.js（编排）/ p2-w2-3b-rollback-domain.js（状态与记账）──
 
 // ── Chat Message Rendering → modules/chat-renderer.js (Phase D, 2026-07-05) ──
 

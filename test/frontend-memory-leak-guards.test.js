@@ -261,6 +261,9 @@ async function createEvictionSandbox(fn) {
     },
   }, async (c) => {
     const viewport = await c.load('public/src/modules/chat-viewport.js');
+    // 会话身份绑定不再上桥：用例按生产调用形态使用 identity 的命名导出。
+    const identity = await c.load('public/src/modules/identity.js');
+    c.expose('setViewerSessionBinding', identity.setViewerSessionBinding);
     // 跟随开关是 app-core 的模块绑定：经它自家的 chatSurface 宿主面写（ESM 消费方同一入口）。
     c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
     return fn({ c, viewport, run: (expr) => c.read(expr) });

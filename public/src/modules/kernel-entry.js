@@ -131,7 +131,6 @@ import './input-composer.js'; // 会话草稿缓存 + 模式判定 + composer �
 import './persistent-input.js'; // 常驻输入框 / 队列提交 / 图片附件；桥 input-queue / input-call-elapsed / persistent-input-api
 
 // ── T2 渲染层：聊天滚动与输入薄壳（T3 批次三）──
-import './rollback-dialog.js'; // 部分压缩状态键注册壳（owner/claim 在 p2-w2-3b-rollback-domain）
 import './chat-scroll.js'; // 滚轮归一化 / 跟随判定；零桥键（纯函数与容器监听）
 import './input-helpers.js'; // 桥 updateChatProcessToggle ← app-ui
 import './input-render.js'; // 桥 notifyInputSurfaceChanged ← session-view-state / app-ui / persistent-input

@@ -340,6 +340,16 @@ export const ESM_STATE_DOMAINS = {
       currentTodoPlan: { read: 'currentTodoPlan', write: 'setCurrentTodoPlan' },
     },
   },
+  'rollback-dialog': {
+    module: 'public/src/modules/p2-w2-3b-rollback-domain.js',
+    keys: {
+      _rollbackDialogOpen: { read: 'rollbackDialogOpen', write: 'setRollbackDialogOpen' },
+      _partialCompactInFlight: { read: 'partialCompactInFlight', write: 'setPartialCompactInFlight' },
+      _partialCompactRuntimeId: { read: 'partialCompactRuntimeId', write: 'setPartialCompactRuntimeId' },
+      _partialCompactContextKey: { read: 'partialCompactContextKey', write: 'setPartialCompactContextKey' },
+      _compactTimerInterval: { read: 'compactTimerInterval', write: 'setCompactTimerInterval' },
+    },
+  },
   'render-entry': {
     module: 'public/src/modules/render-entry-state.js',
     keys: {

@@ -59,9 +59,9 @@ import { recapPendingTrigger, setRecapPendingTrigger } from './p2-w2-3a-recap-st
 // ─── 运行时状态变量 ───
 
 // 三个跨文件状态键的 owner 在 p2-w2-2-runtime-status-owner（上面 import 的活绑定）。
-// 注册行留在原位：桥键值域与初值（true / null / null）与撤桥前一致；owner 先
-// claim、这里再 defineKey 时，KernelState 会把初值经 impl.set 送入域模块（同值，
-// 无双存储）。初值语义见 kernel-state.js 头注释。
+// 仍在桥上的两键注册行留在原位：初值（true / null）由本文件声明；owner 先 claim、
+// 这里再 defineKey 时，KernelState 会把初值经 impl.set 送入域模块（同值，无双
+// 存储）。初值语义见 kernel-state.js 头注释。
 window.KernelState.defineKey('runtime-status', 'currentRuntimeConnected', true);
 window.KernelState.defineKey('runtime-status', 'lastNotificationStatusPayload', null);
 const _runtimeStatusMemory = new Map();
@@ -94,7 +94,6 @@ export function acceptExecutionObservation(payload, runtimeId) {
 // 线程条目的页面内形状缓存（createdAt / 项目归属锚）。仅测试消费其重置语义，
 // 故作命名导出、不上桥（生产读写全部在本文件内）。
 export const _threadSidebarEntries = new Map();
-window.KernelState.defineKey('runtime-status', '_lastRenderedNotificationRuntime', null);
 let _notificationClockTimer = null;
 let _contextGuardToastKey = '';
 const _contextGuardPageLoadedAt = Date.now();

@@ -337,19 +337,15 @@ async function withRollbackCase(options, fn) {
       'isInterruptSuppressed', 'clearInterruptSuppression']) {
       c.window[name] = interruptOwner[name];
     }
-    // 状态键注册壳（ESM 相）：先注册，owner 随后在本文件 import 链里 claim 吸收。
-    await c.load('public/src/modules/rollback-dialog.js');
-    await c.load('public/src/modules/rollback-dialog-runtime.js');
+    const rollbackRuntime = await c.load('public/src/modules/rollback-dialog-runtime.js');
     const runtimeStatus = await c.load('public/src/modules/p2-w2-2-runtime-status-owner.js');
     runtimeStatus.setLastNotificationStatusPayload({ stopTarget: { scope: 'session:a', epoch: 1, turnId: 'turn-a' } });
-    // 压缩状态 owner：`_partialCompactContextKey` 桥键已注销（唯一消费方改 import），
-    // 该键的断言直读 owner 活绑定。
+    // 压缩状态 owner：五个状态键都不上桥（唯一消费方改 import），断言直读 owner 导出的
+    // 活绑定与 setter。
     const rollbackDomain = await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');
-    // 显式 window 调用不等于永久外部协议：入口按配方经 KernelState 桥注册
-    // （访问器 + 可写转发），而不是散装 window 赋值。
-    const rollbackEditDescriptor = Object.getOwnPropertyDescriptor(c.window, 'requestRollbackEdit');
-    assert.equal(typeof rollbackEditDescriptor?.get, 'function', '回退编辑入口已上桥');
-    assert.equal(typeof rollbackEditDescriptor?.set, 'function', '桥键保持可写转发');
+    // 回退编辑入口零桥键：唯一消费方是 chat-renderer 的 `chat.rollbackEdit` 分发动作，
+    // 走具名 import；对话框经 owner 导出的同一实现打开。
+    assert.equal(typeof c.window.requestRollbackEdit, 'undefined', '回退编辑入口不上桥');
     const actions = await c.load('public/src/modules/input-actions.js');
     const interrupt = await c.load('public/src/modules/call-interrupt-host.js');
     // ClawToast 已是 ESM 依赖：替换真实对象的 show 接口观察通知（同一实例）。
@@ -369,7 +365,7 @@ async function withRollbackCase(options, fn) {
         /** 生产写入口：会话视图状态的真源是 session-view-storage 模块。 */
         setRequests: (requests) => { storage.setCurrentInputRequests(requests); },
         setMessages: (messages) => { storage.setCurrentMessages(messages); },
-        openDialog: () => c.read('window.requestRollbackEdit(0)'),
+        openDialog: () => rollbackRuntime.requestRollbackEdit(0),
         /** 在 mock 时钟上安排一个真实定时器（如 lease 迟到的时刻）。 */
         timer: (ms, handler) => setTimeout(handler, ms),
         /** 推进 mock 时钟并让等待链的微任务续体跑完。 */
@@ -632,9 +628,9 @@ describe('runtime-mode confirm path (interrupt then wait for the next lease)', (
       assert.equal(submits[0].input.actionId, 'compact_from_call');
       assert.equal(submits[0].input.payload.callIndex, 0);
       // 压缩标志与 patch 在提交前落地（渲染据此进入 compacting 模式）
-      assert.equal(c.read('_partialCompactInFlight'), true);
+      assert.equal(rollbackDomain.partialCompactInFlight, true);
       assert.equal(rollbackDomain.partialCompactContextKey, 'test-session',
-        '压缩上下文键写入 owner（桥键已注销，消费方直读活绑定）');
+        '压缩上下文键写入 owner（零桥键，消费方直读活绑定）');
       assert.equal(c.read('JSON.stringify(currentInputRequests)'), '[]',
         '压缩动作乐观清空输入请求（patch 门写入）');
     });
