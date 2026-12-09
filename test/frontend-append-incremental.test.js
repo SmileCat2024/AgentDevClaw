@@ -26,8 +26,8 @@
  * withP2EsmCase 的 `c.load` 真实 import（refreshMeasuredChatRows /
  * applyProcessDistance / setProcessWindowingDisabled 就是生产入口）；
  * classic 侧按 index.html 真实加载序跑 action-dispatcher → i18n → app-core →
- * chat-viewport → input-helpers → chat-renderer，两个 ESM 域的 classic 消费面
- * 由生产兼容桥 p2-w2-1-chat-windowing-host 提供。原用例对 `_rowCache` /
+ * chat-viewport → input-helpers → chat-renderer；窗口域已无兼容桥，classic
+ * 调用方直接 import 命名导出。原用例对 `_rowCache` /
  * `_cachedRows` 的内部身份断言改写为同一语义的公开观测：旧行零重扫 = 缓存
  * 复用，DOM 重建后每行重扫 = 全量回退。
  *
@@ -46,7 +46,6 @@ import { prepareClassicSandbox } from './p2-classic-hosts.js';
 
 const LAZY_TOOL_CONTENT = 'public/src/modules/lazy-tool-content.js';
 const ROW_VISIBILITY = 'public/src/modules/chat-row-visibility.js';
-const WINDOWING_HOST = 'public/src/modules/p2-w2-1-chat-windowing-host.js';
 
 const VIEW_H = 800;
 
@@ -368,8 +367,7 @@ async function withHarness(options, fn) {
     storage.setToolRenderConfigs({});
     storage.setCurrentInputRequests([]);
     await c.injectState('render-entry', '_lastRenderedChatSig', '');
-    // 生产兼容桥 + ESM 域（窗口函数与整行实测窗口）。
-    await c.load(WINDOWING_HOST);
+    // ESM 域：窗口函数与整行实测窗口（命名导出，不经兼容桥）。
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
     await c.load('public/src/modules/input-actions.js');
     await c.load('public/src/modules/chat-process-visibility.js');

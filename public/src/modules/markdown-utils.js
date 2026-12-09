@@ -702,11 +702,11 @@ function enhanceMathInElement(root) {
 // （app-core / app-ui / app-main / sidebar-render / runtime-status 与悬置域），
 // ESM 侧还有 persistent-input / input-render / claw-host 经 window.escapeHtml 取用。
 // renderer 不注册：它原来的唯一读点就是本模块求值期（原 classic bootstrap 造桥），
-// 合并后消费面归零，随本批注销。
+// 合并后消费面归零，随本批注销。enhanceMarkdownTables 由 chat-renderer 具名 import，
+// 不上桥。
 const bridgeState = {
   escapeHtml,
   renderMarkdown,
-  enhanceMarkdownTables,
   enhanceMathInElement,
   splitMarkdownBlocks,
   isEditableMarkdownBlock,
@@ -714,7 +714,6 @@ const bridgeState = {
 };
 window.KernelState.defineKey('markdown-utils', 'escapeHtml', escapeHtml);
 window.KernelState.defineKey('markdown-utils', 'renderMarkdown', renderMarkdown);
-window.KernelState.defineKey('markdown-utils', 'enhanceMarkdownTables', enhanceMarkdownTables);
 window.KernelState.defineKey('markdown-utils', 'enhanceMathInElement', enhanceMathInElement);
 window.KernelState.defineKey('markdown-utils', 'splitMarkdownBlocks', splitMarkdownBlocks);
 window.KernelState.defineKey('markdown-utils', 'isEditableMarkdownBlock', isEditableMarkdownBlock);

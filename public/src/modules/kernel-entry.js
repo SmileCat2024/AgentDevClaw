@@ -160,9 +160,6 @@ import './p2-debug-small-bootstrap.js'; // 调试小批：装配预检 / MCP 面
 import './p2-w2-11-debug-deep-bootstrap.js'; // 第二波 11：调试总览面板
 
 // ── 2. 生产兼容桥 / 状态 owner 宿主（批次交付时未附入口文件） ──
-// p2-w2-1：process 窗口分级与整行实测窗口的 classic 消费面桥键（实现模块可重装，
-// 注册只在此处发生一次，见文件头注）。
-import './p2-w2-1-chat-windowing-host.js';
 // p2-w2-2：runtime-status 域三个跨文件可变状态键的 owner（初值由 classic
 // runtime-status.js 在原声明位置注册，这里 claim 吸收）。
 import './p2-w2-2-runtime-status-owner.js';

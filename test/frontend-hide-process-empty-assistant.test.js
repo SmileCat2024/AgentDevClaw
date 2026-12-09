@@ -12,9 +12,9 @@
  *
  * 装载路线（P2）：classic 侧按 index.html 真实加载序跑 action-dispatcher →
  * i18n → app-core → chat-viewport → input-helpers → chat-renderer（同名全局函数就是生产入口，
- * 经 `c.read` 调用）；lazy-tool-content / chat-row-visibility 已迁 ESM，经
- * `c.load` 真实 import，classic 消费面由生产兼容桥 p2-w2-1-chat-windowing-host
- * 提供。过程可见性状态经 app-core 的 chatSurface host 读写（既有 seam）。
+ * 经 `c.read` 调用）；lazy-tool-content / chat-row-visibility / 过程可见性都已迁
+ * ESM，经 `c.load` 取命名导出直接调用。过程可见性状态经 app-core 的 chatSurface
+ * host 读写（既有 seam）。
  */
 
 import { test } from 'node:test';
@@ -263,10 +263,9 @@ async function withHarness({ messages } = {}, fn) {
     await c.injectState('session-view-storage', 'currentInputRequests', []);
     await c.injectState('render-entry', '_lastRenderedChatSig', '');
     c.window.renderCurrentMainView = () => { counters.fullRenders += 1; };
-    await c.load('public/src/modules/p2-w2-1-chat-windowing-host.js');
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
     await c.load('public/src/modules/input-actions.js');
-    await c.load('public/src/modules/chat-process-visibility.js');
+    const processVisibility = await c.load('public/src/modules/chat-process-visibility.js');
     const mod = await c.load(LAZY_TOOL_CONTENT);
     mod.setProcessWindowingDisabled(true);
     return fn(Object.assign(rig, {
@@ -274,7 +273,7 @@ async function withHarness({ messages } = {}, fn) {
       messages: () => storage.currentMessages,
       setMessages: (value) => { storage.setCurrentMessages(value); },
       fullRenders: () => counters.fullRenders,
-      applyProcessState: () => c.read('applyConversationProcessState(container)'),
+      applyProcessState: () => processVisibility.applyConversationProcessState(rig.container),
       append: (messageIndex, startIndex) => c.read(`appendNewMessages([currentMessages[${messageIndex}]], ${startIndex})`),
       updateLast: () => c.read('updateLastMessage(currentMessages[currentMessages.length - 1])'),
       setProcessWindowingDisabled: (value) => mod.setProcessWindowingDisabled(value),

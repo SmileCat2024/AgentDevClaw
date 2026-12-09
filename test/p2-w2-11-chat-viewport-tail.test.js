@@ -375,7 +375,7 @@ test('模块相首屏链建立真实观察者 / 结算 / 跟随状态', async ()
     assert.ok(resizeObserver, 'ResizeObserver 已建立');
     // 模块在求值期经 document.getElementById 等价重建 container（同一节点）
     assert.deepEqual(mutationObserver.targets, [fixture.container], '变异观察容器');
-    assert.equal(mutationObserver.targets[0], c.read('container'), '模块的 container 与 app-core 顶层 const 是同一节点');
+    assert.equal(mutationObserver.targets[0], fixture.container, '模块观察的就是夹具注入的聊天容器');
     assert.ok(resizeObserver.targets.includes(fixture.container), '尺寸观察容器');
     assert.ok(resizeObserver.targets.includes(fixture.inputHost), '尺寸观察输入容器');
 
@@ -421,7 +421,7 @@ test('模块相首屏链建立真实观察者 / 结算 / 跟随状态', async ()
     // 状态 owner 仍是 app-core（chatSurface 双向转发），模块按读写实时取用
     const { domRefs } = await c.load(BOOTSTRAP_DOM);
     const { chatSurface } = await c.load(BOOTSTRAP_CHAT_SURFACE);
-    assert.equal(domRefs.container, c.read('container'), 'domRefs 持有 app-core 顶层 const 引用');
+    assert.equal(domRefs.container, fixture.container, 'domRefs 持有夹具注入的聊天容器（唯一 owner，模块求值期查询）');
     assert.throws(() => { domRefs.container = null; }, TypeError,
       'const 引用只读：ESM 侧改不动唯一 owner');
     assert.equal(chatSurface.followLatestEnabled, true);
@@ -431,12 +431,14 @@ test('模块相首屏链建立真实观察者 / 结算 / 跟随状态', async ()
     c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = true;
     assert.equal(chatSurface.followLatestEnabled, true, '另一个工厂实例的写点对 ESM 立即可见');
 
-    // 兼容面：桥键转发到模块导出（classic 与清单外 ESM 消费方的晚绑定协议）
+    // 兼容面：仍有 classic 消费方的入口上桥，与模块导出同一实现；
+    // 只被具名 import 消费的入口（如 getToggleButtonLabel）不下桥。
     assert.equal(c.window.notifyChatViewportMutation, viewport.notifyChatViewportMutation);
     assert.equal(c.window.runWithSuppressedChatViewportObservers, viewport.runWithSuppressedChatViewportObservers);
     assert.equal(c.window.registerManualScrollIntent, viewport.registerManualScrollIntent);
     assert.equal(c.window.requestFollowLatest, viewport.requestFollowLatest);
-    assert.equal(c.window.getToggleButtonLabel, viewport.getToggleButtonLabel);
+    assert.equal(typeof viewport.getToggleButtonLabel, 'function', 'getToggleButtonLabel 仍是命名导出');
+    assert.equal(c.read('typeof window.getToggleButtonLabel'), 'undefined', 'getToggleButtonLabel 不上桥');
     // classic 侧裸调用（app-ui 的形态）与模块调用命中同一实现
     const tokenBefore = chatSurface.chatViewportSettlementToken;
     c.read('notifyChatViewportMutation({ reason: "compat", shouldFollow: false, preserveTop: null, allowChase: false, preferSmooth: false, forceSnap: false })');

@@ -78,11 +78,11 @@ test('classic 时点可用：工厂在 classic 解析后即可调用，初值与
 
   assert.equal(typeof ctx.createP2BootstrapChatSurfaceHost, 'function');
 
-  // DOM 引用已迁 dom-refs.js（P4 T1）：owner 在模块相，classic 侧只剩两个桥键。
+  // DOM 引用已迁 dom-refs.js（P4 T1）：owner 在模块相，消费方一律 import 适配模块。
   const { domRefs: dom } = await importAdapters(c, ['dom']);
   assert.equal(Object.isFrozen(dom), true);
-  assert.equal(dom.container, ctx.run('window.container'));
-  assert.equal(dom.currentAgentTitle, ctx.run('window.currentAgentTitle'));
+  assert.equal(typeof dom.container.querySelector, 'function');
+  assert.equal(typeof dom.currentAgentTitle, 'object');
   for (const key of ['featurePanelBody', 'followLatestButton', 'projectDocsetSheet', 'ctxMenu']) {
     assert.equal(typeof dom[key].querySelector, 'function', `domRefs.${key} 缺失`);
   }
@@ -178,7 +178,7 @@ test('const 只读语义：无可写入口的键在 ESM strict 下写入抛 Type
     // 常量字符串
     assert.throws(() => { adapters.chatSurface.CHAT_PROCESS_VISIBILITY_KEY = 'x'; }, TypeError);
     // 引用未被破坏
-    assert.equal(adapters.domRefs.container, ctx.run('window.container'));
+    assert.equal(typeof adapters.domRefs.container.querySelector, 'function');
     assert.equal(adapters.callActivity._agentCallActive, ctx.__esmDomain.appCore._agentCallActive);
   }
 }));

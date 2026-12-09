@@ -26,14 +26,13 @@
  * 顶层 `featurePanelBody.addEventListener` 的两个监听器只在用户交互时触发，
  * 加载相 → 模块相等价。因此注册相位取模块求值相。
  *
- * 桥键（domain `todo-plan`，classic 消费方尚未迁移）：
- *   - `getEmptyTodoPlan`      ← app-ui / app-core / app-main / session-view-state
- *   - `normalizeTodoPlan`     ← app-main（createMetadataCommitHost 适配器）
+ * 桥键（domain `todo-plan`，仍经 window 取用的入口）：
+ *   - `getEmptyTodoPlan`      ← app-core / app-main / session-view-state / agent-data-loader
  *   - `getTodoPlanSignature`  ← app-core / app-main
  *   - `setCurrentTodoPlan`    ← session-view-state（applySessionViewPatch 提交计划）
  *   - `updatePlanBadge`       ← app-core / app-main / agent-data-loader
- *   - `renderPlanPanel`       ← app-ui（'plan' 面板注册闭包）
- *   注销条件：上述 classic 消费方迁 ESM 并改为 import。
+ *   `normalizeTodoPlan` 已由 app-main 具名 import，`renderPlanPanel` 已由 app-ui 具名
+ *   import，两者不上桥。
  *   `isPlanTaskKind` / `getTaskKindLabel` / `getTodoStatusLabel` /
  *   `getTerminalRuns` / `renderPlanFoldButton` / `renderPlanTaskList` /
  *   `renderPlanTask` / `sendTodoControl` 生产消费面为零（仅测试经 import 使用），
@@ -404,19 +403,15 @@ featurePanelBody.addEventListener('click', (e) => {
 
 const bridgeValues = {
   getEmptyTodoPlan,
-  normalizeTodoPlan,
   getTodoPlanSignature,
   setCurrentTodoPlan,
   updatePlanBadge,
-  renderPlanPanel,
 };
 
 window.KernelState.defineKey('todo-plan', 'getEmptyTodoPlan', getEmptyTodoPlan);
-window.KernelState.defineKey('todo-plan', 'normalizeTodoPlan', normalizeTodoPlan);
 window.KernelState.defineKey('todo-plan', 'getTodoPlanSignature', getTodoPlanSignature);
 window.KernelState.defineKey('todo-plan', 'setCurrentTodoPlan', setCurrentTodoPlan);
 window.KernelState.defineKey('todo-plan', 'updatePlanBadge', updatePlanBadge);
-window.KernelState.defineKey('todo-plan', 'renderPlanPanel', renderPlanPanel);
 window.KernelState.claim('todo-plan', {
   get(key) {
     return bridgeValues[key];

@@ -11,8 +11,8 @@
  * 装载路线（P2）：classic 按 index.html 真实顺序执行（action-dispatcher →
  * i18n → app-core → chat-viewport → input-helpers → chat-renderer），断言直接
  * 调用它们的生产入口（顶层函数声明 = window 上的同名函数）；lazy-tool-content
- * / chat-row-visibility 已迁 ESM，经 withP2EsmCase 的 `c.load` 真实 import，
- * classic 消费面由生产兼容桥 p2-w2-1-chat-windowing-host 提供。
+ * / chat-row-visibility 已迁 ESM，经 withP2EsmCase 的 `c.load` 真实 import；
+ * 窗口域已无兼容桥，classic 调用方直接 import 命名导出。
  *
  * 关于 i18n 桩：本文件钉的是 category → i18n key 的档位映射（getErrorCategoryLabel）
  * 与组头用例的 key/计数占位，而不是译文。真实 i18n 装载后把 `t` 显式覆写为
@@ -233,7 +233,6 @@ async function withHarness({ messages } = {}, fn) {
     // 故把 t 显式覆写为恒等桩，避免断言被译文改动牵动。这是测试观测选择，
     // 不改变生产装配。
     c.window.t = (key) => key;
-    await c.load('public/src/modules/p2-w2-1-chat-windowing-host.js');
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
     await c.load('public/src/modules/input-actions.js');
     await c.load('public/src/modules/chat-process-visibility.js');

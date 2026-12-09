@@ -357,7 +357,8 @@ const readState = (page) => page.evaluate(() => {
   let viewportKey = null;
   try {
     key = typeof window.getRuntimeContextKey === 'function' ? window.getRuntimeContextKey() : null;
-    viewportKey = typeof window.getChatViewportContextKey === 'function' ? window.getChatViewportContextKey() : null;
+    // 视口上下文键是 chat-viewport 的模块内部实现（既不导出也不挂 window），
+    // 诊断字段无从取值，保持 null；判定仍以缓存键 / 位置差为准。
   } catch { /* 诊断字段，读不到就留空 */ }
   return {
     sessionId: view.identity?.sessionId ?? null,

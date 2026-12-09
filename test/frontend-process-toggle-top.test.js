@@ -9,16 +9,14 @@
  * 装载路线（P2）：lazy-tool-content 与过程显隐编排已迁 ESM，经 withP2EsmCase 的
  * `c.load` 真实 import；classic 侧按 index.html 真实加载序跑 action-dispatcher →
  * i18n → app-core → input-helpers（仅留 updateChatProcessToggle 首屏实现），
- * 窗口函数的 classic 消费面由生产兼容桥 p2-w2-1-chat-windowing-host 提供
- * （与浏览器同一条桥，不在测试里另造转发）。container 引用与过程可见性
- * 仍来自 app-core 的真实 seam。
+ * 窗口分级与过程显隐都是命名导出，夹具直接调用真实现。container 引用与
+ * 过程可见性状态仍来自 app-core 的真实 seam。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { APP_CORE_DOMAIN, prepareEsmModules } from './p2-classic-hosts.js';
 
-const WINDOWING_HOST = 'public/src/modules/p2-w2-1-chat-windowing-host.js';
 const LAZY_TOOL_CONTENT = 'public/src/modules/lazy-tool-content.js';
 
 function createView(roles = ['system', 'system', 'user', 'assistant']) {
@@ -122,19 +120,16 @@ async function withView(roles, fn) {
     // 接成模块访问器，这里只把现场值写进模块。
     await c.injectState('session-view-storage', 'currentMessages',
       rig.rows.map(row => ({ role: row.role, content: row.role })));
-    // 生产兼容桥：input-helpers 的 applyProcessDistance / clearProcessDistance /
-    // precomputeViewportIdx 等 classic 调用经它转发到 ESM 实现。
-    await c.load(WINDOWING_HOST);
-    // 过程显隐（本批迁 ESM，原 input-helpers.js 的非首屏实现）
-    await c.load('public/src/modules/chat-process-visibility.js');
+    // 窗口分级与过程显隐都已迁 ESM：命名导出直接调用，不再有兼容桥。
+    const lazyApi = await c.load(LAZY_TOOL_CONTENT);
+    const processVisibility = await c.load('public/src/modules/chat-process-visibility.js');
     // 显式 window 调用不等于永久外部协议：入口按配方经 KernelState 桥注册
     // （访问器 + 可写转发），而不是散装 window 赋值。
     const toggleDescriptor = Object.getOwnPropertyDescriptor(c.window, 'toggleChatProcessVisibility');
     assert.equal(typeof toggleDescriptor?.get, 'function', '过程显隐入口已上桥');
     assert.equal(typeof toggleDescriptor?.set, 'function', '桥键保持可写转发');
-    const mod = await c.load(LAZY_TOOL_CONTENT);
-    mod.setProcessWindowingDisabled(true);
-    c.read('applyConversationProcessState(container)');
+    lazyApi.setProcessWindowingDisabled(true);
+    processVisibility.applyConversationProcessState(rig.container);
     return fn({
       rows: rig.rows,
       container: rig.container,

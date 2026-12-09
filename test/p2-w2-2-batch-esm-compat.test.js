@@ -22,7 +22,7 @@
  * runWithSuppressedChatViewportObservers）按调用时点显式 window 晚绑定。
  *
  * 钉住三件事：
- *   1. 四个跨文件函数经桥暴露且与命名导出同址、不可枚举、claim 后双向转发；
+ *   1. 仍有 classic 消费方的三个入口经桥暴露且与命名导出同址、不可枚举、claim 后双向转发；
  *   2. 进度表 / owner / DOM 块计数是模块私有状态（无桥键）；
  *   3. 原业务：入表、结果落地即清、终态全清、会话切换复位。
  */
@@ -114,17 +114,20 @@ function resetRuntime(runtimeId = 'rt-a', agentId = 'agent-a', sessionId = 'sess
 
 // ── tool-progress：桥键 + 私有进度状态 ─────────────────────────────────
 
-test('tool-progress：四个跨文件函数经桥暴露，且与命名导出同址', () => {
-  for (const key of ['applyToolProgressNotification', 'clearToolProgressState',
-    'resolveToolProgressForCall', 'syncToolProgressDom']) {
+test('tool-progress：仍有 classic 消费方的三个入口上桥，resolveToolProgressForCall 只作命名导出', () => {
+  for (const key of ['applyToolProgressNotification', 'clearToolProgressState', 'syncToolProgressDom']) {
     assert.equal(typeof toolProgress[key], 'function', `缺少命名导出：${key}`);
     assert.equal(window[key], toolProgress[key], `${key} 的桥键必须指向同一实现`);
     assert.equal(Object.prototype.propertyIsEnumerable.call(window, key), false, `${key} 不得进入枚举面`);
   }
+  // 唯一消费方（runtime-status / chat-renderer）已改具名 import → 不上桥
+  assert.equal(typeof toolProgress.resolveToolProgressForCall, 'function', '命名导出保留');
+  assert.equal(Object.getOwnPropertyDescriptor(window, 'resolveToolProgressForCall'), undefined,
+    'resolveToolProgressForCall 不上桥');
 });
 
 test('tool-progress：claim 之后 classic 写方经 setter 转发进桥值', () => {
-  const key = 'resolveToolProgressForCall';
+  const key = 'syncToolProgressDom';
   const original = window[key];
   const sentinel = () => ({ startedAt: 1, elapsedMs: 1 });
   window[key] = sentinel;

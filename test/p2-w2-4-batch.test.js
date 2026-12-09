@@ -206,14 +206,24 @@ describe('P2-4 兼容桥：仍有 classic 消费方的入口', () => {
     const bridged = [
       'markAutoTitleCandidate', 'findFirstChangedMessageIndex',
       'tryAutoTitleGeneration', 'checkGlobalChoiceAlerts',
+      'getToolDisplayName',
+      'getEmptyOverviewSnapshot',
+      'setCurrentHookInspector', 'setCurrentOverviewSnapshot',
+    ];
+    // 只经具名 import 消费的入口不下桥：message-timeline 五个、template-engine 的
+    // 截断/高亮/模板入口、overview-data 的路径与归一/签名入口。
+    const esmOnly = [
       'attachMessagesTimestamps', 'resolveEchoTimeSeparator', 'formatChatTimestamp',
       'renderTimeSeparatorHtml', 'prependTimeSeparatorHtml',
-      'clearTruncatedHighlightData', 'renderJsonHighlight',
-      'applyTemplate', 'parseToolResult', 'getToolRenderTemplate', 'getToolDisplayName',
-      'shortenSourcePath', 'getHookInspectorSignature', 'getEmptyOverviewSnapshot',
-      'normalizeOverviewSnapshot', 'getOverviewSignature',
-      'normalizeHookInspector', 'setCurrentHookInspector', 'setCurrentOverviewSnapshot',
+      'clearTruncatedHighlightData', 'renderJsonHighlight', 'applyTemplate',
+      'parseToolResult', 'getToolRenderTemplate',
+      'shortenSourcePath', 'getHookInspectorSignature', 'normalizeOverviewSnapshot',
+      'getOverviewSignature', 'normalizeHookInspector',
     ];
+    for (const key of esmOnly) {
+      assert.equal(Object.getOwnPropertyDescriptor(window, key), undefined,
+        `${key} 只有具名 import 消费方，不应上桥`);
+    }
     for (const key of bridged) {
       const descriptor = Object.getOwnPropertyDescriptor(window, key);
       assert.ok(descriptor, `${key} 应经桥键注册`);
@@ -249,22 +259,30 @@ describe('P2-4 兼容桥：仍有 classic 消费方的入口', () => {
     assert.equal(window.getAgentRuntimeId, env.ctx.run('getAgentRuntimeId'));
   });
 
-  it('todo-plan 的桥键由自身 ESM 模块注册（P4 L1）：本批不为它造桥', () => {
-    // 本批（W2-4）不替 todo-plan 造桥；P4 L1 之后它自己的 ESM 模块在模块相注册
-    // 六个经典消费方键。编排域（app-main，P4 T3 收尾迁 ESM）会静态 import
-    // todo-plan，因此本批环境里访问器**在位**是预期事实——本用例钉的是
+  it('todo-plan 仍经 window 取用的入口由自身 ESM 模块注册：本批不为它造桥', () => {
+    // 本批（W2-4）不替 todo-plan 造桥；它自己的 ESM 模块在模块相注册仍被
+    // classic 消费方经 window 取用的入口。编排域（app-main，P4 T3 收尾迁 ESM）会
+    // 静态 import todo-plan，因此本批环境里访问器**在位**是预期事实——本用例钉的是
     // 「唯一注册者是 todo-plan.js 自身」：其余源码不得出现同名 defineKey。
-    const keys = ['getEmptyTodoPlan', 'normalizeTodoPlan', 'setCurrentTodoPlan',
-      'updatePlanBadge', 'renderPlanPanel', 'getTodoPlanSignature'];
+    const keys = ['getEmptyTodoPlan', 'getTodoPlanSignature', 'setCurrentTodoPlan', 'updatePlanBadge'];
     for (const key of keys) {
       const descriptor = Object.getOwnPropertyDescriptor(window, key);
       assert.equal(typeof descriptor?.get, 'function', `${key} 应由 todo-plan.js 注册为桥键`);
       assert.equal(typeof window[key], 'function', `${key} 应解析到实现`);
     }
+    // 只经具名 import 消费的两个入口不下桥
+    for (const key of ['normalizeTodoPlan', 'renderPlanPanel']) {
+      assert.equal(Object.getOwnPropertyDescriptor(window, key), undefined,
+        `${key} 只有具名 import 消费方，不应上桥`);
+    }
     const source = readFileSync(new URL('../public/src/modules/todo-plan.js', import.meta.url), 'utf8');
     for (const key of keys) {
-      assert.match(source, new RegExp(`defineKey\\('todo-plan', '${key}'`),
+      assert.equal(source.includes(`defineKey('todo-plan', '${key}'`), true,
         `${key} 应由 todo-plan.js 注册（domain todo-plan）`);
+    }
+    for (const key of ['normalizeTodoPlan', 'renderPlanPanel']) {
+      assert.equal(source.includes(`defineKey('todo-plan', '${key}'`), false,
+        `${key} 不应再注册`);
     }
   });
 

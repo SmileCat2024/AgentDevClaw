@@ -397,13 +397,10 @@ window.ClawFW.actions.registerMany({
 });
 
 // ── 兼容桥（KernelState，template-engine 域）─────────────────────────────────
-// 仍有 classic 消费方的入口逐键上桥；读写经访问器双向转发，撤销条件写在各键旁：
-//   clearTruncatedHighlightData ← chat-renderer.js（正文重建前清理截断缓存）
-//   renderJsonHighlight         ← chat-renderer.js（工具调用/结果回退渲染）
-//   applyTemplate               ← chat-renderer.js（模板结果渲染）
-//   parseToolResult             ← chat-renderer.js（工具结果解析）
-//   getToolRenderTemplate       ← chat-renderer.js（工具模板选择）
-//   getToolDisplayName          ← chat-renderer.js / runtime-status.js（工具名展示）
+// 仍经 window 取用的入口逐键上桥；读写经访问器双向转发：
+//   getToolDisplayName          ← runtime-status.js（工具名展示）
+// clearTruncatedHighlightData / renderJsonHighlight / applyTemplate /
+// parseToolResult / getToolRenderTemplate 都由 chat-renderer 具名 import。
 // collectTemplateNames / warmTemplatesInBackground 已由 agent-loader-host 直接
 // import（不再经 window），桥已注销：两模块互为静态依赖，但环内两侧顶层都不解
 // 引用对端绑定——本模块只在函数体内读 FEATURE_TEMPLATE_MAP 与
@@ -415,18 +412,8 @@ window.ClawFW.actions.registerMany({
 // 声明是赢家）。P4 T1 后唯一实现在 identity.js：本文件按需具名 import，
 // classic 消费方读 identity 域桥键。
 const compatibility = {
-  clearTruncatedHighlightData,
-  renderJsonHighlight,
-  applyTemplate,
-  parseToolResult,
-  getToolRenderTemplate,
   getToolDisplayName,
 };
-window.KernelState.defineKey('template-engine', 'clearTruncatedHighlightData', clearTruncatedHighlightData);
-window.KernelState.defineKey('template-engine', 'renderJsonHighlight', renderJsonHighlight);
-window.KernelState.defineKey('template-engine', 'applyTemplate', applyTemplate);
-window.KernelState.defineKey('template-engine', 'parseToolResult', parseToolResult);
-window.KernelState.defineKey('template-engine', 'getToolRenderTemplate', getToolRenderTemplate);
 window.KernelState.defineKey('template-engine', 'getToolDisplayName', getToolDisplayName);
 window.KernelState.claim('template-engine', {
   get: (key) => compatibility[key],

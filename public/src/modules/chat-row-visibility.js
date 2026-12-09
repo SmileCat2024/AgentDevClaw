@@ -184,11 +184,8 @@ domRefs.container.addEventListener('load', event => {
 // ── 对外命名导出 ───────────────────────────────────────────────────
 // 迁移前是 IIFE 内的 window.clearMeasuredChatRows / refreshMeasuredChatRows /
 // revealMeasuredChatRow（行为层全局键）。导出名沿用原 window 键名：
-//   - clearMeasuredChatRows：唯一消费方 lazy-tool-content 已改为 import 本模块，
-//     无 classic 消费者，不上兼容桥；
-//   - refreshMeasuredChatRows / revealMeasuredChatRow：仍有 classic 消费者
-//     （chat-viewport 的 notifyChatViewportMutation、chat-renderer 的行揭示），
-//     兼容桥在 p2-w2-1-chat-windowing-host.js，注销条件见该文件头注。
+//   - 三个导出都由消费方具名 import（lazy-tool-content / chat-viewport 的
+//     notifyChatViewportMutation / chat-renderer 的行揭示），window 上不注册。
 //
 // revealMeasuredChatRow 的入参是**行元素**（chat-renderer 传
 // `el.closest('.message-row')`），不是内部 entry：必须保留 byRow 查表包装，
