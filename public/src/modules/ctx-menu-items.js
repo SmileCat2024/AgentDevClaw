@@ -30,7 +30,7 @@
  * 仍 classic（调用时点显式 window 晚绑定，各域收敛时改 import）：
  *   - app-core：resolveWorkspaceFallbackAgentId、getRuntimeId、bumpNavigationGuard、
  *     invoke、t（i18n.js）
- *   - app-ui / app-main：renderCurrentMainView、closeCtxMenu、getCurrentAgentRecord
+ *   - app-ui / app-main：renderCurrentMainView、getCurrentAgentRecord
  *   - sidebar-render：renderAgentList；workspace-actions：runWorkspaceAction
  *   - thread-store：getThreadById / getThreadForSession / refreshThreads
  *   - ph-session-move：phOpenSessionMoveDialog
@@ -91,6 +91,7 @@ import { stopObservedTurn } from './manual-stop.js';
 import { updateAgentRecord, getPathLeaf, phFetchSessionsWithOwnership, getPhSessionOwnershipParams } from './project-data.js';
 import { getHostSelectedSessionId, getRuntimeBoundSessionId, getRuntimeId, hostSessionSelectionPatch } from './identity.js';
 import { invoke } from './transport.js';
+import { closeCtxMenu } from './ctx-menu-view.js';
 
 // 桥接期：t 仍定义于 classic public/src/i18n.js（i18n 域收敛时改 import）。
 // 经 window 晚绑定，不取加载期快照。
@@ -1113,7 +1114,7 @@ function dispatchCtxAction(action, target) {
   // 是渲染路径的异步幂等操作，open_app_settings 侧对注册表未就绪做就绪
   // 等待（workspace-actions），此处只负责切换焦点与调用。
   if (typeof action === 'string' && action.startsWith('open-settings:')) {
-    window.closeCtxMenu();
+    closeCtxMenu();
     const dest = action.slice('open-settings:'.length);
     if (ns && allAgents.some((item) => item.id === ns)) {
       (async () => {
@@ -1142,14 +1143,14 @@ function dispatchCtxAction(action, target) {
       break;
 
     case 'rename':
-      window.closeCtxMenu();
+      closeCtxMenu();
       if (ns && sessionId) {
         ctxRenameSession(target);
       }
       break;
 
     case 'generate-title':
-      window.closeCtxMenu();
+      closeCtxMenu();
       if (ns && sid) {
         ctxGenerateTitle({ ...target, sessionId: sid });
       }
@@ -1174,35 +1175,35 @@ function dispatchCtxAction(action, target) {
       break;
 
     case 'restart':
-      window.closeCtxMenu();
+      closeCtxMenu();
       return ctxRestartAgent(target);
 
     case 'stop':
-      window.closeCtxMenu();
+      closeCtxMenu();
       return ctxStopAgent(target);
 
     case 'delete-session':
-      window.closeCtxMenu();
+      closeCtxMenu();
       window.runWorkspaceAction(JSON.stringify({ type: 'delete_session', sessionId: id }));
       break;
 
     case 'delete-session-runtime':
-      window.closeCtxMenu();
+      closeCtxMenu();
       window.runWorkspaceAction(JSON.stringify({ type: 'delete_session', sessionId: sid }));
       break;
 
     case 'archive-session':
-      window.closeCtxMenu();
+      closeCtxMenu();
       ctxArchiveSession(target);
       break;
 
     case 'archive-and-stop':
-      window.closeCtxMenu();
+      closeCtxMenu();
       ctxArchiveAndStopRuntime(target);
       break;
 
     case 'move-session': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       // 本地单条移动入口（批量入口在会话列表工具条多选）。动作经 ADR-0049
       // 声明绑定（claw:move-session）触达，处理器能力存在性仍在此校验。
       if (sid) phOpenSessionMoveDialog([sid]);
@@ -1213,7 +1214,7 @@ function dispatchCtxAction(action, target) {
     // 取反；服务端按作者默认判定删/写覆盖条目，回包后刷新 wire（渲染签名
     // 含 sidebarSessionsPolicy，侧栏重渲即见会话区显隐）。v1 不做乐观更新。
     case 'toggle-sidebar-sessions': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const currentPolicy = resolveSidebarSessionsPolicy(ns);
       if (!currentPolicy) break;
       const nextPolicy = currentPolicy === 'visible' ? 'hidden' : 'visible';
@@ -1243,7 +1244,7 @@ function dispatchCtxAction(action, target) {
     }
 
     case 'todo-session':
-      window.closeCtxMenu();
+      closeCtxMenu();
       // ctxTodoSession 以 id 取 sessionId；runtime 角色的 id 是 runtimeId，
       // 必须回填真实 sessionId（本地条目 id 即 runtimeId 的场景）。
       if (ns && sid) {
@@ -1253,7 +1254,7 @@ function dispatchCtxAction(action, target) {
 
     // 统一「复制 ID」：有线程复制 thread id（定位整条对话），否则 session id
     case 'copy-id': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const threadForId = (sid && typeof window.getThreadForSession === 'function')
         ? window.getThreadForSession(ns, sid) : null;
       const valueToCopy = String(threadForId?.threadId || sid || id || '').trim();
@@ -1268,7 +1269,7 @@ function dispatchCtxAction(action, target) {
 
     // 「查看历史 (N)」：与行内徽标同一入口（050 历史存档面板）
     case 'open-history': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const threadForHistory = (sid && typeof window.getThreadForSession === 'function')
         ? window.getThreadForSession(ns, sid) : null;
       if (threadForHistory?.threadId) {
@@ -1279,7 +1280,7 @@ function dispatchCtxAction(action, target) {
 
     // 主列表行「重命名」对话框（侧栏叶子保持内联编辑 'rename'）
     case 'rename-session':
-      window.closeCtxMenu();
+      closeCtxMenu();
       if (ns && sid) {
         phOpenRenameDialog(ns, sid);
       }
@@ -1290,7 +1291,7 @@ function dispatchCtxAction(action, target) {
     // target 携带值（coder 线程叶子），缺省经会话归属解析（PH 会话叶子/
     // 主列表行——target 不带 threadId）。
     case 'copy-thread-id': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const tid = String(threadId || '').trim();
       if (!tid) break;
       const isZh = getCurrentLanguage() === 'zh';
@@ -1303,7 +1304,7 @@ function dispatchCtxAction(action, target) {
 
     // 「停止」（PH 统一菜单）/「中断线程」（coder 线程菜单）同一端点
     case 'thread-interrupt': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const isZh = getCurrentLanguage() === 'zh';
       const threadToInterrupt = resolveCtxThread();
       (async () => {
@@ -1321,7 +1322,7 @@ function dispatchCtxAction(action, target) {
     }
 
     case 'thread-archive': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const isZh = getCurrentLanguage() === 'zh';
       const threadToArchive = resolveCtxThread();
       if (!threadToArchive?.threadId) break;
@@ -1359,7 +1360,7 @@ function dispatchCtxAction(action, target) {
     }
 
     case 'thread-unarchive': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const isZh = getCurrentLanguage() === 'zh';
       const threadToRestore = resolveCtxThread();
       if (!threadToRestore?.threadId) break;
@@ -1380,7 +1381,7 @@ function dispatchCtxAction(action, target) {
     }
 
     case 'thread-delete': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const isZh = getCurrentLanguage() === 'zh';
       const confirmed = window.confirm(isZh
         ? '确定要删除该线程吗？其全部成员会话、交接记录与执行记录将一并删除，不可撤销。'

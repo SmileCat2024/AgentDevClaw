@@ -2378,72 +2378,7 @@ const _fpNarrowObserver = new ResizeObserver(() => {
 });
 _fpNarrowObserver.observe(domRefs.featurePanelBody);
 
-/* ══════════════════════════════════════
-   Generic ctx-menu system
-   ══════════════════════════════════════ */
-
-let _ctxTarget = null;
-
-function escapeHtmlCtx(s) {
-  const d = document.createElement('div');
-  d.textContent = String(s);
-  return d.innerHTML;
-}
-
-function renderCtxItems(items) {
-  return items.map((item, i) => {
-    if (item.type === 'separator') return '<div class="ctx-menu-sep"></div>';
-    if (item.submenu) {
-      const actionAttrs = item.action
-        ? ' data-ctx-action="' + escapeHtmlCtx(item.action) + '" role="menuitem" tabindex="0"'
-          + ' aria-haspopup="true" aria-expanded="false"'
-        : '';
-      return '<div class="ctx-menu-item has-submenu"' + actionAttrs + '>'
-        + escapeHtmlCtx(item.label)
-        + '<span class="ctx-menu-arrow">›</span>'
-        + '<div class="ctx-sub">' + renderCtxItems(item.submenu) + '</div>'
-        + '</div>';
-    }
-    const cls = ['ctx-menu-item'];
-    if (item.danger) cls.push('danger');
-    if (item.disabled) cls.push('disabled');
-    return '<button class="' + cls.join(' ') + '" type="button" data-ctx-action="' + escapeHtmlCtx(item.action) + '">'
-      + escapeHtmlCtx(item.label)
-      + '</button>';
-  }).join('');
-}
-
-export function showCtxMenu(x, y, items, target) {
-  _ctxTarget = target;
-  window._ctxTarget = target;
-  domRefs.ctxMenu.innerHTML = renderCtxItems(items);
-  domRefs.ctxMenu.classList.add('open');
-  domRefs.ctxMenu.style.left = '0px';
-  domRefs.ctxMenu.style.top = '0px';
-  const rect = domRefs.ctxMenu.getBoundingClientRect();
-  const margin = 8;
-  const maxLeft = window.innerWidth - rect.width - margin;
-  const maxTop = window.innerHeight - rect.height - margin;
-  domRefs.ctxMenu.style.left = Math.max(margin, Math.min(x, maxLeft)) + 'px';
-  domRefs.ctxMenu.style.top = Math.max(margin, Math.min(y, maxTop)) + 'px';
-
-  // Flip submenus to the left when there's not enough space on the right
-  const submenuWidth = 160;
-  const placedRect = domRefs.ctxMenu.getBoundingClientRect();
-  if (placedRect.right + submenuWidth > window.innerWidth - margin) {
-    domRefs.ctxMenu.classList.add('flip-submenu');
-  } else {
-    domRefs.ctxMenu.classList.remove('flip-submenu');
-  }
-}
-
-export function closeCtxMenu() {
-  domRefs.ctxMenu.classList.remove('open');
-  domRefs.ctxMenu.classList.remove('flip-submenu');
-  domRefs.ctxMenu.innerHTML = '';
-  _ctxTarget = null;
-  window._ctxTarget = null;
-}
+// 通用右键菜单（#ctx-menu）的呈现面与动作目标已迁 modules/ctx-menu-view.js。
 
 
 // ── 内联事件收编（Phase C）：app-ui 模板的动作注册 ──────────────────────────
@@ -2532,7 +2467,6 @@ window.ClawFW.actions.registerMany({
 //   renderFWList / renderFWDetail      ← fw-config-panel / model-preset-cache
 //   renderWorkspaceBlock               ← 测试唯一消费（不上桥，命名导出）
 //   updateLogFilter                    ← app-core（classic）+ debug-logs
-//   showCtxMenu / closeCtxMenu         ← ctx-menu-handlers / ph-session-list / sidebar-render / chat-scroll
 //   _cascadeCentralWidth               ← debug-panel-host
 //   createWorkspaceSurfaceHost         ← workspace-surface-host（首调惰性；静态环见该文件头注）
 //
@@ -2555,8 +2489,6 @@ const bridgeApi = {
   renderFWList,
   renderFWDetail,
   updateLogFilter,
-  showCtxMenu,
-  closeCtxMenu,
   _cascadeCentralWidth,
 };
 for (const [key, value] of Object.entries(bridgeApi)) {

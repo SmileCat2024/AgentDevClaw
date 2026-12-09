@@ -50,6 +50,7 @@ import { currentRuntimeAgentId } from './orchestration-state.js';
 import { activeFeaturePanel } from './render-entry-state.js';
 import { callActivity } from './p2-bootstrap-call-activity.js';
 import { domRefs } from './p2-bootstrap-dom.js';
+import { closeCtxMenu, showCtxMenu } from './ctx-menu-view.js';
 import { reconcileSidebarRows } from './sidebar-reconcile.js';
 import { createConversationRestore } from './conversation-restore.js';
 import { editableConversationKey } from './conversation-visit.js';
@@ -153,11 +154,11 @@ window.onSidebarSessionCtxMenu = function(event, button) {
   const items = window.getCtxMenuItems(role, ns, variant, id, sessionId, threadId);
   if (items.length === 0) return;
   const rect = button.getBoundingClientRect();
-  window.closeCtxMenu();
+  closeCtxMenu();
   window.closeAgentContextMenu();
   window.closeCompactMenu();
   window.closeProjectContextMenu();
-  window.showCtxMenu(rect.right, rect.bottom, items, { role, ns, id, variant, sessionId, threadId });
+  showCtxMenu(rect.right, rect.bottom, items, { role, ns, id, variant, sessionId, threadId });
 };
 
 // 工作空间条目 ⋯ 按钮（ADR-0050）的打开入口：与上面共享 onSidebarSessionCtxMenu，
@@ -928,11 +929,11 @@ domRefs.agentList.addEventListener('contextmenu', (event) => {
     const items = window.getCtxMenuItems(role, ns, variant, id, sessionId, threadId);
     if (items.length > 0) {
       event.preventDefault();
-      window.closeCtxMenu();
+      closeCtxMenu();
       window.closeAgentContextMenu();
       window.closeCompactMenu();
       window.closeProjectContextMenu();
-      window.showCtxMenu(event.clientX, event.clientY, items, { role, ns, id, variant, sessionId, threadId });
+      showCtxMenu(event.clientX, event.clientY, items, { role, ns, id, variant, sessionId, threadId });
       return;
     }
   }

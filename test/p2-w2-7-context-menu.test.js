@@ -36,6 +36,7 @@ import { APP_CORE_DOMAIN, hasBridgeAccessor, prepareEsmModules, SESSION_VIEW_DOM
 
 const ENTRY = 'public/src/modules/p2-w2-7-context-menu-bootstrap.js';
 const CONTEXT_MENU = 'public/src/modules/context-menu.js';
+const CTX_MENU_VIEW = 'public/src/modules/ctx-menu-view.js';
 const HANDLERS = 'public/src/modules/ctx-menu-handlers.js';
 const STORE = 'public/src/modules/agent-store-state.js';
 const ORCH = 'public/src/modules/orchestration-state.js';
@@ -291,8 +292,6 @@ function installClassicHosts(sandbox, calls) {
     getCurrentAgentRecord: () => (sandbox.allAgents || [])[0] || null,
     getRuntimeId: (agent) => agent?.runtime_session_id || agent?.id || null,
     runWorkspaceAction: (action) => { calls.push({ fn: 'runWorkspaceAction', action }); },
-    closeCtxMenu: () => { calls.push({ fn: 'closeCtxMenu' }); },
-    showCtxMenu: (x, y, items, target) => { calls.push({ fn: 'showCtxMenu', x, y, items, target }); },
     fwOpenConfirmDialog: undefined,
     alert: (message) => { calls.push({ fn: 'alert', message }); },
     confirm: () => true,
@@ -322,8 +321,6 @@ function installClassicHosts(sandbox, calls) {
     getCurrentAgentRecord: sandbox.getCurrentAgentRecord,
     getRuntimeId: sandbox.getRuntimeId,
     runWorkspaceAction: sandbox.runWorkspaceAction,
-    closeCtxMenu: sandbox.closeCtxMenu,
-    showCtxMenu: sandbox.showCtxMenu,
     invoke: sandbox.invoke,
     alert: sandbox.alert,
     confirm: sandbox.confirm,
@@ -380,6 +377,7 @@ async function loadMenu(c) {
     layout: await c.load(LAYOUT),
     contextUi: (await c.load(CONTEXT_HOST)).contextMenuUi,
     sidebarUi: (await c.load(SIDEBAR_HOST)).sidebarUi,
+    view: await c.load(CTX_MENU_VIEW),
   };
 }
 
@@ -850,7 +848,7 @@ test('删除动作：agent 只删断连条目、feature 走仓库端点、projec
 
 test('文档级事件：outside click 关闭四类菜单，#ctx-menu 条目 click / Enter 走真实分发', async () => {
   await withMenuCase(async (c, { dom, calls }) => {
-    const { store, contextUi } = await loadMenu(c);
+    const { store, contextUi, view } = await loadMenu(c);
     store.setAllAgents([makeAgent()]);
 
     const openAll = () => {
@@ -865,8 +863,10 @@ test('文档级事件：outside click 关闭四类菜单，#ctx-menu 条目 clic
       menuEl(dom, 'ctx-menu').classList.remove('open');
     };
 
-    // 1) outside click：全部关闭且状态清空
+    // 1) outside click：全部关闭且状态清空（#ctx-menu 先经真实入口打开）
     openAll();
+    view.showCtxMenu(10, 20, [{ label: '重命名', action: 'rename' }], { role: 'session', ns: 'ph', id: 's1' });
+    assert.equal(isOpen(dom, 'ctx-menu'), true, '前置：#ctx-menu 已打开');
     fire(dom.document, 'click', { target: makeElement('outside') });
     for (const id of ['agent-context-menu', 'compact-context-menu', 'project-context-menu', 'feature-repo-context-menu']) {
       assert.equal(isOpen(dom, id), false, `${id} 应在外部点击后关闭`);
@@ -875,14 +875,14 @@ test('文档级事件：outside click 关闭四类菜单，#ctx-menu 条目 clic
     assert.equal(contextUi.contextMenuCompactAction, null);
     assert.equal(contextUi.contextMenuProjectId, null);
     assert.equal(contextUi.contextMenuFeatureRepoPackageId, null);
-    assert.ok(calls.some((call) => call.fn === 'closeCtxMenu'));
+    assert.equal(isOpen(dom, 'ctx-menu'), false, '外部点击关闭通用菜单');
+    assert.equal(view.getCtxMenuTarget(), null, '外部点击清空动作目标');
 
     // 2) #ctx-menu 条目 click → 真实 dispatchCtxAction（ctx-menu-items）
     const ctxItem = makeElement('ctx-item');
     ctxItem.dataset.ctxAction = 'summary';
     const target = { role: 'runtime', ns: 'programming-helper', id: 'rt-ph', sessionId: 'sess-1', variant: 'child' };
-    c.window._ctxTarget = target;
-    menuEl(dom, 'ctx-menu').classList.add('open');
+    view.showCtxMenu(10, 20, [{ label: '总结', action: 'summary' }], target);
     fire(dom.document, 'click', {
       target: { closest: (selector) => (selector === '#ctx-menu [data-ctx-action]' ? ctxItem : null) },
     });
@@ -891,11 +891,12 @@ test('文档级事件：outside click 关闭四类菜单，#ctx-menu 条目 clic
       type: 'compact_session_menu', agentId: 'programming-helper', sessionId: 'sess-1', compactType: 'summary',
     });
     assert.equal(calls.filter((call) => call.fn === 'runWorkspaceAction').length, 1, '一次条目点击只分发一次动作');
-    assert.ok(calls.some((call) => call.fn === 'closeCtxMenu'), '条目点击后必须关菜单');
+    assert.equal(isOpen(dom, 'ctx-menu'), false, '条目点击后必须关菜单');
+    assert.equal(view.getCtxMenuTarget(), null, '条目点击后目标清空');
 
-    // 3) Enter 键：同一条目走键盘分发路径
+    // 3) 重新打开到另一条会话：Enter 必须操作新目标，不能复用上次点击的会话。
     calls.length = 0;
-    menuEl(dom, 'ctx-menu').classList.add('open');
+    view.showCtxMenu(10, 20, [{ label: '删除', action: 'delete-session-runtime' }], { ...target, sessionId: 'sess-2' });
     const keyItem = makeElement('ctx-item-key');
     keyItem.dataset.ctxAction = 'delete-session-runtime';
     fire(dom.document, 'keydown', {
@@ -905,9 +906,9 @@ test('文档级事件：outside click 关闭四类菜单，#ctx-menu 条目 clic
     });
     const keyActions = calls.filter((call) => call.fn === 'runWorkspaceAction');
     assert.equal(keyActions.length, 1, '一次 Enter 只分发一次动作');
-    assert.deepEqual(JSON.parse(keyActions[0].action), { type: 'delete_session', sessionId: 'sess-1' });
-    assert.ok(calls.some((call) => call.fn === 'closeCtxMenu'));
-    delete c.window._ctxTarget;
+    assert.deepEqual(JSON.parse(keyActions[0].action), { type: 'delete_session', sessionId: 'sess-2' });
+    assert.equal(isOpen(dom, 'ctx-menu'), false, 'Enter 分发后关菜单');
+    assert.equal(view.getCtxMenuTarget(), null, 'Enter 分发后目标清空');
   });
 });
 
@@ -918,8 +919,8 @@ test('⋯ 触发按钮经分发器打开会话菜单：同一次 click 不被外
   // 分发器先打开菜单，外点监听器随后把它当成「菜单外的点击」关掉——handler 里的
   // stopPropagation 挡不住同一节点上的其他监听器。双击能出菜单，只是因为第二击
   // 产生的 dblclick 也走分发器打开菜单，而外点关闭不监听 dblclick。
-  await withMenuCase(async (c, { dom, calls }) => {
-    const { store } = await loadMenu(c);
+  await withMenuCase(async (c, { dom }) => {
+    const { store, view } = await loadMenu(c);
     store.setAllAgents([makeAgent()]);
     // 真实映射在图内：ctx-menu-items → session-list-render 注册 sessions.ctxMenu
     assert.equal(c.read("ClawFW.actions.has('sessions.ctxMenu')"), true);
@@ -929,22 +930,20 @@ test('⋯ 触发按钮经分发器打开会话菜单：同一次 click 不被外
     moreBtn.getAttribute = (name) => (name === 'data-action' ? 'sessions.ctxMenu' : null);
     moreBtn.hasAttribute = () => false;
     moreBtn.closest = (selector) => (selector === '[data-action="sessions.ctxMenu"]' ? moreBtn : null);
-    const ctxCalls = () => calls
-      .filter((call) => call.fn === 'showCtxMenu' || call.fn === 'closeCtxMenu')
-      .map((call) => call.fn);
-    // 菜单是否打开：以最后一次开 / 关调用之后的终态为准
-    const menuOpenAfter = () => ctxCalls().at(-1) === 'showCtxMenu';
 
     // 单击 ⋯：一次 click 走完整的 document 监听链（分发器 → 外点关闭），与生产
-    // 注册序一致。承诺是「点一次，菜单打开且保持打开」。
+    // 注册序一致。承诺是「点一次，菜单打开且保持打开」——钉真实 #ctx-menu 的
+    // open 类与动作目标，而不是「调用过某个打开替身」。
     fire(dom.document, 'click', { type: 'click', target: moreBtn, stopPropagation() {} });
-    assert.equal(ctxCalls().filter((fn) => fn === 'showCtxMenu').length, 1, '单击只打开一次会话菜单');
-    assert.equal(menuOpenAfter(), true, '单击之后菜单应保持打开，不被同一次点击关掉');
+    assert.equal(isOpen(dom, 'ctx-menu'), true, '单击之后菜单应保持打开，不被同一次点击关掉');
+    assert.deepEqual(view.getCtxMenuTarget(), {
+      role: 'session', ns: 'programming-helper', id: 'sess-1', variant: 'main', sessionId: 'sess-1',
+    }, '打开时写入被点击的会话身份');
 
     // 对照：真正落在菜单与触发按钮之外的点击仍然关闭
-    calls.length = 0;
     fire(dom.document, 'click', { target: makeElement('outside') });
-    assert.equal(menuOpenAfter(), false, '菜单外的点击应关闭菜单');
+    assert.equal(isOpen(dom, 'ctx-menu'), false, '菜单外的点击应关闭菜单');
+    assert.equal(view.getCtxMenuTarget(), null);
   });
 });
 
@@ -988,12 +987,12 @@ test('窗口级事件：resize 钳制右栏宽度并重定位 rail、scroll(capt
 });
 
 test('容器级 contextmenu：声明式条目走 showCtxMenu、仓库卡片与项目卡片走各自菜单', async () => {
-  await withMenuCase(async (c, { dom, calls }) => {
-    const { store, contextUi } = await loadMenu(c);
+  await withMenuCase(async (c, { dom }) => {
+    const { store, contextUi, view } = await loadMenu(c);
     store.setAllAgents([makeAgent()]);
     const container = menuEl(dom, 'chat-container');
 
-    // 1) data-ctx-role 声明式条目（ADR-0049）：合成菜单并交给 app-ui showCtxMenu
+    // 1) data-ctx-role 声明式条目（ADR-0049）：合成菜单并渲染进 #ctx-menu
     const ctxEl = { dataset: { ctxRole: 'session', ctxNs: 'programming-helper', ctxId: 'sess-1', ctxVariant: 'default' } };
     const event = {
       clientX: 40, clientY: 60,
@@ -1002,13 +1001,15 @@ test('容器级 contextmenu：声明式条目走 showCtxMenu、仓库卡片与�
       target: { closest: (selector) => (selector === '[data-ctx-role]' ? ctxEl : null) },
     };
     fire(container, 'contextmenu', event);
-    const shown = calls.find((call) => call.fn === 'showCtxMenu');
     assert.equal(event.defaultPrevented, true);
-    assert.equal(shown.x, 40);
-    assert.equal(shown.y, 60);
-    assert.equal(shown.target.role, 'session');
-    assert.equal(shown.target.sessionId, 'sess-1');
-    assert.ok(shown.items.length > 0, '声明式会话条目必须合成出菜单项');
+    assert.equal(isOpen(dom, 'ctx-menu'), true, '菜单经真实呈现入口打开');
+    const shownTarget = view.getCtxMenuTarget();
+    assert.equal(shownTarget.role, 'session');
+    assert.equal(shownTarget.sessionId, 'sess-1');
+    const menuHtml = menuEl(dom, 'ctx-menu').innerHTML;
+    assert.ok(menuHtml.includes('data-ctx-action='), '声明式会话条目必须合成出菜单项');
+    assert.equal(menuEl(dom, 'ctx-menu').style.left, '40px', '定位取事件坐标');
+    assert.equal(menuEl(dom, 'ctx-menu').style.top, '60px');
 
     // 2) feature 仓库卡片 → 专用菜单 + 待删包 id
     const repoCard = { dataset: { featureRepoPackageId: 'pkg-42' } };

@@ -139,10 +139,56 @@ function createConsoleGuard() {
     },
   };
 }
+/**
+ * 把沙箱默认 document 包一层：`getElementById` 按 id 缓存同一元素，并给 classList
+ * 真实语义。dom-refs 在模块求值期查询元素并冻结引用，用例要断言 #ctx-menu 的
+ * open 类，就必须拿到同一个元素、且 classList 不再是无状态空桩。
+ */
+function withStableElements(document) {
+  const elements = new Map();
+  const stableClassList = (el) => {
+    const classes = new Set();
+    el.classList = {
+      classes,
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+      toggle: (name) => { classes.has(name) ? classes.delete(name) : classes.add(name); },
+      contains: (name) => classes.has(name),
+    };
+    return el;
+  };
+  return {
+    ...document,
+    // 菜单条目模板经 createElement 做 HTML 转义（生产里就是浏览器解析）；
+    // 沙箱默认桩是空字符串，会把 action / label 都吃成空值。
+    createElement(tag) {
+      const el = document.createElement(tag);
+      return {
+        set textContent(value) {
+          el.textContent = String(value);
+          el.innerHTML = String(value)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        },
+        get textContent() { return el.textContent; },
+        get innerHTML() { return el.innerHTML; },
+      };
+    },
+    getElementById(id) {
+      if (elements.has(id)) return elements.get(id);
+      const el = document.getElementById(id);
+      elements.set(id, el ? stableClassList(el) : null);
+      return elements.get(id);
+    },
+  };
+}
+
 function harnessCase({ isRuntimeItemActive = () => false } = {}, fn) {
   const guard = createConsoleGuard();
   return withP2EsmCase({
     classic: (sandbox) => {
+      sandbox.document = withStableElements(sandbox.document);
+      sandbox.window.document = sandbox.document;
       bootstrapClassic(sandbox);
       sandbox.isRuntimeItemActive = isRuntimeItemActive;
     },
@@ -159,7 +205,7 @@ function harnessCase({ isRuntimeItemActive = () => false } = {}, fn) {
     await c.load(OPS);
     await c.load(DECLS);
     await c.load(CTX_MENU);
-    const result = await fn(c.sandbox);
+    const result = await fn(c.sandbox, c);
     guard.assertClean();
     return result;
   });
@@ -208,11 +254,14 @@ test('gate retirement is prebuilt-only: non-prebuilt runtime items keep the stat
   assert.doesNotMatch(html, /data-ctx-role/, 'no ctx dataset → contextmenu delegation falls through to the static agent menu');
 });
 
-test('⋯ entry routes the workspace role through the shared session ctx-menu opener', (ctx) => {
+test('⋯ entry routes the workspace role through the shared session ctx-menu opener', async (ctx, c) => {
   ctx.allAgents = [{ id: 'memo', name: 'Memo', source: 'prebuilt', sidebarSessions: 'hidden', sidebarSessionsPolicy: 'hidden' }];
-  const shown = [];
-  ctx.window.showCtxMenu = (x, y, items, target) => shown.push({ items, target });
-  ctx.window.closeCtxMenu = () => {};
+  const view = await c.load('public/src/modules/ctx-menu-view.js');
+  // 前置：目标与菜单都是空的（一次打开只产生一份状态）
+  assert.equal(view.getCtxMenuTarget(), null);
+  const menu = ctx.document.getElementById('ctx-menu');
+  assert.equal(menu.classList.contains('open'), false);
+
   ctx.run(`
     const item = {
       dataset: { ctxRole: 'workspace', ctxNs: 'memo', ctxId: 'memo', ctxVariant: 'prebuilt', ctxSessionId: '', ctxThreadId: '' },
@@ -221,15 +270,15 @@ test('⋯ entry routes the workspace role through the shared session ctx-menu op
     const button = { closest: () => item, getBoundingClientRect: () => ({ right: 8, bottom: 9 }) };
     window.onSidebarSessionCtxMenu({ stopPropagation() {} }, button);
   `);
-  assert.equal(shown.length, 1, 'menu opens exactly once');
-  assert.equal(shown[0].target.role, 'workspace');
-  assert.equal(shown[0].target.ns, 'memo');
+  assert.equal(menu.classList.contains('open'), true, 'menu opens exactly once');
+  const target = view.getCtxMenuTarget();
+  assert.equal(target.role, 'workspace');
+  assert.equal(target.ns, 'memo');
   // memo 命中两族：设置直达（appSettings 落点）在前，呈现策略切换在后
-  assert.equal(shown[0].items.length, 3);
-  assert.equal(shown[0].items[0].action, 'claw:open-settings:app:memo');
-  assert.equal(shown[0].items[1].type, 'separator');
-  assert.equal(shown[0].items[2].action, 'claw:toggle-sidebar-sessions');
-  assert.equal(shown[0].items[2].label, '显示对话条目', 'label follows the effective policy');
+  const actions = [...menu.innerHTML.matchAll(/data-ctx-action="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(actions, ['claw:open-settings:app:memo', 'claw:toggle-sidebar-sessions']);
+  assert.match(menu.innerHTML, /class="ctx-menu-sep"/, '两族之间渲染分隔条');
+  assert.match(menu.innerHTML, /显示对话条目/, 'label follows the effective policy');
 });
 
 // ── 会话子树呈现过滤（ADR-0050 P2）：生效值 hidden 时整棵会话子树不渲染 ──

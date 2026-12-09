@@ -272,7 +272,6 @@ describe('R1 delete_session confirm shows session title', () => {
       ? '确定要删除会话 {{id}} 吗？此操作不可撤销。'
       : key);
     ctx.window.confirm = (message) => { fixture.confirm.push(String(message)); return true; };
-    ctx.window.closeCtxMenu = () => {};
     return ctx;
   };
 
@@ -413,7 +412,6 @@ describe('R3 thread-delete falls back from the removed conversation', () => {
       newIdempotencyKey: () => 'idem-test-1',
     });
     ctx.window.confirm = (message) => { fixture.confirm.push(String(message)); return true; };
-    ctx.window.closeCtxMenu = () => {};
     ctx.window.refreshThreads = async () => {};
     ctx.window.getThreadById = (threadId) => ({ threadId, headViewerAgentId: 'runtime-1' });
     ctx.window.getThreadForSession = () => null;
@@ -464,7 +462,6 @@ describe('R4 ctxStopAgent optimistic runtime retirement', () => {
         return args[0] === 'get_connected_agents' ? [] : {};
       },
     });
-    ctx.window.closeCtxMenu = () => {};
     ctx.window.getThreadById = (threadId) => ({ threadId, headViewerAgentId: 'runtime-1' });
     ctx.window.getThreadForSession = () => null;
     return { ctx, fixture };

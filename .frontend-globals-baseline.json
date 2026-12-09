@@ -20,12 +20,6 @@
       "ClawFW"
     ]
   },
-  "public/src/app-ui.js": {
-    "state": [
-      "_ctxTarget"
-    ],
-    "behavior": []
-  },
   "public/src/modules/action-dispatcher.js": {
     "state": [],
     "behavior": [

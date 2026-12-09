@@ -8,6 +8,7 @@
  * 依赖（ESM，装载顺序由 import 图确定）:
  *   - session-list-render：renderPhSessionItemHtml（正常列表与搜索共用骨架）
  *   - ctx-menu-items：getCtxMenuItems；time-format-host：formatWorkspaceDate
+ *   - ctx-menu-view：closeCtxMenu / showCtxMenu（统一 ctx 菜单几何入口）
  *   - context-menu：closeAgentContextMenu / closeCompactMenu / closeProjectContextMenu
  *   - ph-topic-detail：openPhTopicDetail（卡片点开的主题详情页，工作空间二级页）
  *   - i18n-environment-state：实时语言；markdown-utils：escapeHtml / splitMarkdownFrontmatter
@@ -15,8 +16,7 @@
  *     savedPhTabState（owner 仍是 app-core 的词法状态，经 classic 工厂适配）
  *
  * 仍 classic（调用时点显式 window 晚绑定，各域收敛时改 import）:
- *   - app-main：getCurrentAgentRecord；app-ui：renderCurrentMainView 与
- *     closeCtxMenu / showCtxMenu（app-ui 定义的统一 ctx 菜单几何入口）
+ *   - app-main：getCurrentAgentRecord；app-ui：renderCurrentMainView
  *   - vendor：window.marked
  *
  * 模块状态：话题分组缓存与搜索状态从 `window.ClawFW` 收回模块作用域
@@ -35,6 +35,7 @@ import { renderPhSessionItemHtml } from './session-list-render.js';
 import { phSessionUi } from './p2-bootstrap-ph-session.js';
 import { closeAgentContextMenu, closeCompactMenu, closeProjectContextMenu } from './context-menu.js';
 import { openPhTopicDetail, renderTopicConversationStatHtml } from './ph-topic-detail.js';
+import { closeCtxMenu, showCtxMenu } from './ctx-menu-view.js';
 
 const phTopicGroups = new Map();
 
@@ -677,11 +678,11 @@ export const phShowSessionCtxMenu = (event, button, agentId, sessionId, variant)
   const items = getCtxMenuItems('session', agentId, variant, sessionId);
   if (items.length === 0) return;
   const rect = button.getBoundingClientRect();
-  window.closeCtxMenu();
+  closeCtxMenu();
   closeAgentContextMenu();
   closeCompactMenu();
   closeProjectContextMenu();
-  window.showCtxMenu(rect.right, rect.bottom, items, { role: 'session', ns: agentId, id: sessionId, variant, sessionId });
+  showCtxMenu(rect.right, rect.bottom, items, { role: 'session', ns: agentId, id: sessionId, variant, sessionId });
 };
 
 // ── 话题看板动作（data-action="phSessions.openTopic"）──────────

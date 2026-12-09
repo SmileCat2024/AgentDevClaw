@@ -27,6 +27,22 @@ import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 
 const CHAT_SCROLL = 'public/src/modules/chat-scroll.js';
+
+/** 条目转义用的最小元素：textContent → innerHTML（生产里就是浏览器解析）。 */
+function makeEscapeElement() {
+  let text = '';
+  return {
+    set textContent(value) {
+      text = String(value);
+      this.innerHTML = text
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    },
+    get textContent() { return text; },
+    innerHTML: '',
+  };
+}
+
 const WHEEL_EVENT = { DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2, DOM_DELTA_PIXEL: 0 };
 
 /**
@@ -58,8 +74,25 @@ async function withChatScroll(opts, fn) {
     suppressFollowScrollEvent: false,
     showChatProcess: false,
   };
+  // #ctx-menu：chat-scroll 的 wheel 关闭走真实 ctx-menu-view（dom-refs 求值期
+  // 查询该元素）。给真实 classList / style / innerHTML 语义，关闭才可观察。
+  const ctxMenu = {
+    id: 'ctx-menu',
+    innerHTML: '',
+    style: {},
+    classList: {
+      _set: new Set(),
+      add(name) { this._set.add(name); },
+      remove(name) { this._set.delete(name); },
+      toggle(name) { this._set.has(name) ? this._set.delete(name) : this._set.add(name); },
+      contains(name) { return this._set.has(name); },
+    },
+    getBoundingClientRect() { return { width: 200, height: 120, right: 200, bottom: 120 }; },
+  };
   const document = {
+    createElement: () => makeEscapeElement(),
     getElementById(id) {
+      if (id === 'ctx-menu') return ctxMenu;
       if (id === 'chat-container') return container;
       if (id === 'follow-latest-btn') return followLatestButton;
       return null;
@@ -80,11 +113,11 @@ async function withChatScroll(opts, fn) {
       isChatSurfaceActive: opts.isChatSurfaceActive ?? (() => false),
       shouldRenderWorkspaceSurface: () => false,
       registerManualScrollIntent: opts.registerManualScrollIntent ?? (() => {}),
-      closeCtxMenu: () => {},
     },
   }, async (c) => {
     const module = await c.load(CHAT_SCROLL);
-    return fn({ c, module, container, surface });
+    const view = await c.load('public/src/modules/ctx-menu-view.js');
+    return fn({ c, module, container, surface, view, ctxMenu });
   });
 }
 
@@ -112,6 +145,19 @@ describe('chat-scroll: native wheel and resume recovery', () => {
       assert.equal(event.prevented, false);
       assert.equal(intents[0].interrupt, true);
     });
+  });
+
+  it('wheel closes the open ctx menu through the real ctx-menu-view', async () => {
+    // 菜单打开 / 关闭与动作目标是 ctx-menu-view 的同一份状态；滚轮关闭必须真的
+    // 落到它（而不是某个 window 替身），否则菜单会在滚动后仍停在屏幕上。
+    await withChatScroll({ userAgent: 'Chrome/140.0', isChatSurfaceActive: () => true },
+      ({ container, view, ctxMenu }) => {
+        view.showCtxMenu(10, 20, [{ label: '重命名', action: 'rename' }], { role: 'session', ns: 'ph', id: 's1' });
+        assert.equal(ctxMenu.classList.contains('open'), true, '前置：菜单已打开');
+        dispatchWheel({ container });
+        assert.equal(ctxMenu.classList.contains('open'), false, '滚轮关闭菜单');
+        assert.equal(view.getCtxMenuTarget(), null, '滚轮关闭同时清空动作目标');
+      });
   });
 
   it('Chrome recovery leaves nested scrolling and zoom alone, then compensates only once', async () => {

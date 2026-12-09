@@ -24,7 +24,7 @@ import { prepareClassicSandbox } from './p2-classic-hosts.js';
 
 const BOOTSTRAP = 'public/src/modules/p2-w2-7-menu-session-bootstrap.js';
 
-const MENU_SPY_KEYS = ['runWorkspaceAction', 'phOpenSessionMoveDialog', 'closeCtxMenu', 'renderAgentList'];
+const MENU_SPY_KEYS = ['runWorkspaceAction', 'phOpenSessionMoveDialog', 'renderAgentList'];
 
 function makePhAgent(overrides = {}) {
   return {
@@ -103,6 +103,7 @@ async function loadBatch(c) {
     store: await c.load('public/src/modules/agent-store-state.js'),
     orch: await c.load('public/src/modules/orchestration-state.js'),
     phSession: await c.load('public/src/modules/p2-bootstrap-ph-session.js'),
+    view: await c.load('public/src/modules/ctx-menu-view.js'),
   };
 }
 
@@ -305,12 +306,17 @@ test('动作分发身份参数（agentId · sessionId）与声明能力过期拒
     ]);
     const requestsBefore = boot.fetchStub.calls.length;
     const callsBefore = calls.length;
+    // 菜单先经真实呈现入口打开：策略消失后的收尾必须清空这份状态
+    mod.view.showCtxMenu(10, 20, [{ label: 'x', action: 'x' }],
+      { role: 'workspace', ns: 'programming-helper', id: 'programming-helper' });
+    assert.notEqual(mod.view.getCtxMenuTarget(), null);
     mod.items.dispatchCtxAction('toggle-sidebar-sessions', { ns: 'programming-helper', id: 'programming-helper' });
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(boot.fetchStub.calls.length, requestsBefore, '策略消失后不应发出切换请求');
     // 只允许关闭菜单这一次 UI 收尾；不得触发工作空间动作 / 移动 / 侧栏重渲
     const newCalls = calls.slice(callsBefore).map((call) => call.fn);
-    assert.deepEqual(newCalls, ['closeCtxMenu']);
+    assert.deepEqual(newCalls, []);
+    assert.equal(mod.view.getCtxMenuTarget(), null, '菜单已收尾');
   });
 });
 

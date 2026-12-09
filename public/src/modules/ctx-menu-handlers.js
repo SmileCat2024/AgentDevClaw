@@ -56,6 +56,7 @@ import {
   openProjectContextMenu,
 } from './context-menu.js';
 import { getCtxMenuItems, dispatchCtxAction } from './ctx-menu-items.js';
+import { closeCtxMenu, getCtxMenuTarget, showCtxMenu } from './ctx-menu-view.js';
 import { resolveHostAgentId, extractRuntimeId, resolveStoppedRuntimeFallback } from './navigation-core.js';
 import { getExternalRuntimeAgent, restartSidebarExternalRuntime, closeSidebarExternalRuntime, refreshSidebarRuntimeAfterMutation } from './external-runtime.js';
 import { clearAgentRuntimeCache } from './runtime-view-cache-host.js';
@@ -482,8 +483,9 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' && event.key !== ' ') return;
   event.preventDefault();
   const action = item.dataset.ctxAction;
-  if (action && window._ctxTarget) dispatchCtxAction(action, window._ctxTarget);
-  window.closeCtxMenu(); // classic app-ui（ctx-menu 打开/关闭入口，晚绑定）
+  const target = getCtxMenuTarget();
+  if (action && target) dispatchCtxAction(action, target);
+  closeCtxMenu();
 });
 
 document.addEventListener('click', (event) => {
@@ -492,11 +494,12 @@ document.addEventListener('click', (event) => {
   if (ctxBtn && ctxMenu.classList.contains('open')) {
     if (!ctxBtn.classList.contains('disabled')) {
       const action = ctxBtn.dataset.ctxAction;
-      if (action && window._ctxTarget) {
-        dispatchCtxAction(action, window._ctxTarget);
+      const target = getCtxMenuTarget();
+      if (action && target) {
+        dispatchCtxAction(action, target);
       }
     }
-    window.closeCtxMenu();
+    closeCtxMenu();
     return;
   }
   // Close ctx-menu on outside click. ⋯ 触发按钮（data-action="sessions.ctxMenu"）
@@ -506,7 +509,7 @@ document.addEventListener('click', (event) => {
   // 同一次点击关闭，只剩双击产生的 dblclick 能把它留下。
   if (!ctxMenu.contains(event.target)
     && !event.target.closest('[data-action="sessions.ctxMenu"]')) {
-    window.closeCtxMenu();
+    closeCtxMenu();
   }
 
   if (!agentContextMenu.contains(event.target)) {
@@ -530,7 +533,7 @@ document.addEventListener('click', (event) => {
 });
 
 window.addEventListener('resize', () => {
-  window.closeCtxMenu();
+  closeCtxMenu();
   closeAgentContextMenu();
   closeCompactMenu();
   closeProjectContextMenu();
@@ -561,13 +564,13 @@ container.addEventListener('contextmenu', (event) => {
     const items = getCtxMenuItems(role, ns, variant, id);
     if (items.length > 0) {
       event.preventDefault();
-      window.closeCtxMenu();
+      closeCtxMenu();
       closeAgentContextMenu();
       closeCompactMenu();
       closeProjectContextMenu();
       const ctxTarget = { role, ns, id, variant };
       if (role === 'session') ctxTarget.sessionId = id;
-      window.showCtxMenu(event.clientX, event.clientY, items, ctxTarget); // classic app-ui（渲染入口域，晚绑定）
+      showCtxMenu(event.clientX, event.clientY, items, ctxTarget);
       return;
     }
   }

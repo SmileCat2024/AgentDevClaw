@@ -26,6 +26,22 @@ import { withP2EsmCase } from './helpers/p2-esm-case.js';
 
 const CHAT_SCROLL = 'public/src/modules/chat-scroll.js';
 
+/** 条目转义用的最小元素：textContent → innerHTML（生产里就是浏览器解析）。 */
+function makeEscapeElement() {
+  let text = '';
+  return {
+    set textContent(value) {
+      text = String(value);
+      this.innerHTML = text
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    },
+    get textContent() { return text; },
+    innerHTML: '',
+  };
+}
+
+
 // 几何基准：容器顶 0、padding 16 → sticky 边缘 16，判定容差 1（吸顶判定
 // barTop <= containerTop + padTop + 1）。吸顶位 rect.top = 16；吸顶下方 30。
 const CONTAINER_TOP = 0;
@@ -121,8 +137,25 @@ async function withPinnedBar(opts = {}, fn) {
     disconnect() {}
   }
 
+  // #ctx-menu：chat-scroll 的 wheel 关闭走真实 ctx-menu-view（dom-refs 求值期
+  // 查询该元素）。给真实 classList / style / innerHTML 语义，关闭才可观察。
+  const ctxMenu = {
+    id: 'ctx-menu',
+    innerHTML: '',
+    style: {},
+    classList: {
+      _set: new Set(),
+      add(name) { this._set.add(name); },
+      remove(name) { this._set.delete(name); },
+      toggle(name) { this._set.has(name) ? this._set.delete(name) : this._set.add(name); },
+      contains(name) { return this._set.has(name); },
+    },
+    getBoundingClientRect() { return { width: 200, height: 120, right: 200, bottom: 120 }; },
+  };
   const document = {
+    createElement: () => makeEscapeElement(),
     getElementById(id) {
+      if (id === 'ctx-menu') return ctxMenu;
       if (id === 'chat-container') return container;
       if (id === 'follow-latest-btn') return { addEventListener() {} };
       return null;
@@ -153,7 +186,6 @@ async function withPinnedBar(opts = {}, fn) {
       hasRecentManualScrollIntent: () => false,
       setFollowLatest: () => {},
       registerManualScrollIntent: () => {},
-      closeCtxMenu: () => {},
       shouldRenderWorkspaceSurface: () => opts.workspace ?? true,
     },
   }, async (c) => {

@@ -30,11 +30,12 @@
  *     （p2-bootstrap-chat-surface）；视口域的同步入口（registerManualScrollIntent /
  *     hasRecentManualScrollIntent / setFollowLatest / isNearBottom）仍是 classic
  *     实现（chat-viewport.js 保留唯一 classic 实现），经 window 晚绑定调用；
- *     `closeCtxMenu` 原有协议即为 `window.closeCtxMenu`。
+ *     `closeCtxMenu` 由 ctx-menu-view 具名 import（菜单呈现与动作目标同住该模块）。
  * 依赖 app-ui.js（classic 函数，window 晚绑定）：
  *   isChatSurfaceActive, shouldRenderWorkspaceSurface
  */
 import { chatSurface } from './p2-bootstrap-chat-surface.js';
+import { closeCtxMenu } from './ctx-menu-view.js';
 
 // 等价重建 app-core 的两个 DOM 引用（见头注：元素从不替换）。
 const container = document.getElementById('chat-container');
@@ -124,7 +125,7 @@ container.addEventListener('wheel', (e) => {
     window.registerManualScrollIntent();
   }
 }, { passive: true });
-container.addEventListener('wheel', () => window.closeCtxMenu(), { passive: true });
+container.addEventListener('wheel', () => closeCtxMenu(), { passive: true });
 container.addEventListener('touchmove', () => window.registerManualScrollIntent({ interrupt: true }), { passive: true });
 container.addEventListener('pointerdown', (event) => {
   if (event.pointerType === 'mouse' || event.pointerType === 'touch' || event.pointerType === 'pen') {

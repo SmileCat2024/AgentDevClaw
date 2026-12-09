@@ -34,6 +34,7 @@ import { APP_CORE_DOMAIN, installForegroundSyncOwner, prepareEsmModules, prepare
 const OPS = 'public/src/modules/sidebar-operations.js';
 const MUTATION = 'public/src/modules/session-mutation.js';
 const CTX_MENU = 'public/src/modules/ctx-menu-items.js';
+const CTX_MENU_VIEW = 'public/src/modules/ctx-menu-view.js';
 
 /**
  * Shared test agent data with sessions for programming-helper.
@@ -84,7 +85,16 @@ function makeElement(tag = 'div') {
     attributes: {},
     children: [],
     offsetHeight: 0,
-    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    classList: (() => {
+      const classes = new Set();
+      return {
+        classes,
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        toggle: (name) => { classes.has(name) ? classes.delete(name) : classes.add(name); },
+        contains: (name) => classes.has(name),
+      };
+    })(),
     addEventListener() {},
     removeEventListener() {},
     appendChild(child) { this.children.push(child); return child; },
@@ -362,7 +372,6 @@ function bootstrapClassic(sandbox, fixture) {
     renderFeaturePanel: () => {},
     updateAgentRecord: () => {},
     runWorkspaceAction: () => {},
-    closeCtxMenu: () => {},
     closeCompactMenu: () => {},
     closeProjectContextMenu: () => {},
     closeAgentContextMenu: () => {},
@@ -464,7 +473,8 @@ function it(name, fn, options = {}) {
       c.expose('SidebarOps', ops);
       await c.load(MUTATION);
       await c.load(CTX_MENU);
-      activeCase = { ctx: c.sandbox, ...fixture };
+      const view = await c.load(CTX_MENU_VIEW);
+      activeCase = { ctx: c.sandbox, view, ...fixture };
       try {
         const result = await fn();
         const unexpected = [...entries.error, ...entries.warn]
@@ -511,11 +521,10 @@ function loadCtxMenuItems(overrides = {}) {
     ctx[key] = value;
   }
   // Window 函数 stubs with call recording（仍是 classic 消费面的那些）
-  ctx.window.closeCtxMenu = () => { calls.push({ fn: 'closeCtxMenu' }); };
   ctx.window.runWorkspaceAction = (json) => { calls.push({ fn: 'runWorkspaceAction', args: [json] }); };
   ctx.window.confirm = () => false;
   ctx.window.alert = () => {};
-  return { ctx, calls, doc };
+  return { ctx, calls, doc, view: activeCase.view };
 }
 
 describe('ctx-menu-items: explicit restart identity', () => {
@@ -857,11 +866,11 @@ describe('ctx-menu-items: dispatchCtxAction (routing)', () => {
   });
 
   it('delete-session → runWorkspaceAction with delete type', () => {
-    const { ctx, calls } = loadCtxMenuItems();
+    const { ctx, calls, doc, view } = loadCtxMenuItems();
+    openMenuWith(doc, view);
     ctx.run(`dispatchCtxAction('delete-session', { ns: 'ph', id: 's1', sessionId: 's1' })`);
-    const closeCall = calls.find((c) => c.fn === 'closeCtxMenu');
+    assert.equal(doc.elements.get('ctx-menu').classList.contains('open'), false, '动作进 case 先关菜单');
     const wsCall = calls.find((c) => c.fn === 'runWorkspaceAction');
-    assert.ok(closeCall, 'should call closeCtxMenu');
     assert.ok(wsCall, 'should call runWorkspaceAction');
     const payload = JSON.parse(wsCall.args[0]);
     assert.equal(payload.type, 'delete_session');
@@ -869,31 +878,49 @@ describe('ctx-menu-items: dispatchCtxAction (routing)', () => {
   });
 });
 
-// ── dispatchCtxAction: ctx* routes call closeCtxMenu ────────
+// ── dispatchCtxAction: ctx* routes close the real menu ──────
+
+/**
+ * 把菜单打开成「真的开着」：经真实 ctx-menu-view 写入条目与动作目标，断言因此
+ * 钉在菜单的可观察终态（#ctx-menu 的 open 类与动作目标），而不是「调用过某个替身」。
+ */
+function openMenuWith(doc, view, target = { role: 'runtime', ns: 'ph', id: 'rt-1', sessionId: 's1' }) {
+  view.showCtxMenu(10, 20, [{ label: 'x', action: 'x' }], target);
+  const menu = doc.elements.get('ctx-menu');
+  assert.equal(menu.classList.contains('open'), true, '前置：菜单已打开');
+  return menu;
+}
 
 describe('ctx-menu-items: dispatchCtxAction (ctx* routes)', () => {
   // ctx* 路由在 async IIFE 里提交请求；用例等其收尾，避免续体跑进下一个 case。
   const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-  it('restart → calls closeCtxMenu', async () => {
-    const { ctx, calls } = loadCtxMenuItems();
+  it('restart → the real menu closes and its target is cleared', async () => {
+    const { ctx, doc, view } = loadCtxMenuItems();
+    const menu = openMenuWith(doc, view);
     ctx.run(`dispatchCtxAction('restart', { ns: 'ph', id: 'rt-1', sessionId: 's1' })`);
     await settle();
-    assert.ok(calls.find((c) => c.fn === 'closeCtxMenu'));
+    assert.equal(menu.classList.contains('open'), false);
+    assert.equal(menu.innerHTML, '', '条目内容清空');
+    assert.equal(view.getCtxMenuTarget(), null, '动作目标清空');
   });
 
-  it('stop → calls closeCtxMenu', async () => {
-    const { ctx, calls } = loadCtxMenuItems();
+  it('stop → the real menu closes and its target is cleared', async () => {
+    const { ctx, doc, view } = loadCtxMenuItems();
+    const menu = openMenuWith(doc, view);
     ctx.run(`dispatchCtxAction('stop', { ns: 'ph', id: 'rt-1', sessionId: 's1' })`);
     await settle();
-    assert.ok(calls.find((c) => c.fn === 'closeCtxMenu'));
+    assert.equal(menu.classList.contains('open'), false);
+    assert.equal(view.getCtxMenuTarget(), null);
   });
 
-  it('rename with ns+sessionId → calls closeCtxMenu', async () => {
-    const { ctx, calls } = loadCtxMenuItems();
+  it('rename with ns+sessionId → the real menu closes and its target is cleared', async () => {
+    const { ctx, doc, view } = loadCtxMenuItems();
+    const menu = openMenuWith(doc, view);
     ctx.run(`dispatchCtxAction('rename', { ns: 'ph', id: 'rt-1', sessionId: 's1' })`);
     await settle();
-    assert.ok(calls.find((c) => c.fn === 'closeCtxMenu'));
+    assert.equal(menu.classList.contains('open'), false);
+    assert.equal(view.getCtxMenuTarget(), null);
   });
 });
 
@@ -1106,21 +1133,22 @@ describe('ctx-menu-items: declared session menu items (ADR-0049)', () => {
 
   it('claw: prefixed action dispatches to the builtin handler after prefix stripping', () => {
     // move-session 处理器现在直接调用 ESM 的 phOpenSessionMoveDialog（不再经 window
-    // 替身），因此用该处理器的可观察前置动作钉住「恰一次命中内建 case」：
-    // 进入 case 先关菜单；无当前 agent 时对话框入口静默返回（不误弹）。
-    let closed = 0;
+    // 替身），因此用该处理器的可观察前置动作钉住「恰一次命中内建 case」：进入 case
+    // 先关菜单（真实 #ctx-menu 的 open 类与动作目标）；无当前 agent 时对话框入口
+    // 静默返回（不误弹）。
     const alerts = [];
-    const { ctx } = loadCtxMenuItems();
-    ctx.window.closeCtxMenu = () => { closed += 1; };
+    const { ctx, doc, view } = loadCtxMenuItems();
     ctx.window.alert = (message) => { alerts.push(String(message)); };
     ctx.window.getCurrentAgentRecord = () => null;
+    const menu = openMenuWith(doc, view, { role: 'session', ns: 'programming-helper', id: 'sess-active' });
     ctx.run(`dispatchCtxAction('claw:move-session', { ns: 'programming-helper', id: 'sess-active', variant: 'session' })`);
-    assert.equal(closed, 1, 'claw:move-session 恰好命中一次内建 move-session 处理器（剥前缀）');
+    assert.equal(menu.classList.contains('open'), false, 'claw:move-session 恰好命中一次内建 move-session 处理器（剥前缀）');
     assert.deepEqual(alerts, [], '缺少当前 agent 时对话框入口静默返回，不猜测也不提示');
 
-    // 未声明的 claw:* 动作不落到任何内建处理器
+    // 未声明的 claw:* 动作不落到任何内建处理器：菜单保持本次打开后的状态
+    openMenuWith(doc, view, { role: 'session', ns: 'programming-helper', id: 'sess-active' });
     ctx.run(`dispatchCtxAction('claw:unknown-action', { ns: 'programming-helper', id: 'sess-active', variant: 'session' })`);
-    assert.equal(closed, 1, '未知 claw 动作不得命中 move-session 处理器');
+    assert.equal(view.getCtxMenuTarget()?.id, 'sess-active', '未知 claw 动作不得命中 move-session 处理器（菜单未被收尾）');
   }, { expectConsole: [/Unknown ctx-menu action/] });
 });
 
@@ -1299,12 +1327,14 @@ describe('ctx-menu-items: dispatch open-settings (workspace settings shortcuts)'
   });
 
   it('no-op for an app with no record: no switch, no overlay', async () => {
-    const { ctx, calls, doc } = loadCtxMenuItems({ allAgents: [TEST_AGENT] });
+    const { ctx, calls, doc, view } = loadCtxMenuItems({ allAgents: [TEST_AGENT] });
+    openMenuWith(doc, view, { role: 'workspace', ns: 'missing-app', id: 'missing-app' });
     ctx.run(`dispatchCtxAction('claw:open-settings:model', { role: 'workspace', ns: 'missing-app', id: 'missing-app', variant: 'prebuilt' })`);
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.deepEqual(activeCase.switchCalls, [], '无记录目标不得触发切换事务');
     assert.equal(doc.elements.get('ph-settings-host'), undefined, '不弹设置');
-    assert.deepEqual(calls, [{ fn: 'closeCtxMenu' }], '仅菜单收尾，无其他动作');
+    assert.equal(calls.length, 0, '仅菜单收尾，无其他动作');
+    assert.equal(view.getCtxMenuTarget(), null, '菜单已收尾');
   });
 });
 

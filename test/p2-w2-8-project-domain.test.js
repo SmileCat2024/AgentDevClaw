@@ -186,8 +186,6 @@ const CLASSIC_HOSTS = `
   requestFollowLatest = () => { window.__calls.push('requestFollowLatest'); };
   toggleErrorGroup = () => {};
   toggleMessage = () => {};
-  closeCtxMenu = () => { window.__calls.push('closeCtxMenu'); };
-  showCtxMenu = (x, y, items) => { window.__calls.push('showCtxMenu:' + items.length); };
   getRemoteHistoryProjectBuckets = () => [];
   // workspace-surface 的宿主 seam（生产由 app-ui 的 createWorkspaceSurfaceHost 提供）：
   createWorkspaceSurfaceHost = () => ({
@@ -599,7 +597,11 @@ test('ph-session-list：搜索状态机、stale 拒绝与真实 context-menu 关
     assert.equal(dom.domRefs.agentContextMenu.classList.contains('open'), false);
     assert.equal(dom.domRefs.compactContextMenu.classList.contains('open'), false);
     assert.equal(dom.domRefs.projectContextMenu.classList.contains('open'), false);
-    assert.ok(callsOf(c).some((call) => call.startsWith('showCtxMenu:')), '菜单经 app-ui 几何入口打开');
+    // 通用菜单经真实 ctx-menu-view 打开：open 类、目标身份与条目都在可观察终态里
+    const view = await c.load('public/src/modules/ctx-menu-view.js');
+    assert.equal(dom.domRefs.ctxMenu.classList.contains('open'), true, '菜单经真实呈现入口打开');
+    assert.ok(dom.domRefs.ctxMenu.innerHTML.includes('data-ctx-action='), '条目已渲染');
+    assert.equal(view.getCtxMenuTarget()?.sessionId, 's-dir-1', '打开时写入被点击的会话身份');
   });
 });
 
