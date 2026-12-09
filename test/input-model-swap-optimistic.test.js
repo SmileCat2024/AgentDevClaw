@@ -232,7 +232,8 @@ async function withSandbox(fn, { presets = DEFAULT_PRESETS, channels = DECLARED_
     toastModule.ClawToast.show = (value) => { toasts.push(value); };
     toastModule.ClawToast.update = (id, patch) => { toasts.push({ ...patch, id }); };
 
-    c.read(`currentRuntimeAgentId = 'rt-1'; focusedAgentId = 'host-agent'; selectedFeatureName = null;`);
+    c.read(`currentRuntimeAgentId = 'rt-1'; focusedAgentId = 'host-agent';`);
+    c.window.createP2BootstrapDebugPanelHost().selectedFeatureName = null;
     c.read(`applySessionViewPatch({ identity: { agentId: 'host-agent', sessionId: 'sess-1' } })`);
 
     const ctx = c.window;

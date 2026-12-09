@@ -464,7 +464,7 @@ describe('sse-client: hello 帧', () => {
       assert.equal(toasts.length, 1);
       assert.equal(toasts[0].id, 'choice-alert-req-1');
       // 去重容器是 app-core 的真实 classic Set（经 bootstrap 适配对象按引用交出）
-      assert.equal(c.read('_seenChoiceAlertIds.has("req-1")'), true);
+      assert.equal(c.read('__esmDomain.appCore._seenChoiceAlertIds.has("req-1")'), true);
       // 同一 requestId 不再 toast（事件再发也跳过）
       latestSource().emit('input-requests', {
         kind: 'input-requests', agentId: 'rt-other',
@@ -488,11 +488,11 @@ describe('sse-client: 事件分发焦点路由', () => {
       assert.equal(calls.updateNotificationStatus[0].runtimeId, 'rt-focus');
       assert.equal(calls.updateNotificationStatus[0].token.runtimeId, 'rt-focus');
       // 非焦点路径改走真实 agent-call-states ESM：共享的调用状态容器被写入
-      assert.equal(c.read('_agentCallActive.has("rt-other")'), false);
+      assert.equal(c.read('__esmDomain.appCore._agentCallActive.has("rt-other")'), false);
 
       latestSource().emit('notification', { kind: 'notification', agentId: 'rt-other', data: payload });
       assert.equal(calls.updateNotificationStatus.length, 1);
-      assert.equal(c.read('_agentCallActive.get("rt-other")'), true,
+      assert.equal(c.read('__esmDomain.appCore._agentCallActive.get("rt-other")'), true,
         '非焦点通知经真实 applyAgentCallStateFromNotification 落到共享调用状态');
     });
   });
@@ -504,11 +504,11 @@ describe('sse-client: 事件分发焦点路由', () => {
       const payload = { callActive: true, state: null };
       // 边沿变化（calling 由「无」翻到 true）：真实 applyAgentCallState 返回 true → 渲染
       latestSource().emit('notification', { kind: 'notification', agentId: 'rt-other', data: payload });
-      assert.equal(c.read('_agentCallActive.get("rt-other")'), true);
+      assert.equal(c.read('__esmDomain.appCore._agentCallActive.get("rt-other")'), true);
       assert.equal(calls.renders.length, 1, '边沿变化即时渲染，不依赖其他渲染事件');
       // 无边沿变化（幂等 apply）：不渲染
       latestSource().emit('notification', { kind: 'notification', agentId: 'rt-other', data: payload });
-      assert.equal(c.read('_agentCallActive.get("rt-other")'), true);
+      assert.equal(c.read('__esmDomain.appCore._agentCallActive.get("rt-other")'), true);
       assert.equal(calls.renders.length, 1, '幂等事件不重复渲染');
     });
   });

@@ -191,7 +191,7 @@ test('clicking the conversation navigation cancels follow-latest before jumping'
       'navigation click must cancel both settlement and follow animation frames',
     );
     assert.equal(
-      c.read('chatViewportSettlementContext'),
+      surface.chatViewportSettlementContext,
       null,
       'navigation click must clear the pending settlement context',
     );

@@ -261,9 +261,22 @@ async function createEvictionSandbox(fn) {
     },
   }, async (c) => {
     const viewport = await c.load('public/src/modules/chat-viewport.js');
-    c.read('followLatestEnabled = false'); // let-bound in app-core.js
+    // 跟随开关是 app-core 的模块绑定：经它自家的 chatSurface 宿主面写（ESM 消费方同一入口）。
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
     return fn({ c, viewport, run: (expr) => c.read(expr) });
   });
+}
+
+// 视图缓存容器：与 saveCurrentRuntimeToCache 同一个 Map（生产宿主按引用交出）。
+function runtimeViewCache(ctx) {
+  return ctx.run('createRuntimeViewCacheHost()').cache;
+}
+
+// 激活某上下文的折叠状态，并交回 app-core 为该上下文持有的三个 Set 之一
+// （chatSurface 宿主面按引用交出当前激活的那份）。
+function collapseSet(ctx, contextKey) {
+  ctx.run(`activateUserCollapseStateForContext(${JSON.stringify(contextKey)})`);
+  return ctx.run('createP2BootstrapChatSurfaceHost()')._userExpandedMsgs;
 }
 
 // Simulates one session visit: switch focus, activate collapse state,
@@ -281,7 +294,7 @@ function activateContext(ctx, runtimeId) {
 function recordReadingPosition(ctx, runtimeId, sessionId) {
   ctx.run(`currentRuntimeAgentId = ${JSON.stringify(runtimeId)}`);
   ctx.viewport.openChatReadingPosition(sessionId);
-  ctx.run('followLatestEnabled = false');
+  ctx.run('createP2BootstrapChatSurfaceHost().followLatestEnabled = false');
   ctx.viewport.commitChatReadingPosition();
 }
 
@@ -308,18 +321,22 @@ describe('per-context map eviction linkage', () => {
 
   it('LRU eviction of a runtime view drops the evicted collapse state only', async () => {
     await createEvictionSandbox((ctx) => {
+    const cache = runtimeViewCache(ctx);
     for (const rt of ['rt-1', 'rt-2', 'rt-3', 'rt-4']) activateContext(ctx, rt);
-    assert.equal(ctx.run('_agentRuntimeCache.size'), 4);
-    assert.equal(ctx.run('_userCollapseStateByContext.size'), 4);
+    assert.equal(cache.size, 4);
+    const before = Object.fromEntries(
+      ['rt-1', 'rt-2', 'rt-3', 'rt-4'].map((rt) => [rt, collapseSet(ctx, `runtime:${rt}`)]),
+    );
 
     // 5th context evicts the least-recently-saved entry (runtime:rt-1).
     activateContext(ctx, 'rt-5');
-    assert.equal(ctx.run('_agentRuntimeCache.size'), 4);
-    assert.equal(ctx.run('_agentRuntimeCache.has("runtime:rt-1")'), false);
-    assert.equal(ctx.run('_userCollapseStateByContext.has("runtime:rt-1")'), false,
+    assert.equal(cache.size, 4);
+    assert.equal(cache.has('runtime:rt-1'), false);
+    // 折叠状态被丢弃 = 重新激活该上下文时拿到一份全新的 Set
+    assert.notStrictEqual(collapseSet(ctx, 'runtime:rt-1'), before['rt-1'],
       'evicted context must drop its collapse state');
-    for (const rt of ['rt-2', 'rt-3', 'rt-4', 'rt-5']) {
-      assert.equal(ctx.run(`_userCollapseStateByContext.has("runtime:${rt}")`), true,
+    for (const rt of ['rt-2', 'rt-3', 'rt-4']) {
+      assert.strictEqual(collapseSet(ctx, `runtime:${rt}`), before[rt],
         `survivor ${rt} keeps its collapse state`);
     }
     });
@@ -329,7 +346,7 @@ describe('per-context map eviction linkage', () => {
     await createEvictionSandbox((ctx) => {
     for (const rt of ['rt-1', 'rt-2', 'rt-3', 'rt-4', 'rt-5']) activateContext(ctx, rt);
     // 视图缓存淘汰了 rt-1，但阅读位置自己管理容量：四条最新的仍在。
-    assert.equal(ctx.run('_agentRuntimeCache.has("runtime:rt-1")'), false,
+    assert.equal(runtimeViewCache(ctx).has('runtime:rt-1'), false,
       'the view cache evicted the oldest entry');
     assert.equal(hasReadingPosition(ctx, 'rt-1', 'sess-rt-1'), false,
       'the reading position store dropped its own oldest entry');
@@ -347,11 +364,12 @@ describe('per-context map eviction linkage', () => {
     // runtime:rt-1 from the LRU cache, but it is the active context.
     ctx.run('currentRuntimeAgentId = "rt-1"');
     ctx.run('activateUserCollapseStateForContext("runtime:rt-1")');
+    const activeSet = collapseSet(ctx, 'runtime:rt-1');
     ctx.run('saveCurrentRuntimeToCache("rt-5", "runtime:rt-5")');
 
-    assert.equal(ctx.run('_agentRuntimeCache.has("runtime:rt-1")'), false,
+    assert.equal(runtimeViewCache(ctx).has('runtime:rt-1'), false,
       'cache eviction still happens');
-    assert.equal(ctx.run('_userCollapseStateByContext.has("runtime:rt-1")'), true,
+    assert.strictEqual(collapseSet(ctx, 'runtime:rt-1'), activeSet,
       'active context collapse state is preserved');
     });
   });

@@ -130,9 +130,9 @@ function resetCase() {
   env.modules.sessionViewStorage.setCurrentMessages([]);
   env.modules.renderEntry.setLastRenderedChatSig('');
   env.modules.sessionViewStorage.setToolNames({});
-  // classic 顶层 let：只能经沙箱全局词法环境读写（window 属性看不到它）。
-  env.ctx.run('selectedFeatureName = null');
-  env.ctx.run('templateWarmupToken = 0');
+  // app-core 的两个状态键经各自的宿主面复位（工厂转发到同一声明）。
+  env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName = null;
+  env.ctx.createP2BootstrapSessionSwitchHost().templateWarmupToken = 0;
 }
 
 describe('P2-4 接口面：四个模块的公开导出', () => {
@@ -283,19 +283,20 @@ describe('P2-4 兼容桥：仍有 classic 消费方的入口', () => {
     // app-core 自 P4 T5 起是 ESM：实现移到模块相，但仍经 domain `app-core` 的桥键
     // 同步可达——裸标识符与 `window.setCurrentLogs` 读写的是同一份实现与同一份状态。
     env.ctx.run('setCurrentLogs([{ id: 3 }, { id: 7 }])');
-    assert.deepEqual(Array.from(env.ctx.run('currentLogs'), (entry) => entry.id), [3, 7]);
-    assert.equal(env.ctx.run('currentLogsSignature'), JSON.stringify({ count: 2, last: 7 }));
+    const debugPanel = env.ctx.createP2BootstrapDebugPanelHost();
+    assert.deepEqual(Array.from(debugPanel.currentLogs, (entry) => entry.id), [3, 7]);
+    assert.equal(debugPanel.currentLogsSignature, JSON.stringify({ count: 2, last: 7 }));
     const descriptor = Object.getOwnPropertyDescriptor(window, 'setCurrentLogs');
     assert.equal(typeof descriptor.get, 'function', '经 KernelState 桥键（domain app-core）访问');
     assert.equal(typeof window.setCurrentLogs, 'function');
 
     // feature 选择在提交的 inspector 里消失时才被清空（原语义）。
-    env.ctx.run("selectedFeatureName = 'ghost'");
+    env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName = 'ghost';
     env.modules.overviewData.setCurrentHookInspector({ features: [{ name: 'other', tools: [] }], hooks: [] });
-    assert.equal(env.ctx.run('selectedFeatureName'), null);
-    env.ctx.run("selectedFeatureName = 'other'");
+    assert.equal(env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName, null);
+    env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName = 'other';
     env.modules.overviewData.setCurrentHookInspector({ features: [{ name: 'other', tools: [] }], hooks: [] });
-    assert.equal(env.ctx.run('selectedFeatureName'), 'other');
+    assert.equal(env.ctx.createP2BootstrapDebugPanelHost().selectedFeatureName, 'other');
   });
 });
 
@@ -474,7 +475,7 @@ describe('P2-4 异步过期：后台模板预热的代次与焦点校验', () =>
   it('预热代次被切换推进后，晚到的预热结果不重绘', async () => {
     warmHarness();
     env.modules.templateEngine.warmTemplatesInBackground(['user-input'], 'runtime-a');
-    env.ctx.run('templateWarmupToken += 1');
+    env.ctx.createP2BootstrapSessionSwitchHost().templateWarmupToken += 1;
     await tick();
     await tick();
     assert.deepEqual(env.renders, []);

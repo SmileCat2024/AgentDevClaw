@@ -60,7 +60,8 @@ function createSessionViewHost(ctx) {
   };
   return {
     ctx,
-    loadedAgentDetailIds: ctx.run('loadedAgentDetailIds'),
+    // 详情已加载集合经 agent-loader-host 的窗口面取（app-core 的模块导出按引用交出）。
+    loadedAgentDetailIds: ctx.AgentLoaderHost.loadedAgentDetailIds,
     currentRuntimeAgentId: () => ctx.run('currentRuntimeAgentId'),
     fetch: (...callArgs) => ctx.fetch(...callArgs),
     setFeatureTemplateMap() {},

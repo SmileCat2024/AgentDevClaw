@@ -57,10 +57,12 @@ function withCallStates(fn) {
       _presentAppNotification: (frame) => finishedNotified.push(frame),
     },
   }, async (c) => {
-    // 状态容器复位（P4 T2：`_agentSuspended` 是 runtime-status 的模块私有 Map，
-    // 经 __esmDomain 取同一引用；其余三个是 app-core 的 classic const 容器）。
-    c.read('_agentCallActive.clear(); _interruptSuppression.clear(); _recentlyFinishedRuntimes.clear();'
-      + ' __esmDomain.runtimeStatus._agentSuspended.clear();');
+    // 状态容器复位：都是各域模块的私有 Map，经 __esmDomain 取同一引用。
+    const { appCore, runtimeStatus } = c.window.__esmDomain;
+    appCore._agentCallActive.clear();
+    appCore._interruptSuppression.clear();
+    appCore._recentlyFinishedRuntimes.clear();
+    runtimeStatus._agentSuspended.clear();
     // remote 命名空间 / getVisibleRemoteEntries 的生产实现（不在先行脚本序内）。
     await c.load('public/src/modules/remote-connections.js');
     return fn({
@@ -85,7 +87,7 @@ describe('refreshAgentCallStates: SSE 语义切换（S3）', () => {
       env.run('ClawFW.CallStates.applyAgentCallStateFromNotification("rt-local-1", { callActive: true })');
       await env.run('refreshAgentCallStates([{ connected: true, runtime_session_id: "rt-local-1", name: "L1" }])');
       assert.equal(env.fetched.length, 0, '本地条目不 fetch');
-      const active = env.run('Array.from(_agentCallActive.keys())');
+      const active = env.run('Array.from(__esmDomain.appCore._agentCallActive.keys())');
       assert.deepEqual(JSON.parse(JSON.stringify(active)), ['rt-local-1'], '事件态不被覆写循环清掉');
     });
   });
@@ -140,7 +142,7 @@ describe('refreshAgentCallStates: SSE 语义切换（S3）', () => {
       // rt-dead 曾在调用中，现已断连（不在 agents 的 connected 集）
       env.run('ClawFW.CallStates.applyAgentCallStateFromNotification("rt-dead", { callActive: true })');
       await env.run('refreshAgentCallStates([{ connected: true, runtime_session_id: "rt-alive" }])');
-      const active = env.run('Array.from(_agentCallActive.keys())');
+      const active = env.run('Array.from(__esmDomain.appCore._agentCallActive.keys())');
       assert.deepEqual(JSON.parse(JSON.stringify(active)), [], '断连条目被回收');
       assert.equal(env.fetched.length, 0);
     });
@@ -300,13 +302,13 @@ describe('applyAgentCallStateFromNotification: 事件路径共用消费（S3）'
 
       // T2 唤醒轮开始（真实 SSE 快照形态：state=call.start，判定显式排除挂起）
       env.run('ClawFW.CallStates.applyAgentCallStateFromNotification("rt-loop", { state: { type: "call.start", data: {} }, runtime: { callActive: true }, callActive: true })');
-      assert.deepEqual(JSON.parse(JSON.stringify(env.run('Array.from(_agentCallActive.keys())'))), ['rt-loop'], 'T2 唤醒：转圈数据源');
+      assert.deepEqual(JSON.parse(JSON.stringify(env.run('Array.from(__esmDomain.appCore._agentCallActive.keys())'))), ['rt-loop'], 'T2 唤醒：转圈数据源');
       assert.deepEqual(JSON.parse(JSON.stringify(env.run('Array.from(_agentSuspended.keys())'))), [], 'T2 唤醒：挂起清除');
 
       // T4 唤醒轮结束、再次挂起（连续挂起；state.data 与 runtime.lastOutcome 双路径均带完整 outcome）
       env.run('ClawFW.CallStates.applyAgentCallStateFromNotification("rt-loop", { state: { type: "call.finish", data: { status: "continued", reason: "suspended" } }, runtime: { callActive: false, lastOutcome: { status: "continued", reason: "suspended" } }, callActive: false })');
       assert.deepEqual(JSON.parse(JSON.stringify(env.run('Array.from(_agentSuspended.keys())'))), ['rt-loop'], 'T4 再挂起：绿灯恢复（suspended 复位）');
-      assert.deepEqual(JSON.parse(JSON.stringify(env.run('Array.from(_agentCallActive.keys())'))), [], 'T4 再挂起：转圈结束');
+      assert.deepEqual(JSON.parse(JSON.stringify(env.run('Array.from(__esmDomain.appCore._agentCallActive.keys())'))), [], 'T4 再挂起：转圈结束');
     });
   });
 

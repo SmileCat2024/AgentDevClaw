@@ -348,7 +348,7 @@ describe('debug 批次：模块求值相与 classic 消费方可达性', () => {
         assert.equal(typeof seam.get, 'function', 'setCurrentLogs 经 KernelState 桥键可达');
         assert.equal(typeof c.window.setCurrentLogs, 'function');
         assert.equal(c.read('activeFeaturePanel'), null);
-        assert.equal(c.read('logFilters.level'), 'all');
+        assert.equal(c.window.__esmDomain.appCore.logFilters.level, 'all');
 
         // 本文件私有化：零跨文件消费的 helper 不再暴露到窗口。
         for (const name of [
@@ -571,26 +571,27 @@ describe('debug 批次：debug-logs 渲染与加载语义', () => {
         const { debugPanel } = await c.load(DEBUG_PANEL_HOST);
         seedLogs(debugPanel, LOGS_FIXTURE);
 
-        // logFilters 是 app-core 的 classic 对象（app-ui 的 updateLogFilter 就按字段赋值）。
-        c.read("logFilters.level = 'error'");
+        // logFilters 是 app-core 的模块导出对象（app-ui 的 updateLogFilter 就按字段赋值）。
+        const filters = c.window.__esmDomain.appCore.logFilters;
+        filters.level = 'error';
         assert.equal(logs.renderLogsPanel().includes('boom'), true);
         assert.equal(logs.renderLogsPanel().includes('careful'), false, 'warn 低于 error 阈值');
 
-        c.read("logFilters.level = 'all'; logFilters.feature = 'todo'");
+        filters.level = 'all'; filters.feature = 'todo';
         assert.equal(logs.renderLogsPanel().includes('careful'), true);
         assert.equal(logs.renderLogsPanel().includes('boom'), false);
 
-        c.read("logFilters.feature = 'all'; logFilters.call = '2'");
+        filters.feature = 'all'; filters.call = '2';
         assert.equal(logs.renderLogsPanel().includes('boom'), true);
         assert.equal(logs.renderLogsPanel().includes('first'), false);
 
-        c.read("logFilters.call = 'all'; logFilters.search = 'VIEWER'");
+        filters.call = 'all'; filters.search = 'VIEWER';
         const searched = logs.renderLogsPanel();
         assert.equal(searched.includes('careful'), true, '搜索跨 namespace 命中且大小写不敏感');
         assert.equal(searched.includes('boom'), false);
 
         // 筛选后无命中 → 空态
-        c.read("logFilters.search = 'no-such-log'");
+        filters.search = 'no-such-log';
         assert.match(logs.renderLogsPanel(), /feature-panel-empty/);
       });
     });

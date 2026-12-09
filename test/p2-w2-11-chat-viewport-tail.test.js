@@ -318,7 +318,7 @@ function loadClassicViewport(fixture) {
     fixture.writes = [];
     fixture.container.onWrite = (top) => {
       // classic 顶层 let 是词法绑定（不是 window 属性），经 run 读取真实值。
-      fixture.writes.push({ top, suppressed: sandbox.run('suppressFollowScrollEvent') });
+      fixture.writes.push({ top, suppressed: sandbox.createP2BootstrapChatSurfaceHost().suppressFollowScrollEvent });
     };
   };
 }
@@ -333,21 +333,22 @@ function runFirstPaintChain(c, viewport) {
   viewport.updateFollowLatestButton();
   viewport.notifyChatViewportMutation({
     reason: 'context-bar',
-    shouldFollow: c.read('followLatestEnabled') && c.read('isChatSurfaceActive()'),
+    shouldFollow: c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled && c.read('isChatSurfaceActive()'),
     preserveTop: null,
     forceSnap: false,
     allowChase: false,
     preferSmooth: false,
   });
-  return c.read(`({
-    observersReady: chatViewportObserversReady,
-    followEnabled: followLatestEnabled,
-    transition: chatViewportFollowTransition,
-    suppressDepth: chatViewportObserverSuppressDepth,
-    quietRemaining: chatViewportObserverQuietUntil - Date.now(),
-    token: chatViewportSettlementToken,
-    hasContext: chatViewportSettlementContext !== null,
-  })`);
+  const surface = c.window.createP2BootstrapChatSurfaceHost();
+  return {
+    observersReady: surface.chatViewportObserversReady,
+    followEnabled: surface.followLatestEnabled,
+    transition: surface.chatViewportFollowTransition,
+    suppressDepth: surface.chatViewportObserverSuppressDepth,
+    quietRemaining: surface.chatViewportObserverQuietUntil - Date.now(),
+    token: surface.chatViewportSettlementToken,
+    hasContext: surface.chatViewportSettlementContext !== null,
+  };
 }
 
 /** 视口容器：模块在求值期经 document.getElementById 等价重建（与本夹具同一节点）。 */
@@ -415,7 +416,7 @@ test('模块相首屏链建立真实观察者 / 结算 / 跟随状态', async ()
     assert.ok(fixture.timers.pending() >= 1, '同步通知已入队 settle 定时器');
     viewport.cancelChatScrollSettlement();
     assert.equal(fixture.timers.pending(), 0, '取消结算必须清掉未触发计时器');
-    assert.equal(c.read('chatViewportSettlementContext'), null);
+    assert.equal(c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementContext, null);
 
     // 状态 owner 仍是 app-core（chatSurface 双向转发），模块按读写实时取用
     const { domRefs } = await c.load(BOOTSTRAP_DOM);
@@ -425,9 +426,10 @@ test('模块相首屏链建立真实观察者 / 结算 / 跟随状态', async ()
       'const 引用只读：ESM 侧改不动唯一 owner');
     assert.equal(chatSurface.followLatestEnabled, true);
     chatSurface.followLatestEnabled = false;
-    assert.equal(c.read('followLatestEnabled'), false, 'chatSurface 写回 classic 唯一 owner');
-    c.read('followLatestEnabled = true;');
-    assert.equal(chatSurface.followLatestEnabled, true, 'classic 写点对 ESM 立即可见');
+    assert.equal(c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled, false,
+      'chatSurface 写回 app-core 的唯一绑定');
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = true;
+    assert.equal(chatSurface.followLatestEnabled, true, '另一个工厂实例的写点对 ESM 立即可见');
 
     // 兼容面：桥键转发到模块导出（classic 与清单外 ESM 消费方的晚绑定协议）
     assert.equal(c.window.notifyChatViewportMutation, viewport.notifyChatViewportMutation);
@@ -436,10 +438,10 @@ test('模块相首屏链建立真实观察者 / 结算 / 跟随状态', async ()
     assert.equal(c.window.requestFollowLatest, viewport.requestFollowLatest);
     assert.equal(c.window.getToggleButtonLabel, viewport.getToggleButtonLabel);
     // classic 侧裸调用（app-ui 的形态）与模块调用命中同一实现
-    const tokenBefore = c.read('chatViewportSettlementToken');
+    const tokenBefore = chatSurface.chatViewportSettlementToken;
     c.read('notifyChatViewportMutation({ reason: "compat", shouldFollow: false, preserveTop: null, allowChase: false, preferSmooth: false, forceSnap: false })');
-    assert.equal(c.read('chatViewportSettlementToken'), tokenBefore + 1,
-      'classic 裸调用经同一实现推进结算代次');
+    assert.equal(c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementToken, tokenBefore + 1,
+      '窗口面调用经同一实现推进结算代次');
   });
 });
 
@@ -452,15 +454,14 @@ test('手动滚动中断跟随 / 回底恢复的优先级经兼容面保持', as
     runFirstPaintChain(c, viewport);
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     fixture.timers.flush(0);
-    assert.equal(c.read('followLatestEnabled'), true);
+    assert.equal(surface.followLatestEnabled, true);
 
     // 已迁消费方（chat-scroll 的 wheel 监听 / chat-nav-timeline / ph-search-locate）
     // 经 window 晚绑定调用同一实现：向上滚动 → 立即中断跟随。
     c.read('registerManualScrollIntent({ interrupt: true });');
-    assert.equal(c.read('followLatestEnabled'), false, '向上滚动手动中断跟随');
-    assert.equal(surface.followLatestEnabled, false, '宿主面读到同一 owner');
-    assert.equal(c.read('chatViewportFollowTransition'), 'locked');
-    assert.ok(c.read('Date.now() - lastManualScrollIntentAt') < 1500, '手动意图窗口内');
+    assert.equal(surface.followLatestEnabled, false, '向上滚动手动中断跟随');
+    assert.equal(surface.chatViewportFollowTransition, 'locked');
+    assert.ok(Date.now() - surface.lastManualScrollIntentAt < 1500, '手动意图窗口内');
     assert.equal(fixture.followLatestButton.classList.contains('active'), false);
 
     // 向下滚回底部 + 近期手动意图 → chat-scroll 的 scroll 判定恢复跟随
@@ -469,8 +470,7 @@ test('手动滚动中断跟随 / 回底恢复的优先级经兼容面保持', as
     assert.equal(viewport.isNearBottom(), true);
     assert.equal(viewport.hasRecentManualScrollIntent(), true);
     viewport.setFollowLatest(true);
-    assert.equal(c.read('followLatestEnabled'), true, '回底恢复跟随');
-    assert.equal(surface.followLatestEnabled, true);
+    assert.equal(surface.followLatestEnabled, true, '回底恢复跟随');
     fixture.timers.flush(0);
     assert.equal(fixture.container.scrollTop, 1000, '恢复跟随锁底');
 
@@ -480,8 +480,7 @@ test('手动滚动中断跟随 / 回底恢复的优先级经兼容面保持', as
     assert.equal(fixture.writes.length, 1);
     assert.equal(fixture.writes[0].top, 0);
     assert.equal(fixture.writes[0].suppressed, true, '写入瞬间 suppression 生效');
-    assert.equal(c.read('suppressFollowScrollEvent'), false, '写入完成后抑制标志复位');
-    assert.equal(surface.suppressFollowScrollEvent, false);
+    assert.equal(surface.suppressFollowScrollEvent, false, '写入完成后抑制标志复位');
   });
 });
 
@@ -507,14 +506,15 @@ test('换代作废旧结算与布局锚点，新的主动上翻也能取消已�
     runFirstPaintChain(c, viewport);
     installRows(fixture, [300, 300, 300, 300]);
     fixture.container.clientHeight = 300;
-    c.read('followLatestEnabled = false; currentRuntimeAgentId = "rt-a";');
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
+    c.read('currentRuntimeAgentId = "rt-a";');
     fixture.container.scrollTop = 320;
     const outgoing = viewport.captureChatViewportAnchor();
     viewport.setPendingChatViewportAnchor(viewport.serializeChatViewportAnchor(outgoing));
     viewport.notifyChatViewportMutation({ reason: 'old-layout', preserveAnchor: outgoing });
 
     viewport.prepareChatViewportForNewBaseline();
-    assert.equal(c.read('followLatestEnabled'), true);
+    assert.equal(c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled, true);
     assert.equal(fixture.container.scrollTop, 320, '不得先滚旧正文');
     assert.equal(viewport.consumePendingChatViewportAnchor(), null);
     fixture.timers.flush(0);
@@ -531,7 +531,7 @@ test('换代作废旧结算与布局锚点，新的主动上翻也能取消已�
     fixture.container.scrollTop = 200;
     viewport.applyChatViewportAnchor(beforeWheel);
     fixture.timers.flush(0);
-    assert.equal(c.read('followLatestEnabled'), false);
+    assert.equal(c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled, false);
     assert.equal(fixture.container.scrollTop, 200, '布局回调和结算都不能覆盖换代后的上翻');
   });
 });
@@ -543,7 +543,8 @@ test('锚点捕获/应用与阅读位置恢复保持原语义', async () => {
     runFirstPaintChain(c, viewport);
     const rows = installRows(fixture, [200, 200, 200, 200]);
     fixture.container.clientHeight = 300;
-    c.read('followLatestEnabled = false; currentRuntimeAgentId = "rt-a";');
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
+    c.read('currentRuntimeAgentId = "rt-a";');
     // 隐藏行不参与锚定
     rows[1].classList.add('process-hidden');
     fixture.container.scrollTop = 250;
@@ -566,12 +567,12 @@ test('锚点捕获/应用与阅读位置恢复保持原语义', async () => {
       '重建后按 rowIdx + offset 恢复');
 
     // follow 模式锚点直接到底
-    c.read('followLatestEnabled = true;');
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = true;
     viewport.applyChatViewportAnchor({ mode: 'follow' });
     assert.equal(fixture.container.scrollTop, fixture.container.scrollHeight - fixture.container.clientHeight);
 
     // 像素回退
-    c.read('followLatestEnabled = false;');
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
     viewport.applyChatViewportAnchor({ mode: 'pixel', scrollTop: 120 });
     assert.equal(fixture.container.scrollTop, 120);
 
@@ -594,7 +595,7 @@ test('过期结算与过期锚点保存都不落盘', async () => {
     fixture.timers.flush(0);
     installRows(fixture, [200, 200, 200]);
     fixture.container.clientHeight = 200;
-    c.read('followLatestEnabled = false;');
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
     c.read('currentRuntimeAgentId = "rt-a";');
 
     const notifyPreserve = (preserveTop) => viewport.notifyChatViewportMutation({
@@ -625,7 +626,8 @@ test('过期结算与过期锚点保存都不落盘', async () => {
     fixture.writes.length = 0;
     staleSettleFrame();
     assert.deepEqual(fixture.writes, [], '旧 settle 帧不得写 scrollTop');
-    assert.notEqual(c.read('chatViewportSettlementContext'), null, '旧回调不得清掉新代次上下文');
+    assert.notEqual(c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementContext, null,
+      '旧回调不得清掉新代次上下文');
 
     // 新代次正常结算到最新 preserveTop
     fixture.timers.flush(0);
@@ -639,10 +641,11 @@ test('过期结算与过期锚点保存都不落盘', async () => {
       c.read(`currentRuntimeAgentId = ${JSON.stringify(runtimeId)};`);
       viewport.openChatReadingPosition(sessionId);
       const pending = viewport.consumePendingChatViewportAnchor();
-      c.read('followLatestEnabled = false;');
+      c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
       return pending;
     };
-    c.read('currentRuntimeAgentId = "rt-a"; followLatestEnabled = false;');
+    c.read('currentRuntimeAgentId = "rt-a";');
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
     viewport.commitChatReadingPosition(); // 清掉两个上下文键上可能残留的记录
     c.read('currentRuntimeAgentId = "rt-b";');
     viewport.commitChatReadingPosition();
@@ -662,7 +665,8 @@ test('过期结算与过期锚点保存都不落盘', async () => {
     assert.equal(restoredAnchor('rt-b', 'sess-b')?.mode, 'anchor');
 
     // 跟随开启时滚动不保存（与原行为一致）
-    c.read('currentRuntimeAgentId = "rt-b"; followLatestEnabled = true;');
+    c.read('currentRuntimeAgentId = "rt-b";');
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = true;
     viewport.commitChatReadingPosition(); // 跟随时离开 = 删除记录
     fixture.container.dispatch('scroll');
     fixture.timers.flush(200);
@@ -678,29 +682,31 @@ test('观察者静默窗零变化：抑制期间的变异/尺寸事件不触发�
     const viewport = await c.load(CHAT_VIEWPORT);
     runFirstPaintChain(c, viewport);
     fixture.timers.flush(0);
-    const tokenBefore = c.read('chatViewportSettlementToken');
+    const tokenBefore = c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementToken;
     const resizeObserver = CapturingObserver.instances.find((obs) => obs instanceof CapturingResizeObserver);
 
     // 抑制深度 > 0 时任何尺寸事件都被丢弃
     viewport.suppressChatViewportObservers(160);
     resizeObserver.fire([{ target: fixture.inputHost }]);
-    assert.equal(c.read('chatViewportSettlementToken'), tokenBefore);
+    assert.equal(c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementToken, tokenBefore);
     viewport.resumeChatViewportObservers();
 
     // 只剩静默窗（深度 0）时：普通噪声丢弃，消息行高度变化语义穿透
     resizeObserver.fire([{ target: fixture.inputHost }]);
-    assert.equal(c.read('chatViewportSettlementToken'), tokenBefore, '静默窗内普通噪声不结算');
+    assert.equal(c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementToken, tokenBefore,
+      '静默窗内普通噪声不结算');
     const row = createElement('DIV');
     row.classList.add('message-row');
     resizeObserver.fire([{ target: row }]);
-    const tokenAfterRow = c.read('chatViewportSettlementToken');
+    const tokenAfterRow = c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementToken;
     assert.ok(tokenAfterRow > tokenBefore, '行尺寸变化即使静默也要结算');
 
     // 静默到期后普通 resize 才参与结算
     fixture.timers.flush(200);
-    const beforePlain = c.read('chatViewportSettlementToken');
+    const beforePlain = c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementToken;
     resizeObserver.fire([{ target: fixture.inputHost }]);
-    assert.ok(c.read('chatViewportSettlementToken') > beforePlain, '静默到期后普通 resize 参与结算');
+    assert.ok(c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementToken > beforePlain,
+      '静默到期后普通 resize 参与结算');
 
     // ensure 幂等：重复调用不新建 observer，只重扫消息行
     const observerCount = CapturingObserver.instances.length;
@@ -716,7 +722,8 @@ test('观察者静默窗零变化：抑制期间的变异/尺寸事件不触发�
     fixture.container.scrollTop = 200;
     fixture.timers.flush(200);
     mutationObserver.fire([{ type: 'childList' }]);
-    assert.ok(c.read('chatViewportSettlementContext !== null'), '变异建立结算上下文');
+    assert.ok(c.window.createP2BootstrapChatSurfaceHost().chatViewportSettlementContext !== null,
+      '变异建立结算上下文');
     fixture.timers.flush(0);
     assert.equal(fixture.container.scrollTop, 1000, '跟随开启时变异结算锁底');
   });

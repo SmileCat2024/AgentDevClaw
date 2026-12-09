@@ -196,7 +196,7 @@ describe('SessionView runtime status ownership', () => {
       c.read('globalThis.token = captureSessionViewToken("runtime-1")');
       c.read(`applySessionViewPatch({ identity: { agentId: 'agent-1', sessionId: 'session-b' } })`);
       c.read(`updateNotificationStatus({ callActive: true, runtime: { callActive: true, stage: 'llm_thinking' }, state: { type: 'tool.progress', data: { callId: 'stale-call', toolName: 'bash' } } }, 'runtime-1', token)`);
-      assert.equal(c.read('_agentCallActive.has("runtime-1")'), false);
+      assert.equal(c.read('__esmDomain.appCore._agentCallActive.has("runtime-1")'), false);
       assert.equal(c.read('lastNotificationStatusPayload'), null);
       assert.equal(c.read('resolveToolProgressForCall({ id: "stale-call" })'), null);
       assert.equal(toolProgress.resolveToolProgressForCall({ id: 'stale-call' }), null);
@@ -232,7 +232,7 @@ describe('SessionView runtime status ownership', () => {
       update(replaced);
       applyAgentCallStateFromNotification('runtime-1', working);
       assert.equal(toolProgress.resolveToolProgressForCall({ id: 'call-a' }), null);
-      assert.equal(c.read('_agentCallActive.has("runtime-1")'), false);
+      assert.equal(c.read('__esmDomain.appCore._agentCallActive.has("runtime-1")'), false);
       assert.equal(c.read('lastNotificationStatusPayload.runtime.stage'), 'idle');
     });
   });

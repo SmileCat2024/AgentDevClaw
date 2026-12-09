@@ -435,22 +435,23 @@ test('桥键与命名导出同源、私有 helper 不上桥、6 个待执行目�
     assert.equal(Object.prototype.hasOwnProperty.call(c.window, 'isDeletedAgentFocused'), false);
     assert.equal('isDeletedAgentFocused' in handlers, false, 'isDeletedAgentFocused 应保持模块私有');
 
-    // 3) 6 个待执行目标：classic 词法 ↔ ESM 适配面是同一份状态
-    c.read('contextMenuAgentId = "agent-boot"');
-    c.read('contextMenuAgentMode = "child-runtime"');
-    c.read('contextMenuCompactAction = { sessionId: "sess-boot" }');
-    c.read('contextMenuProjectAgentId = "agent-proj"');
-    c.read('contextMenuProjectId = "proj-boot"');
-    c.read('contextMenuFeatureRepoPackageId = "pkg-boot"');
+    // 3) 6 个待执行目标：app-core 工厂 ↔ ESM 适配面是同一份状态
+    const menuHost = c.window.createP2BootstrapContextMenuHost();
+    menuHost.contextMenuAgentId = 'agent-boot';
+    menuHost.contextMenuAgentMode = 'child-runtime';
+    menuHost.contextMenuCompactAction = { sessionId: 'sess-boot' };
+    menuHost.contextMenuProjectAgentId = 'agent-proj';
+    menuHost.contextMenuProjectId = 'proj-boot';
+    menuHost.contextMenuFeatureRepoPackageId = 'pkg-boot';
     assert.equal(contextUi.contextMenuAgentId, 'agent-boot');
     assert.equal(contextUi.contextMenuAgentMode, 'child-runtime');
     assert.equal(contextUi.contextMenuCompactAction.sessionId, 'sess-boot');
     assert.equal(contextUi.contextMenuProjectAgentId, 'agent-proj');
     assert.equal(contextUi.contextMenuProjectId, 'proj-boot');
     assert.equal(contextUi.contextMenuFeatureRepoPackageId, 'pkg-boot');
-    // 反向：ESM 写入落到 classic 词法（菜单动作收尾清空的那条路径）
+    // 反向：ESM 写入落到 app-core 的绑定（菜单动作收尾清空的那条路径）
     contextUi.contextMenuAgentId = 'agent-esm';
-    assert.equal(c.read('contextMenuAgentId'), 'agent-esm');
+    assert.equal(c.window.createP2BootstrapContextMenuHost().contextMenuAgentId, 'agent-esm');
 
     // 4) claim 语义：classic 侧对桥键赋值经 setter 落进域模块实现（覆盖生效）
     c.read('closeCompactMenu = function overriddenForTest() { return "overridden"; }');

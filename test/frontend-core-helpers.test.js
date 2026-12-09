@@ -443,7 +443,7 @@ describe('runtime-status: interrupt suppression', () => {
     // （生产 classic 消费方同一通道；函数体是 ESM 唯一实现）。
     await withRuntimeStatusCase((ctx, elements) => {
       ctx.run('markInterruptPending("runtime-1", 1000)');
-      ctx.run('_agentCallActive.delete("runtime-1")');
+      ctx.__esmDomain.appCore._agentCallActive.delete('runtime-1');
       ctx.window.updateNotificationStatus({
         callActive: true,
         runtime: {

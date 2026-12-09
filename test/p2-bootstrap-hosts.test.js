@@ -95,24 +95,26 @@ test('classic 时点可用：工厂在 classic 解析后即可调用，初值与
   assert.equal(chat.chatViewportSettlementTimer, null);
   assert.equal(chat.chatViewportObserverSuppressDepth, 0);
 
+  const appCore = ctx.__esmDomain.appCore;
   const calls = ctx.run('createP2BootstrapCallActivityHost()');
-  assert.equal(calls._agentCallActive, ctx.run('_agentCallActive'));
-  assert.equal(calls._recentlyFinishedRuntimes, ctx.run('_recentlyFinishedRuntimes'));
-  assert.equal(calls._seenChoiceAlertIds, ctx.run('_seenChoiceAlertIds'));
-  assert.equal(calls._autoTitleTriggered, ctx.run('_autoTitleTriggered'));
+  assert.equal(calls._agentCallActive, appCore._agentCallActive);
+  assert.equal(calls._recentlyFinishedRuntimes, appCore._recentlyFinishedRuntimes);
+  assert.equal(calls._seenChoiceAlertIds, appCore._seenChoiceAlertIds);
+  assert.equal(calls._autoTitleTriggered, appCore._autoTitleTriggered);
   assert.equal(calls._lastInterruptUserActionAt, 0);
 
   const ph = ctx.run('createP2BootstrapPhSessionHost()');
   assert.equal(ph.phSessionSortMode, 'updatedAt');
   assert.equal(ph.phSearchQuery, '');
   assert.equal(ph._phSearchTimer, null);
-  assert.equal(ph.savedPhTabState, ctx.run('savedPhTabState'));
+  // 每个工厂实例都按引用交出同一份页签回放状态（整替不发生在任何一侧）。
+  assert.strictEqual(ph.savedPhTabState, ctx.run('createP2BootstrapPhSessionHost()').savedPhTabState);
 
   const debug = ctx.run('createP2BootstrapDebugPanelHost()');
   assert.equal(JSON.stringify(debug.currentLogs), '[]');
   assert.equal(debug.currentLogsSignature, '');
   assert.equal(debug.currentLogsTruncation, null);
-  assert.equal(debug.logFilters, ctx.run('logFilters'));
+  assert.strictEqual(debug.logFilters, appCore.logFilters);
   assert.equal(debug.currentMcpInfo, null);
   assert.equal(debug.selectedOverviewLifecycle, 'StepFinish');
   assert.equal(debug.selectedFeatureName, null);
@@ -127,7 +129,7 @@ test('classic 时点可用：工厂在 classic 解析后即可调用，初值与
   assert.equal(assembly.assemblySideRailRevealTimer, null);
 
   const sidebar = ctx.run('createP2BootstrapSidebarHost()');
-  assert.equal(sidebar.restartingRuntimeIds, ctx.run('restartingRuntimeIds'));
+  assert.equal(sidebar.restartingRuntimeIds, appCore.restartingRuntimeIds);
   assert.equal(sidebar.suppressSidebarRerender, false);
   // 渲染签名工厂随 sidebar-render 迁 ESM：经域的命名导出取（不再挂在 window 上）。
   const sidebarRender = ctx.__esmDomain.sidebarRender.createP2BootstrapSidebarRenderHost();
@@ -177,63 +179,61 @@ test('const 只读语义：无可写入口的键在 ESM strict 下写入抛 Type
     assert.throws(() => { adapters.chatSurface.CHAT_PROCESS_VISIBILITY_KEY = 'x'; }, TypeError);
     // 引用未被破坏
     assert.equal(adapters.domRefs.container, ctx.run('window.container'));
-    assert.equal(adapters.callActivity._agentCallActive, ctx.run('_agentCallActive'));
+    assert.equal(adapters.callActivity._agentCallActive, ctx.__esmDomain.appCore._agentCallActive);
   }
 }));
 
-test('classic 与 ESM 双向一致：同一状态、同一容器引用', async () => withHostsCase(async (c, ctx) => {
+test('适配面与 owner 双向一致：同一状态、同一容器引用', async () => withHostsCase(async (c, ctx) => {
   const adapters = await importAdapters(c);
   {
-    // classic 写 → ESM 读
-    ctx.run('showChatProcess = true');
-    assert.equal(adapters.chatSurface.showChatProcess, true);
-    ctx.run('followLatestEnabled = false');
-    assert.equal(adapters.chatSurface.followLatestEnabled, false);
+    // 每次调用工厂都另建一个转发面，但读写落在 app-core 的同一组模块绑定上：
+    // 经适配面写入的状态，另一个工厂实例读回同一值，证明没有副本。
+    const otherChat = ctx.run('createP2BootstrapChatSurfaceHost()');
+    const appCore = ctx.__esmDomain.appCore;
 
-    // ESM 写 → classic 读（写入口就是原 classic 赋值，无附加副作用）
-    adapters.chatSurface.showChatProcess = false;
-    assert.equal(ctx.run('showChatProcess'), false);
-    adapters.chatSurface.followLatestEnabled = true;
-    assert.equal(ctx.run('followLatestEnabled'), true);
+    adapters.chatSurface.showChatProcess = true;
+    assert.equal(otherChat.showChatProcess, true);
+    adapters.chatSurface.followLatestEnabled = false;
+    assert.equal(otherChat.followLatestEnabled, false);
 
     // 视口句柄：定时器/观察器引用原样往返
     const fakeTimer = { id: 1 };
     adapters.chatSurface.chatViewportSettlementTimer = fakeTimer;
-    assert.equal(ctx.run('chatViewportSettlementTimer'), fakeTimer);
-    ctx.run('chatViewportSettlementTimer = null');
-    assert.equal(adapters.chatSurface.chatViewportSettlementTimer, null);
+    assert.equal(otherChat.chatViewportSettlementTimer, fakeTimer);
+    adapters.chatSurface.chatViewportSettlementTimer = null;
+    assert.equal(otherChat.chatViewportSettlementTimer, null);
 
-    // const Map：ESM 与 classic 变更互相可见（引用身份不变）
+    // const Map：两个方向都改同一容器（引用身份不变）
     adapters.callActivity._agentCallActive.set('rt-esm', true);
-    assert.equal(ctx.run('_agentCallActive.get("rt-esm")'), true);
-    ctx.run('_agentCallActive.delete("rt-esm")');
+    assert.equal(appCore._agentCallActive.get('rt-esm'), true);
+    appCore._agentCallActive.delete('rt-esm');
     assert.equal(adapters.callActivity._agentCallActive.has('rt-esm'), false);
 
     // const Set
-    ctx.run('restartingRuntimeIds.add("rt-classic")');
+    appCore.restartingRuntimeIds.add('rt-classic');
     assert.equal(adapters.sidebarUi.restartingRuntimeIds.has('rt-classic'), true);
     adapters.sidebarUi.restartingRuntimeIds.delete('rt-classic');
-    assert.equal(ctx.run('restartingRuntimeIds.has("rt-classic")'), false);
+    assert.equal(appCore.restartingRuntimeIds.has('rt-classic'), false);
 
     // 时间戳 / 标量
     adapters.callActivity._lastInterruptUserActionAt = 12345;
-    assert.equal(ctx.run('_lastInterruptUserActionAt'), 12345);
+    assert.equal(ctx.run('createP2BootstrapCallActivityHost()')._lastInterruptUserActionAt, 12345);
     adapters.phSessionUi.phSearchQuery = 'needle';
-    assert.equal(ctx.run('phSearchQuery'), 'needle');
+    assert.equal(ctx.run('createP2BootstrapPhSessionHost()').phSearchQuery, 'needle');
     adapters.phSessionUi.phSessionSortMode = 'createdAt';
-    assert.equal(ctx.run('phSessionSortMode'), 'createdAt');
+    assert.equal(ctx.run('createP2BootstrapPhSessionHost()').phSessionSortMode, 'createdAt');
 
     // 模板预热代次的 read-modify-write 形态
     adapters.sessionSwitch.templateWarmupToken = adapters.sessionSwitch.templateWarmupToken + 1;
-    assert.equal(ctx.run('templateWarmupToken'), 1);
+    assert.equal(ctx.run('createP2BootstrapSessionSwitchHost()').templateWarmupToken, 1);
 
     // 就地可变对象：同一引用，键级读写双方互见
     adapters.phSessionUi.savedPhTabState.sessions = 'history';
-    assert.equal(ctx.run('savedPhTabState.sessions'), 'history');
-    ctx.run('logFilters.level = "warn"');
+    assert.equal(ctx.run('createP2BootstrapPhSessionHost()').savedPhTabState.sessions, 'history');
+    appCore.logFilters.level = 'warn';
     assert.equal(adapters.debugPanel.logFilters.level, 'warn');
     adapters.debugPanel.logFilters.level = 'all';
-    assert.equal(ctx.run('logFilters.level'), 'all');
+    assert.equal(appCore.logFilters.level, 'all');
 
     // 侧栏渲染签名：清空即强制下次重建。P4 T2 起它是 sidebar-render 的模块私有
     // let（classic 侧已无同名词法绑定），双向一致改由适配面自身往返印证——
@@ -244,20 +244,20 @@ test('classic 与 ESM 双向一致：同一状态、同一容器引用', async (
     adapters.sidebarRender.lastAgentListRenderSignature = '';
     assert.equal(adapters.sidebarRender.lastAgentListRenderSignature, '');
 
-    // 其余域的标量/句柄写入口（classic 读回同一状态）
+    // 其余域的标量/句柄写入口（另一个工厂实例读回同一状态）
     adapters.sidebarUi.suppressSidebarRerender = true;
-    assert.equal(ctx.run('suppressSidebarRerender'), true);
+    assert.equal(ctx.run('createP2BootstrapSidebarHost()').suppressSidebarRerender, true);
     adapters.debugPanel.currentLogs = [{ message: 'esm' }];
-    assert.equal(JSON.stringify(ctx.run('currentLogs')), JSON.stringify([{ message: 'esm' }]));
+    assert.equal(JSON.stringify(ctx.run('createP2BootstrapDebugPanelHost()').currentLogs), JSON.stringify([{ message: 'esm' }]));
     adapters.assemblyUi.assemblyControlPanelOpen = true;
-    assert.equal(ctx.run('assemblyControlPanelOpen'), true);
+    assert.equal(ctx.run('createP2BootstrapAssemblyHost()').assemblyControlPanelOpen, true);
     const debounce = { id: 2 };
     adapters.phSessionUi._phSearchTimer = debounce;
-    assert.equal(ctx.run('_phSearchTimer'), debounce);
+    assert.equal(ctx.run('createP2BootstrapPhSessionHost()')._phSearchTimer, debounce);
   }
 }));
 
-test('初始写不丢失：适配模块装载前的 classic 写入装载后仍可见', async () => withHostsCase(async (c, ctx) => {
+test('初始写不丢失：适配模块装载前的写入装载后仍可见', async () => withHostsCase(async (c, ctx) => {
   const adapters = await importAdapters(c);
   {
     assert.equal(JSON.stringify(adapters.debugPanel.currentLogs), JSON.stringify([{ message: 'boot' }]));
@@ -265,20 +265,20 @@ test('初始写不丢失：适配模块装载前的 classic 写入装载后仍�
     assert.equal(adapters.sessionSwitch.prebuiltSessionSwitchInFlight, true);
     assert.equal(adapters.callActivity._recentlyFinishedRuntimes.has('rt-done'), true);
     assert.equal(adapters.assemblyUi.assemblyLaunchInProgress, true);
-    // 装载适配模块不得重跑 classic 初始化：localStorage 初值优先的 showChatProcess
+    // 装载适配模块不得重跑初始化：localStorage 初值优先的 showChatProcess
     // 仍是装载前写下的 true
     assert.equal(adapters.chatSurface.showChatProcess, true);
   }
 }, {
-  // 模拟 boot / 事件回调在 ESM 求值之前的经典写入（含定时器句柄与容器变异）：
-  // 动态 import 是异步的，classic 回调里这些同步写入仍早于模块求值。
+  // 模拟 boot / 事件回调在适配模块装载之前的写入（含定时器句柄与容器变异）：
+  // 动态 import 是异步的，这些同步写入仍早于适配模块求值。
   beforeDomain: (sandbox) => {
-    sandbox.run('currentLogs = [{ message: "boot" }]');
-    sandbox.run('repoSearchQuery = "needle"');
-    sandbox.run('prebuiltSessionSwitchInFlight = true');
-    sandbox.run('_recentlyFinishedRuntimes.add("rt-done")');
-    sandbox.run('assemblyLaunchInProgress = true');
-    sandbox.run('showChatProcess = true');
+    sandbox.createP2BootstrapDebugPanelHost().currentLogs = [{ message: 'boot' }];
+    sandbox.createP2BootstrapDebugPanelHost().repoSearchQuery = 'needle';
+    sandbox.createP2BootstrapSessionSwitchHost().prebuiltSessionSwitchInFlight = true;
+    sandbox.__esmDomain.appCore._recentlyFinishedRuntimes.add('rt-done');
+    sandbox.createP2BootstrapAssemblyHost().assemblyLaunchInProgress = true;
+    sandbox.createP2BootstrapChatSurfaceHost().showChatProcess = true;
   },
 }));
 

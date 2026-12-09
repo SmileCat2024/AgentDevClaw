@@ -497,7 +497,8 @@ test('windowing: revealing above-viewport rows compensates scrollTop so the cont
     // 工具结果默认折叠后 Bash 行也会折叠。本用例隔离验证 reveal 占位→实测的
     // scrollTop 补偿，将行固定为用户展开（不参与折叠）；折叠+补偿的组合语义由
     // clamp-safe 用例（Read 行）与 scrollbar-drag 用例覆盖。
-    h.read('for (var __i = 0; __i < 600; __i++) _userExpandedMsgs.add(__i)');
+    // 用户展开集是 app-core 的模块绑定，经它自家的 chatSurface 宿主面取同一 Set。
+    for (let i = 0; i < 600; i++) h.surface._userExpandedMsgs.add(i);
     h.apply();
     h.flushTimers();
 

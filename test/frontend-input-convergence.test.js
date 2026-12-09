@@ -865,7 +865,8 @@ describe('contract §8 event->display mapping after convergence (ticket 037)', (
     const taA = ctx.run("document.getElementById('input-persistent')");
     // calling 翻转只同步按钮三态（persistent-input 域）；calling 不进入 §3
     // 模式矩阵（级 8 calling/idle 同为 persistent），输入面不得重建。
-    ctx.run('_agentCallActive.set(currentRuntimeAgentId, true); _syncPersistentActionButton();');
+    ctx.__esmDomain.appCore._agentCallActive.set(ctx.currentRuntimeAgentId, true);
+    ctx.run('_syncPersistentActionButton();');
     assert.equal(ctx.run("document.getElementById('input-persistent')"), taA,
       'calling flip must not rebuild the composer');
     assert.equal(composerMode(ctx), 'persistent');
