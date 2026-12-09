@@ -100,8 +100,10 @@ try {
       window.isChoiceInputRequest = () => false;
       window.isChoiceInputConsumed = () => false;
       window.isChoiceInputRejected = () => false;
-      window._voiceRecording = false; window._voiceStopping = false; window._voiceTranscribing = false;
-      window._voicePendingSend = false; window._rollbackDialogOpen = false; window._recapPendingTrigger = false;
+      // 只有仍上桥的语音状态键在这里预置初值；_voiceTranscribing / _recapPendingTrigger
+      // 已是模块内部状态（不进 window），预置窗口属性不会到达 owner。
+      window._voiceRecording = false; window._voiceStopping = false;
+      window._voicePendingSend = false; window._rollbackDialogOpen = false;
       window._partialCompactInFlight = false; window._partialCompactRuntimeId = null;
       window._partialCompactContextKey = null; window._compactTimerInterval = null;
       window.ClawToast = { show: (toast) => { window.lastToast = toast; } };

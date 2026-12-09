@@ -1,4 +1,4 @@
-/* global window, document, getComputedStyle, allAgents: writable, focusedAgentId: writable, currentRuntimeAgentId: writable, currentMessages: writable, applySessionViewPatch, getEmptyStateHtml, _lastCallFinishTime: writable, _renderLastCallElapsed, resetRuntimeStatusForSwitch, updateFollowLatestButton, updateFollowLatestButtonPosition, applyComposerMode, _agentCallActive, ensurePersistentComposerCard */
+/* global window, document, getComputedStyle, allAgents: writable, focusedAgentId: writable, currentRuntimeAgentId: writable, currentMessages: writable, applySessionViewPatch, getEmptyStateHtml, _renderLastCallElapsed, resetRuntimeStatusForSwitch, updateFollowLatestButton, updateFollowLatestButtonPosition, applyComposerMode, _agentCallActive, ensurePersistentComposerCard */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -94,6 +94,10 @@ try {
     // window 供本脚本的裸调用形态取用（仅本诊断脚本，不改变装载协议）。
     window.ensurePersistentComposerCard = composer.ensurePersistentComposerCard;
     window.applyComposerMode = composer.applyComposerMode;
+    // _lastCallFinishTime 的唯一 owner 是 call-elapsed 状态模块（不上桥）：
+    // 本脚本经它的 setter 注入胶囊读数（同一配方，不改变装载协议）。
+    const elapsed = await import('/src/modules/p2-w2-3a-call-elapsed-state.js');
+    window.__setLastCallFinishTime = elapsed.setLastCallFinishTime;
   });
   // chat-viewport 已迁 ESM（P4 T2）：按真实模块 URL 装载。本脚本的 measure() 仍按
   // 原 classic 顶层函数的裸调用形态取值，故把两个导出挂到 window（仅本诊断脚本，
@@ -117,10 +121,10 @@ try {
             return { top: rect.top, height: rect.height };
           });
         };
-        _lastCallFinishTime = Date.now() - 5000;
+        window.__setLastCallFinishTime(Date.now() - 5000);
         _renderLastCallElapsed();
         const withCapsule = measure();
-        _lastCallFinishTime = 0;
+        window.__setLastCallFinishTime(0);
         _renderLastCallElapsed();
         const withoutCapsule = measure();
         return { withCapsule, withoutCapsule };
@@ -137,9 +141,8 @@ try {
     const { __testInputState } = await import('/src/modules/persistent-input.js');
     return __testInputState;
   }).then(() => page.evaluate(() => {
-    _lastCallFinishTime = Date.now() - 5000;
+    window.__setLastCallFinishTime(Date.now() - 5000);
     _renderLastCallElapsed();
-    return import('/src/modules/persistent-input.js');
   })).then(() => page.evaluate(async () => {
     const { __testInputState: state } = await import('/src/modules/persistent-input.js');
     state.runCapsuleStartAt = Date.now() - 10000;
@@ -147,7 +150,8 @@ try {
     currentRuntimeAgentId = 'empty-runtime';
     resetRuntimeStatusForSwitch();
     const immediate = { visible: !!document.querySelector('.call-elapsed-capsule'),
-      finish: _lastCallFinishTime, start: state.runCapsuleStartAt, confirmed: state.runCapsuleStartConfirmed };
+      finish: (await import('/src/modules/p2-w2-3a-call-elapsed-state.js')).lastCallFinishTime,
+      start: state.runCapsuleStartAt, confirmed: state.runCapsuleStartConfirmed };
     _renderLastCallElapsed();
     return { ...immediate, afterTick: !!document.querySelector('.call-elapsed-capsule') };
   }));
@@ -232,7 +236,7 @@ try {
               });
             };
             _agentCallActive.delete(currentRuntimeAgentId);
-            _lastCallFinishTime = 0;
+            window.__setLastCallFinishTime(0);
             _renderLastCallElapsed();
             const idle = measure();
             const chat = document.getElementById('chat-container');
@@ -243,7 +247,7 @@ try {
             const loading = measure();
             chat.innerHTML = history;
             const process = measure();
-            _lastCallFinishTime = Date.now() - 5000;
+            window.__setLastCallFinishTime(Date.now() - 5000);
             _renderLastCallElapsed();
             const finished = measure();
             _agentCallActive.set(currentRuntimeAgentId, true);
@@ -269,7 +273,7 @@ try {
     await page.locator('body').evaluate((body, value) => { body.dataset.theme = value; }, theme);
     await page.evaluate(() => {
       document.querySelector('.main-content').classList.remove('panel-open');
-      _lastCallFinishTime = Date.now() - 5000;
+      window.__setLastCallFinishTime(Date.now() - 5000);
       _renderLastCallElapsed();
       updateFollowLatestButtonPosition();
     });

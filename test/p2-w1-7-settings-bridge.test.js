@@ -87,13 +87,12 @@ describe('批次 7 桥接期兼容面', () => {
     });
   });
 
-  it('speech-config-cache：只有 ensureClawSpeechModelConfig 有 classic 消费方，其余键不再挂 window', async () => {
+  it('speech-config-cache：全部入口只有 ESM 具名 import 消费方，不上 window', async () => {
     await withBatchHarness(['speechCache'], async (modules) => {
       const { speechCache } = modules;
-      assert.ok(isBridgeContractIntact('ensureClawSpeechModelConfig', speechCache.ensureClawSpeechModelConfig));
-      for (const key of ['getClawSpeechModelConfig', 'setClawSpeechModelConfig', 'getClawSpeechPresets', 'setClawSpeechPresets']) {
-        assert.equal(Object.getOwnPropertyDescriptor(window, key), undefined, `${key} 无可达 classic 消费方，不应上桥`);
-        assert.equal(typeof speechCache[key], 'function', `${key} 仍以命名导出供批内 import`);
+      for (const key of ['ensureClawSpeechModelConfig', 'getClawSpeechModelConfig', 'setClawSpeechModelConfig', 'getClawSpeechPresets', 'setClawSpeechPresets']) {
+        assert.equal(Object.getOwnPropertyDescriptor(window, key), undefined, `${key} 只有 ESM 消费方，不应上桥`);
+        assert.equal(typeof speechCache[key], 'function', `${key} 仍以命名导出供消费方 import`);
       }
     });
   });

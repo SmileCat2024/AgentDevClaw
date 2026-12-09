@@ -21,15 +21,16 @@
  *
  * 桥键（两个域，原因见下）：
  *   - domain `voice-input`：跨文件状态键 `_voiceRecording` / `_voiceStopping` /
- *     `_voiceTranscribing` / `_voicePendingSend`。域 owner 是
- *     p2-w2-3a-voice-state.js（生产由 p2-entry 先装载并 claim；本文件 import 它，
- *     因此注册发生在 claim 之后，初值经 owner setter 落入状态，无双存储）。
- *     消费方：persistent-input.js（发送按钮与 Enter 的录音门控，裸读裸写）。
- *     注销条件：persistent-input 迁 ESM 后改 import。
+ *     `_voicePendingSend`。域 owner 是 p2-w2-3a-voice-state.js（生产由 p2-entry
+ *     先装载并 claim；本文件 import 它，因此注册发生在 claim 之后，初值经 owner
+ *     setter 落入状态，无双存储）。消费方：input-render.js（window 读，渲染时
+ *     保留/取消录音判定）。`_voiceTranscribing` 的消费方都改为 import owner 活
+ *     绑定，不上桥。
  *   - domain `voice-input-api`：对外函数键 `toggleVoiceRecording` /
  *     `stopVoiceRecording` / `_cancelVoiceRecording` /
  *     `_shouldPreserveVoiceInputForRender` / `_injectPendingVoiceResult` /
- *     `_updateVoiceUI` / `_playVoiceSound` / `_initAudioCues`。**不能复用
+ *     `_updateVoiceUI`。`_playVoiceSound` / `_initAudioCues` 只在本模块内调用，
+ *     不上桥。**不能复用
  *     `voice-input` 域**：该域 impl 只转发上面 6 个状态键（未知键的 set 会被
  *     静默丢弃），认领后补注册的函数键取到 undefined。消费方：
  *     input-composer.js / persistent-input.js / input-render.js /
@@ -88,10 +89,9 @@ import {
 
 // 跨文件状态键（domain `voice-input`）：owner 是 p2-w2-3a-voice-state.js，
 // 上面的 import 使该 owner 先求值并 claim，故这里的注册按「认领后补注册」
-// 语义把初值直接推进 owner 状态。未迁移的 persistent-input 仍按原全局符号读写。
+// 语义把初值直接推进 owner 状态。未迁移的 input-render 仍按原全局符号读写。
 window.KernelState.defineKey('voice-input', '_voiceRecording', false);
 window.KernelState.defineKey('voice-input', '_voiceStopping', false);
-window.KernelState.defineKey('voice-input', '_voiceTranscribing', false);
 window.KernelState.defineKey('voice-input', '_voicePendingSend', false);   // 录音期间点了发送：停止录音后，转写完成自动发送
 
 // 以下状态仅由本模块使用，不向 window 暴露。
@@ -879,8 +879,6 @@ const BRIDGE_FUNCTIONS = {
   _shouldPreserveVoiceInputForRender,
   _injectPendingVoiceResult,
   _updateVoiceUI,
-  _playVoiceSound,
-  _initAudioCues,
 };
 
 window.KernelState.defineKey('voice-input-api', 'toggleVoiceRecording', toggleVoiceRecording);
@@ -889,8 +887,7 @@ window.KernelState.defineKey('voice-input-api', '_cancelVoiceRecording', _cancel
 window.KernelState.defineKey('voice-input-api', '_shouldPreserveVoiceInputForRender', _shouldPreserveVoiceInputForRender);
 window.KernelState.defineKey('voice-input-api', '_injectPendingVoiceResult', _injectPendingVoiceResult);
 window.KernelState.defineKey('voice-input-api', '_updateVoiceUI', _updateVoiceUI);
-window.KernelState.defineKey('voice-input-api', '_playVoiceSound', _playVoiceSound);
-window.KernelState.defineKey('voice-input-api', '_initAudioCues', _initAudioCues);
+// _playVoiceSound / _initAudioCues 只在本模块内部调用，不造 window 访问器。
 
 window.KernelState.claim('voice-input-api', {
   get(key) {
