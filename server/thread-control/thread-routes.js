@@ -341,14 +341,22 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
       // 是列表端点秒级延迟的主要组成。
       const headFields = await _resolveHeadFieldsBulk(threads);
       // 批量预取（逐线程成本 → 每请求一次）：
-      //  - 看板读态：没有看板文件的线程占多数（惰性创建），逐线程 getState 会
-      //    各自发起一次 stat；经 board.getStates 先读一次目录跳过它们。
+      //  - 看板读态：本端点只用看板的 status / updatedAt 合成生命状态。优先经
+      //    board.getSummaries 读标量摘要——完整看板状态带着每个线程最近一批
+      //    运行时事件（含消息与工具输出全文），经 getStates 读取会让看板把全部
+      //    线程的完整状态留在它的读缓存里，首屏加载时还有同量级的瞬时分配。
+      //    没有看板文件的线程占多数（惰性创建），逐线程 getState 会各自发起
+      //    一次 stat；两条批量路径都先读一次目录跳过它们。旧版框架没有
+      //    getSummaries 时回退 getStates，两者都没有则逐线程 getState。
       //  - 运行时查找：每线程要问两次，经请求级索引把每次全表扫描降为两次
       //    Map 查找（逐线程全表扫描是本端点最大的单项开销）。
       // 两者都在缺少对应能力时回退逐线程路径，语义不变。
-      const boardStates = typeof board.getStates === 'function'
-        ? await board.getStates(threads.map((thread) => thread.threadId)).catch(() => null)
-        : null;
+      const boardThreadIds = threads.map((thread) => thread.threadId);
+      const boardStates = typeof board.getSummaries === 'function'
+        ? await board.getSummaries(boardThreadIds).catch(() => null)
+        : typeof board.getStates === 'function'
+          ? await board.getStates(boardThreadIds).catch(() => null)
+          : null;
       const runtimeLookup = typeof control.createRuntimeLookup === 'function'
         ? control.createRuntimeLookup()
         : null;

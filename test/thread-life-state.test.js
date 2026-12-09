@@ -19,6 +19,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { WorkThreadBoard } from '@agentdevjs/core';
 import { synthesizeThreadLifeState } from '../server/thread-control/thread-life-state.js';
 import { ThreadArchiveIndex } from '../server/thread-control/thread-archive.js';
 import { setupThreadRoutes } from '../server/thread-control/thread-routes.js';
@@ -293,5 +294,246 @@ describe('thread routes — lifeState attachment + archive semantics', () => {
   it('archive on unknown thread → 404', async () => {
     const res = await call('POST', '/protoclaw/threads/:threadId/archive', { params: { threadId: 'wt-none' } });
     assert.equal(res.statusCode, 404);
+  });
+});
+
+// ── 4. routes: 列表路径读看板摘要，不加载完整看板状态 ──────────────
+
+// 线程列表合成生命状态只需要看板的 status / updatedAt 两个标量；完整看板
+// 状态携带每个线程最近一批运行时事件（含消息与工具输出全文）。这里固定的
+// 是列表路径对看板读接口的选择：有摘要接口时只读摘要，不触发完整状态读取。
+
+describe('thread routes — list reads board summaries instead of full board states', () => {
+  const boardScalars = new Map([
+    ['wt-running', { status: 'running', updatedAt: 50 }],
+    ['wt-failed', { status: 'failed', updatedAt: 60 }],
+  ]);
+
+  function makeRecordingBoard({ withSummaries }) {
+    const calls = { getSummaries: [], getStates: [], getState: [] };
+    const readBulk = (name) => async (ids) => {
+      calls[name].push(ids);
+      return new Map(ids.map((id) => [id, boardScalars.get(id) || null]));
+    };
+    return {
+      calls,
+      ...(withSummaries ? { getSummaries: readBulk('getSummaries') } : {}),
+      getStates: readBulk('getStates'),
+      getState: async (id) => {
+        calls.getState.push(id);
+        return boardScalars.get(id) || null;
+      },
+    };
+  }
+
+  async function setupList({ withSummaries }) {
+    const root = await makeTempRoot();
+    const threads = ['wt-running', 'wt-failed', 'wt-idle'].map((id) => ({
+      threadId: id, agentId: 'programming-helper', status: 'open', commands: [], updatedAt: 1,
+    }));
+    const board = makeRecordingBoard({ withSummaries });
+    const control = {
+      core: {
+        listThreads: async () => threads,
+        getThread: async (id) => threads.find((thread) => thread.threadId === id) || null,
+        appendCommand: async () => ({ duplicate: false }),
+      },
+      board,
+      archive: new ThreadArchiveIndex({ rootDir: root }),
+    };
+    const app = makeMockApp();
+    setupThreadRoutes(app, makeMockExpress(), { control, tryDeliver: async () => ({}) });
+    const call = async (method, routePath, { params = {}, query = {} } = {}) => {
+      const handlers = app._routes[`${method} ${routePath}`];
+      const res = makeMockRes();
+      await handlers[handlers.length - 1]({ params, query, body: {} }, res);
+      return res;
+    };
+    return {
+      call,
+      calls: board.calls,
+      cleanup: () => fs.rm(root, { recursive: true, force: true }),
+    };
+  }
+
+  it('with getSummaries available the list derives life state from summaries and loads no full board state', async () => {
+    const { call, calls, cleanup } = await setupList({ withSummaries: true });
+    try {
+      const res = await call('GET', '/protoclaw/threads');
+      assert.equal(res.statusCode, 200);
+      const byId = Object.fromEntries(res.body.threads.map((t) => [t.threadId, t]));
+      // 看板 running → executing；failed 是注意力信号，生命位置仍是 idle；无看板 → idle
+      assert.equal(byId['wt-running'].lifeState, 'executing');
+      assert.equal(byId['wt-failed'].lifeState, 'idle');
+      assert.equal(byId['wt-failed'].failed, true);
+      assert.equal(byId['wt-idle'].lifeState, 'idle');
+      // 看板 updatedAt（50）晚于锚点 updatedAt（1）：lastEventAt 取二者较大值
+      assert.equal(byId['wt-running'].lastEventAt, 50);
+      // 列表只读了一次摘要，覆盖全部线程；没有触发任何完整状态读取
+      assert.equal(calls.getSummaries.length, 1);
+      assert.deepEqual([...calls.getSummaries[0]].sort(), ['wt-failed', 'wt-idle', 'wt-running']);
+      assert.equal(calls.getStates.length, 0);
+      assert.equal(calls.getState.length, 0);
+
+      // 观察点自检：单线程详情路径本来就读完整状态，计数器能看见这次调用
+      const detail = await call('GET', '/protoclaw/threads/:threadId', { params: { threadId: 'wt-running' } });
+      assert.equal(detail.body.thread.lifeState, 'executing');
+      assert.deepEqual(calls.getState, ['wt-running']);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('without getSummaries (older framework) the list falls back to getStates, still without per-thread full reads', async () => {
+    const { call, calls, cleanup } = await setupList({ withSummaries: false });
+    try {
+      const res = await call('GET', '/protoclaw/threads');
+      assert.equal(res.statusCode, 200);
+      const byId = Object.fromEntries(res.body.threads.map((t) => [t.threadId, t]));
+      assert.equal(byId['wt-running'].lifeState, 'executing');
+      assert.equal(byId['wt-failed'].failed, true);
+      assert.equal(calls.getStates.length, 1);
+      assert.equal(calls.getState.length, 0);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+// ── 5. routes: 列表响应不取决于走哪条看板读取路径 ──────────────────────
+
+// 列表端点按框架能力选接口：有 getSummaries 读摘要，没有则批量读完整状态，再没有
+// 则逐线程 getState；批量读取抛错时逐线程补读。生命状态只应取决于看板文件里写了
+// 什么，不应取决于走的是哪条路径。这里用真实的 WorkThreadBoard 在磁盘上造出各种
+// 看板，让每条路径各取一次列表，比较整份响应。
+
+/** 以 `target` 为原型、遮掉 `names` 里列出的方法的对象：其余方法照常可用。 */
+function withoutMethods(target, names) {
+  const shadow = Object.create(target);
+  for (const name of names) Object.defineProperty(shadow, name, { value: undefined });
+  return shadow;
+}
+
+describe('thread routes — the list response is the same whichever board read path serves it', () => {
+  // [threadId, lifeState, failed]：期望值取自 thread-life-state.js 文档里的四态模型
+  // （archived > executing > pending-commands > idle；failed 是注意力信号，不是生命位置）
+  const cases = [
+    ['wt-no-board', 'idle', false],
+    ['wt-idle', 'idle', false],
+    ['wt-running', 'executing', false],
+    ['wt-waiting-input', 'idle', false],
+    ['wt-failed', 'idle', true],
+    ['wt-pending-command', 'pending-commands', false],
+    ['wt-rotating', 'executing', false],
+    ['wt-archived', 'archived', false],
+    ['wt-corrupt', 'idle', false],
+  ];
+
+  async function setupWorld() {
+    const root = await makeTempRoot();
+    const board = new WorkThreadBoard({ core: {}, rootDir: path.join(root, 'boards') });
+    const archive = new ThreadArchiveIndex({ rootDir: path.join(root, 'archive') });
+    for (const [threadId, status] of [['wt-idle', 'idle'], ['wt-running', 'running'], ['wt-waiting-input', 'waiting_input'], ['wt-failed', 'failed']]) {
+      await board.setStatus(threadId, status);
+    }
+    await board.setStatus('wt-corrupt', 'idle');
+    const corruptFile = (await fs.readdir(board.boardsDir)).find((name) => name.startsWith('wt-corrupt'));
+    await fs.writeFile(path.join(board.boardsDir, corruptFile), '{"workThreadId": "wt-corrupt", "status":');
+    await archive.archive('wt-archived');
+
+    const record = (threadId, overrides = {}) => ({
+      threadId, agentId: 'programming-helper', status: 'open', commands: [], updatedAt: 10, ...overrides,
+    });
+    const threads = [
+      record('wt-no-board'),
+      record('wt-idle'),
+      record('wt-running', { commands: [{ commandId: 'c1', status: 'delivered' }] }),
+      record('wt-waiting-input'),
+      record('wt-failed'),
+      record('wt-pending-command', { commands: [{ commandId: 'c2', status: 'pending' }] }),
+      record('wt-rotating', { status: 'rotating', pendingSuccession: { startedAt: 77 } }),
+      record('wt-archived'),
+      record('wt-corrupt'),
+    ];
+    const core = {
+      listThreads: async () => threads,
+      getThread: async (id) => threads.find((thread) => thread.threadId === id) || null,
+      appendCommand: async () => ({ duplicate: false }),
+    };
+    const listVia = async (pathBoard) => {
+      const app = makeMockApp();
+      setupThreadRoutes(app, makeMockExpress(), { control: { core, board: pathBoard, archive }, tryDeliver: async () => ({}) });
+      const handlers = app._routes['GET /protoclaw/threads'];
+      const res = makeMockRes();
+      await handlers[handlers.length - 1]({ params: {}, query: {}, body: {} }, res);
+      return res;
+    };
+    const boardFileOf = async (threadId) => {
+      const name = (await fs.readdir(board.boardsDir)).find((entry) => entry.startsWith(threadId));
+      return JSON.parse(await fs.readFile(path.join(board.boardsDir, name), 'utf8'));
+    };
+    return { board, listVia, boardFileOf, cleanup: () => fs.rm(root, { recursive: true, force: true }) };
+  }
+
+  it('life state is byte-for-byte the same whether it comes from board summaries, bulk full states or per-thread reads', async () => {
+    const world = await setupWorld();
+    try {
+      const paths = [
+        ['summaries', world.board],
+        ['bulk full states (framework without getSummaries)', withoutMethods(world.board, ['getSummaries'])],
+        ['per-thread reads (framework without batch reads)', withoutMethods(world.board, ['getSummaries', 'getStates'])],
+      ];
+      const bodies = new Map();
+      for (const [name, pathBoard] of paths) {
+        const res = await world.listVia(pathBoard);
+        assert.equal(res.statusCode, 200, `${name}: status code`);
+        bodies.set(name, JSON.stringify(res.body));
+      }
+
+      // 观察点自检：这份夹具确实造出了各不相同的生命状态，三条路径的相等比较才有内容
+      const { ok, threads, contentHash } = JSON.parse(bodies.get('summaries'));
+      assert.equal(ok, true);
+      for (const [threadId, lifeState, failed] of cases) {
+        const thread = threads.find((t) => t.threadId === threadId);
+        assert.deepEqual({ lifeState: thread.lifeState, failed: thread.failed }, { lifeState, failed }, threadId);
+      }
+      // lastEventAt 取线程记录的 updatedAt 与看板 updatedAt 中较晚者：看板值是独立读盘取得的
+      assert.equal(threads.find((t) => t.threadId === 'wt-running').lastEventAt, (await world.boardFileOf('wt-running')).updatedAt);
+      assert.equal(threads.find((t) => t.threadId === 'wt-no-board').lastEventAt, 10);
+      assert.equal(threads.find((t) => t.threadId === 'wt-rotating').handoffStartedAt, 77);
+
+      for (const [name, body] of bodies) {
+        assert.equal(body, bodies.get('summaries'), `${name}: list body differs from the summary path`);
+      }
+      assert.equal(contentHash.length, 40);
+    } finally {
+      await world.cleanup();
+    }
+  });
+
+  it('is unchanged when the bulk board read fails', async () => {
+    const world = await setupWorld();
+    const failingBulk = (target, name) => {
+      const shadow = Object.create(target);
+      Object.defineProperty(shadow, name, {
+        value: async () => { throw new Error('board directory unreadable'); },
+      });
+      return shadow;
+    };
+    try {
+      const normal = JSON.stringify((await world.listVia(world.board)).body);
+      const paths = [
+        ['summary read fails', failingBulk(world.board, 'getSummaries')],
+        ['bulk full-state read fails (framework without getSummaries)',
+          withoutMethods(failingBulk(world.board, 'getStates'), ['getSummaries'])],
+      ];
+      for (const [name, pathBoard] of paths) {
+        const res = await world.listVia(pathBoard);
+        assert.equal(res.statusCode, 200, `${name}: status code`);
+        assert.equal(JSON.stringify(res.body), normal, `${name}: list body differs from the normal path`);
+      }
+    } finally {
+      await world.cleanup();
+    }
   });
 });

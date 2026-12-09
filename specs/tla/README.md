@@ -22,6 +22,8 @@ Coder 工单协议的实验见 [CoderJobDelivery.tla](CoderJobDelivery.tla) 与[
 
 独立会话输入重投见 [SessionInputReplay.tla](SessionInputReplay.tla)。运行 `node specs/tla/check-session-input-replay.mjs` 检查同一会话内的提交键唯一性、停止后不复活、回读不受新输入门禁影响和不同载荷不覆盖原记录。丢键、先检查新输入门禁、覆盖原载荷是预期失败的对照。模型假定会话归属已确定、账本事务是原子的；[入口测试](../../test/session-input-replay.test.js)另行检查真实传输与账本回读。
 
+看板读缓存的写入失效见 [BoardReadCache.tla](BoardReadCache.tla)：`WorkThreadBoard` 的一次看板写入与读缓存条目交错之后，缓存里会不会留下与文件不一致的条目，对照修复前的做法与三种候选做法。运行 `node specs/tla/check-board-read-cache.mjs`（12 个场景：7 个应当出反例，5 个完整探索）；真实代码回放运行 `node --test specs/tla/board-read-cache-replay.test.mjs`，在相邻 AgentDev 构建出的 `WorkThreadBoard` 上重演四个读写窗口。场景表、与真实实现的映射和模型边界见下文「看板读缓存」。
+
 本试验检查“领取命令 → 写入内存 Context → 保存 Session 快照 → ack”与保存失败、取消、runtime 重启的交错。它是诊断工具，不是新的产品契约，也不代表整个命令系统已获证明。生产实现未因本试验改变。
 
 ## 基准与前置条件
@@ -90,3 +92,78 @@ REQUIRE_RECEIPT_DURABILITY=1 AGENTDEV_VIEWER_HTTP_BIND=127.0.0.1 \
 要求来源：ADR-0047 §5、§6.1、§6.3。最新 fast-check 测试范围见 `docs/reference/thread-state-matrix.md` 的“性质测试：操作过程与恢复边界”；其中明确不覆盖 Viewer claim/ack 与 cancel 全链竞争。本试验补充该跨层接缝，不替代现有性质测试。
 
 调查结论、争议与定向回归结果见 [试验报告](../../docs/investigations/2026-11-16-tla-receipt-boundary-experiment.md)。
+
+## 看板读缓存
+
+[BoardReadCache.tla](BoardReadCache.tla) 检查 `WorkThreadBoard` 读缓存的写入失效。读缓存按文件 mtime+size 失效；一次看板写入是先读后写，经临时文件加改名替换文件。写入与一次读取交错时，读方可能在写完之后才把读取期间得到的内容放回缓存，而此后没有任何路径再去碰这条条目。模型对照修复前的做法与三种候选做法，回答「写完之后缓存里还会不会留下与文件不一致的条目」。
+
+```bash
+# 模型：12 个场景，应当出反例的出反例，应当完整探索的完整探索
+node specs/tla/check-board-read-cache.mjs
+
+# 实现回放：在相邻 AgentDev 构建出的真实 WorkThreadBoard 上重演四个读写窗口
+node --test specs/tla/board-read-cache-replay.test.mjs
+```
+
+### 场景
+
+规模固定：没有外部修改方时是两个读方、两次写入；带外部修改方时交错数增长很快，缩到一个读方、两次写入、一次外部修改，才能在 60 秒上限内完整探索。TLC 遇到第一个被违反的不变式就停，所以应当出反例的场景只检查应当被击穿的那一条，应当完整探索的场景检查该方案下应当成立的全部不变式。「状态数」是 TLC 生成的状态；出反例的场景探索停在反例处。
+
+| 场景 | 方案 | 检查的不变式 | 结果 | 状态数 | 反例的形态 |
+|---|---|---|---|---|---|
+| baseline-stale | 修复前：写后摘条目，读取不校验 | NoStaleEntrySurvivesWrite | 反例 | 2686 | 读方在写入完成后把写入前的内容放回缓存，条目一直留着 |
+| baseline-safe | 同上 | TypeOK、NoBadRead | 完整探索 | 20337 | |
+| restat-only-stale | 读完文件再查一次文件戳 | NoStaleEntrySurvivesWrite | 反例 | 7353 | 复核的物理完成与读方续体之间还能让出，写入的改名落在其间 |
+| restat-only-safe | 同上 | TypeOK、NoBadRead、EntryTruthfullyLabeled | 完整探索 | 56679 | |
+| inflight-flag-stale | 写入进行中置标志 | NoStaleEntrySurvivesWrite | 反例 | 2889 | 读取起点早于写入、放回晚于写入完成的读方看不到标志 |
+| inflight-flag-safe | 同上 | TypeOK、NoBadRead | 完整探索 | 22059 | |
+| generation | 写入代际校验（采用） | TypeOK、NoBadRead、NoStaleEntrySurvivesWrite | 完整探索 | 32588 | |
+| generation-label-probe | 同上 | EntryTruthfullyLabeled | 反例 | 2499 | 改名已物理完成而写方续体未执行时，条目短暂落后于文件；续体一执行就摘掉 |
+| generation-external | 同上，加外部修改方 | TypeOK、NoBadRead、NoOwnWriteLeavesStaleEntry | 完整探索 | 8399 | |
+| generation-external-unconditional | 同上 | NoStaleEntrySurvivesWrite | 反例 | 319 | 外部修改留下失效条目，本类观察不到 |
+| mutation-no-drop | 写后只推进代际，不摘条目 | NoStaleEntrySurvivesWrite | 反例 | 561 | 写方续体之前就已放回的条目没人摘 |
+| mutation-no-bump | 写后只摘条目，不推进代际 | NoStaleEntrySurvivesWrite | 反例 | 2686 | 晚到的读方照旧放回 |
+
+四条不变式的含义：
+
+- NoBadRead：读到的内容在读取期间上过盘。所有方案都应成立。
+- NoStaleEntrySurvivesWrite：写方续体执行完之后，缓存里要么没有条目，要么条目的戳就是文件当前的戳。没有外部修改方时，失效条目只可能来自本类写入。
+- NoOwnWriteLeavesStaleEntry：有外部修改方时的修复目标，只对「入缓存之后完成过本类写入」的条目提同样要求。
+- EntryTruthfullyLabeled：任何时刻条目装的内容都是它认定的那个戳对应的。
+
+写入代际校验下前三条都成立。第四条被它击穿一次，属预期：写方续体执行之前，条目只能短暂落后于文件；这条条目命中不了，续体一执行就摘掉。写后「摘条目」与「推进代际」缺一不可，两个变异场景各出一条反例。
+
+### 动作与真实实现的映射
+
+| 模型动作 | 实现（`AgentDev/packages/core/src/core/workthread/board.ts`） |
+|---|---|
+| StartRead：同步记下写入代际 | `getState`、`readSummary`、`readStateDetailed` 在首个 `await` 之前取 `_writeGen` |
+| StatPhys / StatCont | `stat` 的物理完成与续体。文件不在时摘条目，返回 null 或 missing；戳对得上就命中 |
+| ReadPhys / ReadCont / StoreResult | `readFile` 的物理完成与续体。`_storeIfUnchanged` 比对代际后才放缓存，比对与放之间不让出 |
+| RenamePhys | `atomicWriteJson` 里的改名。文件在这一步换成新内容 |
+| WriteCont 里的 SettleWrite | 改名之后的续体 `_settleWrite`，同一段同步代码里摘条目、推进代际 |
+| 写方的内部读 | `mutate` 开头的 `getState` |
+| ExtWrite | 不经本类的文件改写 |
+
+### 实现回放
+
+[board-read-cache-replay.test.mjs](board-read-cache-replay.test.mjs) 用同样的两步拆法驱动真实的 `WorkThreadBoard`：文件调用照常执行，续体扣住，按给定顺序放行。判定基准是磁盘上的看板文件。「收尾之后不留失效条目」从公开返回值上观察不到，回放直接读缓存对象，所以 `WorkThreadBoard` 的缓存字段改名时回放要同步更新。
+
+模型里读方与写方同时起步，baseline-stale、restat-only-stale、inflight-flag-stale 三条反例在真实代码上是同一形态。回放因此按真实代码上的四个窗口重演，每个窗口都断言读取返回磁盘当前内容、写入收尾之后缓存里没有与文件不一致的条目：
+
+| 窗口 | 调度 | 能认出的破坏 |
+|---|---|---|
+| 1 | 读方读完写入前的内容，续体排在写方收尾之后 | 读取不校验（修复前）；写后不推进代际；写后不摘条目 |
+| 2 | 读方查过写入前的文件戳、读到写入后的内容，续体排在收尾之后 | 同窗口 1 |
+| 3 | 改名已落地、写方续体未执行。期间三次读取都返回磁盘当前内容，第三次命中摘要条目 | 写后不摘条目 |
+| 4 | 读方在写完临时文件之后、改名落地之前读完 | 收尾提前到改名之前；写后不摘条目 |
+
+回放在修复前的构建上失败于窗口 1、2，报「摘要缓存里留着一条与磁盘不一致的条目」；在修复后的构建上全部通过（四个窗口加一项观察点自检）。窗口 3、4 修复前后都通过，它们钉住的是「收尾必须在改名落地之后」和「收尾期间读到的仍是磁盘内容」。
+
+### 边界
+
+- 前提：文件戳与内容版本一一对应。这是 mtime+size 失效口径自身的假设；粗粒度时间戳或伪造 mtime 造成的戳复用不建模。
+- 不建模：读文件失败与解析失败、写入失败、外部删除文件、批量读取的目录预筛。两份缓存（完整状态与摘要）同戳、一同失效，合并为一个变量。
+- 一个写方，并假定实现按线程加锁串行。按这条假定核对实现时发现创建看板（`ensureInit`）原先不在串行链上：`reopenBoard` 或 `resume` 与一次运行时事件同时初始化同一个不存在的看板，会互写同一个临时文件。创建步骤已改为与写盘共用同一条链。
+- 外部修改留下的失效条目，模型不要求立刻消失：本类观察不到外部修改，条目等下一次读取按文件戳自愈。外部删除文件插在一次读取或隔离进行当中时的行为（返回 missing 还是报错）未定，不在模型与回放的范围内。
+- 这是诊断工具，不是产品契约。模型通过不等于生产实现已被证明。
