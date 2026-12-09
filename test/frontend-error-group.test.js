@@ -11,8 +11,8 @@
  * 装载路线（P2）：classic 按 index.html 真实顺序执行（action-dispatcher →
  * i18n → app-core → chat-viewport → input-helpers → chat-renderer），断言直接
  * 调用它们的生产入口（顶层函数声明 = window 上的同名函数）；lazy-tool-content
- * / chat-row-visibility 已迁 ESM，经 withP2EsmCase 的 `c.load` 真实 import，
- * classic 消费面由生产兼容桥 p2-w2-1-chat-windowing-host 提供。
+ * / chat-row-visibility 已迁 ESM，经 withP2EsmCase 的 `c.load` 真实 import；
+ * 窗口域已无兼容桥，classic 调用方直接 import 命名导出。
  *
  * 关于 i18n 桩：本文件钉的是 category → i18n key 的档位映射（getErrorCategoryLabel）
  * 与组头用例的 key/计数占位，而不是译文。真实 i18n 装载后把 `t` 显式覆写为
@@ -218,17 +218,21 @@ async function withHarness({ messages } = {}, fn) {
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     surface.showChatProcess = true;
     surface.followLatestEnabled = false;
-    c.window.currentMessages = messages || [];
-    live.readMessages = () => c.window.currentMessages;
+    // 会话视图状态的真源是 session-view-storage 模块；夹具按裸名读写的那些名字
+    // 由测试基座接成模块访问器，这里只把现场值写进模块。
+    const storage = await c.load('public/src/modules/session-view-storage.js');
+    // 渲染签名（chat-renderer 的去重状态）owner 在 render-entry-state 模块。
+    const renderEntry = await c.load('public/src/modules/render-entry-state.js');
+    await c.injectState('session-view-storage', 'currentMessages', messages || []);
+    live.readMessages = () => storage.currentMessages;
     c.window.allAgents = [];
-    c.window.toolRenderConfigs = {};
-    c.window.currentInputRequests = [];
-    c.window._lastRenderedChatSig = '';
+    await c.injectState('session-view-storage', 'toolRenderConfigs', {});
+    await c.injectState('session-view-storage', 'currentInputRequests', []);
+    await c.injectState('render-entry', '_lastRenderedChatSig', '');
     // 真实 i18n 已装载（上面的 classic 序）；本文件的断言对象是 i18n key 本身，
     // 故把 t 显式覆写为恒等桩，避免断言被译文改动牵动。这是测试观测选择，
     // 不改变生产装配。
     c.window.t = (key) => key;
-    await c.load('public/src/modules/p2-w2-1-chat-windowing-host.js');
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
     await c.load('public/src/modules/input-actions.js');
     await c.load('public/src/modules/chat-process-visibility.js');
@@ -238,8 +242,9 @@ async function withHarness({ messages } = {}, fn) {
       c,
       renderer,
       formatTimestamp: timeline.formatChatTimestamp,
-      messages: () => c.window.currentMessages,
-      resetSignature: () => { c.window._lastRenderedChatSig = ''; },
+      messages: () => storage.currentMessages,
+      // 清签名是同步动作（紧随其后就是 render），故直调模块 setter 而不经异步注入。
+      resetSignature: () => { renderEntry.setLastRenderedChatSig(''); },
       render: () => c.read('render(currentMessages)'),
       append: (messageIndex, startIndex) => c.read(`appendNewMessages([currentMessages[${messageIndex}]], ${startIndex})`),
       updateLast: (index) => c.read(`updateLastMessage(currentMessages[${index}])`),

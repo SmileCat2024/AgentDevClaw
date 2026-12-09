@@ -129,9 +129,10 @@ function loadRuntimeStatus(overrides = {}) {
   ctx.ClawSidebarLayout = { load: async () => {}, signature: () => '', isInteracting: () => false, render: () => {} };
   for (const [key, value] of Object.entries(overrides)) {
     if (key === '_agentCallActive') {
-      ctx.run('_agentCallActive.clear()');
+      const activeCalls = ctx.__esmDomain.appCore._agentCallActive;
+      activeCalls.clear();
       for (const [runtimeId, active] of value) {
-        ctx.run(`_agentCallActive.set(${JSON.stringify(runtimeId)}, ${JSON.stringify(active)})`);
+        activeCalls.set(runtimeId, active);
       }
       continue;
     }

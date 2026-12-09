@@ -41,6 +41,9 @@ export function createRuntimeSwitch(host) {
     const runtimeId = requestedRuntime ? newAgentId : (target ? host.agentRuntimeId(target)
       : (host.isRemote(newAgentId) ? (host.remote()?.resolveRuntimeRef?.(newAgentId) || newAgentId) : newAgentId));
 
+    // The conversation being left commits its reading position before anything
+    // changes page identity, so even the go-home branch below keeps it.
+    host.commitReadingPosition();
     // Leaving a historical record precedes even the already-at-home early return.
     host.closeReadOnlySession();
     if (host.isWorkspaceSurface(target) && !requestedRuntime) {
@@ -76,25 +79,27 @@ export function createRuntimeSwitch(host) {
         : (host.isRemote(newAgentId) || host.isRemote(runtimeId))
           && host.remote()?.isRemoteWriteEnabled?.(newAgentId) !== true;
       if (host.browseOnly()) state.readOnlyMode = true;
-      selectEditableConversation({ agentId: hostId, sessionId, readOnly: state.readOnlyMode,
+      const visit = selectEditableConversation({ agentId: hostId, sessionId, readOnly: state.readOnlyMode,
         threadId: options.threadId ?? host.threadForSession?.(hostId, sessionId)?.threadId });
       host.updateThreadIndicators();
       host.resetSurface();
-      host.resetScroll();
+      // 没有可编辑对话的运行时保留原语义（进入即重置过程显隐）；可编辑对话的显隐
+      // 来自它自己的记录，重置会覆盖这个选择。
+      host.resetScroll({ editableConversation: Boolean(visit) });
       host.resetStatus();
       host.activateCollapse(host.contextKey(runtimeId));
       const restored = host.restoreCache(runtimeId);
+      // Follow mode and the pending reading anchor both come from the arrival
+      // action: the cached entry carries the session body only.
+      host.openReadingPosition(sessionId);
       if (restored) {
         state.lastRenderedWorkspaceHtml = '';
-        if (!state.followLatest && state.restoredScrollTop != null) host.setPendingScroll(state.restoredScrollTop);
         host.render();
-        state.restoredScrollTop = null;
         host.renderPanel();
       } else {
         host.patch({ identity: { agentId: hostId, sessionId }, messages: [],
           overview: host.emptyOverview(), todoPlan: host.emptyTodo(), sessionMeta: undefined });
         host.render();
-        host.setFollowLatest(true);
       }
       host.beginFollowWindows();
       host.renderAgents();

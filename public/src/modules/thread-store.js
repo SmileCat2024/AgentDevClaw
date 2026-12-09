@@ -70,7 +70,7 @@
  *     `runWorkspaceAction`（workspace-actions）、`loadAgents`（agent-snapshot-loader）、
  *     `loadAgentData`（session-data-loader）、`updateQueueIndicator`（input-queue）、
  *     `refreshSidebarRuntimeAfterMutation`（external-runtime）、
- *     `setPendingChatScrollRestore` / `setPendingChatViewportAnchor`（chat-viewport）、
+ *     `setPendingChatViewportAnchor`（chat-viewport）、
  *     `currentLanguage`（i18n-environment）、`ClawFW` / `ClawToast` / `SessionReference`。
  */
 
@@ -747,7 +747,6 @@ export async function _rebindConversationToThreadHead(threadId, fromSessionId, t
     setCurrentRuntimeAgentId(nextRuntimeId);
     setReadOnlyMode(false);
     setLastRenderedChatSig('');
-    window.setPendingChatScrollRestore(null);
     if (typeof window.setPendingChatViewportAnchor === 'function') window.setPendingChatViewportAnchor(null);
     window.resetRuntimeStatusForSwitch();
     window.renderAgentList();

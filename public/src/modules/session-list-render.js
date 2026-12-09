@@ -29,11 +29,10 @@
  *     消费方改 import 属 workspace-actions 批的后续收敛，不在本批
  *
  * 桥接期兼容面（KernelState defineKey/claim，domain: session-list-render）：
- *   renderWorkspaceSessionList ← classic app-ui（ClawHost block 注册回调）
- *   onPhSessionDragStart        ← 本模块生成的条目内联 ondragstart 属性
- *   phConversationArchived     桥已注销（唯一消费方 workspace-actions 已验收为
- *                              ESM 并在文件头具名 import）
- *   （其余导出无 classic 消费面，只作命名导出，不上桥。）
+ *   唯一桥键 onPhSessionDragStart ← 本模块生成的条目内联 ondragstart 属性。
+ *   renderWorkspaceSessionList 只经 app-ui 的具名 import 消费（ClawHost block
+ *   注册回调），phConversationArchived 只经 workspace-actions 的具名 import
+ *   消费；其余导出无跨文件消费面，均不上桥。
  */
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
@@ -1303,25 +1302,17 @@ export {
 };
 
 // —— 桥接期兼容面（kernel-state 访问器桥）——
-// 保留原因：classic 消费方在调用时点以裸标识符 / window.* 取用；逐键证据：
-//   renderWorkspaceSessionList ← classic app-ui（ClawHost.blocks.registerPrimitive
-//     'session-list' 的渲染回调）
-//   onPhSessionDragStart       ← 本模块条目内联 ondragstart 属性（字符串引用，
-//     事件时点按裸标识符解析到 window）
-// 已注销：phConversationArchived（classic 消费方归零——workspace-actions 验收为
-//   ESM 后在文件头具名 import，成为唯一消费方）
-// 零 classic 消费面、只作命名导出（不上桥）：renderPhSessionItemHtml
-//   （ph-session-list 已改 import）、phThreadArchiveCount
-//   （ctx-menu-items 本批改 import）、renderSessionThreadBadge（本模块内部）、
-//   phIsThreadArchivedMember / phPartitionSessions（本模块内部；检索/分区
-//   消费方迁 ESM 时直接 import）。
-// 注销条件：上列 classic 消费方迁移后改 import，删除对应 defineKey 并下调
-// 桥债基线。
+// 唯一桥键 onPhSessionDragStart：本模块条目内联 ondragstart 属性（字符串引用，
+// 事件时点按裸标识符解析到 window）。
+// 只作命名导出、不上桥：renderWorkspaceSessionList（app-ui 的
+//   ClawHost.blocks.registerPrimitive 'session-list' 回调用具名 import）、
+//   phConversationArchived（workspace-actions 具名 import）、
+//   renderPhSessionItemHtml（ph-session-list 已改 import）、phThreadArchiveCount
+//   （ctx-menu-items 已改 import）、renderSessionThreadBadge（本模块内部）、
+//   phIsThreadArchivedMember / phPartitionSessions（本模块内部）。
 const bridgeApi = {
-  renderWorkspaceSessionList,
   onPhSessionDragStart,
 };
-window.KernelState.defineKey('session-list-render', 'renderWorkspaceSessionList', renderWorkspaceSessionList);
 window.KernelState.defineKey('session-list-render', 'onPhSessionDragStart', onPhSessionDragStart);
 window.KernelState.claim('session-list-render', {
   get: (key) => bridgeApi[key],

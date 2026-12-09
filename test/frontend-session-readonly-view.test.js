@@ -122,6 +122,10 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
           getEmptyOverviewSnapshot = () => ({ empty: true });
           getEmptyTodoPlan = () => ({ tasks: [] });
           notifyInputSurfaceChanged = () => {};
+          // 阅读位置的两个导航动作（ADR-0064）：owner 是 chat-viewport，
+          // 本链不断言视口，按宿主缝给惰性实现。
+          commitChatReadingPosition = () => {};
+          openChatReadingPosition = () => {};
         `);
         // 编排域（app-main）迁 ESM（P4 T3 收尾）：本体进模块相且最先求值。
         // runtime-switch-host 一并显式装载：它是 `window.switchAgent` 的真实 owner
@@ -133,6 +137,11 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
     },
     globals: { fetch: (...args) => fetchBox.impl(...args) },
   }, async (c) => {
+    // 工具渲染配置的真源是 session-view-storage 模块：经它写入自己要求的现场值
+    //（只读视图在 identity 切换前把它当作 inherited 配置）。
+    await c.injectState('session-view-storage', 'toolRenderConfigs',
+      { read: { name: 'read', render: { call: 'read-call', result: 'read-result' } } });
+    await c.injectState('session-view-storage', 'TOOL_NAMES', { read: 'Read' });
     // 刷新引擎（P4 T3 起是真实 ESM）：交互域在**装载期**取它的窄宿主
     // createThreadStoreHost，必须先于 thread-store-domain 进同一张图。
     const engine = await c.load(THREAD_STORE);

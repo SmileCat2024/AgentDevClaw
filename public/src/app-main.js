@@ -106,12 +106,10 @@ import {
   pendingSwitchSerial,
   _switchEpoch,
   _navigationGuardEpoch,
-  _restoredScrollTop,
   setCurrentRuntimeAgentId,
   setPendingSwitchTarget,
   setPendingSwitchSerial,
   setSwitchEpoch,
-  setRestoredScrollTop,
 } from './modules/orchestration-state.js';
 import {
   activeFeaturePanel,
@@ -718,9 +716,6 @@ function createRuntimeSwitchHost() {
       set readOnlyMode(value) { setReadOnlyMode(value); },
       get lastRenderedWorkspaceHtml() { return lastRenderedWorkspaceHtml; },
       set lastRenderedWorkspaceHtml(value) { setLastRenderedWorkspaceHtml(value); },
-      get followLatest() { return chatSurface.followLatestEnabled; },
-      get restoredScrollTop() { return _restoredScrollTop; },
-      set restoredScrollTop(value) { setRestoredScrollTop(value); },
     },
     switchAgent: (id, options) => window.switchAgent(id, options),
     setTimeout: (callback, delay) => setTimeout(callback, delay),
@@ -762,16 +757,20 @@ function createRuntimeSwitchHost() {
       setCurrentWorkspaceTab('chat');
       setLastRenderedChatSig('');
     },
-    resetScroll: () => {
-      window.setPendingChatScrollRestore(null);
+    resetScroll: ({ editableConversation } = {}) => {
       if (typeof window.setPendingChatViewportAnchor === 'function') window.setPendingChatViewportAnchor(null);
-      chatSurface.showChatProcess = false;
+      // 可编辑对话的过程显隐是它自己的选择（ADR-0064 §2），由 chatSurface 的投影
+      // 在正文渲染与锚点应用之前给出，这里不写；没有可编辑对话的运行时沿用原
+      // 语义——进入即隐藏，所以旧全局槽仍然重置。
+      if (!editableConversation) chatSurface.showChatProcess = false;
     },
+    // 阅读位置的两个导航动作：离开提交、到达恢复（ADR-0064）。
+    commitReadingPosition: () => window.commitChatReadingPosition(),
+    openReadingPosition: (sessionId) => window.openChatReadingPosition(sessionId),
     resetStatus: () => window.resetRuntimeStatusForSwitch(),
     activateCollapse: (key) => window.activateUserCollapseStateForContext(key),
     contextKey: (id) => getRuntimeContextKey(id),
     restoreCache: (id) => restoreRuntimeFromCache(id),
-    setPendingScroll: (top) => window.setPendingChatScrollRestore(top),
     render: () => window.renderCurrentMainView(),
     renderPanel: () => window.renderFeaturePanel(),
     patch: (patch) => applySessionViewPatch(patch),
@@ -1055,7 +1054,7 @@ function createPollCycleHost() {
 
 // ── Input helpers (rollback/process/submit) → modules/input-helpers.js (Phase B-5, 2026-07-04) ──
 
-// ── Partial Compact / Rollback Dialog → modules/rollback-dialog.js (Phase A-6, 2026-07-03) ──
+// ── Partial Compact / Rollback Dialog → modules/rollback-dialog-runtime.js（编排）/ p2-w2-3b-rollback-domain.js（状态与记账）──
 
 // ── Chat Message Rendering → modules/chat-renderer.js (Phase D, 2026-07-05) ──
 

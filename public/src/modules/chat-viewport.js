@@ -25,8 +25,10 @@
  * 模块（p2-bootstrap-chat-surface）读写，owner 不变、双向实时转发；
  * `assemblySideRailRevealTimer` 同理走 `assemblyUi`（p2-bootstrap-assembly）。
  * app-core 拆解批次把 owner 迁进 ESM 后，这两个宿主与 chat-viewport 域的桥键一并撤除。
- * 本文件的锚点族状态（`chatViewportAnchorByContext` / pending 阅读位置 / pending
- * 锚点 / 锚点保存定时器 / 避让定位 observer）本来就是模块私有，迁 ESM 后仍是模块私有。
+ * 本文件的阅读位置记录（`chatReadingPositionByContext` / 展示代次 / pending 锚点 /
+ * 锚点保存定时器 / 避让定位 observer）本来就是模块私有，迁 ESM 后仍是模块私有。
+ * 阅读位置只由本模块持有（ADR-0064 实施注记）：导航经「离开提交、到达恢复」两个
+ * 动作使用它，视图缓存不承载视口状态。
  *
  * 桥键（domain `chat-viewport`，注册相位 = 模块求值相）：本文件顶层 `function`
  * 声明转化为 ESM 后不再是 window 属性，仍 classic 的消费方（app-ui / app-main /
@@ -53,7 +55,7 @@
  *     beginFollowLatestCooldown, isFollowLatestCooldownActive,
  *     beginFollowLatestEntryWindow, isFollowLatestEntryWindowActive,
  *     cancelChatScrollSettlement, notifyChatViewportMutation,
- *     setPendingChatScrollRestore, consumePendingChatScrollRestore,
+ *     commitChatReadingPosition, openChatReadingPosition,
  *     scrollToLatest, setFollowLatest, scheduleFollowLatestSettlePass,
  *     requestFollowLatest, scheduleScrollToLatest, scheduleScrollToLatestWithVersion
  *
@@ -456,27 +458,30 @@ function cancelChatScrollSettlement() {
   chatSurface.chatViewportSettlementContext = null;
 }
 
-// ── 阅读位置恢复传递（switchAgent → render-full 的 preserveTop）──
-// switchAgent 缓存了目标会话的 scrollTop，期望下一次聊天全量渲染把它作为
-// preserveTop 保持。恢复值不能在切换时直接写进容器：那一刻容器里还是上一个
-// 会话（可能更短）的 DOM，浏览器会把超出的 scrollTop 钳制掉，render 随后
-// 读到的是钳制值并把它保持住 —— 从短会话切回长会话时阅读位置被永久销毁。
-// 因此恢复值经由此处一次性传递，由下一次全量渲染消费。
-let pendingChatScrollRestoreTop = null;
 
-function setPendingChatScrollRestore(top) {
-  pendingChatScrollRestoreTop = Number.isFinite(top) ? top : null;
-}
+/* ── 阅读位置记录（单一权威）──────────────────────────────────────────────
+   ADR-0064：视口状态按对话键归属，且阅读位置只在记录它的那一代正文内有效。
 
-function consumePendingChatScrollRestore() {
-  const value = pendingChatScrollRestoreTop;
-  pendingChatScrollRestoreTop = null;
-  return value;
-}
+   一条记录（`{ generation, processVisible, anchor }`）表达「离开这个对话时，视口顶部
+   是哪条消息、偏移多少」。语义是**缺席即跟随**：没有记录 = 上次离开时正在跟随最新
+   （或从未打开过）。跟随状态本身不入记录，它由到达动作决定。
 
-// Persist the existing semantic viewport anchor across chat DOM rebuilds.
-// Only rowIdx/offset are retained: DOM nodes cannot survive innerHTML replacement.
-const chatViewportAnchorByContext = new Map();
+   `processVisible` 是采集那一刻的过程显隐，只作**布局匹配凭据**：行号与偏移只在同一
+   份布局上成立，而展开/隐藏过程会整段改变行位置。它不是偏好的第二真源——偏好按
+   对话键存在 chat-process-preference 模块，记录从不写回显隐；两者可以因容量不同而
+   脱节（偏好容量 8、本记录容量 4，反向也可能），所以恢复时代次与显隐都一致才用
+   锚点，否则跟随最新。
+
+   只有本模块读写这份记录：导航离开时提交，到达时恢复；视图缓存只存正文快照。
+   anchor 是 `serializeChatViewportAnchor` 的产物（anchor / pixel 两种）；DOM 节点
+   不能跨 innerHTML 替换存活，所以只留语义行号与偏移。 */
+const chatReadingPositionByContext = new Map();
+// 与视图缓存容量（app-core 的 MAX_CACHED_RUNTIME_VIEWS）对应：阅读位置与正文视图
+// 按同一量级保留，保持既有行为。
+const MAX_CHAT_READING_POSITIONS = 4;
+// 当前展示的会话号（展示代次）：恢复动作设定，换头更新。记录的 generation 取自它，
+// 用来在恢复时拒绝跨代沿用（换头前后是两代正文）。
+let chatDisplayedGeneration = null;
 let pendingChatViewportAnchor = null;
 
 // Live layout anchors can outlive their DOM (panel resize/toggle callbacks).
@@ -484,16 +489,107 @@ let pendingChatViewportAnchor = null;
 let chatBaselineRevision = 0;
 const liveAnchorOwners = new WeakMap();
 
-export function prepareChatViewportForNewBaseline() {
-  chatBaselineRevision += 1;
-  interruptFollowLatest('programmatic');
-  pendingChatScrollRestoreTop = null;
-  pendingChatViewportAnchor = null;
-  forgetChatViewportAnchorForContext(getChatViewportContextKey());
+/** 代次归一化：记录与会话号两侧同口径比较（null / undefined / '' 等价）。 */
+function normalizeChatGeneration(value) {
+  return value === null || value === undefined ? '' : String(value);
+}
+
+function readChatReadingPosition(contextKey) {
+  if (!contextKey) return null;
+  return chatReadingPositionByContext.get(contextKey) || null;
+}
+
+function forgetChatReadingPosition(contextKey) {
+  if (!contextKey) return;
+  chatReadingPositionByContext.delete(contextKey);
+}
+
+/** 写入一条记录并执行容量淘汰：最近使用以写入时间为准，当前键永不淘汰。 */
+function writeChatReadingPosition(contextKey, generation, anchor, processVisible) {
+  if (!contextKey || !anchor) return;
+  chatReadingPositionByContext.delete(contextKey);
+  chatReadingPositionByContext.set(contextKey, {
+    generation: generation === null || generation === undefined ? null : String(generation),
+    processVisible: processVisible === true,
+    anchor,
+  });
+  while (chatReadingPositionByContext.size > MAX_CHAT_READING_POSITIONS) {
+    const oldest = chatReadingPositionByContext.keys().next().value;
+    if (oldest === contextKey) break;
+    chatReadingPositionByContext.delete(oldest);
+  }
+}
+
+/**
+ * 提交：离开一个对话时调用，把屏幕上这个对话的阅读位置写进它的记录。
+ *
+ * 寻址依据是当前访问标记——调用发生在导航改动页面身份之前，所以键与屏幕上的正文
+ * 都属于正在离开的对话。屏幕上没有这个对话的正文（聊天面未激活 / 正在显示工作空间
+ * 首页）时保留已有记录：那一刻读不到它的阅读位置。
+ */
+export function commitChatReadingPosition() {
+  const visit = readConversationVisit();
+  const contextKey = getChatViewportContextKey();
+  if (!contextKey) return;
+  if (typeof window.isChatSurfaceActive !== 'function' || !window.isChatSurfaceActive()
+    || (typeof window.shouldRenderWorkspaceSurface === 'function' && window.shouldRenderWorkspaceSurface())) {
+    return;
+  }
+  // 现在就保存，不必等滚动停顿的去抖定时器。
   if (chatViewportAnchorSaveTimer !== null) {
     clearTimeout(chatViewportAnchorSaveTimer);
     chatViewportAnchorSaveTimer = null;
   }
+  const following = chatSurface.followLatestEnabled;
+  // 显隐与锚点同一次采集：行号只对采集时这份布局有意义。
+  const processVisible = chatSurface.showChatProcess === true;
+  const serialized = following ? null : serializeChatViewportAnchor(captureChatViewportAnchor());
+  // 采集读的是布局：期间访问标记若已换人，这次提交属于已经离开的对话，
+  // 一律拒绝（迟到的提交不得写进任何记录）。
+  if (readConversationVisit() !== visit) return;
+  if (following) {
+    forgetChatReadingPosition(contextKey);
+    return;
+  }
+  if (!serialized || serialized.mode === 'follow') return;
+  writeChatReadingPosition(contextKey, chatDisplayedGeneration, serialized, processVisible);
+}
+
+/**
+ * 恢复：到达一个对话时调用（访问标记已选定、当前运行时已切换、渲染之前）。
+ *
+ * 记录存在、代次与本次打开的会话一致、且采集时的过程显隐与当前一致才有效：按记录
+ * 摆位并退出跟随；否则进入跟随最新（不延续上一代的阅读位置，也不在另一份布局上
+ * 套用记录的行号）。显隐比的是 `chatSurface.showChatProcess` 的投影值——它已经按到达
+ * 的对话解析过，记录里的字段只是凭据，不写回这里。不传 sessionId 表示「仍是当前展示的会话」，
+ * 用于同一对话内的标签往返。
+ */
+export function openChatReadingPosition(sessionId) {
+  const generation = sessionId === undefined
+    ? chatDisplayedGeneration
+    : (sessionId === null ? null : String(sessionId));
+  chatDisplayedGeneration = generation;
+  const record = readChatReadingPosition(getChatViewportContextKey());
+  if (record && normalizeChatGeneration(record.generation) === normalizeChatGeneration(generation)
+    && record.processVisible === (chatSurface.showChatProcess === true)) {
+    setFollowLatest(false, { behavior: 'auto' });
+    setPendingChatViewportAnchor(record.anchor);
+    return;
+  }
+  setFollowLatest(true, { behavior: 'auto' });
+}
+
+export function prepareChatViewportForNewBaseline(sessionId = null) {
+  chatBaselineRevision += 1;
+  interruptFollowLatest('programmatic');
+  pendingChatViewportAnchor = null;
+  forgetChatReadingPosition(getChatViewportContextKey());
+  if (chatViewportAnchorSaveTimer !== null) {
+    clearTimeout(chatViewportAnchorSaveTimer);
+    chatViewportAnchorSaveTimer = null;
+  }
+  // 换头后的正文是新一代：再上翻离开，记录带的必须是新代次。
+  chatDisplayedGeneration = sessionId === null || sessionId === undefined ? null : String(sessionId);
   // Change the mode before rendering, without scrolling the outgoing DOM.
   setFollowLatest(true, { behavior: 'auto' });
 }
@@ -537,29 +633,17 @@ function getChatScrollContextKey() {
   return getChatViewportContextKey();
 }
 
-function rememberChatViewportAnchorForContext(contextKey = getChatViewportContextKey()) {
-  if (!contextKey) return null;
-  const anchor = captureChatViewportAnchor();
-  const serialized = serializeChatViewportAnchor(anchor);
-  if (serialized && serialized.mode !== 'follow') {
-    chatViewportAnchorByContext.set(contextKey, serialized);
-    return serialized;
-  }
-  // A session switch can save while the workspace surface is currently mounted;
-  // keep the last semantic anchor instead of replacing it with a null snapshot.
-  return chatViewportAnchorByContext.get(contextKey) || null;
-}
-
-function getRememberedChatViewportAnchorForContext(contextKey = getChatViewportContextKey()) {
-  if (!contextKey) return null;
-  return chatViewportAnchorByContext.get(contextKey) || null;
-}
-
-// runtime 视图缓存 LRU 淘汰时联动释放对应 context 的锚点（app-core.js
-// saveCurrentRuntimeToCache 调用；活跃 context 由调用方排除）。
-function forgetChatViewportAnchorForContext(contextKey) {
+/**
+ * 滚动停顿保存：用户停下滚动 150ms 后把当前位置记进它所属对话的记录。
+ *
+ * 跟随最新时不记（缺席即跟随）；上翻时记下当时展示的代次，恢复时用它判断记录
+ * 是否还属于当前这一代正文。
+ */
+function saveChatReadingPositionOnScrollPause(contextKey) {
   if (!contextKey) return;
-  chatViewportAnchorByContext.delete(contextKey);
+  const serialized = serializeChatViewportAnchor(captureChatViewportAnchor());
+  if (!serialized || serialized.mode === 'follow') return;
+  writeChatReadingPosition(contextKey, chatDisplayedGeneration, serialized, chatSurface.showChatProcess);
 }
 
 // Session/tab switches also capture synchronously at the cache boundary.
@@ -581,7 +665,7 @@ container.addEventListener('scroll', () => {
     chatViewportAnchorSaveTimer = null;
     if (getChatViewportContextKey() !== contextKey || !window.isChatSurfaceActive()
       || window.shouldRenderWorkspaceSurface() || chatSurface.followLatestEnabled) return;
-    rememberChatViewportAnchorForContext(contextKey);
+    saveChatReadingPositionOnScrollPause(contextKey);
   }, 150);
 }, { passive: true });
 
@@ -962,16 +1046,11 @@ export {
   isFollowLatestEntryWindowActive,
   cancelChatScrollSettlement,
   notifyChatViewportMutation,
-  setPendingChatScrollRestore,
-  consumePendingChatScrollRestore,
   serializeChatViewportAnchor,
   setPendingChatViewportAnchor,
   consumePendingChatViewportAnchor,
   getChatViewportContextKey,
   getChatScrollContextKey,
-  rememberChatViewportAnchorForContext,
-  getRememberedChatViewportAnchorForContext,
-  forgetChatViewportAnchorForContext,
   scrollToLatest,
   setFollowLatest,
   scheduleFollowLatestSettlePass,
@@ -986,19 +1065,13 @@ export {
    逐键消费面证据（仍未迁移的 classic 消费方 / 本批清单外的已迁 ESM 晚绑定取用）：
    - updateAssemblySideRailPosition   ← app-ui.js（renderCurrentMainView 两处 rAF）、
                                         ctx-menu-handlers.js（window）
-   - updateFollowLatestButton         ← app-ui.js、chat-renderer.js（bare）
-   - getToggleButtonLabel             ← chat-renderer.js（bare，折叠按钮文案）
    - isNearBottom                     ← chat-scroll.js（window）
-   - cancelChatScrollSettlement       ← app-ui.js、chat-renderer.js（bare）
    - notifyChatViewportMutation       ← chat-renderer / chat-context-bar /
-                                        chat-process-visibility / input-render /
-                                        p2-w2-1-chat-windowing-host 链路
+                                        chat-process-visibility / input-render
    - runWithSuppressedChatViewportObservers ← chat-renderer / input-composer /
                                         lazy-tool-content / tool-progress / input-render
    - suppressChatViewportObservers / resumeChatViewportObservers ← app-ui.js、
                                         debug-panel-host.js
-   - ensureChatViewportObservers      ← app-ui.js（renderCurrentMainView 无条件）
-   - lockChatViewportToBottomNow      ← chat-renderer.js（render 首屏锁底）
    - registerManualScrollIntent       ← chat-scroll / chat-nav-timeline /
                                         ph-search-locate；hasRecentManualScrollIntent
                                         ← chat-scroll
@@ -1009,14 +1082,11 @@ export {
                                         debug-panel-host、ph-search-locate 等
    - captureChatViewportAnchor / applyChatViewportAnchor ← app-ui / chat-renderer /
                                         chat-row-visibility / debug-panel-host
-   - rememberChatViewportAnchorForContext / getRememberedChatViewportAnchorForContext /
-     getChatViewportContextKey / forgetChatViewportAnchorForContext ← app-core.js
-                                        （createRuntimeViewCacheHost）、app-ui.js
-   - setPendingChatScrollRestore ← app-main / thread-store；
-     consumePendingChatScrollRestore ← chat-renderer
-   - setPendingChatViewportAnchor / consumePendingChatViewportAnchor ← app-main /
-                                        thread-store / app-ui / app-core / chat-renderer
-   - getChatScrollContextKey          ← chat-renderer.js（render 的 context 比对）
+   - commitChatReadingPosition / openChatReadingPosition ← app-main（导航宿主）/
+                                        app-ui（标签往返）、chat-viewport 自身兜底
+   - setPendingChatViewportAnchor ← app-main / thread-store / app-ui / app-core
+   getChatViewportContextKey / getChatScrollContextKey / consumePendingChatViewportAnchor
+   只在本模块内使用（provider 自身），不上桥。
 
    注销条件（逐批随消费方收敛）：
    - chat-renderer / app-ui / app-main / app-core 四件迁 ESM 并改 import 后，上述对应
@@ -1030,16 +1100,11 @@ export {
    生产代码里零 window 消费面，只作命名导出（实验脚本与测试消费）。 */
 const bridged = {
   updateAssemblySideRailPosition,
-  updateFollowLatestButton,
-  getToggleButtonLabel,
   isNearBottom,
-  cancelChatScrollSettlement,
   notifyChatViewportMutation,
   runWithSuppressedChatViewportObservers,
   suppressChatViewportObservers,
   resumeChatViewportObservers,
-  ensureChatViewportObservers,
-  lockChatViewportToBottomNow,
   registerManualScrollIntent,
   hasRecentManualScrollIntent,
   beginFollowLatestCooldown,
@@ -1049,29 +1114,18 @@ const bridged = {
   scheduleFollowLatestSettlePass,
   captureChatViewportAnchor,
   applyChatViewportAnchor,
-  rememberChatViewportAnchorForContext,
-  getRememberedChatViewportAnchorForContext,
-  getChatViewportContextKey,
-  forgetChatViewportAnchorForContext,
-  setPendingChatScrollRestore,
-  consumePendingChatScrollRestore,
+  commitChatReadingPosition,
+  openChatReadingPosition,
   setPendingChatViewportAnchor,
-  consumePendingChatViewportAnchor,
-  getChatScrollContextKey,
 };
-// 逐键显式注册（不用循环）：桥债口径按 defineKey 调用点数计量，循环会把 29 个
+// 逐键显式注册（不用循环）：桥债口径按 defineKey 调用点数计量，循环会把多个
 // 桥键压成 1 个调用点，等于在指标上做口径游戏。
 window.KernelState.defineKey('chat-viewport', 'updateAssemblySideRailPosition', bridged.updateAssemblySideRailPosition);
-window.KernelState.defineKey('chat-viewport', 'updateFollowLatestButton', bridged.updateFollowLatestButton);
-window.KernelState.defineKey('chat-viewport', 'getToggleButtonLabel', bridged.getToggleButtonLabel);
 window.KernelState.defineKey('chat-viewport', 'isNearBottom', bridged.isNearBottom);
-window.KernelState.defineKey('chat-viewport', 'cancelChatScrollSettlement', bridged.cancelChatScrollSettlement);
 window.KernelState.defineKey('chat-viewport', 'notifyChatViewportMutation', bridged.notifyChatViewportMutation);
 window.KernelState.defineKey('chat-viewport', 'runWithSuppressedChatViewportObservers', bridged.runWithSuppressedChatViewportObservers);
 window.KernelState.defineKey('chat-viewport', 'suppressChatViewportObservers', bridged.suppressChatViewportObservers);
 window.KernelState.defineKey('chat-viewport', 'resumeChatViewportObservers', bridged.resumeChatViewportObservers);
-window.KernelState.defineKey('chat-viewport', 'ensureChatViewportObservers', bridged.ensureChatViewportObservers);
-window.KernelState.defineKey('chat-viewport', 'lockChatViewportToBottomNow', bridged.lockChatViewportToBottomNow);
 window.KernelState.defineKey('chat-viewport', 'registerManualScrollIntent', bridged.registerManualScrollIntent);
 window.KernelState.defineKey('chat-viewport', 'hasRecentManualScrollIntent', bridged.hasRecentManualScrollIntent);
 window.KernelState.defineKey('chat-viewport', 'beginFollowLatestCooldown', bridged.beginFollowLatestCooldown);
@@ -1081,15 +1135,9 @@ window.KernelState.defineKey('chat-viewport', 'requestFollowLatest', bridged.req
 window.KernelState.defineKey('chat-viewport', 'scheduleFollowLatestSettlePass', bridged.scheduleFollowLatestSettlePass);
 window.KernelState.defineKey('chat-viewport', 'captureChatViewportAnchor', bridged.captureChatViewportAnchor);
 window.KernelState.defineKey('chat-viewport', 'applyChatViewportAnchor', bridged.applyChatViewportAnchor);
-window.KernelState.defineKey('chat-viewport', 'rememberChatViewportAnchorForContext', bridged.rememberChatViewportAnchorForContext);
-window.KernelState.defineKey('chat-viewport', 'getRememberedChatViewportAnchorForContext', bridged.getRememberedChatViewportAnchorForContext);
-window.KernelState.defineKey('chat-viewport', 'getChatViewportContextKey', bridged.getChatViewportContextKey);
-window.KernelState.defineKey('chat-viewport', 'forgetChatViewportAnchorForContext', bridged.forgetChatViewportAnchorForContext);
-window.KernelState.defineKey('chat-viewport', 'setPendingChatScrollRestore', bridged.setPendingChatScrollRestore);
-window.KernelState.defineKey('chat-viewport', 'consumePendingChatScrollRestore', bridged.consumePendingChatScrollRestore);
+window.KernelState.defineKey('chat-viewport', 'commitChatReadingPosition', bridged.commitChatReadingPosition);
+window.KernelState.defineKey('chat-viewport', 'openChatReadingPosition', bridged.openChatReadingPosition);
 window.KernelState.defineKey('chat-viewport', 'setPendingChatViewportAnchor', bridged.setPendingChatViewportAnchor);
-window.KernelState.defineKey('chat-viewport', 'consumePendingChatViewportAnchor', bridged.consumePendingChatViewportAnchor);
-window.KernelState.defineKey('chat-viewport', 'getChatScrollContextKey', bridged.getChatScrollContextKey);
 window.KernelState.claim('chat-viewport', {
   get: (key) => bridged[key],
   set: (key, value) => { bridged[key] = value; },

@@ -116,12 +116,12 @@ test('装载 debug-preflight 不发起预检请求：首渲染（classic 消费�
     await withP2EsmCase(
       { classic: loadClassicBootstrap, globals: { fetch: fetchStub } },
       async (c) => {
-        await c.load(DEBUG_PREFLIGHT);
+        const preflight = await c.load(DEBUG_PREFLIGHT);
         assert.deepEqual(fetchStub.calls, [], '装载模块不得发起预检请求');
 
         // 空态渲染（data 为空、loading 未在进行）→ 同步触发一次取数。
-        // 走 app-ui 面板注册闭包的同一条路：classic 裸标识符经桥访问器取到实现。
-        const html = c.read('renderPreflightPanel()');
+        // 走 app-ui 面板注册闭包的同一条路：具名 import 的同一实现。
+        const html = preflight.renderPreflightPanel();
         assert.match(html, /feature-panel-empty/);
         await tick();
         assert.deepEqual(fetchStub.calls.map((call) => call.url), ['/protoclaw/preflight']);

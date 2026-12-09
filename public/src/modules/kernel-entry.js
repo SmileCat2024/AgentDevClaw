@@ -131,7 +131,6 @@ import './input-composer.js'; // 会话草稿缓存 + 模式判定 + composer �
 import './persistent-input.js'; // 常驻输入框 / 队列提交 / 图片附件；桥 input-queue / input-call-elapsed / persistent-input-api
 
 // ── T2 渲染层：聊天滚动与输入薄壳（T3 批次三）──
-import './rollback-dialog.js'; // 部分压缩状态键注册壳（owner/claim 在 p2-w2-3b-rollback-domain）
 import './chat-scroll.js'; // 滚轮归一化 / 跟随判定；零桥键（纯函数与容器监听）
 import './input-helpers.js'; // 桥 updateChatProcessToggle ← app-ui
 import './input-render.js'; // 桥 notifyInputSurfaceChanged ← session-view-state / app-ui / persistent-input
@@ -142,7 +141,7 @@ import './input-render.js'; // 桥 notifyInputSurfaceChanged ← session-view-st
 // chat-viewport / chat-renderer / workspace-blocks / assembly-* / debug-* 等已迁
 // 域，排在它们之后求值可保持「先注册域状态、后注册消费方桥」的既有次序。
 // 装载期消费方 workspace-surface-host 在同一相内随后求值（具名 import）。
-import '../app-ui.js'; // 桥 domain app-ui（23 键）；createWorkspaceSurfaceHost ← workspace-surface-host
+import '../app-ui.js'; // 桥 domain app-ui（19 键）；createWorkspaceSurfaceHost ← workspace-surface-host
 import './workspace-surface-host.js'; // 导航宿主装配（求值期取 app-ui 的 createWorkspaceSurfaceHost）
 
 // ═══ P2 段（原 p2-entry.js）═══
@@ -160,9 +159,6 @@ import './p2-debug-small-bootstrap.js'; // 调试小批：装配预检 / MCP 面
 import './p2-w2-11-debug-deep-bootstrap.js'; // 第二波 11：调试总览面板
 
 // ── 2. 生产兼容桥 / 状态 owner 宿主（批次交付时未附入口文件） ──
-// p2-w2-1：process 窗口分级与整行实测窗口的 classic 消费面桥键（实现模块可重装，
-// 注册只在此处发生一次，见文件头注）。
-import './p2-w2-1-chat-windowing-host.js';
 // p2-w2-2：runtime-status 域三个跨文件可变状态键的 owner（初值由 classic
 // runtime-status.js 在原声明位置注册，这里 claim 吸收）。
 import './p2-w2-2-runtime-status-owner.js';

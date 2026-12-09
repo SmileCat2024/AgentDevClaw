@@ -65,3 +65,11 @@
 先在**不接续**时让正在编辑的对话失去 Runtime，确认仍是同一聊天页面、同一可见输入节点且不失焦。再验证接续过程中丢失推送、阻塞侧栏、延迟运行时目录、连续换头、旧回包、失败和主动离开再返回。真实浏览器须验证焦点、选区及中文输入法组字连续；最终跳回页面不算通过。
 
 [实施计划与 TLA+ 实验](../plans/2026-11-30-chat-host-continuity.md)记录性质、反例与实施顺序。有限模型检查支持上述身份和时序约束，但不能替代浏览器、网络及生产协议验收。
+
+## 实施注记
+
+聊天阅读位置收归视口模块（`public/src/modules/chat-viewport.js`）独占持有：一条按对话键（`getChatViewportContextKey()`）存放的记录 `{ generation, anchor }`，带记录时的会话代次，容量四条、自身淘汰；没有记录即「上次离开时在跟随最新」。
+
+导航只经两个动作使用它——离开对话时 `commitChatReadingPosition()` 提交、到达对话时 `openChatReadingPosition(sessionId)` 恢复（恢复动作同时决定跟随模式）。视图缓存只承载会话正文，不再携带跟随模式、锚点或像素位置；换到新一代正文时 `prepareChatViewportForNewBaseline(sessionId)` 更新展示代次，因此旧代次的记录不会被沿用。
+
+像素滚动传递槽（`setPendingChatScrollRestore` / `consumePendingChatScrollRestore`）与编排域的 `_restoredScrollTop` 已删除。实现见两个提交：`fix(frontend): 阅读位置收归视口模块单一记录` 与 `refactor(frontend): 删除像素滚动传递槽与阅读位置的旧对外接口`。

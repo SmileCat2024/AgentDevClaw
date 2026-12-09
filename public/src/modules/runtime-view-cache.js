@@ -28,8 +28,6 @@ export function createRuntimeViewCache(host) {
       todoPlan: todo, todoPlanSignature: signatures.todo !== undefined ? signatures.todo
         : getRuntimeCacheTodoPlanSignature(todo, host.todoSignature),
       sessionMeta: view.sessionMeta, connected: view.connected,
-      followLatest: host.followLatest(), scrollAnchor: host.captureAnchor(contextKey),
-      scrollTop: host.scrollTop(),
     });
     if (cache.size > host.capacity) {
       const evicted = cache.keys().next().value;
@@ -47,8 +45,8 @@ export function createRuntimeViewCache(host) {
       return false;
     }
     host.activateCollapse(contextKey);
-    // Input patch notifications read follow mode synchronously.
-    host.setFollowLatest(cached.followLatest !== undefined ? cached.followLatest : true);
+    // A cached entry carries the session body only; the reading position is
+    // not viewport state and is restored by the viewport module on arrival.
     const restorePatch = {
       messages: cached.messages, inputRequests: cached.inputRequests,
       toolRenderConfigs: cached.toolRenderConfigs, toolNames: cached.TOOL_NAMES,
@@ -60,8 +58,6 @@ export function createRuntimeViewCache(host) {
     const session = match?.[2].trim();
     if (agent && session) restorePatch.identity = host.normalizeIdentity({ agentId: agent, sessionId: session });
     host.patch(restorePatch);
-    host.setRestoredScrollTop(typeof cached.scrollTop === 'number' ? cached.scrollTop : null);
-    if (cached.scrollAnchor) host.restoreAnchor(cached.scrollAnchor);
     host.updatePlanBadge();
     return true;
   }

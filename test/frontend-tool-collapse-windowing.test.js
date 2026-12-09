@@ -23,8 +23,7 @@
  * （沙箱内按 index.html 真实加载序执行：action-dispatcher → i18n → app-core →
  * chat-viewport → input-helpers → chat-renderer，顶层函数即生产入口）；
  * lazy-tool-content 已迁 ESM，经 withP2EsmCase 的 `c.load` 真实 import——七个
- * 窗口函数既是命名导出，也经生产兼容桥 p2-w2-1-chat-windowing-host 暴露给
- * classic 消费方。滚动链走真实的 container 'scroll' 监听 + rAF/scroll-stop
+ * 窗口函数都是命名导出，夹具直接取模块导出调用。滚动链走真实的 container 'scroll' 监听 + rAF/scroll-stop
  * 计时器（不再直接调用私有 _onScrollForWindowing / _applyWindow）；冻结状态的
  * 写入一律走公开 freezeProcessWindowing / unfreezeProcessWindowing，仅用
  * processWindowingMode.frozen 读回释放后的状态（该字段无公开 getter）。
@@ -387,16 +386,23 @@ async function withHarness(fn) {
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     surface.showChatProcess = true;
     surface.followLatestEnabled = false;
-    c.window.currentMessages = [];
+    await c.injectState('session-view-storage', 'currentMessages', []);
     c.window.allAgents = [];
-    c.window.toolRenderConfigs = {};
-    c.window.currentInputRequests = [];
-    c.window._lastRenderedChatSig = '';
-    await c.load('public/src/modules/p2-w2-1-chat-windowing-host.js');
+    await c.injectState('session-view-storage', 'toolRenderConfigs', {});
+    await c.injectState('session-view-storage', 'currentInputRequests', []);
+    await c.injectState('render-entry', '_lastRenderedChatSig', '');
     // 输入面域（本批迁 ESM）：回退按钮可见性与过程显隐的真实实现
     await c.load('public/src/modules/input-actions.js');
     await c.load('public/src/modules/chat-process-visibility.js');
     const mod = await c.load(LAZY_TOOL_CONTENT);
+    // 窗口分级实现模块的命名导出注入夹具沙箱：撤桥后 e.read 片段里的裸名不再由
+    // window 提供，夹具按 case 注入真实导出（同一实现，非替身）。
+    c.expose('__windowingApi', mod);
+    c.expose('__processVisibilityApi', await c.load('public/src/modules/chat-process-visibility.js'));
+    c.expose('__domRefs', (await c.load('public/src/modules/dom-refs.js')).domRefs);
+    // 视口域的锁底入口同样只有命名导出；片段里的 container 裸名随容器一起注入。
+    c.expose('__viewportApi', await c.load('public/src/modules/chat-viewport.js'));
+    c.expose('container', rig.container);
     const mode = (await c.load(WINDOWING_MODE)).processWindowingMode;
     return fn(Object.assign(rig, {
       c, surface, mode,
@@ -430,10 +436,10 @@ test('landing: the show-mode landing sequence folds visible tool rows before the
     // → follow lock → landing scan). All of it is synchronous — no timer or
     // rAF may fire before the first paint.
     h.read(`
-      clearProcessDistance(container);
-      applyConversationProcessState(container);
-      if (typeof lockChatViewportToBottomNow === 'function') lockChatViewportToBottomNow();
-      if (typeof runLandingCollapseScan === 'function') runLandingCollapseScan();
+      __windowingApi.clearProcessDistance(__domRefs.container);
+      __processVisibilityApi.applyConversationProcessState(__domRefs.container);
+      __viewportApi.lockChatViewportToBottomNow();
+      __windowingApi.runLandingCollapseScan();
     `);
 
     assert.equal(h.container.scrollTop > 0, true, 'landing must lock to the bottom synchronously');
@@ -460,7 +466,7 @@ test('process-toggle: first paint after toggling show-process in follow mode sho
       h.addRow(makeRow({ role: 'user', realH: 80, msgId: `msg-u${i}` }));
       h.addRow(makeRow({ role: 'tool', realH: 600, toolName: 'Read', msgId: `msg-${i}` }));
     }
-    h.read('applyConversationProcessState(container)');
+    h.read('__processVisibilityApi.applyConversationProcessState(__domRefs.container)');
     h.container.scrollTop = h.container.scrollHeight;
     assert.ok(h.container.scrollTop > 0, 'hide-mode viewport parked at the bottom');
 
@@ -497,7 +503,8 @@ test('windowing: revealing above-viewport rows compensates scrollTop so the cont
     // 工具结果默认折叠后 Bash 行也会折叠。本用例隔离验证 reveal 占位→实测的
     // scrollTop 补偿，将行固定为用户展开（不参与折叠）；折叠+补偿的组合语义由
     // clamp-safe 用例（Read 行）与 scrollbar-drag 用例覆盖。
-    h.read('for (var __i = 0; __i < 600; __i++) _userExpandedMsgs.add(__i)');
+    // 用户展开集是 app-core 的模块绑定，经它自家的 chatSurface 宿主面取同一 Set。
+    for (let i = 0; i < 600; i++) h.surface._userExpandedMsgs.add(i);
     h.apply();
     h.flushTimers();
 
@@ -838,11 +845,11 @@ test('tiering: full-render mode (setProcessWindowingDisabled) lays out every row
     // check in render() calls setProcessWindowingDisabled BEFORE
     // clearProcessDistance, so the pre-hide must be skipped entirely.
     h.read(`
-      setProcessWindowingDisabled(true);
-      clearProcessDistance(container);
-      applyConversationProcessState(container);
-      if (typeof lockChatViewportToBottomNow === 'function') lockChatViewportToBottomNow();
-      if (typeof runLandingCollapseScan === 'function') runLandingCollapseScan();
+      __windowingApi.setProcessWindowingDisabled(true);
+      __windowingApi.clearProcessDistance(__domRefs.container);
+      __processVisibilityApi.applyConversationProcessState(__domRefs.container);
+      __viewportApi.lockChatViewportToBottomNow();
+      __windowingApi.runLandingCollapseScan();
     `);
 
     // Full-render contract: every row stays laid out — no cv-hidden, no
@@ -927,11 +934,11 @@ test('streaming append: new tool rows and card-bearing assistant rows fold at bi
       h.addRow(makeRow({ role: 'tool', realH: 600, toolName: 'Read', msgId: `msg-t${i}` }));
     }
     h.read(`
-      setProcessWindowingDisabled(true);
-      clearProcessDistance(container);
-      applyConversationProcessState(container);
-      if (typeof lockChatViewportToBottomNow === 'function') lockChatViewportToBottomNow();
-      if (typeof runLandingCollapseScan === 'function') runLandingCollapseScan();
+      __windowingApi.setProcessWindowingDisabled(true);
+      __windowingApi.clearProcessDistance(__domRefs.container);
+      __processVisibilityApi.applyConversationProcessState(__domRefs.container);
+      __viewportApi.lockChatViewportToBottomNow();
+      __windowingApi.runLandingCollapseScan();
     `);
     assert.ok(
       h.container._entries.some((e) => e.content.classList.contains('collapsed')),
@@ -987,7 +994,7 @@ test('streaming append: new tool rows and card-bearing assistant rows fold at bi
       if (child && String(child.className || '').includes('expand-toggle-bar')) appendedBars.push(child);
       return origRowAppend(child);
     };
-    h.read('applyConversationProcessState(container);');
+    h.read('__processVisibilityApi.applyConversationProcessState(__domRefs.container);');
     // applyCollapseLogic 未上桥（生产只经 appendNewMessages 内部调用）——用例直接
     // 用命名导出，避免依赖不存在的 window 面。
     h.renderer.applyCollapseLogic(h.container, startIndex);
@@ -1006,7 +1013,7 @@ test('streaming append: new tool rows and card-bearing assistant rows fold at bi
 });
 
 test('appendNewMessages runs the process-state reveal before the fold-at-birth scan', async () => {
-  await withHarness((h) => {
+  await withHarness(async (h) => {
     h.showChatProcess(true);
     h.followLatest(false);
     h.addRow(makeRow({ role: 'user', realH: 80, msgId: 'msg-0' }));
@@ -1030,11 +1037,11 @@ test('appendNewMessages runs the process-state reveal before the fold-at-birth s
     toolStub.row.matches = () => true; // '.message-row.tool, .message-row.system'
     stubQueue.push(toolStub.row);
 
-    h.c.window.currentMessages = [
+    await h.c.injectState('session-view-storage', 'currentMessages', [
       { role: 'user', content: 'hi' },
       { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'Grep', arguments: { q: 'x' } }] },
       { role: 'tool', toolCallId: 'c1', content: '{"ok":true}' },
-    ];
+    ]);
 
     // 契约：折叠出生扫描必须在过程可见性揭示之后执行——否则新行仍是
     // display:none（scrollHeight=0 不可测），长工具行永远不会在出生时折叠。

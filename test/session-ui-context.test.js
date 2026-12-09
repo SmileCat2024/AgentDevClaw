@@ -6,7 +6,12 @@ import { installRuntimeViewCache } from './helpers/runtime-view-cache.js';
 import { installI18n } from './helpers/install-i18n.js';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { beginCaseGraph, endCaseGraph } from './helpers/p2-esm-graph.js';
-import { prepareEsmModules, APP_CORE_DOMAIN, prepareClassicSandbox } from './p2-classic-hosts.js';
+import {
+  applyStateDomainAccessors,
+  prepareEsmModules,
+  APP_CORE_DOMAIN,
+  prepareClassicSandbox,
+} from './p2-classic-hosts.js';
 
 /** Raw VM contexts install the real kernel with window/global unified. */
 const coreSource = fs.readFileSync(new URL('../public/src/app-core.js', import.meta.url), 'utf8');
@@ -34,26 +39,31 @@ function sourceBetween(source, startMarker, endMarker) {
 }
 
 /**
- * 会话视图状态键（迁移前是本夹具的裸属性，生产里由 app-core 逐条 defineKey）。
- * session-view-state 自 P4 T2 起是 ESM：状态 owner 是 session-view-storage /
- * session-view-identity-state，本夹具的初值必须经同一批 defineKey 注册，owner
- * 认领时才吸收它们；此后裸名读写经访问器转发到 owner（与生产同一路径）。
+ * 仍由 app-core 注册的会话视图状态键（本夹具按同款初值注册，owner 认领时吸收）。
+ *
+ * 不在表里的 6 个键（currentMessages / currentInputRequests / toolRenderConfigs /
+ * TOOL_NAMES / currentOverviewSnapshot / currentTodoPlan）的真源是
+ * session-view-storage 模块：窗口上不能有 KernelState 访问器，本夹具在模块进图后
+ * 用 `applyStateDomainAccessors` 给沙箱装测试侧访问器（见 withCoreContext）。
  */
+const MODULE_OWNED_STATE_KEYS = [
+  ['session-view-storage', 'currentMessages'],
+  ['session-view-storage', 'currentInputRequests'],
+  ['session-view-storage', 'toolRenderConfigs'],
+  ['session-view-storage', 'TOOL_NAMES'],
+  ['session-view-storage', 'currentOverviewSnapshot'],
+  ['session-view-storage', 'currentTodoPlan'],
+];
+
 const STATE_KEYS = [
   ['agent-store', 'focusedAgentId', 'flow-workspace'],
   ['orchestration', 'currentRuntimeAgentId', 'runtime-1'],
   ['orchestration', '_switchEpoch', 0],
   ['runtime-status', 'currentRuntimeConnected', true],
-  ['session-view-storage', 'currentMessages', []],
-  ['session-view-storage', 'currentInputRequests', []],
   ['session-view-storage', 'currentHookInspector', {}],
   ['session-view-storage', 'currentHookInspectorSignature', ''],
-  ['session-view-storage', 'currentOverviewSnapshot', {}],
   ['session-view-storage', 'currentOverviewSignature', ''],
-  ['session-view-storage', 'currentTodoPlan', {}],
   ['session-view-storage', 'currentTodoPlanSignature', ''],
-  ['session-view-storage', 'toolRenderConfigs', {}],
-  ['session-view-storage', 'TOOL_NAMES', {}],
 ];
 
 function buildCoreClassicContext() {
@@ -96,10 +106,7 @@ function buildCoreClassicContext() {
     '// ── classic 兼容桥',
   ).replace(/^export /gm, '');
   vm.runInContext(identityBlock, context);
-  // app-core 自 P4 T5 起是 ESM：切片去掉 export 前缀，仍按 classic 等价面装载；
-  // 切片里对 orchestration 域 setter 的调用改为裸写同一桥键（等价面）。
-  context.KernelState.defineKey('orchestration', '_restoredScrollTop', null);
-  vm.runInContext('const setRestoredScrollTop = (value) => { window._restoredScrollTop = value; };', context);
+  // app-core 自 P4 T5 起是 ESM：切片去掉 export 前缀，仍按 classic 等价面装载。
   const cacheBlock = sourceBetween(
     coreSource,
     'const MAX_CACHED_RUNTIME_VIEWS = 4;',
@@ -134,10 +141,23 @@ async function withCoreContext(fn) {
   globalThis.window = context;
   const caseId = `session-ui-context-${++caseSeq}`;
   beginCaseGraph(caseId);
+  let viewStorage;
   try {
     await import(`../public/src/modules/session-view-commit-host.js?${caseId}`);
+    // 会话视图状态的真源（随上面的提交宿主进图）。装载必须在 case 图仍然激活时
+    // 发生：p2-esm-graph 只在这段时间给 public/ 的解析结果加 case query，图外
+    // 装载会得到与 session-view-state 不同的一份实例。
+    viewStorage = await import('../public/src/modules/session-view-storage.js');
   } finally {
     endCaseGraph(caseId);
+  }
+  // 切片按裸名读写会话视图状态键，因此给 context 装测试侧访问器；装载前写进
+  // context 的值由通道吸收（与 claim 吸收早写同效）。
+  applyStateDomainAccessors(viewStorage, 'session-view-storage', context);
+  for (const [, key] of MODULE_OWNED_STATE_KEYS) {
+    if (!Object.getOwnPropertyDescriptor(context, key)?.get) {
+      throw new Error(`session-ui-context 夹具：${key} 没有接到 session-view-storage 模块`);
+    }
   }
   try {
     return await fn(context);
@@ -488,7 +508,7 @@ async function withMutationCase(fn) {
     const surface = c.window.createP2BootstrapChatSurfaceHost();
     surface.followLatestEnabled = false;
     surface.showChatProcess = false;
-    c.window.currentMessages = [{ role: 'user', content: 'existing' }];
+    await c.injectState('session-view-storage', 'currentMessages', [{ role: 'user', content: 'existing' }]);
     return fn({ c, renderer, surface, container, messageContent });
   });
 }
@@ -585,8 +605,7 @@ test('lease action responses stay bound to the runtime that rendered the lease',
   // 端点。唯一残留的 requestId 端点消费方是 rollback / compact 的 action 应答。
   // 该应答必须携带渲染时绑定的 runtimeId——lease 与运行态正交，用户可能在
   // 应答前切走选中态，改用 currentRuntimeAgentId 会把动作投到错误会话。
-  // 对话框与运行期编排已迁 rollback-dialog-runtime.js（rollback-dialog.js 只剩
-  // classic 相状态键注册壳）；契约断言的落点随之迁移。
+  // 对话框与运行期编排在 rollback-dialog-runtime.js；契约断言的落点在此。
   const rollbackSource = fs.readFileSync(
     new URL('../public/src/modules/rollback-dialog-runtime.js', import.meta.url),
     'utf8',

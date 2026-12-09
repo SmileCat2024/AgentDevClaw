@@ -112,8 +112,8 @@ async function setup({ livePanels = [] } = {}, probe) {
       list,
       requests,
       livePanels,
-      // classic 顶层 let：经沙箱求值读真实绑定（不是副本）
-      savedPhTabState: c.read('savedPhTabState'),
+      // app-core 工厂按引用交出同一份页签回放对象（不是副本）
+      savedPhTabState: c.window.createP2BootstrapPhSessionHost().savedPhTabState,
       document,
     });
   });
@@ -407,8 +407,9 @@ describe('programming-helper Topic board', () => {
       const panel = makeTopicPanel();
       const tg = makeTabGroup(panel);
       list.switchPhSessionTab({ dataset: { phTab: 'topics' }, closest: () => tg });
-      // classic 顶层 let savedPhTabState（phSessionUi 的只读引用）就地写入
-      assert.equal(c.read("savedPhTabState['ph-main']"), 'topics', 'user choice is recorded for later restore');
+      // phSessionUi 的 savedPhTabState 是 app-core 对象的只读引用，就地写入
+      assert.equal(c.window.createP2BootstrapPhSessionHost().savedPhTabState['ph-main'], 'topics',
+        'user choice is recorded for later restore');
       assert.equal(tg.state.activePanel, 'topics');
       assert.equal(requests.length, 1, 'click path issues the same topic groups load');
       assert.match(requests[0].url, /\/protoclaw\/topic_groups/);

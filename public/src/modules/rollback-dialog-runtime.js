@@ -1,19 +1,14 @@
 /**
  * rollback-dialog-runtime.js — 回退/部分压缩动作对话框与运行期回退编排（ESM）。
  *
- * 来源与边界（P2 输入面收尾批次）：本模块从 rollback-dialog.js 原位迁出对话框
- * 装配、运行期回退编排（打断 → 等终态 → 提交）与 toast 文案。原文件按首屏时序
- * 保留**同步注册薄壳**（五个状态键的 classic 相 defineKey，见该文件头注），本模块
- * 不重复注册它们、不改变其注册相位。
+ * 边界：本模块持有对话框装配、运行期回退编排（打断 → 等终态 → 提交）与 toast
+ * 文案；五个状态键与 compact 记账归 p2-w2-3b-rollback-domain.js。
  *
- * 时序审计（R1/R2/R4）：
- *   - 首屏同步链 `app-main` 顶层 applyLanguage → renderCurrentMainView →
- *     notifyInputSurfaceChanged → input-render 的渲染入口只**读**那五个状态键
- *     （冻结判定 / compacting 判定 / 计时器清理），不调用本文件的任何函数；
- *     因此本模块在 ESM 执行相求值即可。
- *   - `requestRollbackEdit` 的唯一调用方是 chat-renderer 的 `chat.rollbackEdit`
- *     分发动作（用户点击「编辑此轮」），必然晚于模块执行相；显式 `window.`
- *     调用不等于永久外部协议，按配方统一经 defineKey 注册（setter 原样转发）。
+ * 时序：首屏同步链 `app-main` 顶层 applyLanguage → renderCurrentMainView →
+ * notifyInputSurfaceChanged → input-render 的渲染入口只**读**那五个状态键
+ * （冻结判定 / compacting 判定 / 计时器清理），不调用本文件的任何函数；因此本模块
+ * 在 ESM 执行相求值即可。`requestRollbackEdit` 的唯一调用方是 chat-renderer 的
+ * `chat.rollbackEdit` 分发动作（用户点击「编辑此轮」），走具名 import。
  *   - 等待链时序是模块私有常量（400ms 轮询 / 30s 上限，与原 classic 实现的
  *     模块私有顶层 let 同值）：不导出、不提供测试注入面；确定性测试用
  *     mock.timers 推进时钟。
@@ -335,18 +330,5 @@ function showRollbackActionDialog(request, callIndex, msg) {
   });
 }
 
-// ── 桥（classic 消费方：chat-renderer 的 `chat.rollbackEdit` 分发动作）────────
-// 函数键按值转发：classic 侧若整体替换该全局（诊断 / 测试接管），后续调用命中
-// 替换后的实现。显式的 `window.requestRollbackEdit()` 调用不构成永久外部协议。
-
-const bridgeValues = { requestRollbackEdit };
-
-window.KernelState.defineKey('rollback-dialog-runtime', 'requestRollbackEdit', requestRollbackEdit);
-window.KernelState.claim('rollback-dialog-runtime', {
-  get(key) {
-    return bridgeValues[key];
-  },
-  set(key, value) {
-    bridgeValues[key] = value;
-  },
-});
+// 零桥键：`requestRollbackEdit` 的唯一消费方是 chat-renderer 的
+// `chat.rollbackEdit` 分发动作（具名 import），不经 window。

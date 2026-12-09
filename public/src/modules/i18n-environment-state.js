@@ -9,9 +9,8 @@
  *   showAgentStartError，以及两个静态按钮的 click 监听（原在 app-ui 顶层）。
  *
  * 迁移要点：
- *   - 对外接口不变：`window.applyTheme` / `window.applyLanguage` /
- *     `window.showAgentStartError` 仍是桥键（app-ui 之外只剩测试与诊断面消费）；
- *     boot.js 改为直接 import，不再经 window 转调。
+ *   - 这三个入口都只经具名 import 消费，不上桥：`applyTheme` / `applyLanguage`
+ *     ← boot.js 的首屏调用；`showAgentStartError` ← app-main 的启动失败路径。
  *   - 首屏触发时点不变：仍由 boot.js 在模块相调用 `applyTheme → applyLanguage`。
  *   - 按钮监听随函数一起搬到模块相。语义变化（P4 已裁决）：解析完成到模块求值
  *     之间点这两个静态按钮不再有任何效果（监听未注册）；此前该窗口内会调用
@@ -25,8 +24,26 @@
  */
 import { t } from '../i18n.js';
 
+/**
+ * 主题初值：持久值优先，缺省 dark。
+ *
+ * 用 try/catch 而不是裸读，理由与 app-core 的 loadChatProcessVisibility 一致：
+ * 本模块在**求值期**取值，而 Node 里装载它的测试宿主（vm 沙箱 / installBrowserStubs）
+ * 未必把 localStorage 放进主 realm，裸读会抛 ReferenceError 打断整条 import 链。
+ * 浏览器里 localStorage 恒在，且禁用时访问本身会抛（隐私模式），包一层是既有写法。
+ */
+function readPersistedTheme() {
+  try {
+    return localStorage.getItem('agentdev-theme') || 'dark';
+  } catch (error) {
+    return 'dark';
+  }
+}
+
+// 初值分两类：currentLanguage 仍在桥上，初值来自 app-core.js 的注册行，claim
+// 吸收 classic 相的早写；currentTheme 是纯模块状态，不经桥读写，初值写在这里。
 const state = {
-  currentTheme: undefined,
+  currentTheme: readPersistedTheme(),
   currentLanguage: undefined,
 };
 
@@ -173,19 +190,10 @@ export function bindStaticToggleButtons() {
   });
 }
 
-// 桥接期：仍未迁移的 classic 消费方（app-main 的 showStartError 宿主等）经
-// window 取用。收敛条件：消费面 grep 归零后注销。
-//
-// 域状态键（currentTheme / currentLanguage）与函数桥键同域，因此只有一个 impl：
-// 认领时把哑存储里的两个状态键吸收进 `state`，函数键走 `bridgeKeys`。
-const bridgeKeys = { applyTheme, applyLanguage, showAgentStartError };
-window.KernelState.defineKey('i18n-environment', 'applyTheme', bridgeKeys.applyTheme);
-window.KernelState.defineKey('i18n-environment', 'applyLanguage', bridgeKeys.applyLanguage);
-window.KernelState.defineKey('i18n-environment', 'showAgentStartError', bridgeKeys.showAgentStartError);
+// 桥接期：本域状态键里只剩 currentLanguage 在桥上（app-core 在 classic 相按原
+// 声明位置注册，本模块 claim 时吸收）。applyTheme / applyLanguage /
+// showAgentStartError 的消费方都是具名 import（boot.js / app-main.js），不上桥。
 window.KernelState.claim('i18n-environment', {
-  get: (key) => (key in bridgeKeys ? bridgeKeys[key] : state[key]),
-  set: (key, value) => {
-    if (key in bridgeKeys) bridgeKeys[key] = value;
-    else state[key] = value;
-  },
+  get: (key) => state[key],
+  set: (key, value) => { state[key] = value; },
 });

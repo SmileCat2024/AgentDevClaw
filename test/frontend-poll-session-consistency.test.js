@@ -58,8 +58,17 @@ function loadSessionViewClassic(sandbox) {
   prepareClassicSandbox(sandbox);
 }
 
+/**
+ * 用例包装：本文件的 classic 片段按裸名读写会话视图状态键，这些名字由测试基座
+ * 在 owner 模块进图后接成访问器（读写都落在模块上）。包装本身不额外做什么，
+ * 保留它是为了让「本文件所有用例都跑在同一条装载路线上」这件事显式可见。
+ */
+function withViewCase(options, fn) {
+  return withP2EsmCase(options, fn);
+}
+
 test('session view token rejects an older visit to the same runtime', async () => {
-  await withP2EsmCase({ classic: loadSessionViewClassic }, async (c) => {
+  await withViewCase({ classic: loadSessionViewClassic }, async (c) => {
     c.read("currentRuntimeAgentId = 'A'; _switchEpoch = 7;");
     const oldVisit = c.read("captureSessionViewToken('A')");
     c.window.__oldVisit = oldVisit;
@@ -77,7 +86,7 @@ test('session view token rejects an older visit to the same runtime', async () =
 });
 
 test('session view read snapshots are frozen and identity-bound', async () => {
-  await withP2EsmCase({ classic: loadSessionViewClassic }, async (c) => {
+  await withViewCase({ classic: loadSessionViewClassic }, async (c) => {
     c.read(`
       currentRuntimeAgentId = 'A';
       _switchEpoch = 7;
@@ -136,7 +145,7 @@ test('runtime status cannot commit after the same runtime is re-entered', async 
   const effects = [];
   const runtimeRecord = { connected: true };
 
-  await withP2EsmCase({
+  await withViewCase({
     globals: {
       normalizeAgentIdentity: (value) => String(value || '').trim(),
       getCurrentRuntimeRecord: () => ({
@@ -209,7 +218,7 @@ let caseSandbox = null;
  */
 async function withCaseSandbox(options, fn) {
   try {
-    return await withP2EsmCase(options, fn);
+    return await withViewCase(options, fn);
   } finally {
     caseSandbox = null;
   }
@@ -376,11 +385,18 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
     c.window.__poll = c.window.poll;
 
     c.window.__seedPayloads = payloads;
+    // 列表刷新时刻的 owner 是 agent-store 模块：经集中注入入口写入，
+    // 不是 sandbox 里造一个同名普通全局。
+    await c.injectState('agent-store', 'lastAgentListRefreshAt', Date.now());
+    // app-core 的四个状态键经各自的宿主面写入；其余仍是 classic 词法状态。
+    const pollHost = c.window.createP2BootstrapPollHost();
+    pollHost.lastChoiceAlertCheckAt = Date.now();
+    pollHost.lastFeatureTemplateReloadAt = Date.now();
+    c.window.createP2BootstrapSessionSwitchHost().prebuiltSessionSwitchInFlight = false;
+    c.window.createP2BootstrapDebugPanelHost().selectedFeatureName = null;
+    c.window.createP2BootstrapSidebarHost().suppressSidebarRerender = false;
     c.read(`
-      prebuiltSessionSwitchInFlight = false;
       _switchEpoch = 1;
-      _lastChoiceAlertCheckAt = Date.now();
-      lastFeatureTemplateReloadAt = Date.now();
       FEATURE_TEMPLATE_MAP = { loaded: true };
       currentRuntimeAgentId = 'A';
       focusedAgentId = 'programming-helper';
@@ -396,19 +412,17 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
       currentHookInspector = {};
       currentHookInspectorSignature = '';
       activeFeaturePanel = null;
-      selectedFeatureName = null;
       logPanelScope = 'current';
-      lastAgentListRefreshAt = Date.now();
       allAgents = [];
       _partialCompactInFlight = false;
       _partialCompactRuntimeId = null;
-      suppressSidebarRerender = false;
       _localQueuedInputPending = false;
       window.lastInputRequests = [];
       window._lastWsSessionRefreshAt = Date.now();
     `);
 
     return fn({
+      c,
       sandbox: c.window,
       events,
       payloads,
@@ -428,22 +442,22 @@ test('a poll response that becomes stale after its first guard cannot overwrite 
 
     harness.sandbox.currentRuntimeAgentId = 'B';
     harness.sandbox._switchEpoch += 1;
-    harness.sandbox.currentMessages = harness.payloads.B.messages.messages;
-    harness.sandbox.currentInputRequests = harness.payloads.B.input;
+    await harness.c.injectState('session-view-storage', 'currentMessages', harness.payloads.B.messages.messages);
+    await harness.c.injectState('session-view-storage', 'currentInputRequests', harness.payloads.B.input);
     harness.sandbox.window.lastInputRequests = harness.payloads.B.input;
-    harness.sandbox.currentOverviewSnapshot = harness.payloads.B.overview;
+    await harness.c.injectState('session-view-storage', 'currentOverviewSnapshot', harness.payloads.B.overview);
     harness.sandbox.currentOverviewSignature = JSON.stringify(harness.payloads.B.overview);
 
     harness.releaseStatus();
     await oldPoll;
 
     assert.equal(
-      harness.sandbox.currentOverviewSnapshot.usageStats.lastRequestUsage.inputTokens,
+      (await harness.c.readState('session-view-storage', 'currentOverviewSnapshot')).usageStats.lastRequestUsage.inputTokens,
       999,
       'old A overview must not overwrite B usage',
     );
     assert.deepEqual(
-      harness.sandbox.currentInputRequests.map((item) => item.requestId),
+      (await harness.c.readState('session-view-storage', 'currentInputRequests')).map((item) => item.requestId),
       ['choice-b'],
       'old A input requests must not hide B choice UI',
     );
@@ -458,18 +472,23 @@ test('poll response for an old Session is rejected when the runtime id stays the
     await flush();
 
     harness.sandbox.applySessionViewPatch({ identity: { agentId: 'programming-helper', sessionId: 'session-b' } });
-    harness.sandbox.currentMessages = [{ role: 'assistant', content: 'Session B' }];
-    harness.sandbox.currentInputRequests = [{ requestId: 'choice-b' }];
-    harness.sandbox.window.lastInputRequests = harness.sandbox.currentInputRequests;
-    harness.sandbox.currentOverviewSnapshot = { modelName: 'model-b' };
-    harness.sandbox.currentOverviewSignature = JSON.stringify(harness.sandbox.currentOverviewSnapshot);
+    await harness.c.injectState('session-view-storage', 'currentMessages', [{ role: 'assistant', content: 'Session B' }]);
+    await harness.c.injectState('session-view-storage', 'currentInputRequests', [{ requestId: 'choice-b' }]);
+    harness.sandbox.window.lastInputRequests = await harness.c.readState('session-view-storage', 'currentInputRequests');
+    await harness.c.injectState('session-view-storage', 'currentOverviewSnapshot', { modelName: 'model-b' });
+    harness.sandbox.currentOverviewSignature = JSON.stringify(
+      await harness.c.readState('session-view-storage', 'currentOverviewSnapshot'));
 
     harness.releaseStatus();
     await oldPoll;
 
-    assert.deepEqual(harness.sandbox.currentMessages, [{ role: 'assistant', content: 'Session B' }]);
-    assert.deepEqual(harness.sandbox.currentInputRequests.map((item) => item.requestId), ['choice-b']);
-    assert.equal(harness.sandbox.currentOverviewSnapshot.modelName, 'model-b');
+    assert.deepEqual(await harness.c.readState('session-view-storage', 'currentMessages'),
+      [{ role: 'assistant', content: 'Session B' }]);
+    assert.deepEqual(
+      (await harness.c.readState('session-view-storage', 'currentInputRequests')).map((item) => item.requestId),
+      ['choice-b'],
+    );
+    assert.equal((await harness.c.readState('session-view-storage', 'currentOverviewSnapshot')).modelName, 'model-b');
     assert.deepEqual(harness.events, [], 'stale same-runtime response must not render or write cache');
   });
 });
@@ -495,13 +514,14 @@ test('concurrent poll calls share one in-flight cycle', async () => {
 
 test('poll metadata render observes one overview and input generation', async () => {
   await withPollHarness({ blockStatus: false }, async (harness) => {
-    harness.sandbox.currentOverviewSnapshot = {
+    await harness.c.injectState('session-view-storage', 'currentOverviewSnapshot', {
       modelName: 'old',
       usageStats: { lastRequestUsage: { inputTokens: 1 } },
-    };
-    harness.sandbox.currentOverviewSignature = JSON.stringify(harness.sandbox.currentOverviewSnapshot);
-    harness.sandbox.currentInputRequests = [{ requestId: 'old-choice' }];
-    harness.sandbox.window.lastInputRequests = harness.sandbox.currentInputRequests;
+    });
+    harness.sandbox.currentOverviewSignature = JSON.stringify(
+      await harness.c.readState('session-view-storage', 'currentOverviewSnapshot'));
+    await harness.c.injectState('session-view-storage', 'currentInputRequests', [{ requestId: 'old-choice' }]);
+    harness.sandbox.window.lastInputRequests = await harness.c.readState('session-view-storage', 'currentInputRequests');
 
     await harness.sandbox.__poll();
 
@@ -720,9 +740,13 @@ test('loadAgentData discards response bodies that finish after a newer switch', 
     toolsBarrier.resolve();
     await oldLoad;
 
-    assert.equal(c.window.currentOverviewSnapshot.modelName, 'model-b');
-    assert.equal(c.window.currentMessages[0].content, 'B');
-    assert.deepEqual(Array.from(c.window.currentInputRequests, (item) => item.requestId), ['choice-b']);
+    // 断言读 owner 模块活绑定：沙箱里的裸名写入经访问器通道进入模块。
+    assert.equal((await c.readState('session-view-storage', 'currentOverviewSnapshot')).modelName, 'model-b');
+    assert.equal((await c.readState('session-view-storage', 'currentMessages'))[0].content, 'B');
+    assert.deepEqual(
+      Array.from(await c.readState('session-view-storage', 'currentInputRequests'), (item) => item.requestId),
+      ['choice-b'],
+    );
     assert.deepEqual(renders, []);
 
     // 运行时状态刷新走的是真实链路（不是被桩跳过），并写回真实运行时记录。
@@ -831,7 +855,7 @@ test('runtime-aware session projection uses the selected runtime session over st
     active_workspace_session_id: 'A',
   };
 
-  await withP2EsmCase({
+  await withViewCase({
     globals: {
       ...DOM_HOST_STUBS,
       marked: markedStub,

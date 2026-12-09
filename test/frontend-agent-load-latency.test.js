@@ -126,6 +126,12 @@ async function withLoadHarness(fn) {
       renderCurrentMainView: () => paints.push(sb.run('readCurrentSessionViewState()')),
     },
   }, async (c) => {
+    // 提交边界不再上桥：把真实模块导出注入沙箱供用例的驱动串调用（同一实例）。
+    const commitHost = await c.load('public/src/modules/session-view-commit-host.js');
+    c.expose('commitSessionViewPatch', commitHost.commitSessionViewPatch);
+    // 会话身份绑定（viewer → session）只经 identity 模块导出消费，不再上桥。
+    const identity = await c.load('public/src/modules/identity.js');
+    c.expose('setViewerSessionBinding', identity.setViewerSessionBinding);
     // plan 快照归一 / 成对签名（已迁 ESM，P4 L1）：装载器链经桥键调用它的命名导出。
     await c.load('public/src/modules/todo-plan.js');
     await c.load(OVERVIEW_DATA);

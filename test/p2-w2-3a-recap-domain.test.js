@@ -207,22 +207,20 @@ test('recap 状态 owner：桥面访问器与活绑定双向一致', async () =>
     const recap = await c.load(RECAP);
     const state = await c.load(RECAP_STATE);
 
-    // 注册在 ESM 相：本域在 classic 相没有触达点（首屏只走 hidden 分支）
-    // _currentRecapText 桥已注销（agent-data-loader 改 import 本模块 API）；
-    // _recapPendingTrigger 仍有 classic 消费方（runtime-status），保留访问器。
+    // 本域状态与行为都只以命名导出提供给消费方（runtime-status / agent-data-loader
+    // 都已改具名 import），window 上没有访问器。
     assert.equal(c.read('typeof _currentRecapText'), 'undefined');
-    assert.equal(c.read('Object.prototype.propertyIsEnumerable.call(window, "_recapPendingTrigger")'), false);
-    assert.equal(typeof c.window._recapPendingTrigger, 'boolean');
+    assert.equal(c.read('typeof window._recapPendingTrigger'), 'undefined',
+      '_recapPendingTrigger 是 recap-hint 域状态，不上桥');
 
-    // classic 写方（runtime-status 的补触发）→ owner
-    c.read('_recapPendingTrigger = true;');
+    // 写方（runtime-status 的补触发）→ owner 活绑定
+    state.setRecapPendingTrigger(true);
     assert.equal(state.recapPendingTrigger, true);
 
-    // owner → classic 裸读（runtime-status 在 call.finish 帧读 _recapPendingTrigger）
     state.setCurrentRecapText('from-owner');
     state.setRecapPendingTrigger(false);
     assert.equal(state.currentRecapText, 'from-owner');
-    assert.equal(c.read('_recapPendingTrigger'), false);
+    assert.equal(state.recapPendingTrigger, false);
 
     // 同一实现挂桥：compat 面与命名导出同址
     assert.equal(c.window._maybeFetchRecap, recap._maybeFetchRecap);
@@ -250,8 +248,8 @@ test('recap 语义 clear：清文本与挂起意图，只遗忘当前会话的�
 
     assert.equal(state.currentRecapText, '');
     assert.equal(state.recapPendingTrigger, false, '新消息提交同时清掉「忙完再触发」的挂起意图');
-    assert.equal(state.currentRecapText, '', 'clear 后文本归零（桥已注销，摘要文本只经模块 API 读取）');
-    assert.equal(c.read('_recapPendingTrigger'), false);
+    assert.equal(state.currentRecapText, '', 'clear 后文本归零（摘要文本只经模块 API 读取）');
+    assert.equal(state.recapPendingTrigger, false);
     assert.equal(state.recapShownForSession.has('session-a'), false);
     assert.equal(state.recapDismissedForSession.has('session-a'), false);
     assert.equal(state.recapShownForSession.has('session-b'), true, '其他会话的记账不受影响');

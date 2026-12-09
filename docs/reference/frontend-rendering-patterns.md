@@ -517,15 +517,18 @@ async function reloadRuntimeForSessionSwitch(runtimeId) {
 
 每次进入一个会话（无论是 `switchAgent`、同 runtime 切换、还是点击 Chat 标签），都必须：
 
-1. `setFollowLatest(true)` — 强制启用自动跟随
+1. `openChatReadingPosition(sessionId)` — 决定跟随模式并交出待恢复锚点（没有有效记录时开启自动跟随）
 2. 清除 `_lastRenderedChatSig` — 确保渲染不被去重跳过
-3. 不恢复 `_restoredScrollTop` — 旧的滚动位置不代表用户意图
+3. 不在视图缓存里保存阅读位置 — 阅读位置只有视口模块的一份记录（见 ADR-0064 实施注记）
+4. 可编辑对话不重置「显示过程」 — 它是到达对话自己的选择，见下；没有可编辑对话的运行时仍按原语义回到隐藏
 
-### 为什么不用缓存中的 `followLatest` 值
+### 为什么缓存不再决定跟随模式
 
-`restoreRuntimeFromCache` 会恢复 `followLatestEnabled = cached.followLatest`。如果用户在上次浏览此会话时向上滚动了（导致 follow 被禁用），切换回来后会保持禁用状态，视口不会滚到底部。
+阅读位置与跟随状态都由 `chat-viewport` 按对话键持有：上翻离开会留下记录，回来时恢复同一行并退出跟随；跟随时离开不留记录，回来进入跟随并落底。视图缓存只承载会话正文，不再保存 `followLatest` / `scrollAnchor` / `scrollTop`，因此不存在「缓存值覆盖当前意图」的问题。
 
-用户预期：**每次点击一个会话，都自动滚到最下面**。因此 `setFollowLatest(true)` 必须在 `restoreRuntimeFromCache` **之后**调用，覆盖缓存值。
+### 过程显隐按对话归属（ADR-0064 §2）
+
+「显示过程」是对话的编辑状态，与阅读位置同一归属：记录在 `modules/chat-process-preference.js`，键就是导航选定的 `activeVisit.key`（线程对话跨代同键，独立 Session 各自成键），页面内有效、容量有界。读写口只有一个——`createP2BootstrapChatSurfaceHost().showChatProcess`，get 按当前可编辑对话解析、记录缺席即隐藏（新对话保留欢迎态），set 只在用户显式切换时写该对话。没有可编辑对话的视图（只读浏览、工作空间首页）沿用原单一全局偏好（`agentdev-chat-show-process`）且不碰任何对话记录。因此导航、轮询与渲染回放都不得写这个键：到达时的第一帧就按该对话的显隐渲染，阅读锚点也作用在同一份布局上。`resetScroll` 仍保留原语义，只是按到达目标分流——`switchAgent` 把 `selectEditableConversation` 的结果透传为 `{ editableConversation }`，可编辑对话不重置（显隐来自它自己的记录），没有可编辑对话的运行时照旧回到隐藏，避免旧全局开关覆盖对话偏好。阅读记录同时在采集时记下过程显隐，只作布局匹配凭据：展开与隐藏是两份布局，行号不能互相套用。两处容量不同（偏好 8、记录 4），偏好被淘汰后记录可能仍在，因此恢复要求代次与显隐都一致，否则回到跟随最新；记录不写回显隐，偏好仍只有 `chat-process-preference` 一个真源。回归脚本 `test/chat-reading-position-browser-check.mjs --process`（真实浏览器）钉住 A 显示 / B 隐藏来回保持与 A 的位置精确恢复。
 
 ---
 

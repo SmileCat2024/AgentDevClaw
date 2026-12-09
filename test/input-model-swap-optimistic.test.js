@@ -219,6 +219,12 @@ async function withSandbox(fn, { presets = DEFAULT_PRESETS, channels = DECLARED_
       // 实现（escapeHtml / renderer），模块本体在 async 相 c.load。
     },
   }, async (c) => {
+    // 提交边界与会话身份绑定不再上桥：把真实模块导出注入沙箱（同一实例）供
+    // 用例的驱动串按生产调用形态使用。
+    const commitHost = await c.load('public/src/modules/session-view-commit-host.js');
+    c.expose('commitSessionViewPatch', commitHost.commitSessionViewPatch);
+    const identity = await c.load('public/src/modules/identity.js');
+    c.expose('setViewerSessionBinding', identity.setViewerSessionBinding);
     // 上下文栏（已迁 ESM）：classic 侧经桥键 updateChatContextBar 调用同一实现。
     const contextBar = await c.load(CONTEXT_BAR);
     const mod = await c.load(MODULE);
@@ -232,7 +238,8 @@ async function withSandbox(fn, { presets = DEFAULT_PRESETS, channels = DECLARED_
     toastModule.ClawToast.show = (value) => { toasts.push(value); };
     toastModule.ClawToast.update = (id, patch) => { toasts.push({ ...patch, id }); };
 
-    c.read(`currentRuntimeAgentId = 'rt-1'; focusedAgentId = 'host-agent'; selectedFeatureName = null;`);
+    c.read(`currentRuntimeAgentId = 'rt-1'; focusedAgentId = 'host-agent';`);
+    c.window.createP2BootstrapDebugPanelHost().selectedFeatureName = null;
     c.read(`applySessionViewPatch({ identity: { agentId: 'host-agent', sessionId: 'sess-1' } })`);
 
     const ctx = c.window;

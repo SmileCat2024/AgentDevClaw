@@ -11,21 +11,21 @@
  *    observer and must stay untouched.
  *
  * B. Per-context Map growth:
- *    _userCollapseStateByContext (app-core.js) and chatViewportAnchorByContext
- *    (modules/chat-viewport.js) are keyed by the runtime context key — which
- *    embeds sessionId, so one entry per session ever visited — and had no
- *    cleanup path. Fix under test: the LRU eviction branch of
- *    saveCurrentRuntimeToCache drops the same key from both maps, except for
- *    the currently active context.
+ *    _userCollapseStateByContext (app-core.js) and the reading-position store
+ *    (modules/chat-viewport.js) are keyed by the conversation key — one entry per
+ *    conversation ever visited. Two separate bounds keep them in check:
+ *    the LRU eviction branch of saveCurrentRuntimeToCache drops the collapse
+ *    state of the evicted context (except the active one), while the reading
+ *    positions manage their own capacity (ADR-0064: the viewport module owns
+ *    them; the view cache no longer carries viewport state).
  *
  * Load routes (ESM 迁移配方第三节):
  *   - Part A: generative-ui-renderer.js 已迁 ESM —— 真实 `import`（withP2EsmCase
  *     的 c.load，每 case 整图隔离），渲染入口用命名导出直接调用；
  *   - Part B: chat-viewport 已迁 ESM（P4 T2）——真实 `import`；app-core（视口状态
  *     owner 与 runtime 视图缓存宿主工厂）仍按真实加载序 `sandbox.loadSource`。
- *     锚点 Map 已是模块私有，eviction 联动改用公开面
- *     `getRememberedChatViewportAnchorForContext` 观测（每访问过的 context 都有锚
- *     点、被淘汰的 context 归零）。
+ *     阅读位置记录是模块私有，用公开的两个导航动作（提交 / 恢复）观测：恢复动作
+ *     设定跟随模式并暴露待恢复锚点，因此「有记录」可判。
  */
 
 import { describe, it } from 'node:test';
@@ -261,20 +261,52 @@ async function createEvictionSandbox(fn) {
     },
   }, async (c) => {
     const viewport = await c.load('public/src/modules/chat-viewport.js');
-    c.read('followLatestEnabled = false'); // let-bound in app-core.js
+    // 会话身份绑定不再上桥：用例按生产调用形态使用 identity 的命名导出。
+    const identity = await c.load('public/src/modules/identity.js');
+    c.expose('setViewerSessionBinding', identity.setViewerSessionBinding);
+    // 跟随开关是 app-core 的模块绑定：经它自家的 chatSurface 宿主面写（ESM 消费方同一入口）。
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
     return fn({ c, viewport, run: (expr) => c.read(expr) });
   });
 }
 
+// 视图缓存容器：与 saveCurrentRuntimeToCache 同一个 Map（生产宿主按引用交出）。
+function runtimeViewCache(ctx) {
+  return ctx.run('createRuntimeViewCacheHost()').cache;
+}
+
+// 激活某上下文的折叠状态，并交回 app-core 为该上下文持有的三个 Set 之一
+// （chatSurface 宿主面按引用交出当前激活的那份）。
+function collapseSet(ctx, contextKey) {
+  ctx.run(`activateUserCollapseStateForContext(${JSON.stringify(contextKey)})`);
+  return ctx.run('createP2BootstrapChatSurfaceHost()')._userExpandedMsgs;
+}
+
 // Simulates one session visit: switch focus, activate collapse state,
-// persist a viewport anchor, and save the runtime view into the LRU cache.
+// record a reading position, and save the runtime view into the LRU cache.
 function activateContext(ctx, runtimeId) {
   ctx.run(`currentRuntimeAgentId = ${JSON.stringify(runtimeId)}`);
   const key = ctx.run(`getRuntimeContextKey(${JSON.stringify(runtimeId)})`);
   ctx.run(`activateUserCollapseStateForContext(${JSON.stringify(key)})`);
-  ctx.run(`rememberChatViewportAnchorForContext(${JSON.stringify(key)})`);
+  recordReadingPosition(ctx, runtimeId, `sess-${runtimeId}`);
   ctx.run(`saveCurrentRuntimeToCache(${JSON.stringify(runtimeId)}, ${JSON.stringify(key)})`);
   return key;
+}
+
+// 上翻后离开：恢复动作设定代次，随后的提交把记录写进该对话的键。
+function recordReadingPosition(ctx, runtimeId, sessionId) {
+  ctx.run(`currentRuntimeAgentId = ${JSON.stringify(runtimeId)}`);
+  ctx.viewport.openChatReadingPosition(sessionId);
+  ctx.run('createP2BootstrapChatSurfaceHost().followLatestEnabled = false');
+  ctx.viewport.commitChatReadingPosition();
+}
+
+// 有记录 = 恢复动作退出跟随并交出待恢复锚点；无记录 = 进入跟随。
+function hasReadingPosition(ctx, runtimeId, sessionId) {
+  ctx.run(`currentRuntimeAgentId = ${JSON.stringify(runtimeId)}`);
+  ctx.viewport.openChatReadingPosition(sessionId);
+  const pending = ctx.viewport.consumePendingChatViewportAnchor();
+  return pending !== null;
 }
 
 describe('per-context map eviction linkage', () => {
@@ -290,49 +322,58 @@ describe('per-context map eviction linkage', () => {
     });
   });
 
-  it('LRU eviction of a runtime view drops the same key from both per-context maps', async () => {
+  it('LRU eviction of a runtime view drops the evicted collapse state only', async () => {
     await createEvictionSandbox((ctx) => {
+    const cache = runtimeViewCache(ctx);
     for (const rt of ['rt-1', 'rt-2', 'rt-3', 'rt-4']) activateContext(ctx, rt);
-    assert.equal(ctx.run('_agentRuntimeCache.size'), 4);
-    assert.equal(ctx.run('_userCollapseStateByContext.size'), 4);
-    for (const rt of ['rt-1', 'rt-2', 'rt-3', 'rt-4']) {
-      assert.ok(ctx.viewport.getRememberedChatViewportAnchorForContext('runtime:' + rt),
-        `visited context ${rt} persists a viewport anchor`);
-    }
+    assert.equal(cache.size, 4);
+    const before = Object.fromEntries(
+      ['rt-1', 'rt-2', 'rt-3', 'rt-4'].map((rt) => [rt, collapseSet(ctx, `runtime:${rt}`)]),
+    );
 
-    // 5th context evicts the least-recently-saved entry (runtime:rt-1) and must
-    // clean up its bystander state too.
+    // 5th context evicts the least-recently-saved entry (runtime:rt-1).
     activateContext(ctx, 'rt-5');
-    assert.equal(ctx.run('_agentRuntimeCache.size'), 4);
-    assert.equal(ctx.run('_agentRuntimeCache.has("runtime:rt-1")'), false);
-    assert.equal(ctx.run('_userCollapseStateByContext.has("runtime:rt-1")'), false,
+    assert.equal(cache.size, 4);
+    assert.equal(cache.has('runtime:rt-1'), false);
+    // 折叠状态被丢弃 = 重新激活该上下文时拿到一份全新的 Set
+    assert.notStrictEqual(collapseSet(ctx, 'runtime:rt-1'), before['rt-1'],
       'evicted context must drop its collapse state');
-    assert.equal(ctx.viewport.getRememberedChatViewportAnchorForContext('runtime:rt-1'), null,
-      'evicted context must drop its viewport anchor');
-    for (const rt of ['rt-2', 'rt-3', 'rt-4', 'rt-5']) {
-      assert.equal(ctx.run(`_userCollapseStateByContext.has("runtime:${rt}")`), true,
+    for (const rt of ['rt-2', 'rt-3', 'rt-4']) {
+      assert.strictEqual(collapseSet(ctx, `runtime:${rt}`), before[rt],
         `survivor ${rt} keeps its collapse state`);
-      assert.ok(ctx.viewport.getRememberedChatViewportAnchorForContext('runtime:' + rt),
-        `survivor ${rt} keeps its viewport anchor`);
     }
     });
   });
 
-  it('never deletes the collapse state / anchor of the currently active context', async () => {
+  it('reading positions keep their own bound instead of riding the view cache eviction', async () => {
+    await createEvictionSandbox((ctx) => {
+    for (const rt of ['rt-1', 'rt-2', 'rt-3', 'rt-4', 'rt-5']) activateContext(ctx, rt);
+    // 视图缓存淘汰了 rt-1，但阅读位置自己管理容量：四条最新的仍在。
+    assert.equal(runtimeViewCache(ctx).has('runtime:rt-1'), false,
+      'the view cache evicted the oldest entry');
+    assert.equal(hasReadingPosition(ctx, 'rt-1', 'sess-rt-1'), false,
+      'the reading position store dropped its own oldest entry');
+    for (const rt of ['rt-2', 'rt-3', 'rt-4', 'rt-5']) {
+      assert.equal(hasReadingPosition(ctx, rt, `sess-${rt}`), true,
+        `survivor ${rt} keeps its reading position`);
+    }
+    });
+  });
+
+  it('never deletes the collapse state of the currently active context', async () => {
     await createEvictionSandbox((ctx) => {
     for (const rt of ['rt-1', 'rt-2', 'rt-3', 'rt-4']) activateContext(ctx, rt);
     // Focus is back on the oldest cached context; saving another runtime evicts
     // runtime:rt-1 from the LRU cache, but it is the active context.
     ctx.run('currentRuntimeAgentId = "rt-1"');
     ctx.run('activateUserCollapseStateForContext("runtime:rt-1")');
+    const activeSet = collapseSet(ctx, 'runtime:rt-1');
     ctx.run('saveCurrentRuntimeToCache("rt-5", "runtime:rt-5")');
 
-    assert.equal(ctx.run('_agentRuntimeCache.has("runtime:rt-1")'), false,
+    assert.equal(runtimeViewCache(ctx).has('runtime:rt-1'), false,
       'cache eviction still happens');
-    assert.equal(ctx.run('_userCollapseStateByContext.has("runtime:rt-1")'), true,
+    assert.strictEqual(collapseSet(ctx, 'runtime:rt-1'), activeSet,
       'active context collapse state is preserved');
-    assert.ok(ctx.viewport.getRememberedChatViewportAnchorForContext('runtime:rt-1'),
-      'active context viewport anchor is preserved');
     });
   });
 });

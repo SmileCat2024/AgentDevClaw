@@ -33,7 +33,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
-import { APP_CORE_DOMAIN, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
+import { APP_CORE_DOMAIN, hasBridgeAccessor, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
 
 const REPO = path.resolve(import.meta.dirname, '..');
 const ENTRY = 'public/src/modules/p2-w2-11-debug-deep-bootstrap.js';
@@ -60,20 +60,21 @@ const OVERVIEW_EXPORT_KEYS = [
 ];
 
 /** overview 的兼容桥清单（穷举）：多注册/少注册都会让用例变红。 */
-const OVERVIEW_BRIDGE_KEYS = [
+const OVERVIEW_BRIDGE_KEYS = ['openRepositoryPackageDetails'];
+
+/**
+ * 桥已注销、只剩命名导出的键（消费方全部是具名 import）。
+ *   renderStructurePanel / renderMonitorPanel ← app-ui 的 ClawPanels render 箭头；
+ *   openFeatureDetails / closeFeatureDetails ← debug-features-hooks 的详情动作；
+ *   closeRepositoryPackageDetails            ← workspace-blocks 的 repo 详情动作。
+ */
+const OVERVIEW_WITHDRAWN_KEYS = [
   'renderStructurePanel',
   'renderMonitorPanel',
   'openFeatureDetails',
   'closeFeatureDetails',
-  'openRepositoryPackageDetails',
+  'closeRepositoryPackageDetails',
 ];
-
-/**
- * 桥已注销、只剩命名导出的键（classic 消费方归零）。
- * closeRepositoryPackageDetails：唯一消费方 workspace-blocks 的 repo 详情动作
- * 已改命名导出 import（P2 项目/装配批），故 debug-overview 不再注册桥键。
- */
-const OVERVIEW_WITHDRAWN_KEYS = ['closeRepositoryPackageDetails'];
 
 /** debug-features-hooks 的命名导出与其中经桥键服务 classic 消费方的两个入口。 */
 const FEATURE_ENTRY_EXPORTS = [
@@ -464,23 +465,20 @@ test('导出面 / 互操作键 / 动作面齐备', async () => {
       assert.equal(typeof mods.features[name], 'function', `debug-features-hooks 应导出 ${name}`);
     }
 
-    // overview 五键：KernelState 访问器（桥），classic 消费方经 window 读写。
+    // overview 的一键：KernelState 访问器（桥），classic 消费方经 window 读写。
     for (const key of OVERVIEW_BRIDGE_KEYS) {
       const descriptor = Object.getOwnPropertyDescriptor(c.window, key);
       assert.ok(descriptor && typeof descriptor.get === 'function', `${key} 应经 KernelState 访问器提供`);
       assert.equal(typeof descriptor.value, 'undefined', `${key} 不应是直接从 window 上的散装赋值`);
     }
-    // 第六键桥已注销：导出仍在，window 面无访问器（也不允许散装赋值顶上）
+    // 其余五键桥已注销：导出仍在，window 面无访问器（也不允许散装赋值顶上）
     for (const key of OVERVIEW_WITHDRAWN_KEYS) {
       assert.equal(typeof mods.overview[key], 'function', `${key} 仍是命名导出`);
       assert.equal(Object.getOwnPropertyDescriptor(c.window, key), undefined, `${key} 的桥应已注销`);
     }
-    // features：仍有 classic 消费方的两个渲染入口经桥键提供（同一实现），
-    // 详情弹窗清理入口的唯一消费方是同批 debug-panel-host（import），不占窗口键。
-    for (const key of ['renderFeaturesPanel', 'renderReverseHooksPanel']) {
-      const descriptor = Object.getOwnPropertyDescriptor(c.window, key);
-      assert.ok(descriptor && typeof descriptor.get === 'function', `${key} 应经 KernelState 访问器提供`);
-      assert.equal(c.window[key], mods.features[key], `${key} 的窗口面与命名导出同一实现`);
+    // features：三个渲染入口都只经具名 import 消费，window 上没有它们。
+    for (const key of FEATURE_ENTRY_EXPORTS) {
+      assert.equal(hasBridgeAccessor(c.window, key), false, `${key} 不经 defineKey 注册`);
     }
     assert.equal(Object.getOwnPropertyDescriptor(c.window, 'renderFeatureDetailOverlay'), undefined,
       'renderFeatureDetailOverlay 的消费方已改 import，不应留窗口键');
@@ -497,11 +495,11 @@ test('导出面 / 互操作键 / 动作面齐备', async () => {
 
 // ── 2. R4 早期入口（模块求值前）─────────────────────────────────────
 
-test('模块求值相：features 入口在求值后立即可用，classic 裸标识符解析到同一实现', async () => {
+test('模块求值相：features 入口在求值后立即可用，且全部只经命名导出消费', async () => {
   await withDebugCase({}, async (c) => {
     // 只跑 classic 相：features 模块尚未 import，窗口上没有桥键（原早期入口
     // 窗口随「首屏渲染在模块相」的时序切换消失）。
-    for (const key of ['renderFeaturesPanel', 'renderReverseHooksPanel']) {
+    for (const key of FEATURE_ENTRY_EXPORTS) {
       assert.equal(Object.getOwnPropertyDescriptor(c.window, key), undefined,
         `${key} 在模块求值前不应存在`);
     }
@@ -510,12 +508,12 @@ test('模块求值相：features 入口在求值后立即可用，classic 裸标
     for (const key of FEATURE_ENTRY_EXPORTS) {
       assert.equal(typeof features[key], 'function', `${key} 求值后必须可用（命名导出）`);
     }
-    for (const key of ['renderFeaturesPanel', 'renderReverseHooksPanel']) {
-      assert.equal(typeof c.window[key], 'function', `${key} 求值后经桥键可见`);
+    for (const key of FEATURE_ENTRY_EXPORTS) {
+      assert.equal(hasBridgeAccessor(c.window, key), false, `${key} 求值后仍不上桥`);
     }
     // hooks / inspector 的 render 入口：空 inspector 出空态，不抛错。
-    const featuresHtml = c.window.renderFeaturesPanel();
-    const hooksHtml = c.window.renderReverseHooksPanel();
+    const featuresHtml = features.renderFeaturesPanel();
+    const hooksHtml = features.renderReverseHooksPanel();
     assert.match(featuresHtml, /feature-panel-empty/);
     assert.match(hooksHtml, /feature-panel-empty/);
     // 详情弹窗清理路径（debug-panel-host 在切换 / 关闭面板时调用）：改为 import 后
@@ -530,14 +528,13 @@ test('桥语义：claim 后 classic 写方经 impl.set 转发进域状态', asyn
   await withDebugCase({}, async (c) => {
     const mods = await loadBatch(c);
 
-    const replacedOverview = () => 'structure-replaced';
-    c.window.renderStructurePanel = replacedOverview;
-    assert.equal(c.window.renderStructurePanel, replacedOverview, 'claim 后 setter 应落回域状态');
-    assert.equal(mods.overview.renderStructurePanel !== replacedOverview, true, '模块导出保持自身实现');
+    const replacedRepoDetails = () => 'repo-details-replaced';
+    c.window.openRepositoryPackageDetails = replacedRepoDetails;
+    assert.equal(c.window.openRepositoryPackageDetails, replacedRepoDetails, 'claim 后 setter 应落回域状态');
+    assert.equal(mods.overview.openRepositoryPackageDetails !== replacedRepoDetails, true, '模块导出保持自身实现');
 
-    const replacedFeatureDetails = () => 'feature-details-replaced';
-    c.window.openFeatureDetails = replacedFeatureDetails;
-    assert.equal(c.window.openFeatureDetails, replacedFeatureDetails);
+    // 已撤桥的入口不接受 classic 写方回写：窗口面上没有它的访问器。
+    assert.equal(hasBridgeAccessor(c.window, 'openFeatureDetails'), false);
   });
 });
 

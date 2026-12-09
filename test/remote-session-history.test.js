@@ -562,7 +562,6 @@ function installSeamFactories(sandbox, hooks = {}) {
     state: {
       pendingSwitchTarget: null, pendingSwitchSerial: 0, navigationEpoch: 0, switchEpoch: 0,
       focusedAgentId: null, runtimeId: null, readOnlyMode: false, lastRenderedWorkspaceHtml: '',
-      followLatest: false, restoredScrollTop: 0,
     },
     // 生产里 host.switchAgent 是 classic app-main 的落地动作；本文件驱动的是
     // ESM switchAgent（runtime-switch）本体——它只经宿主原语落地，因此这里给
@@ -577,7 +576,9 @@ function installSeamFactories(sandbox, hooks = {}) {
     logicalId: (agent) => agent?.id || '', normalize: (value) => value ?? '',
     clearFinished: noop, deriveSession: nil, bindSession: noop, updateThreadIndicators: noop,
     browseOnly: falsy, resetSurface: noop, resetScroll: noop, resetStatus: noop,
-    activateCollapse: noop, contextKey: nil, restoreCache: noop, setPendingScroll: noop,
+    activateCollapse: noop, contextKey: nil, restoreCache: noop,
+    // 阅读位置的两个导航动作（ADR-0064）：本文件不让视口进入断言面。
+    commitReadingPosition: noop, openReadingPosition: noop,
     render: noop, renderPanel: noop, patch: noop,
     emptyOverview: () => ({}), emptyTodo: () => ({}),
     setFollowLatest: noop, beginFollowWindows: noop, renderAgents: noop,

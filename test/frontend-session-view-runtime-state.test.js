@@ -181,10 +181,11 @@ async function withRuntimeState(fn) {
     // 输入面实现（P4 输入面批次）：runtime-status 的 call.finish 归一链路经桥键
     // 调用 resetCallElapsedForSwitch / _renderLastCallElapsed。
     const persistentInput = await c.load('public/src/modules/persistent-input.js');
+    const elapsedState = await c.load('public/src/modules/p2-w2-3a-call-elapsed-state.js');
     const toolProgress = await c.load(TOOL_PROGRESS);
     assert.equal(typeof callInterrupt.getNotificationCallStartedAt, 'function');
     c.read(`applySessionViewPatch({ identity: { agentId: 'agent-1', sessionId: 'session-a' } })`);
-    return fn({ c, toolProgress, persistentInput });
+    return fn({ c, toolProgress, persistentInput, elapsedState });
   }));
 }
 
@@ -196,9 +197,8 @@ describe('SessionView runtime status ownership', () => {
       c.read('globalThis.token = captureSessionViewToken("runtime-1")');
       c.read(`applySessionViewPatch({ identity: { agentId: 'agent-1', sessionId: 'session-b' } })`);
       c.read(`updateNotificationStatus({ callActive: true, runtime: { callActive: true, stage: 'llm_thinking' }, state: { type: 'tool.progress', data: { callId: 'stale-call', toolName: 'bash' } } }, 'runtime-1', token)`);
-      assert.equal(c.read('_agentCallActive.has("runtime-1")'), false);
+      assert.equal(c.read('__esmDomain.appCore._agentCallActive.has("runtime-1")'), false);
       assert.equal(c.read('lastNotificationStatusPayload'), null);
-      assert.equal(c.read('resolveToolProgressForCall({ id: "stale-call" })'), null);
       assert.equal(toolProgress.resolveToolProgressForCall({ id: 'stale-call' }), null);
     });
   });
@@ -206,13 +206,12 @@ describe('SessionView runtime status ownership', () => {
   it('keeps tool progress bound to the SessionView where its notification was accepted', async () => {
     await withRuntimeState(({ c, toolProgress }) => {
       c.read(`updateNotificationStatus({ state: { type: 'tool.progress', data: { callId: 'call-a', toolName: 'bash', startedAt: Date.now(), outputTail: 'session a' } } })`);
-      assert.equal(c.read('resolveToolProgressForCall({ id: "call-a" })?.outputTail'), 'session a');
       assert.equal(toolProgress.resolveToolProgressForCall({ id: 'call-a' })?.outputTail, 'session a');
       c.read(`applySessionViewPatch({ identity: { agentId: 'agent-1', sessionId: 'session-b' } })`);
-      assert.equal(c.read('resolveToolProgressForCall({ id: "call-a" })'), null);
       c.read(`updateNotificationStatus({ state: { type: 'tool.progress', data: { callId: 'call-b', toolName: 'bash', startedAt: Date.now(), outputTail: 'session b' } } })`);
-      assert.equal(c.read('resolveToolProgressForCall({ id: "call-a" })'), null);
-      assert.equal(c.read('resolveToolProgressForCall({ id: "call-b" })?.outputTail'), 'session b');
+      assert.equal(toolProgress.resolveToolProgressForCall({ id: 'call-a' }), null,
+        '切会话后旧会话的进度台账不可见');
+      assert.equal(toolProgress.resolveToolProgressForCall({ id: 'call-b' })?.outputTail, 'session b');
     });
   });
 
@@ -232,39 +231,40 @@ describe('SessionView runtime status ownership', () => {
       update(replaced);
       applyAgentCallStateFromNotification('runtime-1', working);
       assert.equal(toolProgress.resolveToolProgressForCall({ id: 'call-a' }), null);
-      assert.equal(c.read('_agentCallActive.has("runtime-1")'), false);
+      assert.equal(c.read('__esmDomain.appCore._agentCallActive.has("runtime-1")'), false);
       assert.equal(c.read('lastNotificationStatusPayload.runtime.stage'), 'idle');
     });
   });
 
   it('clears elapsed state at the switch boundary, before a new snapshot or timer tick', async () => {
-    await withRuntimeState(({ c, persistentInput }) => {
+    await withRuntimeState(({ c, persistentInput, elapsedState }) => {
       // 胶囊起始时间两键是 persistent-input 的模块私有状态（零跨文件生产消费方，
       // 不上桥）：经模块的显式测试缝读写，不依赖全局词法作用域。
       const seedCapsule = () => {
-        c.read('_lastCallFinishTime = 1234');
+        elapsedState.setLastCallFinishTime(1234);
         persistentInput.__testInputState.runCapsuleStartAt = 5678;
         persistentInput.__testInputState.runCapsuleStartConfirmed = true;
       };
       seedCapsule();
       c.read('resetRuntimeStatusForSwitch()');
-      assert.equal(c.read('_lastCallFinishTime'), 0);
+      assert.equal(elapsedState.lastCallFinishTime, 0);
       assert.equal(persistentInput.__testInputState.runCapsuleStartAt, 0);
       assert.equal(persistentInput.__testInputState.runCapsuleStartConfirmed, false);
       seedCapsule();
       c.read('updateNotificationStatus(null)');
-      assert.equal(c.read('_lastCallFinishTime'), 0);
+      assert.equal(elapsedState.lastCallFinishTime, 0);
       assert.equal(persistentInput.__testInputState.runCapsuleStartAt, 0);
       assert.equal(persistentInput.__testInputState.runCapsuleStartConfirmed, false);
     });
   });
 
   it('preserves call-finish suspension semantics and clears the matching tool progress', async () => {
-    await withRuntimeState(({ c }) => {
+    await withRuntimeState(({ c, toolProgress }) => {
       c.read(`updateNotificationStatus({ callActive: true, runtime: { callActive: true, stage: 'tool_executing' }, state: { type: 'tool.progress', data: { callId: 'call-a', toolName: 'bash' } } })`);
       c.read(`updateNotificationStatus({ callActive: false, runtime: { callActive: false, lastOutcome: { status: 'continued', reason: 'suspended' } }, state: { type: 'call.finish', data: { status: 'continued', reason: 'suspended' } } })`);
+      assert.equal(toolProgress.resolveToolProgressForCall({ id: 'call-a' }), null,
+        'call.finish 后同一 call 的进度被清空');
       assert.equal(c.read('_agentSuspended.get("runtime-1")'), true);
-      assert.equal(c.read('resolveToolProgressForCall({ id: "call-a" })'), null);
       c.read('globalThis.sessionAfterFinish = readCurrentSessionViewState().identity.sessionId');
       assert.equal(c.read('sessionAfterFinish'), 'session-a');
     });

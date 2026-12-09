@@ -30,11 +30,19 @@ const FW_STATE_KEYS = [
   'driftDialog', 'fwSlashPicker',
 ];
 
+/** 仍经窗口访问器暴露的入口（classic 动作注册表 / ctx-menu-handlers 消费）。 */
 const FW_EXPORTS = [
   'fwSwitchSection', 'fwOpenPromptEditor', 'fwOpenProjectPicker', 'fwBackToList',
   'fwCreateNewAgent', 'fwToggleFeature', 'fwSetFeatureFilter', 'fwOpenFeatureImport',
   'fwOpenProjectDetail', 'fwSetFeatureQuery', 'fwCommitFeatureQuery',
-  'fwGetFeatureQuery', 'fwRerender', 'renderProjectListBlock',
+  'fwGetFeatureQuery', 'renderProjectListBlock',
+];
+
+/** 消费方全部直接 import 的入口：命名导出仍在，窗口上没有访问器。 */
+const IMPORT_ONLY_EXPORTS = [
+  'fwRerender',
+  'renderFWCreateDialog', 'renderFWConfirmDialog', 'renderFWPromptDialog',
+  'renderFWSwitchProjectDialog', 'renderFWFeatureImportDialog',
 ];
 
 /** 最小 document / fetch：本文件只断言导出面、桥键与动作注册，不驱动渲染。 */
@@ -125,6 +133,13 @@ test('显式导出面可用（app-ui 注册块经 window 转调）', async () =>
       assert.equal(typeof c.window[name], 'function', `window.${name} 应为函数导出`);
       // 桥键与命名导出同址：classic 消费方经 window 拿到的就是模块导出本身
       assert.equal(c.window[name], fw[name], `window.${name} 应与命名导出是同一函数`);
+    }
+    for (const name of IMPORT_ONLY_EXPORTS) {
+      assert.equal(typeof fw[name], 'function', `${name} 应仍是命名导出`);
+      assert.equal(Object.prototype.hasOwnProperty.call(c.window, name), false,
+        `${name} 的消费方已直接 import，窗口上不得再有该键`);
+      assert.equal(Object.getOwnPropertyDescriptor(c.window, name), undefined,
+        `${name} 不应残留桥访问器`);
     }
   });
 });

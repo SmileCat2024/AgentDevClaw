@@ -39,7 +39,15 @@ function withView(options, fn) {
       getEmptyTodoPlan: () => ({ tasks: [] }),
       notifyInputSurfaceChanged() {},
     },
-  }, async (c) => fn(c.sandbox));
+  }, async (c) => {
+    // 提交边界两键不再上桥：用例的 classic 驱动串按真实模块导出注入沙箱
+    // （同一实例，不是替身）。
+    const commitHost = await c.load('public/src/modules/session-view-commit-host.js');
+    c.expose('commitSessionViewPatch', commitHost.commitSessionViewPatch);
+    c.expose('isSessionViewTokenCurrent', commitHost.isSessionViewTokenCurrent);
+    c.expose('isSessionViewInputRequestsCurrent', commitHost.isSessionViewInputRequestsCurrent);
+    return fn(c.sandbox);
+  });
 }
 
 const producers = [

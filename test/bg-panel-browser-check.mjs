@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { createHomeDashboardResponses } from './claw-home-dashboard-mocks.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -110,12 +111,17 @@ const VIEWER = {
   agents: [{ id: 'rt-a', name: '编程小助手', connected: true, messageCount: 2, pid: 4321 }],
 };
 
+/**
+ * 版本化消息同步的响应正文（ADR-0013 契约）。`timestamps` 不是对象：它必须
+ * 是与 messages 等长的数组，元素为 null 或有限数字，否则客户端 decode 直接
+ * 判 "Invalid message sync body" 并放弃上屏。这里由消息行数派生，不手写一
+ * 份会与消息行数脱节的数组。
+ */
 const MESSAGES = {
   messages: [
     { role: 'user', content: 'hello from mock' },
     { role: 'assistant', content: 'world from mock' },
   ],
-  timestamps: {},
 };
 
 const PRESENTATION = { panel: 'background', version: 1 };
@@ -190,9 +196,28 @@ function serveFile(res, file) {
   return true;
 }
 
+/**
+ * 首页 Dashboard 的三张卡片数据面（形状托管在共用夹具里，见该文件头注）。
+ * 本脚本不测首页，但首页由启动链预载，三个请求缺 mock 时首页卡片空着、
+ * console 打 error、路径进 unhandled——三处都会让本脚本的无关断言变红。
+ */
+const homeDashboard = createHomeDashboardResponses({
+  sessions: [{
+    id: 's1',
+    workspaceAgentId: 'main',
+    title: '会话 A',
+    createdAt: '2026-11-17T05:00:00.000Z',
+    updatedAt: '2026-11-17T05:00:00.000Z',
+    openDirectory: '',
+    messageCount: 2,
+  }],
+  activeSessionId: 's1',
+});
+
 function createMockServer() {
   return http.createServer(async (req, res) => {
-    const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const { pathname, searchParams } = url;
     requests.push({ method: req.method, url: req.url });
 
     if (pathname === '/' || pathname === '/index.html') {
@@ -238,6 +263,7 @@ function createMockServer() {
       sendJson(res, { projects: [] });
       return;
     }
+    if (homeDashboard({ pathname, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
     if (pathname === '/protoclaw/app_info') {
       sendJson(res, { ok: true, version: '9.9.9-test', frameworkVersion: '9.9.9-test', links: [] });
       return;
@@ -256,6 +282,15 @@ function createMockServer() {
     }
     if (pathname === '/api/feature-ui/ui-prefs') {
       sendJson(res, { ok: true, prefs: {} });
+      return;
+    }
+    // 布局整节覆写（panel-layout-store 的串行写落点，路由见
+    // server/routes/feature-ui-prefs.js）：面板实例变化即写，响应回带快照。
+    if (pathname === '/api/feature-ui/layout' && req.method === 'PUT') {
+      let body = '';
+      for await (const chunk of req.setEncoding('utf8')) body += chunk;
+      const { layout } = JSON.parse(body);
+      sendJson(res, { ok: true, layout });
       return;
     }
     if (pathname === '/protoclaw/model_config') {
@@ -313,9 +348,12 @@ function createMockServer() {
         return;
       }
       if (endpoint === 'message-sync') {
-        const { messages, timestamps = messages.map(() => null) } = MESSAGES;
-        const version = 'fixture.1';
-        return sendJson(res, new URL(req.url, 'http://local').searchParams.get('from') === version
+        // 版本形状对齐 Viewer 的 MessageSyncHistory（`<投影代际>.<序号>`），
+        // 时间戳与消息等长——两者都是客户端 decode 的硬校验。
+        const { messages } = MESSAGES;
+        const timestamps = messages.map(() => null);
+        const version = 'fixture-rt-a.1';
+        return sendJson(res, searchParams.get('from') === version
           ? { messageSync: { kind: 'unchanged', version } }
           : { messageSync: { kind: 'snapshot', version }, messages, timestamps });
       }
@@ -502,7 +540,12 @@ async function run() {
 
     // ── B. 排版：深浅两主题下无横向溢出、结果行文字色不透 ──
     for (const theme of ['dark', 'light']) {
-      await page.evaluate((value) => window.applyTheme(value), theme);
+      // applyTheme 住在 i18n-environment-state（零桥键）：直接取真实模块实例，
+      // 与页面已装载的是同一份模块图。
+      await page.evaluate(async (value) => {
+        const mod = await import('/src/modules/i18n-environment-state.js');
+        mod.applyTheme(value);
+      }, theme);
       await page.waitForFunction((value) => document.body.dataset.theme === value, theme, { timeout: 5000 });
       const layout = await page.evaluate(() => {
         const root = document.getElementById('bg-panel-root');

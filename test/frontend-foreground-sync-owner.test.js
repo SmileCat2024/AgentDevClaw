@@ -85,15 +85,16 @@ describe('foreground visibilitychange: sync owner contract (P4 T2 相位)', () =
     await withForegroundCase(async (env) => {
       const { sandbox } = env;
       const host = sandbox.__esmDomain.sidebarRender.createAgentCallStatesHost();
-      assert.equal(host.calling, sandbox.run('_agentCallActive'));
+      assert.equal(host.calling, sandbox.__esmDomain.appCore._agentCallActive);
       // B4：`_agentSuspended` 是 runtime-status 的模块私有 Map（具名导出同一引用）。
       assert.equal(host.suspended, sandbox.__esmDomain.runtimeStatus._agentSuspended);
       // B5：`_interruptSuppression` 经 app-core 的 callActivity seam 按引用交出。
-      assert.equal(host.interrupting, sandbox.run('_interruptSuppression'));
+      assert.equal(host.interrupting, sandbox.__esmDomain.appCore._interruptSuppression);
       assert.equal(host.finished, sandbox.run('_recentlyFinishedRuntimes'));
       assert.equal(host.agents(), sandbox.run('allAgents'));
-      assert.equal(sandbox.run('window.createCallInterruptHost().pending === _interruptSuppression'), true,
-        'call-interrupt owner 与 classic 容器是同一 Map');
+      assert.equal(sandbox.__esmDomain.appCore.createCallInterruptHost().pending,
+        sandbox.__esmDomain.appCore._interruptSuppression,
+        'call-interrupt owner 与 app-core 导出的容器是同一 Map');
       // KernelState 桥键是访问器（唯一注册制的产物），不是裸值属性。
       assert.equal(Object.getOwnPropertyDescriptor(sandbox, 'refreshAgentCallStates')?.get !== undefined, true);
       assert.equal(Object.getOwnPropertyDescriptor(sandbox, 'markInterruptPending')?.get !== undefined, true);
@@ -137,10 +138,8 @@ describe('foreground visibilitychange: sync owner contract (P4 T2 相位)', () =
     }, async (c) => {
       const sandbox = c.window;
       assert.equal(listeners.length, 1, '编排域求值后必须已注册前台监听器');
-      sandbox.run(`
-        allAgents = [{ id: 'rt-seed', connected: true, runtime_session_id: 'rt-seed', source: 'external' }];
-        _agentCallActive.set('rt-seed', true);
-      `);
+      sandbox.run(`allAgents = [{ id: 'rt-seed', connected: true, runtime_session_id: 'rt-seed', source: 'external' }];`);
+      sandbox.__esmDomain.appCore._agentCallActive.set('rt-seed', true);
       assert.equal(typeof sandbox.refreshAgentCallStates, 'undefined',
         '引擎桥键尚未注册（kernel-entry 图还没求值到 sidebar 域）');
 
@@ -160,7 +159,7 @@ describe('foreground visibilitychange: sync owner contract (P4 T2 相位)', () =
         `前台事件必须发出真实 notification 请求（实际 ${JSON.stringify(fetched)}）`);
       assert.equal(sandbox.run('allAgents.find((agent) => agent.id === "rt-seed").callActive'), false,
         '通知结果回收进 agent 记录');
-      assert.deepEqual(sandbox.run('Array.from(_agentCallActive.keys())'), [],
+      assert.deepEqual([...sandbox.__esmDomain.appCore._agentCallActive.keys()], [],
         '共享容器被同一引擎清理');
       assert.equal(fetched.some((url) => url.endsWith('/connection')), false,
         'call 状态对账不得触达 runtime 状态链路');
@@ -190,8 +189,8 @@ describe('foreground visibilitychange: sync owner contract (P4 T2 相位)', () =
       interrupt.markInterruptPending('rt-shared', 500);
       assert.equal(sandbox.isInterruptSuppressed('rt-shared', 500), true,
         'ESM 写入的 interrupt 状态落在 classic 容器的同一 Map');
-      assert.equal(sandbox.run("_interruptSuppression.has('rt-shared')"), true,
-        '容器就是 classic 顶层 const Map');
+      assert.equal(sandbox.__esmDomain.appCore._interruptSuppression.has('rt-shared'), true,
+        '容器就是 app-core 模块导出的 Map');
       sandbox.markInterruptPending('rt-shared-2', 600);
       assert.equal(interrupt.isInterruptSuppressed('rt-shared-2', 600), true,
         'classic 写入经适配器同样可见');

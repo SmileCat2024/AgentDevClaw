@@ -174,7 +174,7 @@ test('clicking the conversation navigation cancels follow-latest before jumping'
     surface.chatViewportFollowToken = 0;
     surface.chatViewportFollowTransition = 'smooth';
     assert.equal(surface.followLatestEnabled, true, 'precondition: follow-latest is on');
-    c.window.currentMessages = [{ role: 'user', content: 'target' }];
+    await c.injectState('session-view-storage', 'currentMessages', [{ role: 'user', content: 'target' }]);
 
     // chat-viewport 已迁 ESM：先装载（注册桥键与 container 滚动监听）。
     await c.load(CHAT_VIEWPORT);
@@ -191,7 +191,7 @@ test('clicking the conversation navigation cancels follow-latest before jumping'
       'navigation click must cancel both settlement and follow animation frames',
     );
     assert.equal(
-      c.read('chatViewportSettlementContext'),
+      surface.chatViewportSettlementContext,
       null,
       'navigation click must clear the pending settlement context',
     );

@@ -66,24 +66,28 @@ const BATCH_FILES = [
  *   project-data: getFeatureCreatorProjects / getAgentCreatorProjects /
  *                 hasWorkspaceSessions / applyManagedPrebuiltAgent
  *   ph-search-locate: phSearchLocatePrepare / phSearchLocateAfterOpen
- *   session-list-render: phConversationArchived
+ *   session-list-render: phConversationArchived / renderWorkspaceSessionList
  *   trim-page: openTrimPage
- *   debug-overview: closeRepositoryPackageDetails
+ *   project-data: canEnterWorkspaceChat
+ *   debug-overview: closeRepositoryPackageDetails / renderStructurePanel /
+ *                   renderMonitorPanel / openFeatureDetails / closeFeatureDetails
  */
 const RETIRED_BRIDGE_KEYS = [
   'getFeatureCreatorProjects', 'getAgentCreatorProjects',
   'hasWorkspaceSessions', 'applyManagedPrebuiltAgent',
   'phSearchLocatePrepare', 'phSearchLocateAfterOpen',
   'phConversationArchived', 'openTrimPage', 'closeRepositoryPackageDetails',
+  'renderWorkspaceSessionList', 'canEnterWorkspaceChat',
+  'renderStructurePanel', 'renderMonitorPanel', 'openFeatureDetails', 'closeFeatureDetails',
 ];
 
 /** 仍注册桥键的键（classic 消费方仍在，抽查桥不误删）。 */
 const RETAINED_BRIDGE_KEYS = {
-  'project-data.js': ['getPathLeaf', 'getAgentWorkspaceState', 'updateAgentRecord', 'canEnterWorkspaceChat',
+  'project-data.js': ['getPathLeaf', 'getAgentWorkspaceState', 'updateAgentRecord',
     'resolveSidebarChildProjectGroup', 'getPhBrowsingTarget', 'getPhSessionOwnershipParams',
     'ensurePhProjectEntitiesLoaded'],
-  'session-list-render.js': ['renderWorkspaceSessionList', 'onPhSessionDragStart'],
-  'debug-overview.js': ['openRepositoryPackageDetails', 'renderStructurePanel', 'renderMonitorPanel'],
+  'session-list-render.js': ['onPhSessionDragStart'],
+  'debug-overview.js': ['openRepositoryPackageDetails'],
 };
 
 /** 已撤的纯 ESM 状态键：ClawFW 命名空间上不得再出现。 */
@@ -270,7 +274,7 @@ test('扫描器自检：window 六种形态 + 别名/解构/ClawFW 必命中，�
 
 test('消费面（AST）：本批 17 文件对已迁 ESM 键与已注销桥键零 window 访问', () => {
   const keys = [...RETIRED_BRIDGE_KEYS, 'getAgentWorkspaceState', 'updateAgentRecord', 'getPathLeaf',
-    'ensurePhProjectEntitiesLoaded', 'getPhBrowsingTarget', 'canEnterWorkspaceChat',
+    'ensurePhProjectEntitiesLoaded', 'getPhBrowsingTarget',
     'getWorkspaceSessionById', 'closeCompactMenu', 'openRepositoryPackageDetails',
     'getPhSurfaceViewProjectId', 'setPhSurfaceViewProjectId', 'getThinkingEffortOptions'];
   const offenders = [];

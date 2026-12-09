@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
-import { APP_CORE_DOMAIN, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
+import { APP_CORE_DOMAIN, hasBridgeAccessor, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
 
 const SESSION_VIEW_STORAGE = 'public/src/modules/session-view-storage.js';
 const OVERVIEW_DATA = 'public/src/modules/overview-data.js';
@@ -33,6 +33,17 @@ const STORAGE_KEYS = [
   'currentTodoPlan',
   'currentTodoPlanSignature',
 ];
+
+/** 纯模块状态的 6 键：初值在 owner 声明里，窗口上没有产品桥访问器。 */
+const REMOVED_KEYS = [
+  'currentMessages',
+  'currentInputRequests',
+  'toolRenderConfigs',
+  'TOOL_NAMES',
+  'currentOverviewSnapshot',
+  'currentTodoPlan',
+];
+
 
 /** vendor markdown 解析器 / 高亮库最小等价桩（markdown-utils 求值期取用）。 */
 const VENDOR_STUBS = {
@@ -53,13 +64,16 @@ function loadClassicBootstrap(sandbox) {
 test('real session patch preserves early data through claim and rejects stale commits afterward', async () => {
   await withP2EsmCase({ classic: loadClassicBootstrap, globals: VENDOR_STUBS }, async (c) => {
     c.read("currentRuntimeAgentId = 'runtime-a'; focusedAgentId = 'agent-a'; currentRuntimeConnected = true;");
+    // 提交边界不再上桥：把真实模块导出注入沙箱供 classic 驱动串调用。
+    const commitHost = await c.load('public/src/modules/session-view-commit-host.js');
+    c.expose('commitSessionViewPatch', commitHost.commitSessionViewPatch);
+    const storage = await c.load(SESSION_VIEW_STORAGE);
     const messages = [{ role: 'user', content: 'before claim' }];
     c.window.earlyMessages = messages;
-    // 认领前的真实 classic 写入：applySessionViewPatch 落进哑存储
+    // 真实 classic 提交器写入：applySessionViewPatch 走 session-view-state 的
+    // setCurrentMessages（具名 import 的活绑定），落到本域 owner。
     c.read('applySessionViewPatch({ messages: earlyMessages });');
-
-    const storage = await c.load(SESSION_VIEW_STORAGE);
-    assert.strictEqual(storage.currentMessages, messages, 'claim absorbs the pre-claim transcript by reference');
+    assert.strictEqual(storage.currentMessages, messages, 'patch 按引用写入 owner');
 
     const token = c.read('captureSessionViewToken()');
     c.window.oldToken = token;
@@ -74,96 +88,85 @@ test('real session patch preserves early data through claim and rejects stale co
   });
 });
 
-test('session-view-storage claim absorbs pre-claim values without copying or losing references', async () => {
+test('session-view-storage 纯模块状态键的初值写在 owner 声明里，且登记为导出名', async () => {
+  // 这 6 个键不在桥上，没有认领相位。要钉的事实有两条：
+  //   1. 初值来自 owner 声明，类型与生产约定一致；
+  //   2. 它们仍是活绑定导出，模块内的 setter 与外部读的是同一个槽。
   await withP2EsmCase({ classic: loadClassicBootstrap, globals: VENDOR_STUBS }, async (c) => {
-    // 认领前的 classic 写方：整体替换两个引用型状态
-    const beforeClaimMessages = [{ role: 'user', content: 'written before claim' }];
-    const beforeClaimInputRequests = [{ id: 'written-before-claim' }];
-    c.window.beforeClaimMessages = beforeClaimMessages;
-    c.window.beforeClaimInputRequests = beforeClaimInputRequests;
-    c.read('currentMessages = beforeClaimMessages; currentInputRequests = beforeClaimInputRequests;');
-
-    // 认领前经真实 window 访问器读到的全部值（含 app-core 的初值对象）
-    const before = {};
-    for (const key of STORAGE_KEYS) before[key] = c.window[key];
-
     const storage = await c.load(SESSION_VIEW_STORAGE);
-    for (const key of STORAGE_KEYS) {
-      assert.strictEqual(storage[key], before[key], `${key} keeps its pre-claim reference/value`);
-      assert.strictEqual(c.window[key], before[key], `${key} window accessor reads the claimed value`);
-    }
-    assert.strictEqual(storage.currentMessages, beforeClaimMessages);
-    assert.strictEqual(storage.currentInputRequests, beforeClaimInputRequests);
 
-    storage.currentMessages.push({ role: 'assistant', content: 'in-place mutation' });
-    assert.strictEqual(c.window.currentMessages, storage.currentMessages);
-    assert.equal(c.window.currentMessages[1].content, 'in-place mutation');
-    assert.strictEqual(beforeClaimMessages[1].content, 'in-place mutation', 'no copy was made at claim time');
+    for (const key of REMOVED_KEYS) {
+      assert.ok(Object.prototype.hasOwnProperty.call(storage, key), `${key} 仍是导出名`);
+      assert.equal(hasBridgeAccessor(c.window, key), false, `${key} 不再经 defineKey 注册`);
+    }
+    assert.deepEqual(storage.currentMessages, []);
+    assert.deepEqual(storage.currentInputRequests, []);
+    assert.deepEqual(storage.toolRenderConfigs, {});
+    assert.deepEqual(storage.TOOL_NAMES, {});
+    assert.equal(storage.currentOverviewSnapshot.updatedAt, 0);
+    assert.equal(storage.currentOverviewSnapshot.context.messageCount, 0);
+    assert.equal(storage.currentOverviewSnapshot.usageStats.totalUsage.totalTokens, 0);
+    assert.equal(storage.currentTodoPlan.feature, 'todo');
+    assert.deepEqual(Array.from(storage.currentTodoPlan.tasks), []);
+    assert.equal(storage.currentTodoPlan.summary.total, 0);
+
+    // setter 与导出读同一槽；不做复制（引用原样保存，与原「吸收不复制」语义一致）。
+    const messages = [{ role: 'user', content: 'written after bridge removal' }];
+    storage.setCurrentMessages(messages);
+    assert.strictEqual(storage.currentMessages, messages);
+    messages.push({ role: 'assistant', content: 'in-place mutation' });
+    assert.equal(storage.currentMessages[1].content, 'in-place mutation', '没有在写入时复制');
   });
 });
 
-test('session-view-storage named live bindings and classic accessors stay bidirectional after claim', async () => {
+test('session-view-storage 纯模块状态键只经模块读写，不产生 window 镜像', async () => {
+  // 要钉的事实：真实 classic 提交器（经具名 import）与 ESM setter 写的是同一槽，
+  // 且都不在 window 上造镜像。
   await withP2EsmCase({ classic: loadClassicBootstrap, globals: VENDOR_STUBS }, async (c) => {
     const storage = await c.load(SESSION_VIEW_STORAGE);
 
     const classicMessages = [{ role: 'user', content: 'classic replacement' }];
     c.window.classicMessages = classicMessages;
-    c.read('currentMessages = classicMessages;');
-    assert.strictEqual(storage.currentMessages, classicMessages);
+    c.read('applySessionViewPatch({ messages: classicMessages });');
+    assert.strictEqual(storage.currentMessages, classicMessages, 'classic 提交器写到 owner');
 
     const esmInputRequests = [{ id: 'esm replacement' }];
     storage.setCurrentInputRequests(esmInputRequests);
-    assert.strictEqual(c.window.currentInputRequests, esmInputRequests);
     assert.strictEqual(storage.currentInputRequests, esmInputRequests);
 
     for (const key of STORAGE_KEYS) {
       assert.ok(Object.prototype.hasOwnProperty.call(storage, key), `${key} is a named export`);
+    }
+    for (const key of REMOVED_KEYS) {
+      assert.equal(hasBridgeAccessor(c.window, key), false, `${key} 没有 window 镜像`);
     }
   });
 });
 
 test('storage bridge and real setters keep overview/todo snapshot-signature pairs across claim', async () => {
   await withP2EsmCase({ classic: loadClassicBootstrap, globals: VENDOR_STUBS }, async (c) => {
-    // ── 认领前：经 app-core 已注册的窗口访问器写入**非空**快照与签名 ──
-    // hook / overview 此刻还没有 ESM owner，访问器落在哑存储；认领必须按引用
-    // 吸收这些真实值（只吸收默认空值证明不了吸收语义）。
+    // ── 初始相：hook 与两个签名仍在桥上，初始值来自 app-core 注册行；overview /
+    //    todo 两个快照的初值来自 owner 声明（空快照）。
     const seed = {};
     c.window.__seed = seed;
     c.read(`
-      __seed.hook = { lifecycleOrder: ['CallStart'], features: [{ name: 'before-claim-hook', tools: [] }], hooks: [] };
-      __seed.hookSignature = 'hook-before-claim';
-      __seed.overview = { updatedAt: 11, modelName: 'model-before-claim', context: { messageCount: 4 } };
-      __seed.overviewSignature = 'overview-before-claim';
+      __seed.hook = { lifecycleOrder: ['CallStart'], features: [{ name: 'initial-hook', tools: [] }], hooks: [] };
+      __seed.hookSignature = 'hook-initial';
+      __seed.overviewSignature = 'overview-initial';
       currentHookInspector = __seed.hook;
       currentHookInspectorSignature = __seed.hookSignature;
-      currentOverviewSnapshot = __seed.overview;
       currentOverviewSignature = __seed.overviewSignature;
     `);
-    // todo 的「快照 + 签名」成对值：认领前无 owner，直接写真实桥访问器（todo-plan
-    // 已迁 ESM，其 setter 依赖本域 owner，不能在本相位使用）。
-    c.read(`
-      __seed.todo = { feature: 'todo', tasks: [{ id: 'before-claim-todo', status: 'pending' }] };
-      currentTodoPlan = __seed.todo;
-      currentTodoPlanSignature = 'todo-before-claim';
-    `);
 
-    const beforeClaim = {
+    const initial = {
       hook: seed.hook,
       hookSignature: seed.hookSignature,
-      overview: seed.overview,
       overviewSignature: seed.overviewSignature,
-      todo: seed.todo,
-      todoSignature: 'todo-before-claim',
     };
-    // 认领前访问器读回的就是刚写入的引用/值（哑存储承接，未被任何 owner 认领）。
-    assert.strictEqual(c.window.currentHookInspector, beforeClaim.hook);
-    assert.strictEqual(c.window.currentOverviewSnapshot, beforeClaim.overview);
-    assert.equal(c.window.currentHookInspectorSignature, 'hook-before-claim');
-    assert.equal(c.window.currentOverviewSignature, 'overview-before-claim');
-    assert.equal(beforeClaim.hook.features[0].name, 'before-claim-hook');
-    assert.equal(beforeClaim.overview.modelName, 'model-before-claim');
-    assert.equal(beforeClaim.todo.tasks[0].id, 'before-claim-todo');
-    assert.ok(beforeClaim.todoSignature, 'the classic setter computed a signature pre-claim');
+    assert.strictEqual(c.window.currentHookInspector, initial.hook);
+    assert.equal(c.window.currentHookInspectorSignature, 'hook-initial');
+    assert.equal(c.window.currentOverviewSignature, 'overview-initial');
+    assert.equal(initial.hook.features[0].name, 'initial-hook');
 
     const storage = await c.load(SESSION_VIEW_STORAGE);
     const overviewData = await c.load(OVERVIEW_DATA);
@@ -171,22 +174,26 @@ test('storage bridge and real setters keep overview/todo snapshot-signature pair
     // markdown-utils / domRefs 宿主已由 classic 相提供。
     await c.load('public/src/modules/todo-plan.js');
 
-    assert.strictEqual(storage.currentHookInspector, beforeClaim.hook);
-    assert.equal(storage.currentHookInspectorSignature, beforeClaim.hookSignature);
-    assert.strictEqual(storage.currentOverviewSnapshot, beforeClaim.overview);
-    assert.equal(storage.currentOverviewSignature, beforeClaim.overviewSignature);
-    assert.strictEqual(storage.currentTodoPlan, beforeClaim.todo);
-    assert.equal(storage.currentTodoPlanSignature, beforeClaim.todoSignature);
+    // 仍上桥的 hook 与签名：认领吸收 classic 相早写的引用/值。
+    assert.strictEqual(storage.currentHookInspector, initial.hook);
+    assert.equal(storage.currentHookInspectorSignature, initial.hookSignature);
+    assert.equal(storage.currentOverviewSignature, initial.overviewSignature);
+    // 两个快照的初值在 owner 声明里（空快照），窗口上没有产品桥访问器。
+    assert.equal(storage.currentOverviewSnapshot.updatedAt, 0);
+    assert.equal(storage.currentTodoPlan.feature, 'todo');
+    assert.equal(hasBridgeAccessor(c.window, 'currentOverviewSnapshot'), false);
+    assert.equal(hasBridgeAccessor(c.window, 'currentTodoPlan'), false);
+    const beforeClaim = initial;
 
-    // ── 认领后：真实 classic setter（todo-plan）与真实 ESM setter（overview-data）
-    //    都必须更新成对的两半，且 window 访问器读到同一份 ──
+    // ── 写入后：真实 classic setter（todo-plan）与真实 ESM setter（overview-data）
+    //    都必须更新成对的两半；仍上桥的签名经 window 访问器读到同一份 ──
     c.read("setCurrentTodoPlan({ tasks: [{ id: 'after-claim-todo', status: 'completed' }] });");
     overviewData.setCurrentHookInspector({ features: [{ name: 'after-claim-hook' }] });
     overviewData.setCurrentOverviewSnapshot({ updatedAt: 22, context: { messageCount: 9 } });
 
     assert.equal(storage.currentTodoPlan.tasks[0].id, 'after-claim-todo');
     assert.ok(storage.currentTodoPlanSignature);
-    assert.notEqual(storage.currentTodoPlanSignature, beforeClaim.todoSignature);
+    assert.notEqual(storage.currentTodoPlanSignature, beforeClaim.overviewSignature);
     assert.equal(c.window.currentTodoPlanSignature, storage.currentTodoPlanSignature);
 
     assert.equal(storage.currentHookInspector.features[0].name, 'after-claim-hook');

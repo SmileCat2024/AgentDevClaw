@@ -1,40 +1,30 @@
 // ESM owner for orchestration mutable slots. Existing switch/navigation
 // functions remain classic and keep using the window accessors until migrated.
+//
+// 初值分两类：currentRuntimeAgentId / _switchEpoch 仍在桥上，初值来自 app-core.js
+// 的注册行，claim 吸收 classic 相的早写；其余状态键是纯模块状态，不经桥读写，
+// 初值写在本文件的声明里。
+// _chatLoadingTimeout 更早即为 ESM 唯一持有，从未上桥。
 export let currentRuntimeAgentId;
 export let _switchEpoch;
-export let pendingSwitchTarget;
-export let pendingSwitchSerial;
-export let _navigationGuardEpoch;
-export let _pendingSessionNavigation;
-export let _chatLoadingSession;
-// 唯一 owner（桥已注销：无 classic 消费方）。初值 null 与撤桥前 defineKey 初值一致，
-// 计时句柄语义（同引用经 setChatLoadingTimeout 传入、清理后回 null）原样保留。
+export let pendingSwitchTarget = null;   // { runtimeId, serial, source, navEpoch }
+export let pendingSwitchSerial = 0;      // monotonically increasing
+export let _navigationGuardEpoch = 0;
+export let _pendingSessionNavigation = null;
+export let _chatLoadingSession = false;  // true while waiting for a just-opened session's messages to arrive
 export let _chatLoadingTimeout = null;
-export let _restoredScrollTop;
 
 window.KernelState.claim('orchestration', {
   get(key) {
     switch (key) {
       case 'currentRuntimeAgentId': return currentRuntimeAgentId;
       case '_switchEpoch': return _switchEpoch;
-      case 'pendingSwitchTarget': return pendingSwitchTarget;
-      case 'pendingSwitchSerial': return pendingSwitchSerial;
-      case '_navigationGuardEpoch': return _navigationGuardEpoch;
-      case '_pendingSessionNavigation': return _pendingSessionNavigation;
-      case '_chatLoadingSession': return _chatLoadingSession;
-      case '_restoredScrollTop': return _restoredScrollTop;
     }
   },
   set(key, value) {
     switch (key) {
       case 'currentRuntimeAgentId': currentRuntimeAgentId = value; break;
       case '_switchEpoch': _switchEpoch = value; break;
-      case 'pendingSwitchTarget': pendingSwitchTarget = value; break;
-      case 'pendingSwitchSerial': pendingSwitchSerial = value; break;
-      case '_navigationGuardEpoch': _navigationGuardEpoch = value; break;
-      case '_pendingSessionNavigation': _pendingSessionNavigation = value; break;
-      case '_chatLoadingSession': _chatLoadingSession = value; break;
-      case '_restoredScrollTop': _restoredScrollTop = value; break;
     }
   },
 });
@@ -47,4 +37,3 @@ export const setNavigationGuardEpoch = (value) => { _navigationGuardEpoch = valu
 export const setPendingSessionNavigation = (value) => { _pendingSessionNavigation = value; };
 export const setChatLoadingSession = (value) => { _chatLoadingSession = value; };
 export const setChatLoadingTimeout = (value) => { _chatLoadingTimeout = value; };
-export const setRestoredScrollTop = (value) => { _restoredScrollTop = value; };

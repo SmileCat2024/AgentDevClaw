@@ -315,7 +315,7 @@ test('时序证据与兼容桥面：classic 相零触达，模块执行后逐键
     // 桥键与命名导出同源、不可枚举（与顶层 let 语义一致）
     const bridged = [
       [data, 'getPathLeaf'], [data, 'getAgentWorkspaceState'], [data, 'updateAgentRecord'],
-      [data, 'canEnterWorkspaceChat'], [data, 'resolveSidebarChildProjectGroup'],
+      [data, 'resolveSidebarChildProjectGroup'],
       [actions, 'phSwitchProject'],
       [actions, 'phLoadProjectSessions'], [actions, 'phSetupLoadMoreAutoScroll'],
     ];
@@ -347,6 +347,8 @@ test('时序证据与兼容桥面：classic 相零触达，模块执行后逐键
       [actions, 'phLoadMoreSessions'], [actions, 'phToggleModelSlot'],
       [move, 'phSessionMoveReset'], [move, 'phToggleSessionSelection'],
       [move, 'phOpenSessionMoveDialog'], [move, 'phSessionMoveSyncScope'],
+      // canEnterWorkspaceChat 的消费方（app-ui / workspace-blocks）已改具名 import
+      [data, 'canEnterWorkspaceChat'],
     ];
     for (const [mod, key] of withdrawn) {
       assert.equal(typeof mod[key], 'function', `${key} 仍是命名导出`);
@@ -537,11 +539,11 @@ test('ph-session-list：搜索状态机、stale 拒绝与真实 context-menu 关
       dataset: { searchAgentId: 'programming-helper', searchDirectory: '/w/alpha' },
     }));
 
-    // classic 写方（app-core 词法状态）与模块读方同源
-    c.read("phSearchQuery = 'seeded'");
+    // 写方（app-core 的 phSession 宿主面）与模块读方同源
+    c.window.createP2BootstrapPhSessionHost().phSearchQuery = 'seeded';
     assert.equal(phSession.phSessionUi.phSearchQuery, 'seeded');
 
-    // 输入经 phSessionUi 转发 + 防抖句柄落在 classic 状态上
+    // 输入经 phSessionUi 转发 + 防抖句柄落在 app-core 的状态上
     list.phOnSearchInput('needle');
     assert.equal(phSession.phSessionUi.phSearchQuery, 'needle');
     assert.ok(phSession.phSessionUi._phSearchTimer, '防抖句柄交给 app-core owner');
@@ -564,9 +566,9 @@ test('ph-session-list：搜索状态机、stale 拒绝与真实 context-menu 关
     assert.equal(list._phSearch.expanded.has('s2'), true);
 
     // stale 负例：两次请求，先发的旧响应回来后不得覆盖新结果
-    c.read("phSearchQuery = 'alpha'");
+    c.window.createP2BootstrapPhSessionHost().phSearchQuery = 'alpha';
     list.phSearchRetry();
-    c.read("phSearchQuery = 'beta'");
+    c.window.createP2BootstrapPhSessionHost().phSearchQuery = 'beta';
     list.phSearchRetry();
     assert.equal(searchCalls.length, 2, '两次真实检索请求');
     assert.match(searchCalls[1].url, /q=beta/);
@@ -581,14 +583,19 @@ test('ph-session-list：搜索状态机、stale 拒绝与真实 context-menu 关
     // DOM 引用已迁 dom-refs（P4 T1）：菜单元素取该域的同一批引用（context-menu
     // 模块内的 import 与这里同一个模块实例）。
     const dom = await c.load('public/src/modules/dom-refs.js');
-    c.read("contextMenuAgentId = 'programming-helper'; contextMenuCompactAction = 'archive'; contextMenuProjectAgentId = 'programming-helper';");
+    Object.assign(c.window.createP2BootstrapContextMenuHost(), {
+      contextMenuAgentId: 'programming-helper',
+      contextMenuCompactAction: 'archive',
+      contextMenuProjectAgentId: 'programming-helper',
+    });
     dom.domRefs.agentContextMenu.classList.add('open');
     dom.domRefs.compactContextMenu.classList.add('open');
     dom.domRefs.projectContextMenu.classList.add('open');
     list.phShowSessionCtxMenu({ stopPropagation() {} }, makeElement('more'), 'programming-helper', 's-dir-1', 'main');
-    assert.equal(c.read('contextMenuAgentId'), null);
-    assert.equal(c.read('contextMenuCompactAction'), null);
-    assert.equal(c.read('contextMenuProjectAgentId'), null);
+    const contextMenu = c.window.createP2BootstrapContextMenuHost();
+    assert.equal(contextMenu.contextMenuAgentId, null);
+    assert.equal(contextMenu.contextMenuCompactAction, null);
+    assert.equal(contextMenu.contextMenuProjectAgentId, null);
     assert.equal(dom.domRefs.agentContextMenu.classList.contains('open'), false);
     assert.equal(dom.domRefs.compactContextMenu.classList.contains('open'), false);
     assert.equal(dom.domRefs.projectContextMenu.classList.contains('open'), false);
@@ -603,8 +610,9 @@ test('ph-search-locate：prepare 捕获后 back 走真实 workspace-surface 宿�
     const locate = await c.load(MODULES.locate);
     const list = await c.load(MODULES.list);
 
-    // prepare：搜索列表滚动位置写进共享的 _phSearch
-    c.read('container.scrollTop = 42');
+    // prepare：搜索列表滚动位置写进共享的 _phSearch（容器取自 dom-refs 的同一节点）
+    const domRefs = await c.load('public/src/modules/dom-refs.js');
+    domRefs.domRefs.container.scrollTop = 42;
     locate.phSearchLocatePrepare({ sessionId: 's1', messageIndex: 3 });
     assert.equal(list._phSearch.homeScrollTop, 42);
 

@@ -783,14 +783,4 @@ function renderGatewayOverlay() {
 }
 
 export { openMcpGateway };
-
-// —— 桥接期兼容面（kernel-state 访问器桥）——
-// classic 消费方 app-ui.js 的设置菜单条目（settings-flyout-mcp-gateway 的 click
-// 回调内 `typeof openMcpGateway === 'function'` 后调用，classic 相无触达点）。
-// 收敛条件：app-ui 迁移后改 import 并注销本键。
-const bridgeApi = { openMcpGateway };
-window.KernelState.defineKey('mcp-gateway-ui', 'openMcpGateway', openMcpGateway);
-window.KernelState.claim('mcp-gateway-ui', {
-  get: (key) => bridgeApi[key],
-  set: (key, value) => { bridgeApi[key] = value; },
-});
+// openMcpGateway 的消费方是 app-ui 设置菜单条目的具名 import，不经桥。

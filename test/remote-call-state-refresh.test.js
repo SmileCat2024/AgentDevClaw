@@ -103,9 +103,12 @@ function withCallStateSandbox({ catalogResponses, notifications = {}, agents = [
   }, async (c) => {
     // 侧栏域就位后清一次挂起容器（runtime-status 的模块私有 Map，同一引用）。
     c.window.__esmDomain.runtimeStatus._agentSuspended.clear();
-    // call 活动容器由 app-core（P4 T5 起 ESM）持有：桥键按引用交出同一份容器。
-    agentCallActive = c.read('_agentCallActive');
-    c.read('_agentCallActive.clear(); _interruptSuppression.clear(); _recentlyFinishedRuntimes.clear();');
+    // call 活动容器是 app-core 的模块导出（引擎与断言读同一份引用）。
+    const appCore = c.window.__esmDomain.appCore;
+    agentCallActive = appCore._agentCallActive;
+    appCore._agentCallActive.clear();
+    appCore._interruptSuppression.clear();
+    appCore._recentlyFinishedRuntimes.clear();
     const rc = await c.load(REMOTE_CONNECTIONS);
     return fn({
       ctx: c,
@@ -116,7 +119,7 @@ function withCallStateSandbox({ catalogResponses, notifications = {}, agents = [
       refreshCatalog: () => rc.refreshRemoteCatalog(),
       refreshCallStates: (localAgents, options = { force: true }) =>
         c.read('refreshAgentCallStates')(localAgents, options),
-      renderSignature: () => c.read('getAgentListRenderSignature')(),
+      renderSignature: () => c.window.__esmDomain.sidebarRender.getAgentListRenderSignature(),
     });
   });
 }

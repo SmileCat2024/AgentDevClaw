@@ -2,13 +2,11 @@
  * p2-input-action-tail.test.js — 输入面动作域（input-actions）收尾契约。
  *
  * 覆盖 frontend-input-convergence / frontend-rollback-* 之外的尾段语义：
- *   1. `autoResize` 桥键：classic 裸调与模块导出同一实现；classic 侧整体替换后
- *      裸调命中替换实现（原顶层 function 声明的语义）。
- *   2. `newIdempotencyKey` **不注册桥键**：同名 classic 顶层函数声明（app-main）
+ *   1. `newIdempotencyKey` **不注册桥键**：同名 classic 顶层函数声明（app-main）
  *      在 window 上是不可配置属性，再 defineKey 会抛错；模块只导出函数值。
- *   3. 提交失败语义：HTTP 非 ok → 失败 toast 且**不做**乐观清空、不触发 poll；
+ *   2. 提交失败语义：HTTP 非 ok → 失败 toast 且**不做**乐观清空、不触发 poll；
  *      网络异常 → 失败 toast + 既有 console.error 文案。
- *   4. 迟到提交（A→B→A）：token 代次已推进，成功响应不得清掉新会话的 lease。
+ *   3. 迟到提交（A→B→A）：token 代次已推进，成功响应不得清掉新会话的 lease。
  *
  * 加载路线：`withP2EsmCase` 真实 import + 真实 classic 会话视图（token / patch
  * 语义不走测试开关）。桥键按生产协议在 classic 相注册（app-core / i18n 的角色）。
@@ -23,15 +21,9 @@ import { prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
 const INPUT_ACTIONS = 'public/src/modules/input-actions.js';
 
 const BRIDGE_PRELUDE = `
-  window.KernelState.defineKey('session-view-storage', 'currentMessages', []);
-  window.KernelState.defineKey('session-view-storage', 'currentInputRequests', []);
-  window.KernelState.defineKey('session-view-storage', 'toolRenderConfigs', {});
-  window.KernelState.defineKey('session-view-storage', 'TOOL_NAMES', {});
   window.KernelState.defineKey('session-view-storage', 'currentHookInspector', {});
   window.KernelState.defineKey('session-view-storage', 'currentHookInspectorSignature', '');
-  window.KernelState.defineKey('session-view-storage', 'currentOverviewSnapshot', {});
   window.KernelState.defineKey('session-view-storage', 'currentOverviewSignature', '');
-  window.KernelState.defineKey('session-view-storage', 'currentTodoPlan', {});
   window.KernelState.defineKey('session-view-storage', 'currentTodoPlanSignature', '');
   window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
   window.KernelState.defineKey('orchestration', '_switchEpoch', 0);
@@ -106,32 +98,6 @@ async function withActions(harness, fn) {
     return fn({ c, state, actions });
   });
 }
-
-describe('autoResize bridge key', () => {
-  it('classic 裸调与模块导出是同一实现，classic 整体替换后生效', async () => {
-    await withActions(createHarness(), ({ c, actions }) => {
-      assert.equal(typeof actions.autoResize, 'function');
-      assert.equal(c.read('typeof autoResize'), 'function', 'classic 裸标识符经桥解析');
-      assert.equal(c.read('autoResize === window.autoResize'), true);
-
-      // 真实行为：高度 = min(scrollHeight, 200)
-      const el = c.document.createElement('textarea');
-      el.scrollHeight = 320;
-      actions.autoResize(el);
-      assert.equal(el.style.height, '200px', '超过上限时钳到 200px');
-      el.scrollHeight = 48;
-      actions.autoResize(el);
-      assert.equal(el.style.height, '48px');
-
-      // classic 侧整体替换（诊断 / 测试接管的既有语义）：裸调命中替换实现
-      c.read('autoResize = (el) => { el.style.height = "taken-over"; }');
-      const other = c.document.createElement('textarea');
-      other.scrollHeight = 10;
-      c.window.autoResize(other);
-      assert.equal(other.style.height, 'taken-over', '桥键转发到替换后的实现');
-    });
-  });
-});
 
 describe('newIdempotencyKey stays off the bridge', () => {
   it('模块导出可用的幂等键，但 window 上没有该桥键', async () => {

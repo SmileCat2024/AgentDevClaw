@@ -37,14 +37,18 @@ try {
   await page.addScriptTag({ content: await fs.readFile('public/src/modules/claw-host.js', 'utf8') });
   await page.addScriptTag({ content: await fs.readFile('public/src/modules/right-panel-registry.js', 'utf8') });
   await page.addScriptTag({ content: await fs.readFile('public/src/modules/action-dispatcher.js', 'utf8') });
-  for (const name of ['i18n', 'app-core', 'modules/markdown-bootstrap', 'modules/todo-plan']) {
-    await page.addScriptTag({ content: await fs.readFile(`public/src/${name}.js`, 'utf8') });
+  // i18n / app-core / todo-plan / debug-panel-host 均已迁 ESM，按真实模块 URL 走
+  // 真实 import 图（顺序即求值序：app-core 的 46 条跨域 defineKey 要先于其它域
+  // 的 claim）。markdown-bootstrap 已并入 markdown-utils（7f4c2e63），随 todo-plan
+  // 的静态 import 边一并求值，不再单独装载。
+  const importModule = (url) => page.evaluate((specifier) => import(specifier), url);
+  for (const name of ['/src/i18n.js', '/src/app-core.js', '/src/modules/todo-plan.js']) {
+    await importModule(`http://claw.test${name}`);
   }
-  await page.addScriptTag({ type: 'module', url: 'http://claw.test/src/modules/markdown-utils.js' });
   await page.evaluate(() => {
     window.ClawPanels.register('plan', { title: '计划', render: () => renderPlanPanel() });
   });
-  await page.addScriptTag({ content: await fs.readFile('public/src/modules/debug-panel-host.js', 'utf8') });
+  await importModule('http://claw.test/src/modules/debug-panel-host.js');
   const tasks = [
     ...Array.from({ length: 6 }, (_, i) => ({ id: String(i + 1), subject: `已完成的准备工作 ${i + 1}`, description: `准备工作 ${i + 1} 的详细记录`, status: 'completed' })),
     { id: '7', subject: '统一计划面板的控件与视觉层次', description: '复用 Claw 现有控件，整理间距和状态呈现。\n检查深浅主题与窄面板。', status: 'in_progress' },

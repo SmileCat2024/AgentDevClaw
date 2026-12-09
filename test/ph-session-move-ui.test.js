@@ -546,7 +546,7 @@ describe('移动 — 请求与响应', () => {
 
   it('成功：切片重拉（同归属）+ loadAgents 侧栏重投影 + 搜索 retry（有查询时）', async () => {
     await withMoveCase({ entities: ENTITIES, sessionsMeta: DIR_SLICE(['s1']) }, async (s) => {
-      s.c.read('phSearchQuery = "needle"');
+      s.c.window.createP2BootstrapPhSessionHost().phSearchQuery = 'needle';
       await openMoveForSelection(s);
       const job = s.moveDialog.form.listeners.submit[0]({ preventDefault() {} });
       await flush();

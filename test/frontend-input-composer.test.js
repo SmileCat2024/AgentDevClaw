@@ -299,12 +299,8 @@ function buildInputGlobals(doc, state, getRuntimeAgentId) {
     currentLanguage: 'zh',
     currentRuntimeAgentId: 'agent-1',
     readOnlyMode: false,
-    // 回退 / 压缩域状态键（P4 T2）：注册壳 rollback-dialog.js 在用例体首段真实
-    // import（defineKey + owner claim），不再由夹具以同名全局播种。
-    _rollbackDialogOpen: false,
-    _partialCompactInFlight: false,
-    _partialCompactRuntimeId: null,
-    _compactTimerInterval: null,
+    // 回退 / 压缩域状态：owner 是 p2-w2-3b-rollback-domain（零桥键），测试基座的
+    // 状态域通道在 owner 进图后把同名属性接成模块读写代理，夹具不再播种。
     currentInputRequests: state.requests,
     // 语音域（默认无录音）
     _voiceRecording: false,
@@ -480,12 +476,11 @@ function withInputEsmCase(options, fn) {
       sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
       sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', 'agent-1');
       sandbox.KernelState.defineKey('orchestration', '_switchEpoch', 0);
-      // 只读态与会话视图快照同样是「classic 相注册真初值 → ESM owner 认领」
-      // （生产由 app-core 注册）：用例里 ctx.readOnlyMode = true 仍按 window 写方
-      // 语义经访问器落到 agent-store owner，输入面模式判定读到同一份状态。
+      // 只读态仍是桥键（生产由 app-core 注册）：用例里 ctx.readOnlyMode = true 按
+      // window 写方语义经访问器落到 agent-store owner。会话视图的两个键的真源是
+      // session-view-storage 模块（初值在它的声明里），用例只按裸名读写，由基座
+      // 在 owner 进图后接上访问器。
       sandbox.KernelState.defineKey('agent-store', 'readOnlyMode', false);
-      sandbox.KernelState.defineKey('session-view-storage', 'currentMessages', []);
-      sandbox.KernelState.defineKey('session-view-storage', 'currentInputRequests', []);
       // ESM 图内的模块装载期注册动作处理器（window.ClawFW.actions）。
       sandbox.loadSource('public/src/modules/action-dispatcher.js');
       loadInputSurfaceModeEntry(sandbox);
@@ -530,10 +525,10 @@ function withInputEsmCase(options, fn) {
       ...(typeof globals === 'function' ? globals(state) : globals),
     }).filter(([, value]) => value !== undefined)),
   }, async (c) => {
-    // 输入面渲染器已迁 ESM（P4 T2）：回退 / 压缩域注册壳先求值（状态键 window
-    // 访问器 + owner claim），再真实 import 渲染入口。渲染入口经 c.expose 注入
-    // 沙箱，让用例的经典驱动面（ctx.run）与生产入口名一致。
-    await c.load('public/src/modules/rollback-dialog.js');
+    // 回退 / 压缩域状态 owner（零桥键）：先入图，测试基座随即把状态键接成模块读写
+    // 代理；渲染入口经 c.expose 注入沙箱，让用例的经典驱动面（ctx.run）与生产入口名
+    // 一致。
+    await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');
     // 输入面实现（P4 输入面批次起是 ESM）：composer 组件 + 常驻输入组件的桥键
     // （模式判定 / 草稿 / 渲染入口）必须先于渲染入口的调用就位。
     await c.load('public/src/modules/persistent-input.js');

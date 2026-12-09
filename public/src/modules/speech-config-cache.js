@@ -1,6 +1,6 @@
 /**
  * speech-config-cache.js — 「语音识别模型配置」缓存的 owner 模块。
- * ESM（P2 消费方批次 7）：命名导出 + 受控桥。
+ * ESM（P2 消费方批次 7）：全部入口为命名导出，经 import 消费。
  *
  * 物理状态是模块私有（`speechModelConfig` / `speechPresets`）：原
  * window.ClawFW._speechModelConfig / _speechPresets 两个袋键已撤除，
@@ -64,12 +64,4 @@ export {
   ensureClawSpeechModelConfig,
 };
 
-// —— 桥接期兼容面（kernel-state 访问器桥）——
-// 只有 ensureClawSpeechModelConfig 仍有 window 调用方：voice-input.js 在录音开始时取配置。
-// 改为具名 import 后可注销该桥键。
-const bridgeApi = { ensureClawSpeechModelConfig };
-window.KernelState.defineKey('speech-config-cache', 'ensureClawSpeechModelConfig', ensureClawSpeechModelConfig);
-window.KernelState.claim('speech-config-cache', {
-  get: (key) => bridgeApi[key],
-  set: (key, value) => { bridgeApi[key] = value; },
-});
+// 唯一消费方 voice-input.js 经具名 import 取用，不在 window 上注册。

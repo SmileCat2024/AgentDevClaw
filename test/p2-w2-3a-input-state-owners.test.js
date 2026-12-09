@@ -160,42 +160,45 @@ test('排队投影状态：模块相注册初值落入 owner → 双向转发', 
     // 注册行随实现模块在模块相执行（import owner 使 claim 在先，走认领后补注册）
     await c.load(PERSISTENT_INPUT);
 
-    // classic 裸标识符读到的就是 owner 的初值
-    assert.equal(c.read('typeof _pendingQueuedCount'), 'number');
-    assert.equal(c.read('_pendingQueuedCount'), 0);
-    assert.deepEqual(JSON.parse(c.read('JSON.stringify(_queuedTexts)')), []);
-    assert.equal(c.read('_localQueuedInputPending'), false);
-    assert.equal(c.read('_queuedProjectionRuntimeId'), null);
-
-    // classic 写 → owner 状态（同一份，不经哑存储中转）
-    c.read('_queuedTexts = ["first"]; _pendingQueuedCount = 1; _localQueuedInputPending = true;');
-
+    // 状态 owner 是模块活绑定，消费方一律经具名 import 读写（不在 window 上）
     const queueState = await c.load(LEAF_QUEUE);
-    assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['first'], 'classic 写入落在 owner 活绑定上');
+    assert.equal(typeof queueState.pendingQueuedCount, 'number');
+    assert.equal(queueState.pendingQueuedCount, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), []);
+    assert.equal(queueState.localQueuedInputPending, false);
+    assert.equal(queueState.queuedProjectionRuntimeId, null);
+
+    // 写入方改写 → 活绑定立刻反映（同一份状态，不经哑存储中转）
+    queueState.setQueuedTexts(['first']);
+    queueState.setPendingQueuedCount(1);
+    queueState.setLocalQueuedInputPending(true);
+    assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['first']);
     assert.equal(queueState.pendingQueuedCount, 1);
     assert.equal(queueState.localQueuedInputPending, true);
 
-    // owner → classic 裸读（活绑定）
     queueState.setQueuedTexts(['second', 'third']);
     queueState.setPendingQueuedCount(2);
-    assert.equal(c.read('_queuedTexts.join("|")'), 'second|third');
-    assert.equal(c.read('_pendingQueuedCount'), 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['second', 'third']);
+    assert.equal(queueState.pendingQueuedCount, 2);
 
-    // classic 裸写 → owner 活绑定
-    c.read('_localQueuedInputPending = false; _queuedProjectionRuntimeId = "rt-a";');
+    queueState.setLocalQueuedInputPending(false);
+    queueState.setQueuedProjectionRuntimeId('rt-a');
     assert.equal(queueState.localQueuedInputPending, false);
     assert.equal(queueState.queuedProjectionRuntimeId, 'rt-a');
 
-    // 与顶层 let 一致的属性语义：不可枚举、可配置（终局撤桥需要）
-    assert.equal(c.read('Object.prototype.propertyIsEnumerable.call(window, "_queuedTexts")'), false);
-    assert.equal(c.read('Object.getOwnPropertyDescriptor(window, "_queuedTexts").configurable'), true);
+    // 这些状态键不在 window 上：读写面只有模块导出
+    for (const key of ['_pendingQueuedCount', '_queuedTexts', '_localQueuedInputPending',
+      '_lastQueueBubbleSignature', '_queuedProjectionRuntimeId']) {
+      assert.equal(c.read(`typeof window["${key}"]`), 'undefined',
+        `${key} 是输入面排队投影状态，不上桥`);
+    }
 
     // 语义 clear：只清投影内容，不动归属身份
     queueState.clearQueuedInputProjection();
-    assert.equal(c.read('_pendingQueuedCount'), 0);
-    assert.equal(c.read('_queuedTexts.length'), 0);
-    assert.equal(c.read('_localQueuedInputPending'), false);
-    assert.equal(c.read('_lastQueueBubbleSignature'), '');
+    assert.equal(queueState.pendingQueuedCount, 0);
+    assert.equal(queueState.queuedTexts.length, 0);
+    assert.equal(queueState.localQueuedInputPending, false);
+    assert.equal(queueState.lastQueueBubbleSignature, '');
     assert.equal(queueState.queuedProjectionRuntimeId, 'rt-a', 'clear 不得改动投影归属');
   });
 });
@@ -273,26 +276,26 @@ test('语音状态：_shouldPreserveVoiceInputForRender 按 owner 状态 + 会�
 test('结束时间状态：1s tick 读点与 resetCallElapsedForSwitch 经 owner 生效', async () => {
   const { options } = inputCaseOptions();
   await withP2EsmCase(options, async (c) => {
-    // 注册行随实现模块在模块相执行；1s tick 起点同相
-    await c.load(PERSISTENT_INPUT);
-    assert.equal(c.read('_lastCallFinishTime'), 0);
-    c.read('_lastCallFinishTime = 1700000000000;');
-
+    // 状态唯一 owner 是模块绑定；消费方（1s tick / runtime-status / app-ui）具名 import
+    const persistent = await c.load(PERSISTENT_INPUT);
     const elapsedState = await c.load(LEAF_CALL_ELAPSED);
+    assert.equal(elapsedState.lastCallFinishTime, 0);
+    assert.equal(c.read('typeof window._lastCallFinishTime'), 'undefined',
+      '_lastCallFinishTime 是 input-call-elapsed 域状态，不上桥');
+
+    elapsedState.setLastCallFinishTime(1700000000000);
     assert.equal(elapsedState.lastCallFinishTime, 1700000000000);
 
-    // runtime-status（classic）在 call.finish 帧的写入形状
-    c.read('_lastCallFinishTime = 1700000001234;');
+    // runtime-status 在 call.finish 帧的写入形状（setter，不经 window）
+    elapsedState.setLastCallFinishTime(1700000001234);
     assert.equal(elapsedState.lastCallFinishTime, 1700000001234);
 
-    // 真实 classic reset（会话切换）经桥归零 owner
-    c.read('resetCallElapsedForSwitch()');
+    // 真实的会话切换 reset 归零 owner
+    persistent.resetCallElapsedForSwitch();
     assert.equal(elapsedState.lastCallFinishTime, 0);
-    assert.equal(c.read('_lastCallFinishTime'), 0);
 
-    // 下一批（W2-2）直接 import 的 setter 接口
     elapsedState.setLastCallFinishTime(42);
-    assert.equal(c.read('_lastCallFinishTime'), 42);
+    assert.equal(elapsedState.lastCallFinishTime, 42);
   });
 });
 
@@ -308,25 +311,25 @@ test('队列同步的过期拒绝：写入路径只接受当前 runtime 的快�
     orchestration.setCurrentRuntimeAgentId('rt-a');
     // 当前会话：正常落地
     projection.applyQueuedInputsTexts('rt-a', ['queued-1'], 1);
-    assert.deepEqual(JSON.parse(c.read('JSON.stringify(_queuedTexts)')), ['queued-1']);
-    assert.equal(c.read('_pendingQueuedCount'), 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['queued-1']);
+    assert.equal(queueState.pendingQueuedCount, 1);
     assert.equal(queueState.queuedProjectionRuntimeId, 'rt-a');
 
     // 过期快照（用户已切走 / 事件乱序）：整条写入丢弃，不污染新会话输入面
     projection.applyQueuedInputsTexts('rt-b', ['stale'], 3);
-    assert.deepEqual(JSON.parse(c.read('JSON.stringify(_queuedTexts)')), ['queued-1']);
-    assert.equal(c.read('_pendingQueuedCount'), 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['queued-1']);
+    assert.equal(queueState.pendingQueuedCount, 1);
     assert.equal(queueState.queuedProjectionRuntimeId, 'rt-a', '过期快照不得改写投影归属');
 
     // 切到 rt-b 后，rt-a 的晚到快照同样被拒
     orchestration.setCurrentRuntimeAgentId('rt-b');
     projection.applyQueuedInputsTexts('rt-a', ['late'], 1);
-    assert.deepEqual(JSON.parse(c.read('JSON.stringify(_queuedTexts)')), ['queued-1']);
+    assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['queued-1']);
 
     // 空快照 + 无调用中 → 清本地乐观态（isRuntimeCalling 缺席按未调用处理）
     projection.applyQueuedInputsTexts('rt-b', [], 0);
-    assert.deepEqual(JSON.parse(c.read('JSON.stringify(_queuedTexts)')), []);
-    assert.equal(c.read('_localQueuedInputPending'), false);
+    assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), []);
+    assert.equal(queueState.localQueuedInputPending, false);
   });
 });
 
@@ -412,9 +415,9 @@ test('批次装载入口：整张输入面 ESM 图装载后桥域与命名导出
 
     // owner 活绑定在入口装载后仍是同一份状态（入口不建第二存储）
     const queueState = await c.load(LEAF_QUEUE);
-    c.read('_pendingQueuedCount = 7');
+    queueState.setPendingQueuedCount(7);
     assert.equal(queueState.pendingQueuedCount, 7);
     queueState.setPendingQueuedCount(8);
-    assert.equal(c.read('_pendingQueuedCount'), 8);
+    assert.equal(queueState.pendingQueuedCount, 8);
   });
 });

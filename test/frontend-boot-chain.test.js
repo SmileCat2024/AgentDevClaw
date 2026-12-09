@@ -121,7 +121,7 @@ const SIDEBAR_DOMAIN_ESM = [
 /** P4 T2 迁出的输入薄壳：classic 标签必须删除，且须经 p4-entry 可达。 */
 const INPUT_SHELL_ESM = [
   './src/modules/input-helpers.js',
-  './src/modules/rollback-dialog.js',
+  './src/modules/p2-w2-3b-rollback-domain.js',
 ];
 
 /** 调试批里已迁 ESM 的模块：不得再有 classic 标签，须经 module 入口图可达。 */
