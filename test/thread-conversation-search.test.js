@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import {
   extractSearchableMessages,
   searchThreadConversations,
@@ -160,6 +161,7 @@ async function writeCorpus(root) {
   // 已归档会话。
   await fs.writeFile(path.join(sessionsRoot, 'a', 'a-s4.json'), sessionFile([
     { role: 'user', turn: 1, content: 'archived needle note' },
+    { role: 'tool', turn: 2, toolCallId: 'c2', content: 'archived needle tool result' },
   ]));
   // 重放会话：种子段来自 handoff 账目，重放行不得参与命中。
   await fs.writeFile(path.join(sessionsRoot, 'a', 'a-s5.json'), sessionFile([
@@ -267,7 +269,7 @@ function excludedThreadIdFor(corpus, query) {
   return threadOf(corpus, agentId, sessionId).threadId || undefined;
 }
 
-test('SQLite candidate filtering returns exactly the pure-function results', async () => {
+test('SQLite candidate filtering returns exactly the pure-function results', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), CORPUS_ROOT_NAME));
   try {
     const corpus = await writeCorpus(root);
@@ -290,10 +292,43 @@ test('SQLite candidate filtering returns exactly the pure-function results', asy
       return body;
     };
 
+    // Count actual text comparisons by SQLite; keep the real route, database and query.
+    const prepare = DatabaseSync.prototype.prepare;
+    const instrumented = new WeakSet();
+    const comparedTexts = [];
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (!instrumented.has(this)) {
+        instrumented.add(this);
+        this.function('instr', (text, term) => {
+          comparedTexts.push(text);
+          return text.includes(term) ? 1 : 0;
+        });
+      }
+      return prepare.call(this, sql);
+    });
+    await call({ q: 'needle', domain: 'tooling', agentId: 'a' });
+    assert.ok(comparedTexts.includes('archived needle tool result'), 'the unfiltered search sees the archived tool text');
+    comparedTexts.length = 0;
+    const scoped = await call({ q: 'needle', domain: 'tooling', agentId: 'a', from: '2026-11-03', to: '2026-11-03' });
+    assert.equal(scoped.total, 1);
+    assert.ok(comparedTexts.includes('needle tool result 工具结果'), 'the filtered search still matches in-range tool text');
+    assert.ok(!comparedTexts.includes('archived needle tool result'), 'out-of-range tool text must not be compared');
+    comparedTexts.length = 0;
+    assert.equal((await call({ q: 'needle', domain: 'tooling', agentId: 'a', scope: 'archived' })).total, 1);
+    assert.deepEqual(comparedTexts, ['archived needle tool result'], 'only archived tool text is compared');
+    comparedTexts.length = 0;
+    assert.equal((await call({ q: 'needle', domain: 'tooling', from: '2026-11-07' })).total, 0);
+    assert.deepEqual(comparedTexts, [], 'an empty date range has no tool text to compare');
+    t.mock.restoreAll();
+    closeThreadConversationSearchStores(); // Reopen with SQLite's built-in instr for result equivalence.
+
     const queries = [
       { q: 'alpha needle', domain: 'conversation' },
       { q: 'needle', domain: 'conversation' },
       { q: 'needle', domain: 'tooling' },
+      { q: 'needle', domain: 'tooling', scope: 'archived', from: '2026-11-04', to: '2026-11-04' },
+      { q: 'needle', domain: 'tooling', from: '2026-11-03T18:00:00+08:00', to: '2026-11-06', limit: '1', offset: '1' },
+      { q: 'alpha needle hit', domain: 'conversation', from: '2026-11-01', to: '2026-11-02' },
       { q: 'NEEDLE', domain: 'conversation' },
       { q: '中文检索', domain: 'conversation' },
       { q: 'needle,with', domain: 'conversation' },

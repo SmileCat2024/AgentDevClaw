@@ -5,8 +5,8 @@
  * 序列化写回；本模块把索引搬进每个 agent 一个 `thread-conversation-search.db`，
  * 按会话增量更新，搜索只做候选筛选——结果判定仍由路由文件里的纯函数负责。
  *
- * 候选筛选是逐行匹配：对该搜索域的全部行做 `instr(text_lower, ?) > 0`（多词
- * 逐词 AND）。SQL 只负责不漏候选行，最终结果仍由纯函数判定。
+ * 候选筛选用 `instr(text_lower, ?) > 0` 做多词 AND；范围足够窄时，先用
+ * 会话 ID 索引限制消息行。最终结果仍由纯函数判定。
  *
  * 索引内容只从会话文件建立。旧版 JSON 索引（`thread-conversation-search.json`）
  * 不读取、不写入、不改名：它在旧实现下就被字符预算永久截断（工具结果行整批
@@ -734,23 +734,26 @@ function decodeKind(value) {
 }
 
 /**
- * 候选筛选：对该搜索域的全部行做逐词 `instr(text_lower, ?) > 0`，与纯函数的
- * `lower.includes(term)` 是同一个判定。SQL 只保证不漏候选行，结果由纯函数判定。
+ * 候选筛选：逐词 `instr(text_lower, ?) > 0`，与纯函数的 `lower.includes(term)`
+ * 同口径。`scopedSids` 非 null 时，先经现有 sid 索引取限定会话的消息行。
  *
  * 只取行标识与排序键，正文留到最后按 rowid 回表取：把 `text` 一起选出来会
  * 让几万条候选行的正文全部过一遍 JS 字符串（实测工具域宽泛词从约 0.3 秒涨到
  * 1 秒以上），而后面每线程只保留 12 行，绝大多数正文根本用不到。
  *
- * SQL 本身失败（库页损坏等）时退回 JS 全表扫描：结果仍然正确，只慢一些。
+ * SQL 匹配失败时，保留同一会话范围，用 JS 匹配正文。
  */
-function selectCandidateRowIds(store, table, terms) {
-  if (!terms.length) return [];
-  const where = terms.map(() => 'instr(text_lower, ?) > 0').join(' AND ');
+function selectCandidateRowIds(store, table, terms, scopedSids) {
+  if (!terms.length || scopedSids?.length === 0) return [];
+  // 单个 JSON 参数不受会话数量对应的 SQLite 绑定参数上限影响。
+  const scope = scopedSids === null ? '' : 'sid IN (SELECT value FROM json_each(?))';
+  const scopeParams = scopedSids === null ? [] : [JSON.stringify(scopedSids)];
+  const where = [scope, ...terms.map(() => 'instr(text_lower, ?) > 0')].filter(Boolean).join(' AND ');
   try {
-    return store.db.prepare(`SELECT rowid, sid, mi FROM ${table} WHERE ${where} ORDER BY rowid`).all(...terms);
+    return store.db.prepare(`SELECT rowid, sid, mi FROM ${table} WHERE ${where} ORDER BY rowid`).all(...scopeParams, ...terms);
   } catch (error) {
-    logger.warn(`candidate filter failed on ${table}: ${error?.message || error}; falling back to a full scan`);
-    const rows = store.db.prepare(`SELECT rowid, sid, mi, text FROM ${table} ORDER BY rowid`).all();
+    logger.warn(`candidate filter failed on ${table}: ${error?.message || error}; falling back to a JS scan`);
+    const rows = store.db.prepare(`SELECT rowid, sid, mi, text FROM ${table}${scope ? ` WHERE ${scope}` : ''} ORDER BY rowid`).all(...scopeParams);
     return rows
       .filter((row) => {
         const lower = String(row.text ?? '').toLocaleLowerCase();
@@ -806,11 +809,12 @@ function collectRecordsWithStores({
 }) {
   const table = msgsTablesFor(domain).msgsTable;
   const records = [];
-  const perAgent = [];
+  const counts = new Map();
   for (const agent of agents || []) {
     const store = openStore(threadConversationSearchDbPath(agent.sessionDir));
     const positionBySid = new Map();
     const recordBySid = new Map();
+    const selected = typeof isRecordSelected === 'function' ? new Set() : null;
     for (const row of store.stmts.selectSessions.all()) {
       positionBySid.set(row.sid, Number(row.position) || 0);
       const record = {
@@ -824,32 +828,23 @@ function collectRecordsWithStores({
         messages: [],
       };
       recordBySid.set(row.sid, record);
+      // 复用路由谓词，不在 SQL 重写日期等规则。所有会话仍保留元数据：
+      // 在范围内但没有正文命中的会话，也可能贡献所在分组的标题和更新时间。
       records.push(record);
+      if (selected && isRecordSelected(record) === true) selected.add(row.sid);
     }
-    const rows = selectCandidateRowIds(store, table, terms);
+    // 宽范围顺序扫描更合适；会话数是廉价的选择性估计，至少减半才走索引。
+    const scopedSids = selected && selected.size * 2 <= recordBySid.size ? [...selected] : null;
+    const rows = selectCandidateRowIds(store, table, terms, scopedSids);
     // 与纯函数的遍历顺序一致：会话 position → 消息索引 → 行号。
     rows.sort((a, b) => (positionBySid.get(a.sid) || 0) - (positionBySid.get(b.sid) || 0)
       || a.mi - b.mi
       || a.rowid - b.rowid);
-    perAgent.push({ recordBySid, rows, store });
-  }
-
-  const selected = new Map();
-  const counts = new Map();
-  const isSelected = (record) => {
-    let cached = selected.get(record);
-    if (cached === undefined) {
-      cached = typeof isRecordSelected === 'function' ? isRecordSelected(record) === true : true;
-      selected.set(record, cached);
-    }
-    return cached;
-  };
-  for (const { recordBySid, rows, store } of perAgent) {
     const kept = [];
     const keptRecord = new Map();
     for (const row of rows) {
       const record = recordBySid.get(row.sid);
-      if (!record || !isSelected(record)) continue;
+      if (!record || (selected && !selected.has(row.sid))) continue;
       const threadKey = cleanText(record.threadId) || `session:${record.agentId}/${record.sessionId}`;
       const count = counts.get(threadKey) || 0;
       if (count >= maxMatchesPerThread) continue; // 每线程最多 12 条命中
