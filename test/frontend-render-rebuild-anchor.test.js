@@ -64,7 +64,11 @@ function makeClassList() {
   };
 }
 
-/** 行对象：布局由夹具注入的 eager top/height 提供（等价于已布局的真实行）。 */
+/**
+ * 行对象：布局由夹具注入的 eager top/height 提供（等价于已布局的真实行）。
+ * `getBoundingClientRect` 这里是占位，`setRows` 挂载时会换成随容器滚动的版本
+ * ——锚点按视觉位置选行，行的 rect 必须反映当前 scrollTop。
+ */
 function makeLayoutRow(top, height) {
   return {
     offsetTop: top,
@@ -117,6 +121,15 @@ function createLayoutContainer() {
       let top = 0;
       container._rows = heights.map((height) => {
         const row = makeLayoutRow(top, height);
+        // 行的视觉位置随容器滚动：锚点选行按 getBoundingClientRect 判断
+        // 「是否真的露在视口里」，恒定 rect 会让每一行都看起来贴着视口顶。
+        row.getBoundingClientRect = () => {
+          const rowTop = row.offsetTop - container.scrollTop;
+          return {
+            top: rowTop, bottom: rowTop + row.offsetHeight,
+            left: 0, right: 0, width: 0, height: row.offsetHeight,
+          };
+        };
         top += height;
         return row;
       });

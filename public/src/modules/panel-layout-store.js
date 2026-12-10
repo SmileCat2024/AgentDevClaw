@@ -1,13 +1,13 @@
 /**
  * panel-layout-store.js — 布局记录的存储与恢复编排（ADR-0060 决策 4/5/6）
  *
- * 布局记录（右栏当前面板 + 保活实例登记 + 浮动坐标）每个工作空间一份，存
+ * 布局记录（刷新种子 + 保活实例登记 + 浮动坐标）每个工作空间一份，存
  * 服务端 `workspaces/<agentId>/feature-config/ui-prefs.json` 的 layout 节
  * （与呈现配置同一套基础设施），不再保留浏览器本地副本。数据形状是跨步契约
  * （第五步会往 instances 条目上加 address）：
  *
  *   layout: {
- *     activePanel: <panelId> | null,          // 期望打开的面板
+ *     openPage: { page: <页面键>, panel: <panelId> | null } | null, // 刷新种子
  *     instances: {
  *       [instanceKey]: {                       // 键 = instanceKeyOf(panelId, scope)
  *         panelId, scope: { level, agentId, threadId?, sessionId? },
@@ -23,13 +23,17 @@
  * address 字段回传给面板做恢复输入。壳层不解释地址内容——有效性、结构与
  * 恢复语义都是面板域自己的事。
  *
+ * 「当前面板」不在本模块（ADR-0067）：页面的面板偏好由 panel-layout-state 持有，
+ * 本模块只保留 `openPage` 镜像的读写——它是「本空间最后到达的页面，及该页面当时
+ * 打开的面板」，只作刷新种子，不做恢复编排。
+ *
  * 职责分界：
  *   - 本模块持有内存事实源 layoutState 并负责读写服务端；登记表（debug-panel-host
  *     的 panelInstances）与浮层（claw-host 的 floatingInstances）是事实的来源，
  *     经「登记表变化通知 + 重建集合」流进来。恢复流程反向流出：创建实例、调
  *     面板 restore、openFloating 到记录坐标。
  *   - 依赖方向：debug-panel-host 静态 import 本模块（模块相注入 provider 并在
- *     登记/销毁/activePanel 变化时调用同步）；本模块不 import 它——恢复需要的
+ *     登记/销毁变化时调用同步）；本模块不 import 它——恢复需要的
  *     能力（列实例、按宿主节点找实例、按记录创建实例）由 provider 注入，避免
  *     import 环。claw-host 是 classic 脚本，经 window.ClawHost 晚绑定。
  *
@@ -82,7 +86,7 @@ function currentLayoutAgentId() {
 
 // ── 内存事实源与持久化 ────────────────────────────────────────────
 
-let layoutState = null; // { activePanel, instances }；仅 loadedAgentId 有效期内可信
+let layoutState = null; // { openPage, instances }；仅 loadedAgentId 有效期内可信
 let loadedAgentId = null;
 const persistQueueByAgent = Object.create(null); // agentId -> 尾部写 Promise（串行写队列）
 const lastPersistedBodyByAgent = Object.create(null); // agentId -> 上一次成功发送的请求体
@@ -115,7 +119,7 @@ function hasLayout() {
 }
 
 function ensureState() {
-  if (!layoutState) layoutState = { activePanel: null, instances: {} };
+  if (!layoutState) layoutState = { openPage: null, instances: {} };
   return layoutState;
 }
 
@@ -130,7 +134,7 @@ function fetchLayout(agentId) {
 function persistLayout(agentId) {
   if (!layoutState) return Promise.resolve();
   // 快照后置：序列化当前事实源，链上后续变化不影响已在途的请求体。
-  const snapshot = JSON.parse(JSON.stringify({ activePanel: layoutState.activePanel, instances: layoutState.instances }));
+  const snapshot = JSON.parse(JSON.stringify({ openPage: layoutState.openPage, instances: layoutState.instances }));
   const body = JSON.stringify({ agentId, layout: snapshot });
   // 内容未变不写：连续多次 notify（如 setAddress 逐键报告）落到的最终快照与
   // 上一次成功发送相同，就不再发请求（服务端超限丢弃地址造成的重发风暴防线）。
@@ -176,7 +180,7 @@ function ensureLayoutLoaded(agentId) {
     if (currentLayoutAgentId() !== agentId) return; // 过期响应：丢弃
     loadedAgentId = agentId;
     layoutState = {
-      activePanel: layout?.activePanel ?? null,
+      openPage: layout?.openPage ?? null,
       instances: layout?.instances ?? {},
     };
     migrateLegacyFloats();
@@ -186,6 +190,13 @@ function ensureLayoutLoaded(agentId) {
     if (recordsLoadedListener) {
       try { recordsLoadedListener(layoutState.instances, agentId); } catch (err) {
         console.warn('[panel-layout] 布局记录监听器失败：', err);
+      }
+    }
+    // 刷新种子监听（panel-layout-state 的 onLayoutLoaded）：只服务一次恢复，
+    // 应用规则与重试策略在状态模块内。
+    if (openPageListener) {
+      try { openPageListener(layoutState.openPage, agentId); } catch (err) {
+        console.warn('[panel-layout] 刷新种子监听器失败：', err);
       }
     }
     scheduleRecheck();
@@ -209,6 +220,15 @@ const restoreInFlight = new Set();
 let recordsLoadedListener = null;
 export function setLayoutRecordsListener(injected) {
   recordsLoadedListener = typeof injected === 'function' ? injected : null;
+}
+
+/**
+ * 刷新种子监听器（panel-layout-state 注册）：布局每次加载成功通知一次
+ * `(openPage, agentId)`。单槽——种子只有一个消费方。
+ */
+let openPageListener = null;
+export function setOpenPageListener(injected) {
+  openPageListener = typeof injected === 'function' ? injected : null;
 }
 
 /**
@@ -307,7 +327,7 @@ function rebuildInstances() {
   schedulePersist();
 }
 
-/** 登记表变化入口（debug-panel-host 在实例创建/固定/销毁/activePanel 写后调用）。 */
+/** 登记表变化入口（debug-panel-host 在实例创建/固定/销毁后调用）。 */
 export function notifyRegistryChanged() {
   rebuildInstances();
 }
@@ -317,13 +337,27 @@ function notifyFloatsChanged() {
   rebuildInstances();
 }
 
-/** activePanel 写入口（debug-panel-host：明确打开/切换/关闭；被清空不调用）。 */
-export function setActivePanel(panelId) {
+/**
+ * `openPage` 镜像写入口（panel-layout-state 的镜像 sink，ADR-0067 不变量 6）：
+ * `{ page, panel }` 或 null。远程身份不写；布局未加载、或加载的不是当前聚焦
+ * 空间时不写（状态模块会在加载完成后重申）；同值不写。
+ */
+export function setLayoutOpenPage(openPage) {
   if (currentLayoutAgentId() === null) return; // 远程身份不读不写（ADR-0060 决策 6）
+  if (!hasLayout() || loadedAgentId !== currentLayoutAgentId()) return;
   const state = ensureState();
-  const next = panelId && typeof panelId === 'string' ? panelId : null;
-  if (state.activePanel === next) return;
-  state.activePanel = next;
+  let next = null;
+  if (openPage && typeof openPage === 'object'
+    && typeof openPage.page === 'string' && openPage.page.trim()) {
+    next = {
+      page: openPage.page,
+      panel: typeof openPage.panel === 'string' && openPage.panel ? openPage.panel : null,
+    };
+  }
+  const prev = state.openPage;
+  if (prev === next) return;
+  if (prev && next && prev.page === next.page && prev.panel === next.panel) return;
+  state.openPage = next;
   schedulePersist();
 }
 
@@ -368,12 +402,12 @@ function pruneFloatsForPlugin(pluginId) {
 // ── 恢复编排 ──────────────────────────────────────────────────────
 
 let recheckQueued = false;
-/** 主视图最近一次传入的恢复上下文（{agentId, availablePanelIds:Set}）：runRecheck
- * 复用它恢复当前面板；聚焦空间变化时视为无上下文（agentId 不一致），等下次渲染。 */
-let lastViewContext = null;
 /**
- * 恢复尝试入口。触发点：布局加载完成、主视图渲染（面板可用性重算）、插件
- * 装载落定。幂等：已恢复的跳过、在途的不重发、面板不可用保留记录等待。
+ * 恢复尝试入口。触发点：布局加载完成、主视图渲染、插件装载落定。幂等：在途
+ * 的不重发、面板不可用保留记录等待。
+ *
+ * 这里只剩浮动实例的恢复编排（ADR-0067 把「当前面板」的恢复移到
+ * panel-layout-state 的对账里：它同步计算，不需要等布局记录）。
  */
 function scheduleRecheck() {
   if (recheckQueued) return;
@@ -384,26 +418,18 @@ function scheduleRecheck() {
   });
 }
 
-function runRecheck() {
-  const agentId = currentLayoutAgentId();
+/** 恢复尝试：`agentId` 省略时取当前聚焦工作空间（远程身份 → 不读不写）。 */
+function runRecheck(agentId = currentLayoutAgentId()) {
   if (agentId === null) return; // 远程身份不读不写
   ensureLayoutLoaded(agentId).then(() => {
     if (loadedAgentId !== agentId || !hasLayout()) return;
-    // 恢复当前面板只依据主视图最近一次传入的可用面板集合（surface 判定是主
-    // 视图的职责，store 不自算——写死 surface 会把仅对话页面板在别的页面上
-    // 错误打开）。没有可用的主视图上下文（尚未渲染过主视图，或聚焦空间已变）
-    // 就不发起恢复，等下一次主视图渲染（一定会来）。浮动恢复不依赖可用性
-    // 集合（隐藏形态创建、不抢右栏），照常执行。
-    if (lastViewContext && lastViewContext.agentId === agentId) {
-      restoreActivePanelChecked(agentId, lastViewContext.availablePanelIds);
-    }
     restoreFloatInstances();
   });
 }
 
 /**
- * 恢复浮动实例：对每个带 float 的条目——按记录 scope 创建实例（activePanel
- * 是它则在位，否则隐藏形态），调浮动组件 restore(bodyEl, context) 取节点，
+ * 恢复浮动实例：对每个带 float 的条目——按记录 scope 创建实例（它正是当前
+ * 打开的面板则在位，否则隐藏形态），调浮动组件 restore(bodyEl, context) 取节点，
  * openFloating 到记录坐标（越界由 clampFloatPosition 钳制）。
  */
 function restoreFloatInstances() {
@@ -530,35 +556,12 @@ function migrateLegacyFloats() {
 // ── 模块相接线（时序见文件头审计） ────────────────────────────────
 
 window.ClawFW = window.ClawFW || {};
-// 主视图渲染后的恢复尝试（app-ui classic 消费方；可用性集合由调用方算好传入）。
+// 布局加载 + 浮动实例恢复的触发入口（app-ui classic 消费方）。右栏打开的面板
+// 不在这里恢复——它是同步投影，由 panel-layout-state 的主视图对账决定
+// （ADR-0067 不变量 5：对账不依赖网络）。
 window.ClawFW.panelLayoutRecheck = (context) => {
-  const agentId = context && typeof context.agentId === 'string' ? context.agentId : currentLayoutAgentId();
-  if (agentId === null) return; // 远程身份不读不写
-  ensureLayoutLoaded(agentId).then(() => {
-    if (loadedAgentId !== agentId || !hasLayout()) return;
-    const ids = context?.availablePanelIds;
-    if (ids) {
-      // 记下主视图最近一次的可用集合：布局加载完成/插件落定的 recheck 复用它
-      // 恢复当前面板（见 runRecheck）。
-      lastViewContext = { agentId, availablePanelIds: ids };
-      restoreActivePanelChecked(agentId, ids);
-      restoreFloatInstances();
-    } else {
-      runRecheck();
-    }
-  });
+  runRecheck(context && typeof context.agentId === 'string' ? context.agentId : undefined);
 };
-
-function restoreActivePanelChecked(agentId, availablePanelIds) {
-  const target = layoutState?.activePanel;
-  if (!target || activeFeaturePanel) return;
-  if (!hostWindow()?.ClawPanels?.get(target)) {
-    setActivePanel(null);
-    return;
-  }
-  if (!availablePanelIds.has(target)) return;
-  provider?.togglePanel?.(target);
-}
 
 // 浮层变化 → 记录同步（classic 宿主持有钩子，本模块注册）
 window.ClawHost?.setFloatLayoutHook?.(notifyFloatsChanged);

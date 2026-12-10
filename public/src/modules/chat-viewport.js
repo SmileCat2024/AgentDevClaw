@@ -943,15 +943,19 @@ function captureChatViewportAnchor() {
     return own({ mode: 'follow', scrollTop });
   }
 
+  // 可见性按视觉位置判断：`row.offsetTop` 相对行的定位祖先、`container.scrollTop`
+  // 相对聊天容器，两套坐标的原点不同（真实页面里相差 56px）。用 offsetTop 与
+  // scrollTop 相比会选到视口顶上方那一行，锚点恢复时正在读的行就偏掉一行的高度。
+  const viewportTop = container.getBoundingClientRect().top + (container.clientTop || 0);
   const rows = container.querySelectorAll('.message-row');
   let visibleSeen = 0;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (!_isChatAnchorRowVisible(row)) continue;
     visibleSeen++;
-    const rowTop = row.offsetTop;
-    const rowBottom = rowTop + row.offsetHeight;
-    if (rowBottom > scrollTop) {
+    // 锚点仍按 offsetTop 记偏移（applyChatViewportAnchor 用同一坐标系恢复）
+    if (row.getBoundingClientRect().bottom > viewportTop) {
+      const rowTop = row.offsetTop;
       _debugChatAnchor('capture anchor: idx=', i, 'rowTop=', rowTop,
         'offset=', scrollTop - rowTop, 'scrollTop=', scrollTop,
         'totalRows=', rows.length, 'visibleSeen=', visibleSeen);

@@ -20,6 +20,7 @@ import { createDomHarness } from './helpers/dom-harness.js';
 import { APP_CORE_DOMAIN, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-classic-hosts.js';
 
 const PANEL_HOST = 'public/src/modules/debug-panel-host.js';
+const STATE_MODULE = 'public/src/modules/panel-layout-state.js';
 const markedStub = { Renderer, setOptions() {} };
 
 /** 面板宿主用到的 DOM 引用（id 与 index.html 一致）+ rail 容器。 */
@@ -106,15 +107,36 @@ async function withPanelHost(fn, { beforeModules } = {}) {
         sandbox.window.getCurrentHostAgentRecord = () => ({ id: 'programming-helper' });
         sandbox.window.focusedAgentId = 'programming-helper';
         sandbox.window.currentRuntimeAgentId = 'runtime-current';
-        sandbox.window.getCurrentSessionViewIdentity = () => ({ agentId: 'programming-helper', sessionId: 'session-current' });
         sandbox.window.allAgents = [{ sessionId: 'session-current', title: 'Current' }];
       }
     },
   }, async (c) => {
+    const state = await c.load(STATE_MODULE);
     const mod = await c.load(PANEL_HOST);
+    // 会话视图身份走生产同一条路（applySessionViewPatch 经桥写入 owner）：
+    // 对话页面的身份来自 session-view-state 的活绑定，直接赋 window 属性不会
+    // 到达它。显式布置成一次导航的结果。
+    c.window.applySessionViewPatch({
+      identity: { agentId: 'programming-helper', sessionId: 'session-current' },
+    });
+    /**
+     * 模拟一次主视图渲染的右栏对账（ADR-0067）：页面身份取自壳层事实，
+     * 可用集合取自注册表。生产里 rail 按钮只在对账之后才可点，显式开关
+     * 因此总是有一个当前页面。
+     */
+    const render = (context = {}) => {
+      const agentId = context.agentId ?? (c.window.getCurrentHostAgentRecord?.()?.id || c.window.focusedAgentId || null);
+      const surface = context.surface || 'chat';
+      const available = context.availablePanelIds
+        || new Set(c.window.ClawPanels.getAvailable({ agentId, surface }).map((panel) => panel.id));
+      return state.syncPanelToView({ agentId, surface, availablePanelIds: available });
+    };
+    render();
     return fn({
       c,
       mod,
+      state,
+      render,
       window: c.window,
       panel: dom.nodes.get('feature-panel'),
       panelBody: dom.nodes.get('feature-panel-body'),
@@ -193,6 +215,39 @@ test('toggle 打开面板时经注册表调用 onOpen，关闭时调用 onClose'
   });
 });
 
+test('两个页面开着同一面板：切页只换正文，不发 onClose / onOpen', async () => {
+  await withPanelHost(async ({ c, mod, render }) => {
+    const calls = [];
+    let currentSessionId = 'session-a';
+    c.window.applySessionViewPatch({ identity: { agentId: 'programming-helper', sessionId: currentSessionId } });
+    c.window.ClawPanels.register('git', {
+      when: { surfaces: ['chat'] },
+      title: () => 'git',
+      render: () => '<div></div>',
+      onOpen: () => calls.push('git:onOpen'),
+      onClose: () => calls.push('git:onClose'),
+    });
+    render();
+    mod.toggleFeaturePanel('git');
+    assert.deepEqual(calls, ['git:onOpen']);
+
+    // 切到另一个对话：目标页面没有记录 → 关闭（记录不跨页面带走）
+    currentSessionId = 'session-b';
+    c.window.applySessionViewPatch({ identity: { agentId: 'programming-helper', sessionId: currentSessionId } });
+    render();
+    assert.deepEqual(calls, ['git:onOpen', 'git:onClose'], '切换页面时关闭前一个页面的面板');
+    mod.toggleFeaturePanel('git');
+    assert.deepEqual(calls, ['git:onOpen', 'git:onClose', 'git:onOpen'], '目标页面自己打开一次');
+
+    // 两个页面都开着同一面板：切回 A 时容器不收起、不重开，只换正文
+    calls.length = 0;
+    currentSessionId = 'session-a';
+    c.window.applySessionViewPatch({ identity: { agentId: 'programming-helper', sessionId: currentSessionId } });
+    render();
+    assert.equal(c.window.activeFeaturePanel, 'git', '回到 A 仍是打开');
+    assert.deepEqual(calls, [], '同一面板跨页面切换不发 onClose / onOpen');
+  });
+});
 test('切换面板时先关旧面板 onClose，再开新面板 onOpen', async () => {
   await withPanelHost(async ({ c, mod }) => {
     const calls = [];
@@ -203,6 +258,49 @@ test('切换面板时先关旧面板 onClose，再开新面板 onOpen', async ()
     // 顺序是承诺：先 bg:onClose（旧面板收尾，如断开订阅）再 genui:onOpen
     assert.deepEqual(calls, ['bg:onClose', 'genui:onOpen']);
     assert.equal(c.window.activeFeaturePanel, 'genui');
+  });
+});
+
+test('级联在打开动作内部收起：屏幕上不留下打开态，也不发生命周期钩子', async () => {
+  await withPanelHost(async ({ c, mod, state, panel, rail }) => {
+    const calls = [];
+    c.window.ClawPanels.register('git', {
+      when: { surfaces: ['chat'] },
+      label: { zh: '源代码管理', en: 'Source Control' },
+      title: () => 'git',
+      render: () => '<div></div>',
+      icon: '<svg></svg>',
+      order: 30,
+      onOpen: () => calls.push('git:onOpen'),
+      onClose: () => calls.push('git:onClose'),
+    });
+    mod.syncRailButtons();
+    // 空间不足：级联在打开动作内部把投影改回关闭
+    c.window._cascadeCentralWidth = () => state.setSpaceBlocked(true);
+
+    mod.toggleFeaturePanel('git');
+
+    assert.equal(c.window.activeFeaturePanel, null, '投影是关闭');
+    assert.equal(panel.classList.contains('open'), false, '屏幕上也必须是关闭（不留空面板）');
+    assert.equal(rail.querySelector('#rail-git')?.className.includes('active'), false, '按钮不高亮');
+    assert.deepEqual(calls, [], '从未真正打开：不发 onOpen，也不发 onClose');
+  });
+});
+
+test('切换面板时被级联收起：只发旧面板的 onClose，新面板不 onOpen', async () => {
+  await withPanelHost(async ({ c, mod, state, panel }) => {
+    const calls = [];
+    registerTracedPanels(c, calls, ['git', 'genui']);
+    mod.toggleFeaturePanel('git');
+    assert.deepEqual(calls, ['git:onOpen']);
+    calls.length = 0;
+
+    c.window._cascadeCentralWidth = () => state.setSpaceBlocked(true);
+    mod.toggleFeaturePanel('genui');
+
+    assert.deepEqual(calls, ['git:onClose'], '新面板从未打开，不发它的 onOpen');
+    assert.equal(c.window.activeFeaturePanel, null);
+    assert.equal(panel.classList.contains('open'), false, '屏幕等于投影');
   });
 });
 
@@ -730,7 +828,7 @@ test('面板被摘除时，暂存实例也被卸载（R9）', async () => {  awa
 });
 
 test('摘除只波及被摘那份注册的工作空间：A 退场时 B 里打开的 P 与实例都还在（F1）', async () => {
-  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+  await withPanelHost(async ({ c, mod, instanceLayer, render }) => {
     const unmounts = [];
     // P 是一个按工作空间钉版本的懒面板：A、B 各一条声明，各接自己的真实现。
     c.window.ClawHost.panels.declare('scoped-p', { title: 'P', when: { agentIds: ['agent-a'] } }, { pluginId: 'scoped', url: '/plugins/scoped/a.js' });
@@ -748,11 +846,14 @@ test('摘除只波及被摘那份注册的工作空间：A 退场时 B 里打开
     };
 
     // A 里打开 P → 建 A 的实例；切到 B 再打开 P → A 实例暂存、建 B 实例
+    // （ADR-0067：打开状态按页面归属，B 要自己打开一次）
     focusWorkspace('agent-a');
+    render();
     mod.toggleFeaturePanel('scoped-p');
     assert.equal(instanceLayer.children.length, 1, 'A 的实例已登记');
     focusWorkspace('agent-b');
-    mod.renderFeaturePanel();
+    render();
+    mod.toggleFeaturePanel('scoped-p');
     // A 的实例暂存保活（仍在实例层）+ B 新实例：两个节点并存
     assert.equal(instanceLayer.children.length, 2, 'A 的实例暂存，B 另建一个');
     assert.ok(Array.from(instanceLayer.children).some((node) => node.dataset.panelInstance.includes('agent-a')
@@ -1132,10 +1233,12 @@ test('按打开请求跳到已固定的对话：接回同一实例并投递导�
 });
 
 test('切工作空间时同一面板的另一版本实现接管正文（P5F-R3 失败 1）', async () => {
-  // 同一个面板 id 在两个工作空间各钉一版（url 不同）。面板保持打开、切走再切回时，
+  // 同一个面板 id 在两个工作空间各钉一版（url 不同）。打开状态下切走再切回时，
   // 编排层必须为当前工作空间换装对应的实现——只按面板 id 复用已挂载容器会让正文
   // 永远停在先挂那一版（历史现象：切回后正文仍是上一个工作空间的版本）。
-  await withPanelHost(async ({ c, mod }) => {
+  // ADR-0067 后打开状态按页面归属：每个工作空间各自打开一次，切回时按该页面的
+  // 记录仍在打开态，正文换装语义不变。
+  await withPanelHost(async ({ c, mod, render }) => {
     const log = [];
     const URL_A = '/plugins/demo/1.0.0/index.js';
     const URL_B = '/plugins/demo/1.1.0/index.js';
@@ -1161,18 +1264,20 @@ test('切工作空间时同一面板的另一版本实现接管正文（P5F-R3 �
     };
 
     focusWorkspace('agent-a');
+    render();
     mod.toggleFeaturePanel('demo-panel');
     assert.deepEqual(log, ['mount:1.0.0'], 'A 里打开用的是 A 的版本');
 
-    // 切到 B（面板保持打开）：正文必须换成 B 的版本
+    // 切到 B 并在 B 打开：正文必须换成 B 的版本
     focusWorkspace('agent-b');
-    mod.renderFeaturePanel();
+    render();
+    mod.toggleFeaturePanel('demo-panel');
     assert.deepEqual(log, ['mount:1.0.0', 'unmount:1.0.0', 'mount:1.1.0'],
       '切到 B 时先卸载 A 的容器、再挂 B 的实现');
 
-    // 切回 A（不关闭面板）：正文换回 A 的版本
+    // 切回 A（A 的页面记录仍是打开）：正文换回 A 的版本
     focusWorkspace('agent-a');
-    mod.renderFeaturePanel();
+    render();
     assert.deepEqual(log, ['mount:1.0.0', 'unmount:1.0.0', 'mount:1.1.0', 'unmount:1.1.0', 'mount:1.0.0'],
       '切回 A 时正文换回 A 的实现');
 
@@ -1646,8 +1751,8 @@ function routeLayoutFetch(puts, prefsLayout) {
 
 const drainLayout = () => new Promise((resolve) => setImmediate(resolve));
 
-test('布局记录随登记表同步：创建写实例条目、摘除清空并改写 activePanel', async () => {
-  await withPanelHost(async ({ c, mod, instanceLayer }) => {
+test('布局记录随登记表同步：创建写实例条目、摘除清空并改写 openPage', async () => {
+  await withPanelHost(async ({ c, mod, instanceLayer, render }) => {
     const puts = [];
     const restoreFetch = routeLayoutFetch(puts, null);
     try {
@@ -1657,13 +1762,16 @@ test('布局记录随登记表同步：创建写实例条目、摘除清空并�
         binding: { level: 'workspace' },
         mountBody() {},
       });
-      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      // 布局先加载（镜像写出要求布局已加载且是当前聚焦空间），再渲染对账
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper' });
       await drainLayout();
+      render({ availablePanelIds: new Set(['probe']) });
 
       mod.toggleFeaturePanel('probe');
       await drainLayout();
       const openPut = puts.at(-1)?.body;
-      assert.equal(openPut?.layout?.activePanel, 'probe', '明确打开写 activePanel');
+      assert.deepEqual(openPut?.layout?.openPage,
+        { page: 'session:programming-helper:session-current', panel: 'probe' }, '明确打开写 openPage');
       assert.deepEqual(openPut?.layout?.instances?.['probe@ws:programming-helper']?.scope,
         { level: 'workspace', agentId: 'programming-helper' }, '实例条目取登记表事实');
 
@@ -1671,7 +1779,7 @@ test('布局记录随登记表同步：创建写实例条目、摘除清空并�
       await drainLayout();
       const teardownPut = puts.at(-1)?.body;
       assert.deepEqual(teardownPut?.layout?.instances, {}, '摘除后实例条目清空');
-      assert.equal(teardownPut?.layout?.activePanel, null, '被摘除的正是记录面板 → 改写 null');
+      assert.equal(teardownPut?.layout?.openPage?.panel, null, '被摘除的正是记录面板 → 镜像改写为 null');
       assert.equal(instanceLayer.children.length, 0, '节点从实例层移除');
     } finally {
       restoreFetch();
@@ -1679,8 +1787,8 @@ test('布局记录随登记表同步：创建写实例条目、摘除清空并�
   });
 });
 
-test('activePanel 写规则：页面清空（setActiveFeaturePanel(null)）不改写记录', async () => {
-  await withPanelHost(async ({ c, mod, _instanceLayer }) => {
+test('页面清空不改写页面记录：环境约束只影响投影，回到可用后恢复', async () => {
+  await withPanelHost(async ({ c, mod, _instanceLayer, render }) => {
     const puts = [];
     const restoreFetch = routeLayoutFetch(puts, null);
     try {
@@ -1691,24 +1799,26 @@ test('activePanel 写规则：页面清空（setActiveFeaturePanel(null)）不�
         mountBody() {},
       });
       c.window.ClawPanels.register('stayer', { when: { surfaces: ['chat'] }, title: () => 's', render: () => '<div></div>' });
-      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      // 布局先加载（镜像写出要求布局已加载且是当前聚焦空间），再渲染对账
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper' });
       await drainLayout();
+      render({ availablePanelIds: new Set(['probe']) });
 
       mod.toggleFeaturePanel('probe');
       await drainLayout();
       const openPut = puts.at(-1)?.body;
-      assert.equal(openPut?.layout?.activePanel, 'probe');
+      assert.equal(openPut?.layout?.openPage?.panel, 'probe');
 
-      // 页面变化清空路径：直接置空 + 重渲染（不经 toggleFeaturePanel）。
-      // KernelState 桥访问器直通 render-entry 的 impl.set——与 app-ui 清空点
-      // 调用的 setActiveFeaturePanel 是同一个状态面。
-      c.window.activeFeaturePanel = null;
-      mod.renderFeaturePanel();
+      // 环境约束清空路径：面板在当前视图不可用（如窗口过窄级联收起），
+      // 只影响投影，页面记录与镜像都保留期望面板。
+      render({ availablePanelIds: new Set(['stayer']) });
       await drainLayout();
-      const afterClear = puts.at(-1)?.body;
-      assert.equal(afterClear?.layout?.activePanel, 'probe',
+      assert.equal(c.window.activeFeaturePanel, null, '不可用 → 投影收起');
+      assert.equal(puts.at(-1)?.body?.layout?.openPage?.panel, 'probe',
         '被清空不算关闭——记录保留期望面板，回到可用时恢复');
-      assert.deepEqual(afterClear?.layout?.instances?.['probe@ws:programming-helper']?.scope,
+      render({ availablePanelIds: new Set(['probe']) });
+      assert.equal(c.window.activeFeaturePanel, 'probe', '恢复可用后自动回到打开');
+      assert.deepEqual(puts.at(-1)?.body?.layout?.instances?.['probe@ws:programming-helper']?.scope,
         { level: 'workspace', agentId: 'programming-helper' }, '保活实例仍登记（离开视野不销毁）');
       // 用例内摘干净：helper 的清理期 unloadPlugin 是异步的，摘除联动链若留到
       // 那时才跑，store 对账读到的 window 已被恢复，会以 uncaughtException 收场
@@ -1902,12 +2012,14 @@ test('内容地址通道：mountBody 带 address/setAddress，报告写进记录
   });
 });
 
-test('记录地址在实例创建时下发（activePanel 恢复的常规渲染路径）', async () => {
-  await withPanelHost(async ({ c }) => {
+test('记录地址在实例创建时下发（openPage 刷新种子恢复的常规渲染路径）', async () => {
+  // 刷新恢复：布局记录的 openPage 是种子，服务端只保存「本空间最后到达的页面」。
+  // 种子的 page 必须等于当前页面键（ADR-0067 不变量 6）。
+  await withPanelHost(async ({ c, render }) => {
     const puts = [];
     const address = { type: 'files-scene', target: { panes: [['tree', 'a.js']] }, params: { selected: ['a.js'], activePane: 0, splitRatio: 0.5, splitDirection: 'horizontal' } };
     const restoreFetch = routeLayoutFetch(puts, {
-      activePanel: 'probe',
+      openPage: { page: 'session:programming-helper:session-current', panel: 'probe' },
       instances: {
         'probe@ws:programming-helper': {
           panelId: 'probe',
@@ -1924,10 +2036,13 @@ test('记录地址在实例创建时下发（activePanel 恢复的常规渲染�
         binding: { level: 'workspace' },
         mountBody(_body, context) { contexts.push(context); },
       });
-      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper', availablePanelIds: new Set(['probe']) });
+      // 先渲染（启动落点），再触发布局加载：种子在加载完成时应用一次
+      render({ availablePanelIds: new Set(['probe']) });
+      c.window.ClawFW.panelLayoutRecheck({ agentId: 'programming-helper' });
       await drainLayout();
       await drainLayout();
-      assert.equal(contexts.length, 1, 'activePanel 恢复 → 实例按记录创建');
+      assert.equal(c.window.activeFeaturePanel, 'probe', 'openPage 种子应用 → 页面打开该面板');
+      assert.equal(contexts.length, 1, 'openPage 种子应用 → 实例按记录创建');
       assert.deepEqual(contexts[0].address, address, '记录地址经上下文下发为恢复输入');
       c.window.ClawHost.panels.unregister('probe');
       await drainLayout();

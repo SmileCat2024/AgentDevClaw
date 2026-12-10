@@ -279,6 +279,9 @@ export const THREAD_BASE_ENDPOINTS = [
   // ui-prefs 带 agentId 查询参数（debug-panel-host 的 rail 偏好拉取，P4 T2 后随
   // 该模块进入 ESM 图），端点相同、查询串不同，允许 pattern 需放行 query。
   /^\/api\/feature-ui\/(ui-prefs|declarations)(\?|$)/,
+  // 布局记录写入口（panel-layout-store 的 PUT）：ADR-0067 后 right 栏的
+  // `openPage` 镜像随主视图对账写回（同值不写，只在页面变化时发一笔）。
+  /^\/api\/feature-ui\/layout$/,
 ];
 
 /**

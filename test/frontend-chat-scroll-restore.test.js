@@ -46,7 +46,16 @@ function createFakeContainer() {
     _rows: [],
     _listeners: new Map(),
     clientHeight: VIEWPORT_HEIGHT,
+    clientTop: 0,
     scrollHeight: VIEWPORT_HEIGHT,
+    // 锚点按视觉位置选行：容器要像真实元素一样提供矩形（本夹具里容器与行
+    // 共用坐标原点，矩形的 top 恒为 0）。
+    getBoundingClientRect() {
+      return {
+        top: 0, bottom: container.clientHeight,
+        left: 0, right: 0, width: 0, height: container.clientHeight,
+      };
+    },
     addEventListener(type, listener) { container._listeners.set(type, listener); },
     removeEventListener() {},
     querySelector() { return null; },
@@ -144,10 +153,21 @@ async function withHandoffHarness({ cache = {}, hostId = HOST_ID } = {}, fn) {
   });
 
   const layOutRows = (count) => {
-    container._rows = Array.from({ length: count }, (_, i) => ({
-      offsetTop: i * ROW_HEIGHT, offsetHeight: ROW_HEIGHT,
-      classList: { contains: () => false },
-    }));
+    container._rows = Array.from({ length: count }, (_, i) => {
+      const row = {
+        offsetTop: i * ROW_HEIGHT, offsetHeight: ROW_HEIGHT,
+        classList: { contains: () => false },
+      };
+      // 行的视觉位置随容器滚动（本夹具容器与行共用坐标原点，故不减 originGap）
+      row.getBoundingClientRect = () => {
+        const top = row.offsetTop - container.scrollTop;
+        return {
+          top, bottom: top + row.offsetHeight,
+          left: 0, right: 0, width: 0, height: row.offsetHeight,
+        };
+      };
+      return row;
+    });
     container.scrollHeight = count > 0 ? count * ROW_HEIGHT : container.clientHeight;
   };
 

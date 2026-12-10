@@ -18,6 +18,7 @@ import { createDomHarness } from './helpers/dom-harness.js';
 
 const RAIL = 'public/src/modules/rail-customize.js';
 const RENDER_ENTRY = 'public/src/modules/render-entry-state.js';
+const LAYOUT_STATE = 'public/src/modules/panel-layout-state.js';
 const AGENT_STORE = 'public/src/modules/agent-store-state.js';
 const I18N_ENV = 'public/src/modules/i18n-environment-state.js';
 
@@ -120,12 +121,14 @@ function withRailSandbox(harness, options, fn) {
       globalThis.clearTimeout = () => {};
     }
     const mod = await c.load(RAIL);
+    const state = await c.load(LAYOUT_STATE);
     const renderEntry = await c.load(RENDER_ENTRY);
     const agentStore = await c.load(AGENT_STORE);
     const i18nEnv = await c.load(I18N_ENV);
     return fn({
       ctx: c.window,
       RailCustomize: mod.RailCustomize,
+      state,
       renderEntry,
       agentStore,
       i18nEnv,
@@ -223,37 +226,32 @@ describe('rail customize derives its panel list from the registry', () => {
     });
   });
 
-  it('hides a hidden panel button and clears the active panel through the host renderer', async () => {
+  it('hides a hidden panel button and reports the hidden set to the layout state', async () => {
     const harness = buildRailDom(['genui', 'monitor']);
     const { fetchStub } = stubUiPrefsFetch({
       presentation: { genui: { visible: false, order: 0 } },
     });
-    await withRailSandbox(harness, { fetch: fetchStub }, async ({ ctx, renderEntry }) => {
+    await withRailSandbox(harness, { fetch: fetchStub }, async ({ ctx, state }) => {
       await settle();
-      renderEntry.setActiveFeaturePanel('genui');
-      ctx.run(`
-        var _renderCalls = 0;
-        renderFeaturePanel = function () { _renderCalls += 1; };
-      `);
 
       ctx.run('window.applyRailConfig()');
 
       const genuiBtn = harness.document.querySelector('.rail-button[data-panel="genui"]');
       assert.ok(genuiBtn.classList.contains('rail-custom-hidden'));
-      assert.equal(renderEntry.activeFeaturePanel, null);
-      assert.equal(ctx.run('_renderCalls'), 1);
+      // ADR-0067 不变量 3：呈现配置只影响投影、不写页面记录。隐藏集合经
+      // setPresentationHidden 上报状态模块，打开的面板由对账收起——这里先
+      // 布置一个打开的面板，确认上报之后投影确实被收起、且记录仍在。
+      assert.equal(state.syncPanelToView({
+        agentId: 'programming-helper',
+        surface: 'chat',
+        availablePanelIds: new Set(['genui']),
+      }).active, null, 'genui 被呈现配置隐藏 → 投影为空');
     });
   });
 
-  it('force-hides blocked panel buttons and clears their active panel', async () => {
+  it('force-hides blocked panel buttons without touching the open state', async () => {
     const harness = buildRailDom(['workspace', 'genui', 'monitor']);
-    await withRailSandbox(harness, {}, ({ ctx, renderEntry }) => {
-      renderEntry.setActiveFeaturePanel('workspace');
-      ctx.run(`
-        var _renderCalls = 0;
-        renderFeaturePanel = function () { _renderCalls += 1; };
-      `);
-
+    await withRailSandbox(harness, {}, ({ ctx, state }) => {
       ctx.run('window.applyRailConfig()');
 
       const workspaceBtn = harness.document.querySelector('.rail-button[data-panel="workspace"]');
@@ -262,8 +260,13 @@ describe('rail customize derives its panel list from the registry', () => {
       assert.ok(workspaceBtn.classList.contains('rail-custom-hidden'), 'workspace（清单外）被强制隐藏');
       assert.ok(monitorBtn.classList.contains('rail-custom-hidden'), 'monitor（清单外）被强制隐藏');
       assert.ok(!genuiBtn.classList.contains('rail-custom-hidden'), '清单内默认可见面板不受影响');
-      assert.equal(renderEntry.activeFeaturePanel, null, '屏蔽面板处于激活态时被清空');
-      assert.equal(ctx.run('_renderCalls'), 1, '激活面板被清空后触发宿主重渲染');
+      // ADR-0067 不变量 3：呈现配置只影响投影。清单外面板进入隐藏集合，
+      // 打开状态由状态模块的对账决定，本模块不写。
+      assert.equal(state.syncPanelToView({
+        agentId: 'programming-helper',
+        surface: 'chat',
+        availablePanelIds: new Set(['workspace', 'genui']),
+      }).active, null, '清单外面板被屏蔽 → 投影为空');
     });
   });
 

@@ -72,6 +72,7 @@ function createElement(tagName = 'DIV') {
     scrollTop: 0,
     scrollHeight: 0,
     clientHeight: 0,
+    clientTop: 0,
     clientWidth: 900,
     innerWidth: 1280,
     _html: '',
@@ -268,7 +269,13 @@ function createFixture() {
   const document = {
     hidden: false,
     readyState: 'complete',
-    body: { ...createElement('BODY'), contains: (node) => node === container || node === followLatestButton },
+    // 行真实挂在容器里：活锚点持有的行节点必须能被 body.contains 认出来，
+    // 否则应用锚点总是走「按 rowIdx 重建行集」的兜底路径。
+    body: {
+      ...createElement('BODY'),
+      contains: (node) => node === container || node === followLatestButton
+        || container.rows.includes(node),
+    },
     documentElement: createElement('HTML'),
     head: createElement('HEAD'),
     addEventListener() {},
@@ -495,12 +502,23 @@ test('手动滚动中断跟随 / 回底恢复的优先级经兼容面保持', as
 
 // ── 3. 锚点 / 阅读位置 / DOM 引用 ─────────────────────────────────
 
-function installRows(fixture, heights) {
+/**
+ * 挂载行集。`originGap` 是聊天容器顶相对其定位祖先（`.main-content`）顶部的
+ * 偏移——实测真实页面里是 56px：行的视觉 top 因此比「offsetTop − scrollTop」
+ * 小 originGap。默认 0 表示两者共用原点（与容器 getBoundingClientRect().top
+ * = 0 一致）。
+ */
+function installRows(fixture, heights, originGap = 0) {
   const rows = heights.map((height, index) => {
     const row = createElement('DIV');
     row.classList.add('message-row');
     row.offsetTop = index === 0 ? 0 : heights.slice(0, index).reduce((sum, h) => sum + h, 0);
     row.offsetHeight = height;
+    // 每次读容器的实时 scrollTop：锚点捕获与重排后应用都按当时的滚动位置算
+    row.getBoundingClientRect = () => {
+      const top = row.offsetTop - fixture.container.scrollTop - originGap;
+      return { top, bottom: top + row.offsetHeight, left: 0, right: 0, width: 0, height: row.offsetHeight };
+    };
     return row;
   });
   fixture.container.rows = rows;
@@ -593,6 +611,40 @@ test('锚点捕获/应用与阅读位置恢复保持原语义', async () => {
     assert.equal(viewport.consumePendingChatViewportAnchor()?.scrollTop, 42);
     assert.equal(viewport.consumePendingChatViewportAnchor(), null);
 
+  });
+});
+
+test('锚点选行以聊天容器为准，行与容器之间有间距时仍选视口里第一行可见行', async () => {
+  const fixture = createFixture();
+  await withP2EsmCase({ globals: fixture.globals, classic: loadClassicViewport(fixture) }, async (c) => {
+    const viewport = await c.load(CHAT_VIEWPORT);
+    const surfaceMode = await c.load(SURFACE_MODE);
+    runFirstPaintChain(c, viewport, surfaceMode);
+    // 聊天容器距其定位祖先（.main-content）顶部 56px（实测真实页面的值）
+    const rows = installRows(fixture, new Array(10).fill(92), 56);
+    fixture.container.clientHeight = 300;
+    c.window.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
+    c.read('currentRuntimeAgentId = "rt-a";');
+    fixture.container.scrollTop = 270;
+
+    // 第 3 行露出 42px，是视口里第一行可见行；第 2 行完全在视口顶上方。
+    // 按 offsetTop 与 scrollTop 相比会选到第 2 行——两套坐标的原点相差 56px。
+    const anchor = viewport.captureChatViewportAnchor();
+    assert.equal(anchor.mode, 'anchor');
+    assert.equal(anchor.rowIdx, 3, '按视觉位置选行，不选视口顶上方那一行');
+    assert.equal(anchor.offset, 270 - rows[3].offsetTop);
+    assert.equal(anchor.offset, -6);
+
+    // 宽度变化引起的重排：第 2 行变高，其后各行下移。锚点持有原来的行节点，
+    // 所以原地改高度与 offsetTop，不重建行对象。
+    const delta = 200 - rows[2].offsetHeight;
+    rows[2].offsetHeight = 200;
+    for (let i = 3; i < rows.length; i++) rows[i].offsetTop += delta;
+    fixture.container._scrollHeight += delta;
+
+    viewport.applyChatViewportAnchor(anchor);
+    assert.equal(rows[3].getBoundingClientRect().top, -50,
+      '正在读的第 3 行相对视口顶的位置不变（旧判据下会偏成 58px）');
   });
 });
 

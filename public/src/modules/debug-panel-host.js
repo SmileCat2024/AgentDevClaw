@@ -10,10 +10,15 @@
  *
  * 依赖形态：
  *   - 已迁 ESM 直接 import：翻译（t）、转义 / 公式增强（markdown-utils）、
- *     DOM 引用（domRefs）、面板宽度（panel-layout-state）、渲染入口状态
- *     （render-entry-state 的 activeFeaturePanel 与其 setter）、语言
+ *     DOM 引用（domRefs）、右栏布局状态（panel-layout-state 的宽度、显式开关、
+ *     摘除清记录与呈现动作注入）与布局存储的镜像通道（panel-layout-store 的
+ *     setLayoutOpenPage / setOpenPageListener）、渲染入口状态
+ *     （render-entry-state 的 activeFeaturePanel，只读）、语言
  *     （getCurrentLanguage）、Feature 详情弹窗清理（debug-features-hooks 的
  *     renderFeatureDetailOverlay；两模块只互相调用、顶层不求值，属调用期环）。
+ *   - 右栏打开状态只有一个写入口（ADR-0067）：`activeFeaturePanel` 在本模块
+ *     只读，投影由 panel-layout-state 的对账写入；本模块提供呈现动作与镜像
+ *     写出，经模块相注入交给状态模块。
  *   - 仍 classic 的显式 window 晚绑定（行尾注明定义域）：getFeaturePanelEmptyHtml
  *     （app-core）、_cascadeCentralWidth（app-ui）、chat-viewport 的视口锚点族、
  *     applyRailConfig（rail-customize）。
@@ -34,8 +39,15 @@
 import { t } from '../i18n.js';
 import { escapeHtml, enhanceMathInElement } from './markdown-utils.js';
 import { domRefs } from './p2-bootstrap-dom.js';
-import { getFeaturePanelWidth } from './panel-layout-state.js';
-import { activeFeaturePanel, setActiveFeaturePanel } from './render-entry-state.js';
+import {
+  getFeaturePanelWidth,
+  setPanelPresenter,
+  setOpenPageSink,
+  setPanelForCurrentPage,
+  clearPanelRecordsOf,
+  onLayoutLoaded as onLayoutOpenPageLoaded,
+} from './panel-layout-state.js';
+import { activeFeaturePanel } from './render-entry-state.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { renderFeatureDetailOverlay } from './debug-features-hooks.js';
 import {
@@ -48,7 +60,8 @@ import {
 import {
   setRegistryProvider,
   notifyRegistryChanged,
-  setActivePanel as setLayoutActivePanel,
+  setLayoutOpenPage,
+  setOpenPageListener,
   getRecordedAddress,
 } from './panel-layout-store.js';
 
@@ -59,6 +72,9 @@ const { featurePanel, featurePanelTitle, featurePanelBody } = domRefs;
 // ═══════════════════════════════════════════════════════════════
 
 let featurePanelRenderVersion = 0;
+
+// 上次呈现的投影值（presentPanelTransition 的去重基准）。初值 null = 还没呈现过。
+let lastPresented = null;
 
 // 顶部渐隐遮罩：面板 body 向上滚动（上方有滚走的内容）时显示，与底部
 // scrollable 渐隐对称。程序设置 scrollTop 同样触发 scroll 事件，class 自动同步。
@@ -462,8 +478,6 @@ setRegistryProvider({
   findEntryByHostNode,
   findEntryByInstanceKey,
   createInstanceFromRecord,
-  togglePanel: toggleFeaturePanel,
-  renderActivePanel: () => renderFeaturePanel(),
 });
 
 /** 面板从注册表消失时（摘除钩子）清掉它的全部实例，含暂存（R9）。 */
@@ -1196,6 +1210,56 @@ export async function openPanelRequest(request) {
 let pendingPanelRequest = null;
 let pendingPanelRequestVersion = 0;
 
+/**
+ * 呈现当前的右栏投影（ADR-0067 §4.2）：以 `activeFeaturePanel` 为准，可重复调用。
+ *
+ * 不变量：函数返回时屏幕等于投影。打开动作内部可能被级联（空间不足）改回
+ * 关闭，此时在同一调用里把最终状态渲染出来，绝不留下「内部关闭、屏幕打开」。
+ *
+ * 生命周期矩阵由此统一：关→开 `onOpen`；开→关 `onClose`；X→Y 是
+ * `onClose(X)` + `onOpen(Y)`；级联在打开动作内部收起时，刚打开的面板从未真正
+ * 打开，不发它的 `onOpen`，也不补发 `onClose`（切换时只发已经发出的
+ * `onClose(X)`）。从全关到打开才延迟正文（一次宽度突变的入场动画），其余路径
+ * 同步提交。
+ *
+ * 注入给 panel-layout-state（setPanelPresenter）：对账只算投影，呈现动作在这。
+ */
+function presentPanelTransition({ userAction = false, anchor = null, arrived = false } = {}) {
+  const next = activeFeaturePanel;
+  const previous = lastPresented;
+  // 到达页面而投影值未变（两个页面开着同一个面板）：容器保持展开，正文要按
+  // 新页面的实例重算——呈现一次，但不发 onClose/onOpen（不是开关，是换内容）。
+  if (next === previous) {
+    if (arrived && next) renderFeaturePanel();
+    return;
+  }
+  if (previous && previous !== next) notifyPanelLifecycle(previous, 'onClose');
+  renderFeaturePanel({ deferBody: !previous && !!next });
+  // 面板打开使中央区低于阈值时做级联适配（收左栏 → 缩右栏 → 仍不足则记
+  // 空间不足）。级联会改写投影，所以之后必须以投影为准重新呈现。
+  if (next && typeof window._cascadeCentralWidth === 'function') { // 桥接期：定义于 app-ui
+    window._cascadeCentralWidth();
+  }
+  const shown = activeFeaturePanel; // 级联可能已强制收起
+  // 级联在本次动作内部收起：屏幕上还留着打开态，同一调用里渲染最终状态。
+  if (shown !== next) renderFeaturePanel();
+  // 只有真正打开过的面板才发 onOpen：刚打开就被收起时它从未呈现给用户。
+  if (shown && shown !== previous && shown === next) notifyPanelLifecycle(shown, 'onOpen');
+  lastPresented = shown;
+  // 用户动作引起的宽度突变：下一帧布局应用后恢复阅读位置（跟随模式锁底 /
+  // 非跟随锚定到正在读的行），并恢复拖动期间抑制的观察器。
+  if (!userAction || !anchor || typeof window.applyChatViewportAnchor !== 'function') return;
+  requestAnimationFrame(() => {
+    window.applyChatViewportAnchor(anchor);
+    if (typeof window.resumeChatViewportObservers === 'function') {
+      window.resumeChatViewportObservers();
+    }
+    if (anchor.mode === 'follow' && typeof window.scheduleFollowLatestSettlePass === 'function') {
+      window.scheduleFollowLatestSettlePass();
+    }
+  });
+}
+
 export function toggleFeaturePanel(panelId) {
   // 捕获滚动锚点：panel 开/关是一次重大宽度突变，需要在布局应用后
   // 恢复阅读位置（跟随模式锁底 / 非跟随锚定到正在读的行）。
@@ -1207,45 +1271,14 @@ export function toggleFeaturePanel(panelId) {
     _suppressApplied = true;
   }
 
+  // 用户明确打开 / 切换 / 关闭：写当前页面的记录再对账（ADR-0067 不变量 3）。
   const wasOpen = activeFeaturePanel === panelId;
-  const shouldDeferBody = !activeFeaturePanel && !wasOpen;
-  const previousPanel = activeFeaturePanel;
+  const result = setPanelForCurrentPage(wasOpen ? null : panelId, { anchor: _anchor });
 
-  // Lifecycle: 切换面板时关闭前一个面板
-  if (previousPanel && previousPanel !== panelId) {
-    notifyPanelLifecycle(previousPanel, 'onClose');
-  }
-
-  setActiveFeaturePanel(wasOpen ? null : panelId);
-  // 用户明确打开/切换/关闭才写布局记录（ADR-0060 决策 4）；页面变化或窗口
-  // 过窄导致的清空走 setActiveFeaturePanel(null) 的其他调用点，不经过这里。
-  setLayoutActivePanel(wasOpen ? null : panelId);
-  renderFeaturePanel({ deferBody: shouldDeferBody });
-
-  // 面板打开使中央区低于阈值时做级联适配（收左栏 → 缩右栏）。
-  // 纯动作：复用 toggle 开头捕获的 _anchor，在下方 rAF 中一并恢复滚动。
-  if (typeof window._cascadeCentralWidth === 'function') { // 桥接期：定义于 app-ui
-    window._cascadeCentralWidth();
-  }
-
-  // Lifecycle: 打开新面板 / 关闭当前面板
-  if (!wasOpen) {
-    notifyPanelLifecycle(panelId, 'onOpen');
-  } else {
-    notifyPanelLifecycle(panelId, 'onClose');
-  }
-
-  // 面板 class 已切换（宽度变化写入样式），下一帧布局应用新宽度后恢复滚动位置。
-  if (_anchor && typeof window.applyChatViewportAnchor === 'function') {
-    requestAnimationFrame(() => {
-      window.applyChatViewportAnchor(_anchor);
-      if (_suppressApplied && typeof window.resumeChatViewportObservers === 'function') {
-        window.resumeChatViewportObservers();
-      }
-      if (_anchor.mode === 'follow' && typeof window.scheduleFollowLatestSettlePass === 'function') {
-        window.scheduleFollowLatestSettlePass();
-      }
-    });
+  // 投影没变（面板在当前页面不可用等）时不经过呈现动作，观察器得由这里恢复，
+  // 否则抑制窗口会挂满 500ms。
+  if (_anchor && _suppressApplied && !result?.changed && typeof window.resumeChatViewportObservers === 'function') {
+    window.resumeChatViewportObservers();
   }
 }
 
@@ -1346,32 +1379,23 @@ export function syncRailButtons() {
 // 这层清理只能由编排层完成，经 setPanelTeardownHook 注入给 claw-host。
 if (window.ClawHost && typeof window.ClawHost.setPanelTeardownHook === 'function') {
   // agentId 是被摘除的那份注册所属的工作空间（裸键为空串）。面板按工作空间
-  // 各用各的版本，A 的声明退场不得波及 B 里打开着的同名面板：
-  //   - 空串（内置面板 / APP 插件，没有工作空间维度）：行为与原来完全一致。
-  //   - 非空：只释放该工作空间的实例；当前打开的面板只有属于该工作空间时才关。
+  // 各用各的版本，A 的声明退场不得波及 B 里的同名面板：实例只释放被摘那份
+  // 工作空间的（空串 = 内置面板 / APP 插件，没有工作空间维度，全部释放），
+  // 记录也只清该工作空间的所有页面。当前打开的面板若还可用（别的工作空间
+  // 的同名注册仍在），对账不会收起它——它的投影由对账按可用性自行决定。
   window.ClawHost.setPanelTeardownHook((panelId, { agentId } = {}) => {
     const workspaceId = String(agentId || '');
     if (!workspaceId) {
       // R9：面板从注册表消失时，它的全部登记实例（含暂存）都要卸载并移除，
       // 不只是当前打开的那个
       releaseAllRegisteredInstances(panelId);
-      if (activeFeaturePanel !== panelId) return;
-      setActiveFeaturePanel(null);
-      // 被摘除的正是记录的当前面板 → 记录改写为 null（ADR-0060 决策 4）。
-      // 其余实例摘除后 activePanel 仍指向可用面板，记录不动。
-      setLayoutActivePanel(null);
-      renderFeaturePanel();
-      return;
+    } else {
+      // 只收这个工作空间的实例（含暂存的）。其他工作空间的实例原样保留。
+      releaseRegisteredInstancesForWorkspace(panelId, workspaceId);
     }
-    // 只收这个工作空间的实例（含暂存的）。其他工作空间的实例原样保留。
-    releaseRegisteredInstancesForWorkspace(panelId, workspaceId);
-    if (activeFeaturePanel !== panelId) return;
-    // 当前打开的面板属于别的工作空间 → 不动它，也不重渲染成关闭态。
-    const current = currentWorkspaceScope();
-    if (String(current?.agentId || '') !== workspaceId) return;
-    setActiveFeaturePanel(null);
-    setLayoutActivePanel(null);
-    renderFeaturePanel();
+    // 被摘除的面板的记录全部清掉（ADR-0067 不变量 3）；对账随即把投影
+    // 收起来并呈现关闭态，不需要这里再手动重渲染。
+    clearPanelRecordsOf(panelId, workspaceId || undefined);
   });
 }
 
@@ -1412,7 +1436,16 @@ if (window.ClawHost && typeof window.ClawHost.onPluginLoadSettled === 'function'
 // test/kernel-bridge-debt-gate.test.js），出现时再随消费方登记。
 // toggleFeaturePanel 的位置只经具名 import 消费（files-scenes 的面板切换与
 // 本模块内部调用），不上桥。
+// ── 右栏布局状态的注入（ADR-0067 §4.2）─────────────────────────────
+// 状态模块不 import 面板宿主与布局存储（否则成环）：呈现动作、镜像写出、
+// 种子回调由这里在模块相注入。时序与本文件其他顶层语句一致（模块求值相），
+// 都早于首屏渲染。
+setPanelPresenter(presentPanelTransition);
+setOpenPageSink(setLayoutOpenPage);
+setOpenPageListener(onLayoutOpenPageLoaded);
+
 const bridged = { renderFeaturePanel, syncRailButtons, syncPanelBodyHtmlCache };
+
 window.KernelState.defineKey('debug-panel-host', 'renderFeaturePanel', renderFeaturePanel);
 window.KernelState.defineKey('debug-panel-host', 'syncRailButtons', syncRailButtons);
 window.KernelState.defineKey('debug-panel-host', 'syncPanelBodyHtmlCache', syncPanelBodyHtmlCache);

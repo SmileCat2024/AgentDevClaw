@@ -12,12 +12,15 @@
  *   - 清单外面板彻底屏蔽：不进自定义弹窗，边栏按钮强制隐藏
  *
  * 依赖形态：
- *   - 已迁 ESM 直接 import：语言（getCurrentLanguage）、渲染入口状态
- *     （activeFeaturePanel 只读 + setActiveFeaturePanel 写）、聚焦空间身份
+ *   - 已迁 ESM 直接 import：语言（getCurrentLanguage）、呈现配置隐藏集合的上报
+ *     （panel-layout-state 的 setPresentationHidden）、聚焦空间身份
  *     （focusedAgentId）。
- *   - 仍 classic 的显式 window 晚绑定：`renderFeaturePanel`（debug-panel-host）、
- *     `isRemoteNamespaceAgentId`（remote-connections）。
+ *   - 仍 classic 的显式 window 晚绑定：`isRemoteNamespaceAgentId`（remote-connections）。
  *   - 已上桥命名空间：`window.ClawPanels`（claw-host / right-panel-registry）。
+ *
+ * 呈现配置只表达「哪些面板对用户可见」。隐藏了正在显示的面板时，本模块不改
+ * 打开状态（ADR-0067 不变量 3：呈现配置只影响投影），只把隐藏集合上报给状态
+ * 模块，由它对账收起。
  *
  * 时序审计（R1/R2/R4）：本文件顶层有立即执行的初始化——`ensureButton()` 建
  * 「自定义」按钮并插入右栏、`applyConfig()` 重放配置、`bindRailDragGesture()`
@@ -34,7 +37,7 @@
  *     调用方，测试改 import），已在转换中撤除。
  */
 import { getCurrentLanguage } from './i18n-environment-state.js';
-import { activeFeaturePanel, setActiveFeaturePanel } from './render-entry-state.js';
+import { setPresentationHidden } from './panel-layout-state.js';
 import { focusedAgentId } from './agent-store-state.js';
 
 
@@ -369,7 +372,7 @@ function applyConfig() {
 
   var config = reconcileConfigPanels(loadConfig());
   var anchor = findAnchor(rail);
-  var activeCleared = false;
+  var hidden = new Set();
   var allowed = {};
   config.forEach(function (entry) { allowed[entry.id] = true; });
 
@@ -379,13 +382,7 @@ function applyConfig() {
     if (!btn) continue;
 
     btn.classList.toggle(HIDDEN_CLASS, !entry.visible);
-
-    if (!entry.visible &&
-        typeof activeFeaturePanel !== 'undefined' &&
-        activeFeaturePanel === entry.id) {
-      setActiveFeaturePanel(null);
-      activeCleared = true;
-    }
+    if (!entry.visible) hidden.add(entry.id);
 
     if (anchor) {
       rail.insertBefore(btn, anchor);
@@ -393,19 +390,14 @@ function applyConfig() {
   }
 
   // 清单外面板直接屏蔽：边栏按钮强制隐藏（rail-custom-hidden 带
-  // !important，压过 renderCurrentMainView 的 inline display），若正
-  // 处于激活态则一并清掉。
+  // !important，压过 renderCurrentMainView 的 inline display）。
   var panelButtons = rail.querySelectorAll('.rail-button[data-panel]');
   for (var j = 0; j < panelButtons.length; j++) {
     var blockedBtn = panelButtons[j];
     var blockedId = blockedBtn.dataset.panel;
     if (allowed[blockedId]) continue;
     blockedBtn.classList.add(HIDDEN_CLASS);
-    if (typeof activeFeaturePanel !== 'undefined' &&
-        activeFeaturePanel === blockedId) {
-      setActiveFeaturePanel(null);
-      activeCleared = true;
-    }
+    hidden.add(blockedId);
   }
 
   if (anchor) {
@@ -414,9 +406,9 @@ function applyConfig() {
     rail.appendChild(custBtn);
   }
 
-  if (activeCleared && typeof window.renderFeaturePanel === 'function') {
-    window.renderFeaturePanel();
-  }
+  // 隐藏集合上报：被隐藏的面板对所有页面都不可用，对账会收起正在显示的那个
+  // （集合变化时才重算，同集合的重复渲染无副作用）。
+  setPresentationHidden(hidden);
 }
 
 // ── 模态弹窗 ──────────────────────────────────────────

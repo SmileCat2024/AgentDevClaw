@@ -3,7 +3,7 @@
  *
  * 覆盖：
  * 1. sanitize* — sparse 形态校验（非法 panelId / 非法字段剔除，值原样保留）
- * 2. sanitizeLayout — 布局记录校验（activePanel / instances / scope / float / address 上限）
+ * 2. sanitizeLayout — 布局记录校验（openPage / instances / scope / float / address 上限）
  * 3. readUiPrefs — 文件缺失 / 损坏降级、正常读取（root 注入隔离）
  * 4. 路由 — GET / PUT presentation / PUT panel-prefs / PUT layout 的行为与错误码
  *    （makeHttpApp + 内存 Map IO 注入，不触碰真实用户数据目录）
@@ -29,7 +29,7 @@ function makeHttpApp() {
   const app = express();
   const store = new Map(); // agentId -> prefs 对象（测试隔离的"文件系统"）
   setupFeatureUiPrefsRoutes(app, express, {
-    readFile: (agentId) => store.get(agentId) || { presentation: {}, panelPrefs: {}, layout: { activePanel: null, instances: {} } },
+    readFile: (agentId) => store.get(agentId) || { presentation: {}, panelPrefs: {}, layout: { openPage: null, instances: {} } },
     writeFile: (agentId, prefs) => { store.set(agentId, JSON.parse(JSON.stringify(prefs))); },
   });
   const server = http.createServer(app);
@@ -97,9 +97,9 @@ describe('sanitizePanelPrefs', () => {
 // ── sanitizeLayout（ADR-0060 决策 6 的布局记录） ──────────────────
 
 describe('sanitizeLayout', () => {
-  it('保留合法形态：activePanel、instances（panelId/scope/float/address）', () => {
+  it('保留合法形态：openPage、instances（panelId/scope/float/address）', () => {
     const clean = sanitizeLayout({
-      activePanel: 'files',
+      openPage: { page: 'thread:ph:t1', panel: 'files' },
       instances: {
         'files@ws:ph': {
           panelId: 'files',
@@ -114,7 +114,7 @@ describe('sanitizeLayout', () => {
       },
     });
     assert.deepEqual(clean, {
-      activePanel: 'files',
+      openPage: { page: 'thread:ph:t1', panel: 'files' },
       instances: {
         'files@ws:ph': {
           panelId: 'files',
@@ -130,9 +130,40 @@ describe('sanitizeLayout', () => {
     });
   });
 
+  it('openPage：合法 page 与合法 panel 保留；panel 非法或缺失置 null', () => {
+    assert.deepEqual(sanitizeLayout({ openPage: { page: 'thread:ph:t1', panel: 'files' } }).openPage,
+      { page: 'thread:ph:t1', panel: 'files' });
+    assert.deepEqual(sanitizeLayout({ openPage: { page: 'ws:ph', panel: null } }).openPage,
+      { page: 'ws:ph', panel: null });
+    assert.deepEqual(sanitizeLayout({ openPage: { page: 'ws:ph' } }).openPage, { page: 'ws:ph', panel: null });
+    assert.deepEqual(sanitizeLayout({ openPage: { page: 'ws:ph', panel: 'a/b' } }).openPage,
+      { page: 'ws:ph', panel: null });
+    assert.deepEqual(sanitizeLayout({ openPage: { page: 'ws:ph', panel: '' } }).openPage,
+      { page: 'ws:ph', panel: null });
+  });
+
+  it('openPage：page 非字符串 / 空 / 含分隔符 / 超长 → 整条丢弃为 null', () => {
+    assert.equal(sanitizeLayout({ openPage: { page: '', panel: 'files' } }).openPage, null);
+    assert.equal(sanitizeLayout({ openPage: { page: '   ', panel: 'files' } }).openPage, null);
+    assert.equal(sanitizeLayout({ openPage: { page: 'ws/../../evil', panel: 'files' } }).openPage, null);
+    assert.equal(sanitizeLayout({ openPage: { page: 42, panel: 'files' } }).openPage, null);
+    assert.equal(sanitizeLayout({ openPage: { page: 'x'.repeat(257), panel: 'files' } }).openPage, null);
+    assert.equal(sanitizeLayout({ openPage: 'ws:ph' }).openPage, null);
+    assert.equal(sanitizeLayout({ openPage: [] }).openPage, null);
+  });
+
+  it('合法 page 的最大长度压线保留', () => {
+    const page = 'p'.repeat(256);
+    assert.deepEqual(sanitizeLayout({ openPage: { page, panel: null } }).openPage, { page, panel: null });
+  });
+
+  it('旧字段 activePanel 被丢弃，不折算成 openPage（ADR-0067）', () => {
+    assert.equal(sanitizeLayout({ activePanel: 'files', instances: {} }).openPage, null);
+  });
+
   it('非法条目整条丢弃：坏键、坏 panelId、坏 scope（level 白名单 / 缺 agentId）', () => {
     const clean = sanitizeLayout({
-      activePanel: 'a/b',
+      openPage: { page: 'a/b', panel: 'files' },
       instances: {
         'bad/key': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' } },
         'ok-key': { panelId: 'p/q', scope: { level: 'workspace', agentId: 'ph' } },
@@ -142,12 +173,12 @@ describe('sanitizeLayout', () => {
         'ok-key5': 'not-an-object',
       },
     });
-    assert.deepEqual(clean, { activePanel: null, instances: {} });
+    assert.deepEqual(clean, { openPage: null, instances: {} });
   });
 
   it('非法 float 剔除 float 保留条目；left/top 必须是有限数', () => {
     const clean = sanitizeLayout({
-      activePanel: null,
+      openPage: { page: 'ws:ph', panel: 'p' },
       instances: {
         'k1': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, float: { component: 'c', left: 'x', top: 1 } },
         'k2': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, float: { component: 'c/x', left: 1, top: 2 } },
@@ -168,7 +199,7 @@ describe('sanitizeLayout', () => {
     assert.equal(JSON.stringify(tooBig).length, 32769);
     assert.equal(JSON.stringify(atLimit).length, 32768);
     const clean = sanitizeLayout({
-      activePanel: null,
+      openPage: null,
       instances: {
         'k1': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: tooBig },
         'k2': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: atLimit },
@@ -181,14 +212,14 @@ describe('sanitizeLayout', () => {
   });
 
   it('损坏与非对象输入按空处理；条目数超上限截断', () => {
-    assert.deepEqual(sanitizeLayout(null), { activePanel: null, instances: {} });
-    assert.deepEqual(sanitizeLayout('x'), { activePanel: null, instances: {} });
-    assert.deepEqual(sanitizeLayout([]), { activePanel: null, instances: {} });
+    assert.deepEqual(sanitizeLayout(null), { openPage: null, instances: {} });
+    assert.deepEqual(sanitizeLayout('x'), { openPage: null, instances: {} });
+    assert.deepEqual(sanitizeLayout([]), { openPage: null, instances: {} });
     const many = {};
     for (let i = 0; i < 210; i++) {
       many[`k${i}`] = { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' } };
     }
-    const clean = sanitizeLayout({ activePanel: null, instances: many });
+    const clean = sanitizeLayout({ openPage: null, instances: many });
     assert.equal(Object.keys(clean.instances).length <= 200, true);
   });
 });
@@ -202,19 +233,19 @@ describe('readUiPrefs', () => {
     const { join } = await import('path');
     const root = mkdtempSync(join(tmpdir(), 'ui-prefs-test-'));
     try {
-      assert.deepEqual(readUiPrefs('nobody', { root }), { presentation: {}, panelPrefs: {}, layout: { activePanel: null, instances: {} } });
+      assert.deepEqual(readUiPrefs('nobody', { root }), { presentation: {}, panelPrefs: {}, layout: { openPage: null, instances: {} } });
       const dir = join(root, 'workspaces', 'nobody', 'feature-config');
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'ui-prefs.json'), JSON.stringify({
         presentation: { p: { visible: false, order: 1 } },
         panelPrefs: { p: { pageSize: 10 } },
-        layout: { activePanel: 'files', instances: { 'files@ws:nobody': { panelId: 'files', scope: { level: 'workspace', agentId: 'nobody' } } } },
+        layout: { openPage: { page: 'ws:nobody', panel: 'files' }, instances: { 'files@ws:nobody': { panelId: 'files', scope: { level: 'workspace', agentId: 'nobody' } } } },
       }));
       assert.deepEqual(readUiPrefs('nobody', { root }), {
         presentation: { p: { visible: false, order: 1 } },
         panelPrefs: { p: { pageSize: 10 } },
         layout: {
-          activePanel: 'files',
+          openPage: { page: 'ws:nobody', panel: 'files' },
           instances: { 'files@ws:nobody': { panelId: 'files', scope: { level: 'workspace', agentId: 'nobody' } } },
         },
       });
@@ -233,7 +264,7 @@ describe('readUiPrefs', () => {
       const dir = join(root, 'workspaces', 'broken', 'feature-config');
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'ui-prefs.json'), '{not-json');
-      assert.deepEqual(readUiPrefs('broken', { root }), { presentation: {}, panelPrefs: {}, layout: { activePanel: null, instances: {} } });
+      assert.deepEqual(readUiPrefs('broken', { root }), { presentation: {}, panelPrefs: {}, layout: { openPage: null, instances: {} } });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -250,7 +281,7 @@ describe('feature-ui-prefs routes', () => {
 
       const okRes = await fetch(`http://127.0.0.1:${port}/api/feature-ui/ui-prefs?agentId=home`);
       assert.equal(okRes.status, 200);
-      assert.deepEqual((await okRes.json()).prefs, { presentation: {}, panelPrefs: {}, layout: { activePanel: null, instances: {} } });
+      assert.deepEqual((await okRes.json()).prefs, { presentation: {}, panelPrefs: {}, layout: { openPage: null, instances: {} } });
 
       const badRes = await fetch(`http://127.0.0.1:${port}/api/feature-ui/ui-prefs?agentId=../evil`);
       assert.equal(badRes.status, 400);
@@ -301,7 +332,7 @@ describe('feature-ui-prefs routes', () => {
       assert.deepEqual(prefs, {
         presentation: { 'panel-a': { visible: false } },
         panelPrefs: { 'panel-a': { pageSize: 30 } },
-        layout: { activePanel: null, instances: {} },
+        layout: { openPage: null, instances: {} },
       });
     } finally {
       await httpApp.close();
@@ -324,7 +355,7 @@ describe('feature-ui-prefs routes', () => {
         body: JSON.stringify({
           agentId: 'layout-test',
           layout: {
-            activePanel: 'files',
+            openPage: { page: 'ws:layout-test', panel: 'files' },
             instances: {
               'files@ws:layout-test': {
                 panelId: 'files',
@@ -339,17 +370,17 @@ describe('feature-ui-prefs routes', () => {
       });
       assert.equal(putRes.status, 200);
       const layout = (await putRes.json()).layout;
-      assert.equal(layout.activePanel, 'files');
+      assert.deepEqual(layout.openPage, { page: 'ws:layout-test', panel: 'files' });
       assert.deepEqual(Object.keys(layout.instances), ['files@ws:layout-test']);
 
       const prefs = (await (await fetch(`http://127.0.0.1:${port}/api/feature-ui/ui-prefs?agentId=layout-test`)).json()).prefs;
       assert.deepEqual(prefs.presentation, { 'panel-a': { visible: true } });
-      assert.equal(prefs.layout.activePanel, 'files');
+      assert.deepEqual(prefs.layout.openPage, { page: 'ws:layout-test', panel: 'files' });
 
       const badRes = await fetch(`http://127.0.0.1:${port}/api/feature-ui/layout`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agentId: '../evil', layout: { activePanel: null, instances: {} } }),
+        body: JSON.stringify({ agentId: '../evil', layout: { openPage: null, instances: {} } }),
       });
       assert.equal(badRes.status, 400);
     } finally {

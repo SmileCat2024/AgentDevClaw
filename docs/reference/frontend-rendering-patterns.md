@@ -1069,7 +1069,7 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - `title` / `render`：面板头部标题与渲染入口（沿用既有契约）。
 - 同 ID 重复注册直接抛错（防止静默覆盖）；`render` 非函数抛错。
 
-**rail 可见性**：`renderCurrentMainView` 每次渲染时用 `getAvailable({ agentId, surface })` 计算可用面板集合，控制按钮显隐；当前打开的面板不再适用时，清空 `activeFeaturePanel` 并立即 `renderFeaturePanel()`，旧上下文内容不得残留。
+**rail 可见性**：`renderCurrentMainView` 每次渲染时用 `getAvailable({ agentId, surface })` 计算可用面板集合，控制按钮显隐，并把页面身份与可用集合交给唯一对账入口 `syncPanelToView`（`modules/panel-layout-state.js`）。屏幕上打开的面板是「当前页面的记录 ∩ 当前可用」的只读投影，页面身份变化后的第一次渲染就带上目标页面的右栏状态（同步计算，不依赖网络；两个页面都开着面板时容器保持展开、只替换内容）。主视图不直接清空 `activeFeaturePanel`——面板在目标页面不可用时由对账收起，旧上下文内容不得残留。打开状态按页面记忆、宽度全局共享的归属与不变量见 [ADR-0067](../adr/0067-panel-open-state-per-page-and-shared-width.md)。
 
 **自定义面板（rail-customize）**：可自定义清单 = 已注册且 rail 上有按钮的面板（注册顺序 = 默认顺序）。没有 rail 按钮的程序化面板（如 preflight，从其他面板跳转打开）不进清单。用户偏好存 `localStorage`（用户级全局），加载时容忍旧配置：未知 ID 剔除、缺失面板按默认顺序追加、legacy ID 经 `LEGACY_ID_MAP` 映射。**用户隐藏偏好与面板适用性是两层独立过滤**：适用性决定"是否提供"，偏好决定"是否呈现"，隐藏始终全局生效。
 
@@ -1079,7 +1079,7 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 
 **容器几何契约（2026-11-07 起）**：`.feature-panel-body` 是无留白的通用滚动壳（不含 padding；桌面保留 `min-width: var(--feature-panel-width)` 拖窄防护，窄屏断点解除为 0）。留白责任按面板类型分担：字符串面板（`render()`）由宿主统一包一层 `.feature-panel-content`（24px / 窄屏 16px），面板零成本获得留白；自带边距设计的全幅面板在元数据声明 `fullBleed: true`（如 threads、git）直接占用 body；容器型面板（`mountBody`）天然全幅，自行设计留白（如 bg 根节点自持 padding、React 插件自持布局）。**面板自刷内容必须写入内容层**（`window.ClawFW.panelBodyContentEl()`，或 `body.querySelector('.feature-panel-content')`）而不是覆写 body 的 innerHTML——覆写 body 会吹掉内容层导致贴边。历史事故：React 面板曾用内联样式覆盖容器 padding 并在卸载时恢复，恢复条件依赖 `dataset.panel`，而宿主切换面板时先改 `dataset.panel` 再调 `unmountBody`，恢复恒不触发、内联覆盖残留，误伤所有后续面板——全幅需求一律走 `fullBleed` 声明或自持布局，禁止面板改写容器几何。
 
-回归测试：`test/frontend-right-panel-registry.test.js`（注册、上下文筛选、宿主接线源码断言）、`test/frontend-rail-customize.test.js`（清单派生、legacy 容忍、隐藏清理、加载顺序）、`test/frontend-panel-lifecycle.test.js`（内容层包装、fullBleed 豁免、容器面板生命周期）。
+回归测试：`test/frontend-right-panel-registry.test.js`（注册、上下文筛选、宿主接线源码断言）、`test/frontend-rail-customize.test.js`（清单派生、legacy 容忍、隐藏清理、加载顺序）、`test/frontend-panel-lifecycle.test.js`（内容层包装、fullBleed 豁免、容器面板生命周期）、`test/frontend-panel-layout-state.test.js`（页面记录、投影对账、刷新种子、宽度持久化）。
 
 ---
 

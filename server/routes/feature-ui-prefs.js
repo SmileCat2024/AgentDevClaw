@@ -7,18 +7,20 @@
  *   {
  *     "presentation": { "<panelId>": { "visible": false, "order": 2 } },   // sparse：缺省 = 默认呈现
  *     "panelPrefs":    { "<panelId>": { "<key>": <json> } }                 // 面板自管 KV，值不解释
- *     "layout":        { "activePanel": "<panelId>" | null,                 // 布局记录（ADR-0060 决策 6）
+ *     "layout":        { "openPage": { "page": "<页面键>", "panel": "<panelId>" | null } | null,
  *                       "instances": { "<实例键>": { panelId, scope, float?, address? } } }
  *   }
  *
  * - 呈现配置：右栏面板显隐与排序，宿主声明方（rail 自定义弹窗），整块覆写。
  * - 面板偏好：每页条数一类的高频轻调整，作者声明方（host.panelPrefs），按
  *   panelId 整块覆写，键值语义宿主不解释。
- * - 布局记录：右栏当前面板 + 保活实例登记（含浮动坐标与内容地址），编排层
+ * - 布局记录：刷新种子（`openPage` = 本空间最后到达的页面及该页面当时打开的
+ *   面板，ADR-0067）+ 保活实例登记（含浮动坐标与内容地址），编排层
  *   （panel-layout-store）整节覆写；address 形状壳层不解释（面板域以
  *   setAddress 报告、按记录地址恢复），这里只做体积与条目数上限。实例键 =
  *   panel-instance-identity 的 instanceKeyOf(panelId, scope)，键与 scope 都
- *   不含路径分隔符。
+ *   不含路径分隔符。旧的 `activePanel` 字段已退役：读写都丢弃（ADR-0067 不对
+ *   旧值做折算——读取时先校验，旧字段到不了前端）。
  * - 身份域 = 全部可聚焦工作空间（含无 featureMounts 的 home/memo 等，与
  *   memo-app 等路由同惯例：按需懒建 workspace 目录）；路径安全由
  *   sanitizeSessionFragment 等价校验保证（危险字符 400，不拼进文件路径）。
@@ -106,8 +108,12 @@ function isSafeFragment(value) {
   return typeof value === 'string' && value.trim() !== '' && !value.includes('/');
 }
 
+// openPage.page 的键形如 `thread:<agentId>:<threadId>` / `session:...` / `ws:...`，
+// 256 是给拼接键留的裕量；不含 `/` 保证不会成为路径片段。
+const OPEN_PAGE_MAX_LENGTH = 256;
+
 function emptyLayout() {
-  return { activePanel: null, instances: {} };
+  return { openPage: null, instances: {} };
 }
 
 /**
@@ -118,8 +124,19 @@ function emptyLayout() {
 export function sanitizeLayout(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyLayout();
   const clean = emptyLayout();
-  if (raw.activePanel === null) clean.activePanel = null;
-  else if (isSafeFragment(raw.activePanel)) clean.activePanel = raw.activePanel;
+  // 刷新种子：`{ page, panel }`。page 是非空、不含 `/`、长度受限的字符串；
+  // panel 为 null 或合法片段，形态不对一律置 null。旧字段 activePanel 不认。
+  const openPage = raw.openPage;
+  if (openPage && typeof openPage === 'object' && !Array.isArray(openPage)
+    && typeof openPage.page === 'string'
+    && openPage.page.trim()
+    && !openPage.page.includes('/')
+    && openPage.page.length <= OPEN_PAGE_MAX_LENGTH) {
+    clean.openPage = {
+      page: openPage.page,
+      panel: isSafeFragment(openPage.panel) ? openPage.panel : null,
+    };
+  }
   const instances = raw.instances;
   if (!instances || typeof instances !== 'object' || Array.isArray(instances)) return clean;
   for (const [instanceKey, entry] of Object.entries(instances)) {

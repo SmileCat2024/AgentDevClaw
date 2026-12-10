@@ -42,7 +42,12 @@ import { allAgents, focusedAgentId } from './agent-store-state.js';
 import { currentRuntimeAgentId, _navigationGuardEpoch } from './orchestration-state.js';
 import { setLastRenderedWorkspaceHtml } from './render-entry-state.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
-import { getFeaturePanelWidth, setFeaturePanelWidth } from './panel-layout-state.js';
+import {
+  getFeaturePanelWidth,
+  setFeaturePanelWidth,
+  panelMinWidthForWindow,
+  PANEL_WIDTH_MAX,
+} from './panel-layout-state.js';
 import { domRefs } from './p2-bootstrap-dom.js';
 import { contextMenuUi } from './p2-bootstrap-context-menu.js';
 import { sidebarUi } from './p2-bootstrap-sidebar.js';
@@ -538,8 +543,10 @@ window.addEventListener('resize', () => {
   closeCompactMenu();
   closeProjectContextMenu();
   closeFeatureRepoContextMenu();
-  const _minPw = window.innerWidth <= 1100 ? 300 : 400;
-  const nextFeaturePanelWidth = Math.max(_minPw, Math.min(750, getFeaturePanelWidth()));
+  const nextFeaturePanelWidth = Math.max(
+    panelMinWidthForWindow(window.innerWidth),
+    Math.min(PANEL_WIDTH_MAX, getFeaturePanelWidth()),
+  );
   setFeaturePanelWidth(nextFeaturePanelWidth);
   if (featurePanel.classList.contains('open')) {
     featurePanel.style.setProperty('--feature-panel-width', nextFeaturePanelWidth + 'px');

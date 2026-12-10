@@ -5,8 +5,8 @@
  * 只做订阅挂载与命名空间初始化）。每个用例用唯一 query 绕开模块缓存；fetch /
  * localStorage 经 globalThis 替换，after 恢复。全流程（登记表 ↔ 记录、恢复浮
  * 动实例）走真实面板宿主沙箱，见 frontend-panel-lifecycle.test.js 的追加用例；
- * 本文件只测 store 自身：串行写队列、过期响应保护、activePanel 幂等、一次性
- * 迁移、restore 给不出节点清记录、未声明面板的浮动不恢复。
+ * 本文件只测 store 自身：串行写队列、过期响应保护、openPage 镜像幂等、
+ * 一次性迁移、restore 给不出节点清记录、未声明面板的浮动不恢复。
  */
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -50,10 +50,8 @@ async function loadStore(tag, { prefsLayout = null, autoload = true } = {}) {
     findEntryByHostNode: () => null,
     findEntryByInstanceKey: () => null,
     createInstanceFromRecord: () => null,
-    togglePanel: () => {},
-    renderActivePanel: () => {},
   });
-  // 触发布局加载（GET 一次取回），后续 setActivePanel / notify 才会落盘。
+  // 触发布局加载（GET 一次取回），后续 setLayoutOpenPage / notify 才会落盘。
   // 需要在加载前布置桩（如迁移用例的旧键与面板清单）时传 autoload:false。
   if (autoload) {
     globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
@@ -77,50 +75,66 @@ test('布局写按序串行：在途请求未完成时后续变化排队，各�
     return { ok: true, status: 200, json: async () => ({ prefs: { layout: null } }) };
   };
   const store = await import('../public/src/modules/panel-layout-store.js?case=queue');
-  store.setRegistryProvider({ listAliveInstances: () => [], findEntryByHostNode: () => null, findEntryByInstanceKey: () => null, createInstanceFromRecord: () => null, togglePanel() {}, renderActivePanel() {} });
+  store.setRegistryProvider({ listAliveInstances: () => [], findEntryByHostNode: () => null, findEntryByInstanceKey: () => null, createInstanceFromRecord: () => null });
   globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
   await drain();
   assert.equal(puts.length, 0, '布局加载是 GET，不产生写');
 
-  store.setActivePanel('files');
+  store.setLayoutOpenPage({ page: 'ws:ws-a', panel: 'files' });
   await drain();
   assert.equal(puts.length, 1, '第一笔已发出');
-  assert.equal(puts[0].layout.activePanel, 'files');
+  assert.deepEqual(puts[0].layout.openPage, { page: 'ws:ws-a', panel: 'files' });
 
   // 第一笔在途时再次变化：第二笔排队，且携带的是发出时刻的最新快照。
-  store.setActivePanel('logs');
+  store.setLayoutOpenPage({ page: 'session:ws-a:s1', panel: 'logs' });
   await drain();
   assert.equal(puts.length, 1, '在途未完成前第二笔不并发');
   gate();
   await drain();
   assert.equal(puts.length, 2, '前一笔落定后队列接续');
-  assert.equal(puts[1].layout.activePanel, 'logs');
+  assert.deepEqual(puts[1].layout.openPage, { page: 'session:ws-a:s1', panel: 'logs' });
 });
 
-test('activePanel 同值幂等不写；布局未加载时不写', async () => {
+test('openPage 同值幂等不写；布局未加载时不写；远程身份不写', async () => {
   const { store, puts } = await loadStore('idempotent');
-  store.setActivePanel('files');
-  store.setActivePanel('files');
+  store.setLayoutOpenPage({ page: 'ws:ws-a', panel: 'files' });
+  store.setLayoutOpenPage({ page: 'ws:ws-a', panel: 'files' });
   await drain();
   assert.equal(puts.length, 1, '同值合并只发一笔');
 
-  // 未加载布局（远程身份 currentLayoutAgentId 返回 null 的同路径）：写被忽略
-  globalThis.window.isRemoteNamespaceAgentId = () => true;
-  store.setActivePanel('other');
+  // 关闭（panel: null）与「没有种子」（null）是不同的值，各自落盘一次
+  store.setLayoutOpenPage({ page: 'ws:ws-a', panel: null });
   await drain();
-  assert.equal(puts.length, 1, '远程身份不产生写入');
+  assert.equal(puts.length, 2, 'panel 转 null 是一次真实变化');
+  assert.deepEqual(puts[1].body.layout.openPage, { page: 'ws:ws-a', panel: null });
+
+  // 远程身份：不产生写入
+  globalThis.window.isRemoteNamespaceAgentId = () => true;
+  store.setLayoutOpenPage({ page: 'ws:ws-a', panel: 'other' });
+  await drain();
+  assert.equal(puts.length, 2, '远程身份不产生写入');
+});
+
+test('布局未加载时不写 openPage（加载后由状态模块重申）', async () => {
+  const { store, puts } = await loadStore('not-loaded', { autoload: false });
+  store.setLayoutOpenPage({ page: 'ws:ws-a', panel: 'files' });
+  await drain();
+  assert.equal(puts.length, 0, '未加载布局：写被忽略（整节覆写会冲掉服务端记录）');
 });
 
 test('过期响应保护：GET 返回时身份已切换，布局不落到新空间', async () => {
   let releaseGet = null;
+  const puts = [];
   globalThis.window = { focusedAgentId: 'ws-a', ClawFW: {}, KernelState: { claim() {} }, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
-  let toggles = 0;
+  let staleLayoutCalls = 0;
   globalThis.fetch = async (url, opts) => {
-    if (opts?.method === 'PUT') return { ok: true };
-    return new Promise((resolve) => { releaseGet = () => resolve({ ok: true, status: 200, json: async () => ({ prefs: { layout: { activePanel: 'files', instances: {} } } }) }); });
+    if (opts?.method === 'PUT') { puts.push(JSON.parse(opts.body)); return { ok: true }; }
+    return new Promise((resolve) => { releaseGet = () => resolve({ ok: true, status: 200, json: async () => ({ prefs: { layout: { openPage: { page: 'ws:ws-a', panel: 'files' }, instances: {} } } }) }); });
   };
   const store = await import('../public/src/modules/panel-layout-store.js?case=stale');
-  store.setRegistryProvider({ listAliveInstances: () => [], findEntryByHostNode: () => null, findEntryByInstanceKey: () => null, createInstanceFromRecord: () => null, togglePanel: () => { toggles += 1; }, renderActivePanel() {} });
+  store.setRegistryProvider({ listAliveInstances: () => [], findEntryByHostNode: () => null, findEntryByInstanceKey: () => null, createInstanceFromRecord: () => null });
+  // 刷新种子监听：过期响应不得把旧空间的种子送进状态模块
+  store.setOpenPageListener(() => { staleLayoutCalls += 1; });
 
   globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
   await drain();
@@ -128,12 +142,10 @@ test('过期响应保护：GET 返回时身份已切换，布局不落到新空�
   globalThis.window.focusedAgentId = 'ws-b';
   releaseGet();
   await drain();
-  assert.equal(toggles, 0, '过期布局不得触发恢复');
-  // 旧空间的 activePanel 也没有被写入任何空间（无 PUT）
-  store.setActivePanel('probe');
+  assert.equal(staleLayoutCalls, 0, '过期布局不得触发种子监听（旧空间的种子不落到新空间）');
+  store.setLayoutOpenPage({ page: 'ws:ws-b', panel: 'probe' });
   await drain();
-  // 未加载成功的 store 不落盘：手动验证无写入路径（setActivePanel 在 hasLayout 为假时 no-op）
-  assert.ok(true);
+  assert.equal(puts.length, 0, '未加载成功的 store 不落盘');
 });
 
 test('一次性迁移：旧键读出即删，工作空间级声明面板并入 layout，只发生一次', async () => {
@@ -168,7 +180,7 @@ test('一次性迁移：旧键读出即删，工作空间级声明面板并入 l
 test('restore 给不出节点：float 记录清掉且不重试，条目随实例缺席一并移除', async () => {
   const { store, puts, window: win } = await loadStore('restore-null', {
     prefsLayout: {
-      activePanel: null,
+      openPage: null,
       instances: {
         'cat@ws:ws-a': { panelId: 'cat', scope: WS_SCOPE, float: { component: 'cat-float', left: 1, top: 2 } },
       },
@@ -192,8 +204,6 @@ test('restore 给不出节点：float 记录清掉且不重试，条目随实例
     findEntryByHostNode: () => null,
     findEntryByInstanceKey: () => null,
     createInstanceFromRecord: (panelId, scope) => { created += 1; assert.equal(panelId, 'cat'); assert.deepEqual(scope, WS_SCOPE); return { bodyEl: {}, context: { visible: false } }; },
-    togglePanel() {},
-    renderActivePanel() {},
   });
 
   globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
@@ -209,7 +219,7 @@ test('restore 给不出节点：float 记录清掉且不重试，条目随实例
 test('未声明面板的浮动不恢复：记录原样保留等待', async () => {
   const { store, puts, window: win } = await loadStore('undeclared', {
     prefsLayout: {
-      activePanel: null,
+      openPage: null,
       instances: {
         'legacy@ws:ws-a': { panelId: 'legacy', scope: WS_SCOPE, float: { component: 'legacy-float', left: 1, top: 2 } },
       },
@@ -231,8 +241,6 @@ test('未声明面板的浮动不恢复：记录原样保留等待', async () =>
     findEntryByHostNode: () => null,
     findEntryByInstanceKey: () => null,
     createInstanceFromRecord: () => { throw new Error('未声明面板不应创建实例'); },
-    togglePanel() {},
-    renderActivePanel() {},
   });
 
   globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
@@ -270,12 +278,12 @@ test('懒声明面板的浮动恢复：先提前装载插件，落定后再走�
   };
   globalThis.fetch = async (url, opts) => {
     if (opts?.method === 'PUT') { puts.push(JSON.parse(opts.body)); return { ok: true }; }
-    return { ok: true, status: 200, json: async () => ({ prefs: { layout: { activePanel: null, instances: {
+    return { ok: true, status: 200, json: async () => ({ prefs: { layout: { openPage: null, instances: {
       'stubbed@ws:ws-a': { panelId: 'stubbed', scope: WS_SCOPE, float: { component: 'stub-float', left: 11, top: 22 } },
     } } } }) };
   };
   const store = await import('../public/src/modules/panel-layout-store.js?case=stub-prefetch');
-  store.setRegistryProvider({ listAliveInstances: () => [], findEntryByHostNode: () => null, findEntryByInstanceKey: () => null, createInstanceFromRecord: () => ({ bodyEl: {}, context: { visible: false } }), togglePanel() {}, renderActivePanel() {} });
+  store.setRegistryProvider({ listAliveInstances: () => [], findEntryByHostNode: () => null, findEntryByInstanceKey: () => null, createInstanceFromRecord: () => ({ bodyEl: {}, context: { visible: false } }) });
   // 声明此刻是懒占位（stub）
   globalThis.window.ClawPanels = { get: () => ({ id: 'stubbed', stub: { pluginId: 'stub-plugin' }, binding: { level: 'workspace' } }), getAll: () => [], getAvailable: () => [] };
 
@@ -316,13 +324,13 @@ test('插件激活落定后的 prune：失登记组件的 float 清掉、未落�
   };
   globalThis.fetch = async (url, opts) => {
     if (opts?.method === 'PUT') { puts.push(JSON.parse(opts.body)); return { ok: true }; }
-    return { ok: true, status: 200, json: async () => ({ prefs: { layout: { activePanel: null, instances: {
+    return { ok: true, status: 200, json: async () => ({ prefs: { layout: { openPage: null, instances: {
       'cat@ws:ws-a': { panelId: 'cat', scope: WS_SCOPE, float: { component: 'cat-float', left: 1, top: 2 } },
       'cat2@ws:ws-a': { panelId: 'cat', scope: WS_SCOPE, float: { component: 'gone-float', left: 3, top: 4 } },
     } } } }) };
   };
   const store = await import('../public/src/modules/panel-layout-store.js?case=prune');
-  store.setRegistryProvider({ listAliveInstances: () => [], findEntryByHostNode: () => null, findEntryByInstanceKey: () => null, createInstanceFromRecord: () => null, togglePanel() {}, renderActivePanel() {} });
+  store.setRegistryProvider({ listAliveInstances: () => [], findEntryByHostNode: () => null, findEntryByInstanceKey: () => null, createInstanceFromRecord: () => null });
   // 两块都还停在懒占位阶段：恢复只做提前装载，不动记录
   globalThis.window.ClawPanels = { get: () => ({ id: 'cat', stub: { pluginId: 'cat-plugin' }, binding: { level: 'workspace' } }), getAll: () => [], getAvailable: () => [] };
 
@@ -349,7 +357,7 @@ test('组件尚未登记：恢复保留记录等下次，登记后恢复成功�
   const { store, puts, window: win } = await loadStore('rework-r2', {
     autoload: false,
     prefsLayout: {
-      activePanel: null,
+      openPage: null,
       instances: {
         'cat@ws:ws-a': { panelId: 'cat', scope: WS_SCOPE, float: { component: 'cat-float', left: 1, top: 2 } },
       },
@@ -375,8 +383,6 @@ test('组件尚未登记：恢复保留记录等下次，登记后恢复成功�
     findEntryByHostNode: () => null,
     findEntryByInstanceKey: () => null,
     createInstanceFromRecord: (panelId) => { created += 1; assert.equal(panelId, 'cat'); return { bodyEl: {}, context: { visible: false } }; },
-    togglePanel() {},
-    renderActivePanel() {},
   });
   try {
     globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
@@ -399,20 +405,18 @@ test('组件尚未登记：恢复保留记录等下次，登记后恢复成功�
   }
 });
 
-test('无主视图上下文时不恢复当前面板（R3）：runRecheck 不自算可用性', async () => {
+test('store 不恢复当前面板（ADR-0067）：加载只把种子交给监听器，不做打开动作', async () => {
   const { store, window: win } = await loadStore('rework-r3', {
     autoload: false,
     prefsLayout: {
-      activePanel: 'chat-only',
+      openPage: { page: 'ws:ws-a', panel: 'chat-only' },
       instances: {},
     },
   });
-  let toggles = 0;
+  const seeds = [];
   win.ClawPanels = {
     get: () => ({ id: 'chat-only', binding: { level: 'workspace' } }),
     getAll: () => [],
-    // 修正前 runRecheck 自算 getAvailable({ surface: 'chat' })——stub 让它判定
-    // 「可用」从而错误 toggle；修正后 store 不再自算，toggle 不应发生。
     getAvailable: () => [{ id: 'chat-only' }],
   };
   win.ClawHost = { getFloatLayoutState: () => [], getFloatOwners: () => [], getPluginLoadState: () => 'loaded', getPanelStubInfo: () => null };
@@ -421,14 +425,12 @@ test('无主视图上下文时不恢复当前面板（R3）：runRecheck 不自�
     findEntryByHostNode: () => null,
     findEntryByInstanceKey: () => null,
     createInstanceFromRecord: () => null,
-    togglePanel: () => { toggles += 1; },
-    renderActivePanel() {},
   });
-  // 不经 panelLayoutRecheck 带 ids（模拟：布局加载完成时主视图从未传入可用集合）
-  win.ClawHost.getFloatLayoutState && win.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
+  store.setOpenPageListener((openPage, agentId) => seeds.push({ openPage, agentId }));
+  win.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
   await drain();
-  assert.equal(toggles, 0, '无主视图上下文 → 不发起恢复（修正前自算 surface 误开）');
-  assert.equal(win.ClawFW.panelLayoutRecheck && typeof win.ClawFW.panelLayoutRecheck, 'function');
+  assert.deepEqual(seeds, [{ openPage: { page: 'ws:ws-a', panel: 'chat-only' }, agentId: 'ws-a' }],
+    '种子经单槽监听交给状态模块，store 自己不打开面板');
 });
 
 // ── 内容地址通道（ADR-0060 决策 5）──────────────────────────────
@@ -438,7 +440,7 @@ test('惰性恢复条目：无实例时对账保留，deleteRecordEntry 删条�
   const { store, puts, window: win } = await loadStore('lazy-keys', {
     autoload: false,
     prefsLayout: {
-      activePanel: null,
+      openPage: null,
       instances: {
         'files@thread:ph:t1': { panelId: 'files', scope: { level: 'conversation', agentId: 'ph', threadId: 't1', sessionId: 's1' }, address },
       },
@@ -499,8 +501,6 @@ test('PUT 响应回写缺了地址：warn 提示实例键（服务端超限丢�
       findEntryByHostNode: () => null,
       findEntryByInstanceKey: () => null,
       createInstanceFromRecord: () => null,
-      togglePanel() {},
-      renderActivePanel() {},
     });
     globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
     await drain();
@@ -533,8 +533,6 @@ test('PUT 响应原样带回地址：不 warn（JSON 往返一致，对象比较
       findEntryByHostNode: () => null,
       findEntryByInstanceKey: () => null,
       createInstanceFromRecord: () => null,
-      togglePanel() {},
-      renderActivePanel() {},
     });
     globalThis.window.ClawFW.panelLayoutRecheck({ agentId: 'ws-a' });
     await drain();
