@@ -68,7 +68,7 @@ features/ 下被预制 agent 源码引用的子包（清单在 `scripts/prebuilt
 
 预制 agent 一旦以源码路径静态导入 `features/<name>/dist/index.js`，必须同步把 `<name>` 登记进 [scripts/prebuilt-feature-dirs.mjs](scripts/prebuilt-feature-dirs.mjs)——该清单同时驱动 build:features、prestart 过时检测、`pack:desktop` 与 `agentdev:published`，桌面包只构建清单内的包。漏登记在开发机无感（本地已构建过 dist），打出的桌面包里 runtime 加载 agent.js 即崩、新旧会话全灭（历史事故：stylized-output）。`local-features/` 整树构建、生态包走 vendor/registry 链路，均无需登记。
 
-默认端口：Web UI `14200`，ViewerWorker `2026`（`PORT` / `AGENTDEV_VIEWER_PORT` 可覆盖）。
+默认端口：Web UI `14200`，ViewerWorker `2026`（`PORT` / `AGENTDEV_VIEWER_PORT` 可覆盖）。`CLAW_HTTPS_ENABLED=1` 时同一个 `PORT` 同时接受 HTTP 与 HTTPS（Node 原生 net/http/https 首字节分流，[ADR-0067](docs/adr/0067-same-port-http-https-listener.md)，实现 `server/boot/https-config.js` + `https-listener.js`）；默认关闭，关闭时不读证书、监听路径与健康契约不变。改这块要同时考虑：会话 Cookie 按入口分名（`server/auth.js` 的 `isDirectTlsRequest`）、语音 WS 升级在同端口两入口的鉴权（`server/routes/speech-stream.js` 的 `sharedPort`）、以及外层 `net.Server` 没有内建 `closeIdleConnections` 时的停机收尾（原生 `closeAllConnections` 不管已升级 WS，靠外层 socket 记账补）。两个内部 server 先 listen 内部 IPC，Node 内建的请求超时才会生效；这些 IPC 端点不是业务入口——内部 server 只放行有网络对端（`socket.remoteAddress` 存在）的连接，直连 IPC 的一律在进入 Express 前断开。
 
 框架改动的生效路径：AgentDev 仓库 `npm run build` 产出全部包 dist → 重启 Claw 服务。junction 链接下重启即生效；发布态下先用 `agentdev:local` 链接调试，正式生效走发版。
 

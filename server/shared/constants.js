@@ -49,6 +49,16 @@ export const REMOTE_CONNECTIONS_CONFIG_PATH = path.join(USER_DATA_ROOT, 'remote-
 // Application-owned writable settings share the existing Claw user data root.
 export const APP_CONFIG_ROOT = USER_DATA_ROOT;
 export const NO_SESSION_TOKEN = '__protoclaw-no-session__';
+/**
+ * 登录会话 Cookie 名（两种入口各用一个，Cookie 不按端口隔离）：
+ * - 明文 HTTP（含经反向代理终止 TLS 的既有部署）：沿用历史名字 `claw_session`。
+ * - 直连内置 HTTPS 入口：`__Host-` 前缀 + Secure，避免同主机同名 Cookie 在浏览器里
+ *   互相覆盖（同源判定按 scheme + host + port，Cookie 却只按 host 作用域；Chromium
+ *   原型已实测同名 Secure Cookie 会挤掉 HTTP 登录态）。
+ * 名字在这里集中定义，供 auth.js 与远程连接器（remote-auth.js）共用。
+ */
+export const SESSION_COOKIE_NAME = 'claw_session';
+export const SECURE_SESSION_COOKIE_NAME = '__Host-claw_session';
 export const PREBUILT_SESSIONS_ROOT = path.join(USER_DATA_ROOT, 'prebuilt-sessions');
 export const PREBUILT_WORKSPACES_ROOT = path.join(USER_DATA_ROOT, 'workspaces');
 export const AGENT_CONFIGS_ROOT = path.join(APP_CONFIG_ROOT, 'agent-configs');

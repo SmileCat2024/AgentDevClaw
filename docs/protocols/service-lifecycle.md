@@ -39,6 +39,18 @@ claw-desktop.exe（Tauri 主进程）
 
 发布形态从安装目录 `app/` 加载服务资源，优先使用随包 Node；开发形态从仓库加载，Node 缺失时取 PATH。桌面发布包在组装时生成带 `modulepreload` 的工作台 HTML，收到首个页面请求时直接读取该文件，不扫描前端模块。源码版仍按实时导入关系生成预加载提示；两种形态均可用 `CLAW_MODULEPRELOAD=0` 返回原始页面。端口沿用 `PORT`/`AGENTDEV_VIEWER_PORT`（默认 14200/2026）；动态端口分配尚未实现，见“边界与非目标”。
 
+### 同端口 HTTPS（默认关闭）
+
+`CLAW_HTTPS_ENABLED=1` 时，服务不再用 `app.listen(PORT)`，而由外层 `net.Server` 接管同一个 `PORT`，读到连接的第一个字节后分流：`0x16`（TLS 记录层握手）交给 `https.Server`，其余交给 `http.Server`（[ADR-0067](../adr/0067-same-port-http-https-listener.md)、[server/boot/https-listener.js](../../server/boot/https-listener.js)）。两端共用同一个 Express 应用、同一份数据与同一套鉴权。
+
+两个内部 server 在应用端口就绪之前先 `listen` 到**内部 IPC 地址**（POSIX：0700 私有目录里的 UDS；Windows：命名管道）：Node 的 `headersTimeout` / `requestTimeout` 依赖 server 自身的连接检查，而这项检查只在它自己 `listen()` 之后启动，私有就位能让共享端口保持与 `app.listen()` 相同的超时语义。这些 IPC 端点**不是业务入口**：内部 server 只把有网络对端（`socket.remoteAddress` 存在）的连接交给应用，直连 IPC 的连接在 `connection` 阶段、进入 HTTP 解析器之前即断开，因此拿不到路由、鉴权、静态资源或 WS 升级。拒绝放在 `connection` 阶段还有一个停机上的理由：连上却一个字节都不发的连接自己不会结束，若只在 `request` / `upgrade` 阶段拒绝，`server.close()` 会无界等待；内部 server 把这批原始连接记进端点集合，停机与绑定回滚时一并断开。应用端口只由外层 `net.Server` 占用。部分绑定失败会回滚已绑定的端点并删除自建目录，不留半个监听。
+
+- **关闭（默认）**：仍走原生 HTTP 监听，健康契约、桌面探测、停机路径与改动前一致；不读证书、不创建 `tls/` 目录。
+- **开启**：证书配置在端口预检之后、任何资源就位之前解析（[server/boot/https-config.js](../../server/boot/https-config.js)）。开关取值不可识别、证书缺失/不匹配/已过期都让启动明确失败，不会「跳过 HTTPS 继续跑明文」。证书来自 `CLAW_HTTPS_CERT_FILE`/`CLAW_HTTPS_KEY_FILE`（成对），否则使用数据根 `tls/` 下按需生成的自签名证书（只生成一次，长期复用）。
+- **能力边界**：TLS 只协商 HTTP/1.1（ALPN）；不创建 HTTP/2 server，明文 h2c 前导由原生解析器以 400 拒绝——**拒绝的是请求，不建立 h2 会话**。分流前阶段有 30s 空闲上限（连接建立后不发首字节即断开）。不自动跳转、不发 HSTS、无明文降级。
+- **就绪判据不变**：仍是「监听器触发 `listening`」，`/protoclaw/health` 的 `appPort` 仍是 `PORT`（两种协议同一个端口），响应形状不变。桌面探测（`X-Claw-Desktop-Probe: 1` + 回环 + `Host` 为 `127.0.0.1:<端口>`）对明文与 TLS 连接分别成立。
+- **会话边界**：直连 TLS 连接签发独立的 `__Host-claw_session`（Secure），明文入口沿用 `claw_session`，两边登录态互不覆盖；远程连接器同时接受两种名字。
+
 `npm run pack:desktop` 在发布树内合并 `server.js` 及可静态解析的依赖，再用随包 Node 验证服务就绪、首屏响应和有序退出。框架包、网络代理依赖、Docker 和可选原生依赖保留为独立模块；动态发现的 Agent 与插件仍按原路径加载。合包只作用于桌面发布树，源码启动仍直接加载仓库里的 `server.js`。
 
 ## 状态
@@ -55,7 +67,7 @@ claw-desktop.exe（Tauri 主进程）
 
 ## 启动顺序
 
-0. 只读检查应用端口：端口空闲则继续；端口占用则报冲突并结束本次启动，不调用占用进程的控制接口。
+0. 只读检查应用端口：端口空闲则继续；端口占用则报冲突并结束本次启动，不调用占用进程的控制接口。随后解析同端口 HTTPS 配置与证书（默认关闭时直接跳过，不产生副作用）：显式开启却配置有误即启动失败。
 1. 启动 ViewerWorker；失败则启动失败，不对外宣布 ready。
 2. 初始化配置，并收敛未完成的归档和会话接续事务。启动不扫描空白会话，也不扫描看板来续跑中断的普通对话。空白会话仍可手动删除；持久 Coder 工单按自身账本调度。
 3. 启动 HTTP listener 并等待 `listening` 事件；端口绑定错误视为启动失败。
@@ -70,7 +82,7 @@ HTTP `POST /protoclaw/shutdown` 返回 `{ ok: true }` 后请求有序关闭；SI
 1. 停止远程 Claw connector、连接健康轮询和隧道管理。
 2. 关闭 SSE 长连接并停止接收新的 HTTP 请求。
 3. 向仍存活的 Agent/assembly 子进程发送 SIGTERM；等待最多 `PROCESS_EXIT_WAIT_MS`，仍未退出时再向该 runtime 子进程发送 SIGKILL。这是用户明确关闭服务后的定向清理，不按健康探测或端口冲突触发。
-4. 等待 HTTP server 关闭：keep-alive 空闲连接主动收口（`closeIdleConnections`）；在途请求有 `HTTP_CLOSE_GRACE_MS`（2s）收尾窗口，超时后 `closeAllConnections` 强断。步骤 3 先于本步骤执行——runtime 的轮询/桥接连接是活跃长连接，若 close 先行会死等这些连接自然断开，而断开又依赖 runtime 被关闭，形成循环等待（实测复现过：`POST /protoclaw/shutdown` 后主端口停听但进程不死）。
+4. 等待 HTTP server 关闭：keep-alive 空闲连接主动收口（`closeIdleConnections`）；在途请求有 `HTTP_CLOSE_GRACE_MS`（2s）收尾窗口，超时后 `closeAllConnections` 强断。步骤 3 先于本步骤执行——runtime 的轮询/桥接连接是活跃长连接，若 close 先行会死等这些连接自然断开，而断开又依赖 runtime 被关闭，形成循环等待（实测复现过：`POST /protoclaw/shutdown` 后主端口停听但进程不死）。启用同端口 HTTPS 时，外层 `net.Server` 没有 `closeIdleConnections` / `closeAllConnections`；两个内部原生 server 有，但这两个方法**不覆盖已升级的 WebSocket**（升级后连接已移交给调用方）。因此收尾分三步：两个内部 server 先 `closeIdleConnections()`、在宽限期后 `closeAllConnections()` 收口 HTTP 请求；外层再对**自己记账的每条 socket**（含未完成 TLS 握手、挂起请求、SSE、已升级 WS）统一 `destroy()`；最后 `close()` 两个内部 IPC 端点并删除本进程自建的私有目录。只断自己监听器上的连接，端口随即可以重新监听。
 5. 停止 ViewerWorker。
 6. 清理结束后退出服务进程。
 
