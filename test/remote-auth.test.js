@@ -162,36 +162,6 @@ describe('remote auth sessions', () => {
     );
   });
 
-  it('accepts the secure session cookie name issued by a direct HTTPS entry', async () => {
-    // 目标直连内置 HTTPS 入口时签发的是 `__Host-claw_session`（见 server/auth.js）：
-    // 远程连接器必须认这个名字，否则连不上带 TLS 的远端。
-    const secureLoginResponse = {
-      ok: true,
-      status: 200,
-      headers: (() => {
-        const headers = new Headers({ 'Content-Type': 'application/json' });
-        headers.append('Set-Cookie', '__Host-claw_session=secure-token-9; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800');
-        return headers;
-      })(),
-      json: async () => ({ ok: true, authenticated: true }),
-    };
-    const { sessions, calls } = createSessions({ loginResponse: secureLoginResponse });
-
-    await sessions.fetchWithAuth(connection(), 'https://remote.example/protoclaw/health');
-    await sessions.fetchWithAuth(connection(), 'https://remote.example/protoclaw/app_info');
-
-    const loginCalls = calls.filter((call) => new URL(call.url).pathname === '/protoclaw/auth/login');
-    assert.equal(loginCalls.length, 1, 'the secure session is reused across requests');
-    const requests = calls.filter((call) => new URL(call.url).pathname !== '/protoclaw/auth/login');
-    for (const call of requests) {
-      assert.equal(
-        call.init.headers.get('Cookie'),
-        '__Host-claw_session=secure-token-9',
-        'the remote connector must carry the secure cookie verbatim',
-      );
-    }
-  });
-
   it('sets the Origin header to the remote origin for forwarded writes only', async () => {
     const { sessions, calls } = createSessions();
 

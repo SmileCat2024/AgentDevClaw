@@ -7,10 +7,11 @@ import {
   scryptSync,
   timingSafeEqual,
 } from 'crypto';
-import { USER_DATA_ROOT, SESSION_COOKIE_NAME, SECURE_SESSION_COOKIE_NAME } from './shared/constants.js';
+import { USER_DATA_ROOT } from './shared/constants.js';
 
 const AUTH_CONFIG_PATH = path.join(USER_DATA_ROOT, 'auth.json');
 const SESSIONS_PATH = path.join(USER_DATA_ROOT, 'auth-sessions.json');
+const SESSION_COOKIE = 'claw_session';
 // 闲置 3 天不活跃即要求重新登录；自登录起算最长 7 天，不随活动延长。
 export const SESSION_IDLE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -226,30 +227,9 @@ function isSecureRequest(req) {
   return req.secure === true || cleanText(req.headers['x-forwarded-proto']).split(',')[0] === 'https';
 }
 
-/**
- * 这条连接是否走内置同端口 HTTPS 监听（TLS 直接终止在本进程）。
- * 只看 TCP 记录，不看 X-Forwarded-Proto：任意客户端都能自带转发头，用它决定
- * 「读哪个 Cookie」等于把会话隔离交给调用方声明。反向代理终止 TLS 的既有部署
- * 仍按传输事实（req.secure / 转发头）走历史 Cookie 名。
- */
-function isDirectTlsRequest(req) {
-  return req.socket?.encrypted === true;
-}
-
-/** 会话 Cookie 名按入口区分：内置 HTTPS 用独立名字，其余沿用历史名字。 */
-function sessionCookieName(req) {
-  if (isDirectTlsRequest(req)) return SECURE_SESSION_COOKIE_NAME;
-  return SESSION_COOKIE_NAME;
-}
-
-function sessionCookieAttributes(req) {
-  // 直连 TLS 时端点只有 https，Cookie 直接加 Secure；经反向代理终止 TLS 的部署
-  // 保持历史行为（由转发头决定是否 Secure），不改变既有反代语义。
-  return isSecureRequest(req) ? '; Secure' : '';
-}
-
 function setSessionCookie(res, id, req) {
-  res.setHeader('Set-Cookie', `${sessionCookieName(req)}=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${sessionCookieAttributes(req)}`);
+  const secure = isSecureRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${secure}`);
 }
 
 function setNoStore(res) {
@@ -257,20 +237,12 @@ function setNoStore(res) {
 }
 
 export function clearSessionCookie(res, req) {
-  res.setHeader('Set-Cookie', `${sessionCookieName(req)}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${sessionCookieAttributes(req)}`);
-}
-
-/**
- * 会话查找严格按入口取自己的 Cookie 名，互不兜底：明文入口不读 HTTPS 专用会话，
- * HTTPS 入口也不读明文会话。两个名字对应的是两份独立登录态，登录、退出与过期都
- * 只作用于自己那一份——共用会话表也不会让对方在另一入口掉线。
- */
-function readSessionId(req) {
-  return readCookies(req.headers.cookie)[sessionCookieName(req)] || '';
+  const secure = isSecureRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`);
 }
 
 function authenticateSession(req) {
-  const id = readSessionId(req);
+  const id = readCookies(req.headers.cookie)[SESSION_COOKIE];
   if (!id) return null;
   const record = sessions.get(id);
   if (!record) return null;
@@ -345,14 +317,6 @@ export function requestHasSameOrigin(req) {
     return false;
   }
   if (trustedOrigins.includes(`${url.protocol}//${url.host}`)) return true;
-  // 直连内置 HTTPS 时本进程就是 TLS 终点：转发头由任意客户端自带，不能凭它放宽
-  // 判定（否则声明 X-Forwarded-Host 就等于自证同源）。这里只认实际连接的事实：
-  // 来源必须是 https，站点主机取自 Host 头。反向代理透传到这个端口的部署改用
-  // AGENTDEV_TRUSTED_ORIGINS 显式声明。
-  if (isDirectTlsRequest(req)) {
-    return url.protocol === 'https:'
-      && normalizedHost(url.host, url.protocol) === normalizedHost(cleanText(req.headers.host), url.protocol);
-  }
   // 反向代理链下 TLS 已在代理终止，X-Forwarded-Proto 可能缺失，因此不比较
   // 协议：跨站页面的 Origin 主机不可能恰好等于站点主机，主机一致即可信。
   const expectedHost = firstForwardedValue(req.headers['x-forwarded-host']) || cleanText(req.headers.host);
@@ -449,7 +413,7 @@ export function registerAuthRoutes(app, express) {
       res.status(401).json({ ok: false, error: 'Authentication required', code: 'AUTH_REQUIRED' });
       return;
     }
-    const id = readSessionId(req);
+    const id = readCookies(req.headers.cookie)[SESSION_COOKIE];
     if (id) sessions.delete(id);
     scheduleSessionFlush();
     clearSessionCookie(res, req);
