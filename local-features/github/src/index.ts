@@ -35,6 +35,7 @@ export class GitHubShellFeature implements AgentFeature {
 
   private _packageInfo: PackageInfo | null = null;
   private _token: string | null = null;
+  private _ghTokenProbed = false;
   private _apiBaseUrl: string | undefined;
   private _defaults: GitHubToolDefaults = {};
   private _enabledToolsets: Set<string>;
@@ -175,10 +176,7 @@ export class GitHubShellFeature implements AgentFeature {
       if (newToolsets.size > 0) this._enabledToolsets = newToolsets;
     }
 
-    // 如果没有 token，尝试从 gh CLI 读取
-    if (!this._token) {
-      this._token = resolveGhToken();
-    }
+    this.probeGhTokenOnce();
 
     const logger = ctx.logger;
     if (logger) {
@@ -214,10 +212,7 @@ export class GitHubShellFeature implements AgentFeature {
       }
     }
 
-    // gh CLI 兜底
-    if (!this._token) {
-      this._token = resolveGhToken();
-    }
+    this.probeGhTokenOnce();
 
     // 即使没有 token 也创建 client，工具调用时会自然返回认证错误
     const effectiveToken = this._token || '';
@@ -230,6 +225,14 @@ export class GitHubShellFeature implements AgentFeature {
       createGitHubShellPolicy(this._enabledToolsets),
       createGitHubShellAdapters(client, this._defaults, this._enabledToolsets),
     )];
+  }
+
+  private probeGhTokenOnce(): void {
+    if (this._token || this._ghTokenProbed) return;
+    // Core calls getAsyncTools before onInitiate. A missing login is also
+    // a result: probing again here cannot update the client already registered.
+    this._ghTokenProbed = true;
+    this._token = resolveGhToken();
   }
 }
 

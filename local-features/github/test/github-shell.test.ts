@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import type { FeatureInitContext } from '@agentdevjs/core';
+import { GitHubShellFeature } from '../src/index.js';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +18,36 @@ import {
 import { runCapabilityShellPipeline } from '../../capability-shell/src/tool-factory.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+test('GitHub tools register without auth, and a missing gh login is checked only once per feature', async (t) => {
+  const probe = t.mock.method(childProcess, 'execSync', () => { throw new Error('not logged in'); });
+  syncBuiltinESMExports();
+  try {
+    const feature = new GitHubShellFeature();
+    const ctx = {} as FeatureInitContext;
+    assert.deepEqual((await feature.getAsyncTools(ctx)).map(tool => tool.name), ['github_shell']);
+    await feature.onInitiate(ctx);
+    assert.equal(probe.mock.callCount(), 1);
+  } finally {
+    probe.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('an explicit GitHub token does not probe the CLI', async (t) => {
+  const probe = t.mock.method(childProcess, 'execSync', () => 'unexpected-token');
+  syncBuiltinESMExports();
+  try {
+    const feature = new GitHubShellFeature();
+    const ctx = { featureConfig: { token: 'test-explicit-token' } } as FeatureInitContext;
+    assert.deepEqual((await feature.getAsyncTools(ctx)).map(tool => tool.name), ['github_shell']);
+    await feature.onInitiate(ctx);
+    assert.equal(probe.mock.callCount(), 0);
+  } finally {
+    probe.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 interface RecordedCall {
   method: string;
