@@ -70,6 +70,7 @@
     "multer": "^2.1.1",
     "openai": "^6.45.0",
     "playwright": "1.63.0",
+    "selfsigned": "5.5.0",
     "typescript": "^5.3.3",
     "undici": "^7.25.0",
     "ws": "^8.22.0",

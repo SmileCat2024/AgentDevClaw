@@ -36,6 +36,8 @@ import { securityHeadersMiddleware } from './server/shared/security-headers.js';
 import { createServiceLifecycle } from './server/service-lifecycle.js';
 import { createManualStopService } from './server/manual-stop-service.js';
 import { ensureAppPortAvailable } from './server/boot/port-recovery.js';
+import { resolveHttpsListenerConfig } from './server/boot/https-config.js';
+import { createHttpsListener, closeAppListener } from './server/boot/https-listener.js';
 import { migrateLegacyAppConfig } from './server/app-config-migration.js';
 import { runStudioFeatureMigration } from './server/routes/studio-feature-migration.js';
 import { migrateLegacyCodexSlotName } from './server/codex-account-migration.js';
@@ -216,7 +218,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const serviceLifecycle = createServiceLifecycle();
+// 应用监听器。默认是 http.Server；启用同端口 HTTPS 后是外层 net.Server（按 TLS
+// 首字节把连接分给两个内部 http/https Server），由 httpListenerControls 提供同一组
+// 收尾动作（见 server/boot/https-listener.js）。
 let httpServer = null;
+let httpListenerControls = null;
 
 // OOM 崩溃取证（2026-10 连续 exit 134 事故）：周期采样本进程内存与常驻结构
 // 计数到 logs/memory-samples.jsonl（有界轮转）。崩溃后以 dump 头部 pid/uptime
@@ -1991,19 +1997,14 @@ async function shutdown(exitCode = 0) {
         if (isChildProcessRunning(child)) child.kill('SIGKILL');
       }));
 
-      if (httpServer?.listening) {
-        // SSE 已收口、runtime 已终结，剩余活跃连接只剩外部客户端的挂起请求与
-        // keep-alive：空闲者即刻收口，在途请求给短收尾窗口，超时强断——close()
-        // 的完成不再依赖任何外部连接的自觉。
-        httpServer.closeIdleConnections?.();
-        await new Promise((resolve) => {
-          const forceTimer = setTimeout(() => httpServer.closeAllConnections?.(), HTTP_CLOSE_GRACE_MS);
-          httpServer.close(() => {
-            clearTimeout(forceTimer);
-            resolve();
-          });
-        });
-      }
+      // SSE 已收口、runtime 已终结，剩余活跃连接只剩外部客户端的挂起请求与
+      // keep-alive：空闲者即刻收口，在途请求给短收尾窗口，超时强断——close()
+      // 的完成不再依赖任何外部连接的自觉。同端口 HTTPS 监听复用同一收尾动作，
+      // 由它自己的连接记账提供 closeIdleConnections / closeAllConnections。
+      await closeAppListener(httpServer, { graceMs: HTTP_CLOSE_GRACE_MS, controls: httpListenerControls });
+      // 同端口模式：应用端口关闭后，内部 server 的私有 IPC 监听一并收尾，
+      // 否则它们会继续占着命名管道 / socket 文件。
+      await httpListenerControls?.closePrivateListeners?.();
 
       await viewerWorker.stop();
       manualStop.close();
@@ -2059,6 +2060,14 @@ async function main() {
   // 启动前只检查端口。已有 listener 时明确报冲突并停止启动；当前实例
   // 无权判断对方归属，更不能请求对方关机或终止其进程树。
   await ensureAppPortAvailable({ port: APP_PORT });
+
+  // 同端口 HTTPS 的配置与证书在任何资源就位前解析：显式开启却配置有误（证书缺失 /
+  // 不匹配 / 已过期、开关取值不可识别）必须让启动明确失败，不能带着「以为加密了」
+  // 的状态对外提供明文。关闭状态下不读证书、不建目录，行为与改动前完全一致。
+  const httpsConfig = await resolveHttpsListenerConfig({
+    dataDir: USER_DATA_ROOT,
+    logger: { log: (message) => log('server', message), warn: (message) => log('server', message, 'warn') },
+  });
 
   // Establish the outbound proxy before any startup hook, Viewer initialization,
   // or runtime recovery can spawn a child. Children inherit the proxy from the
@@ -2354,21 +2363,42 @@ async function main() {
     }).catch((err) => console.warn('[thread-recovery] stalled requeue sweep failed:', err.message));
   }, 15_000).unref();
 
-  httpServer = app.listen(APP_PORT);
-  // 流式语音识别 WS 代理：接管 /protoclaw/speech_stream 的 HTTP upgrade
-  setupSpeechStreamProxy(httpServer);
-  await new Promise((resolve, reject) => {
-    const onError = (error) => {
-      httpServer.removeListener('listening', onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      httpServer.removeListener('error', onError);
-      resolve();
-    };
-    httpServer.once('error', onError);
-    httpServer.once('listening', onListening);
-  });
+  // 同端口 HTTP/HTTPS（默认关闭）：开启时由外层 net 监听器按 TLS 首字节分流，明文与
+  // TLS 连接共用同一个 Express 应用、同一份数据与同一组路由。两个内部 server 先绑定
+  // 私有 IPC 以激活 Node 内建的连接检查（headersTimeout / requestTimeout 等），
+  // 再从应用端口对外服务。关闭时仍走原来的 `app.listen`，监听器类型、健康契约与
+  // 桌面探测均与改动前一致。
+  if (httpsConfig.enabled) {
+    const listener = createHttpsListener({ app, tlsOptions: httpsConfig.tlsOptions });
+    await listener.bindPrivateListeners();
+    httpServer = listener.server;
+    httpListenerControls = listener;
+    httpServer.listen(APP_PORT);
+  } else {
+    httpServer = app.listen(APP_PORT);
+  }
+  // 流式语音识别 WS 代理：接管 /protoclaw/speech_stream 的 HTTP upgrade。
+  // 同端口模式下明文与加密入口在同一端口对远端可达，访问保护要同时覆盖两者。
+  setupSpeechStreamProxy(httpServer, { sharedPort: httpsConfig.enabled });
+  try {
+    await new Promise((resolve, reject) => {
+      const onError = (error) => {
+        httpServer.removeListener('listening', onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        httpServer.removeListener('error', onError);
+        resolve();
+      };
+      httpServer.once('error', onError);
+      httpServer.once('listening', onListening);
+    });
+  } catch (error) {
+    // 应用端口没能就位（例如被占用）：已经绑定的内部 IPC 必须收回，否则它们会
+    // 继续占着命名管道 / socket 文件，而进程随后就退出。
+    await httpListenerControls?.closePrivateListeners?.();
+    throw error;
+  }
   // 监听就绪：httpServer 已 resolve listening（含语音 WS 代理装配）。
   markPhase('http-listen-ready');
 
