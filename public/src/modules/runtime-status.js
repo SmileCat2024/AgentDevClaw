@@ -240,6 +240,13 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
   // path (sessions may store a lowercased path on Windows).
   const sessionDirMap = new Map();
   const hostAgentId = String(prebuiltAgent?.id || '').trim();
+  const operations = typeof window.listSidebarOperations === 'function'
+    ? window.listSidebarOperations((operation) => operation.agentId === hostAgentId
+      && !['settled', 'failed'].includes(operation.phase))
+    : [];
+  const archivingThreadIds = new Set(operations
+    .filter((operation) => operation.type === 'thread-archive')
+    .map((operation) => operation.threadId));
 
   // 待办标记：运行中会话条目按 sessionId 关联宿主会话索引的 todo 字段，
   // 侧栏据此渲染 pin。
@@ -284,7 +291,12 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     seenRuntimeIds.add(entry.runtimeId);
     const thread = threadBySessionId.get(String(entry.sessionId || '').trim());
     if (thread && (thread.archivedAt || thread.status === 'closed')) return;
-    // 乐观退场：归档已提交、stop_agent 进行中的源 runtime 不再作为侧栏叶子
+    // 线程归档按对话身份退场，接续换了 head 或落在交接占位时也不闪回。
+    const entryThreadId = entry.threadId || thread?.threadId;
+    if (entryThreadId ? archivingThreadIds.has(entryThreadId) : operations.some((operation) => (
+      operation.type === 'thread-archive' && operation.sourceRuntimeId === entry.runtimeId
+    ))) return;
+    // 乐观退场：关闭或归档期间，源 runtime 不再作为侧栏叶子
     // （operation 合成条目是操作反馈本身，不在此列）。
     if (typeof window.isRuntimeStopPending === 'function'
       && !String(entry.source || '').startsWith('operation-')
@@ -328,7 +340,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
         && !['settled', 'failed'].includes(item.phase)
         && ((item.targetRuntimeId && item.targetRuntimeId === entry.runtimeId)
           || (item.targetSessionId && item.targetSessionId === entry.sessionId)
-          || (['replacement', 'delete', 'archive-close'].includes(item.type)
+          || (['replacement', 'delete'].includes(item.type)
             && ((item.sourceRuntimeId && item.sourceRuntimeId === entry.runtimeId)
               || (item.sourceSessionId && item.sourceSessionId === entry.sessionId))))
       ));
@@ -489,53 +501,14 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     }
   }
 
-  // operation 按 agentId 归属（APP 级）——无并列身份后无需二次分流。
-  const operations = typeof window.listSidebarOperations === 'function'
-    ? window.listSidebarOperations((operation) => operation.agentId === hostAgentId)
-    : [];
   for (const operation of operations) {
-    if (['settled', 'failed'].includes(operation.phase)) continue;
     const sourceEntry = entries.find((entry) => (
       (operation.sourceRuntimeId && entry.runtimeId === operation.sourceRuntimeId)
       || (operation.sourceSessionId && entry.sessionId === operation.sourceSessionId)
     ));
-    if (operation.type === 'delete') {
-      // 删除进行中：源条目一律不再投影。ctx-menu 的乐观移除已表达退场，
-      // 这里再标记/合成（sourceEntry.deleting / operation-tombstone）会在
-      // 下个轮询周期把已消失的条目以「正在删除」形态重新投回（幽灵重现）；
-      // 与服务端 list_sessions 的 in-flight 删除过滤同一语义。失败反馈由
-      // 操作失败路径承担（alert + 轮询回填恢复条目）。
-      if (sourceEntry) {
-        const index = entries.indexOf(sourceEntry);
-        if (index >= 0) entries.splice(index, 1);
-      }
-      continue;
-    }
-    if (operation.type === 'archive-close') {
-      if (sourceEntry) {
-        sourceEntry.sidebarOperation = operation;
-        sourceEntry.contextMenuEnabled = false;
-        if (!sourceEntry.projectDir && operation.projectDir) {
-          sourceEntry.projectDir = operation.projectDir;
-          sourceEntry.projectName = operation.projectName || window.getPathLeaf(operation.projectDir);
-        }
-      } else if (operation.sourceRuntimeId && !['degraded'].includes(operation.phase)) {
-        addEntry({
-          id: `operation:${operation.operationId}`,
-          ownerId: hostAgentId,
-          runtimeId: operation.sourceRuntimeId,
-          sessionId: operation.sourceSessionId,
-          name: operation.title || operation.sourceSessionId,
-          status: 'pending',
-          source: 'operation-tombstone',
-          contextMenuEnabled: false,
-          sidebarOperation: operation,
-          projectId: operation.projectId,
-          projectDir: operation.projectDir,
-          projectName: operation.projectName,
-          createdAt: new Date(operation.startedAt).toISOString(),
-        });
-      }
+    if (operation.type === 'delete' || operation.type === 'archive-close') {
+      // 删除或归档提交后即摘除源条目。轮询只更新事实，不为退场操作补占位。
+      if (sourceEntry) entries.splice(entries.indexOf(sourceEntry), 1);
       continue;
     }
 

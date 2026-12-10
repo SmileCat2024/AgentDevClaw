@@ -241,7 +241,7 @@ function harness(c, agentId = 'coder', fetchRef = { current: null }) {
     get: () => currentFetch,
     set: (value) => { currentFetch = value; },
   });
-  fetchRef.current = () => currentFetch();
+  fetchRef.current = (...args) => currentFetch(...args);
   const host = {
     id: agentId, source: 'prebuilt',
     workspace_sessions: { revision: 1, sessions: [{ id: 's1', title: 'Old' }] },
@@ -344,6 +344,118 @@ nodeTest('closed runtime stays absent while the independent thread snapshot stil
     assert.equal(h.html, '', 'a stale thread observation must not recreate a disconnected runtime');
     await h.threads([thread({ agentId: 'programming-helper', lifeState: 'idle', headRuntimeRunning: false })]);
     assert.equal(h.html, '');
+  });
+});
+
+nodeTest('sidebar thread archive hides the leaf before the server finishes and restores it on rejection', async () => {
+  await withFreshnessCase('programming-helper', async (h, _ops, items) => {
+    await h.threads([thread({ agentId: 'programming-helper' })]);
+    h.ctx.run('renderAgentList()');
+    assert.match(h.html, /data-thread-id="t1"/);
+
+    const receipt = Promise.withResolvers();
+    const toasts = [];
+    const show = h.ctx.window.ClawToast.show;
+    h.ctx.window.ClawToast.show = (toast) => toasts.push(toast);
+    let requested;
+    h.ctx.fetch = (url) => {
+      requested = url;
+      return receipt.promise;
+    };
+    const operation = items.dispatchCtxAction('thread-archive', {
+      role: 'runtime', ns: 'programming-helper', id: 'r1', sessionId: 's1', threadId: 't1', variant: 'child',
+    });
+    try {
+      assert.equal(requested, '/protoclaw/threads/t1/archive');
+      assert.doesNotMatch(h.html, /data-thread-id="t1"/, 'archive must retire the leaf without waiting for the receipt');
+      assert.equal(toasts.length, 0, 'the pending change must not claim success');
+    } finally {
+      receipt.resolve({ ok: false, json: async () => ({ message: 'archive rejected' }) });
+      try { await operation; } finally { h.ctx.window.ClawToast.show = show; }
+    }
+    assert.equal(toasts[0]?.status, 'error');
+    assert.match(h.html, /data-thread-id="t1"/);
+  });
+});
+
+nodeTest('sidebar thread archive stays hidden through head advancement and a delayed post-archive snapshot', async () => {
+  await withFreshnessCase('coder', async (h, _ops, items) => {
+    const sibling = thread({ threadId: 't2', headSessionId: 's2', sessionIds: ['s2'] });
+    const siblingRuntime = { ...h.child, id: 'r2', runtime_session_id: 'r2', active_workspace_session_id: 's2' };
+    h.ctx.allAgents = [h.host, h.child, siblingRuntime];
+    h.ctx.focusedAgentId = 'coder';
+    await h.threads([thread(), sibling]);
+    h.ctx.run('renderAgentList()');
+    assert.match(h.html, /data-thread-id="t1"/);
+    assert.match(h.html, /data-thread-id="t2"/);
+
+    const receipt = Promise.withResolvers();
+    const snapshotRequested = Promise.withResolvers();
+    const snapshot = Promise.withResolvers();
+    h.ctx.invoke = () => {
+      snapshotRequested.resolve();
+      return snapshot.promise;
+    };
+    h.ctx.fetch = (url) => url === '/protoclaw/threads/t1/archive' ? receipt.promise
+      : Promise.resolve({ ok: true, json: async () => url === '/api/agents' ? { agents: [] } : { unchanged: true } });
+    const toasts = [];
+    const show = h.ctx.window.ClawToast.show;
+    h.ctx.window.ClawToast.show = (toast) => toasts.push(toast);
+    const operation = items.dispatchCtxAction('thread-archive', {
+      role: 'runtime', ns: 'coder', id: 'r1', sessionId: 's1', threadId: 't1', variant: 'child',
+    });
+    try {
+      // A fresh frame may advance the head before archive wins the server-side race.
+      h.setThreads([thread({ headSessionId: 's3', sessionIds: ['s1', 's3'] }), sibling]);
+      const successor = { ...h.child, id: 'r3', runtime_session_id: 'r3', active_workspace_session_id: 's3' };
+      h.ctx.allAgents = [h.host, successor, siblingRuntime];
+      h.ctx.run('renderAgentList()');
+      assert.doesNotMatch(h.html, /data-thread-id="t1"|data-agent-id="r3"/);
+      assert.match(h.html, /data-thread-id="t2"/);
+
+      receipt.resolve({ ok: true, json: async () => ({ ok: true, threadId: 't1', archivedAt: 1, cleanup: { status: 'partial' } }) });
+      await snapshotRequested.promise;
+      assert.equal(toasts[0]?.status, 'warning', 'partial cleanup is a committed archive, not a rejection');
+      assert.doesNotMatch(h.html, /data-thread-id="t1"|data-agent-id="r3"/, 'receipt must take over while the sidebar read is pending');
+      assert.match(h.html, /data-thread-id="t2"/);
+    } finally {
+      receipt.resolve({ ok: false, json: async () => ({ ok: false }) });
+      snapshot.resolve([{ ...h.host, sidebar_threads: [sibling] }, siblingRuntime]);
+      try { await operation; } finally { h.ctx.window.ClawToast.show = show; }
+    }
+    assert.doesNotMatch(h.html, /data-thread-id="t1"|data-agent-id="r3"/);
+    assert.match(h.html, /data-thread-id="t2"/);
+  });
+});
+
+nodeTest('sidebar standalone archive hides the source through archive and stop requests', async () => {
+  await withFreshnessCase('agent-studio', async (h, _ops, items) => {
+    h.ctx.focusedAgentId = 'agent-studio';
+    h.ctx.run('renderAgentList()');
+    assert.match(h.html, /data-agent-id="r1"/);
+    const receipt = Promise.withResolvers();
+    const stopRequested = Promise.withResolvers();
+    const stop = Promise.withResolvers();
+    h.ctx.fetch = (url) => url === '/protoclaw/prebuilt_sessions/archive' ? receipt.promise
+      : Promise.resolve({ ok: true, json: async () => ({ agents: [] }) });
+    h.ctx.invoke = (command) => {
+      if (command !== 'stop_agent') return [h.host];
+      stopRequested.resolve();
+      return stop.promise;
+    };
+    const operation = items.ctxArchiveAndStopRuntime({
+      role: 'runtime', ns: 'agent-studio', id: 'r1', sessionId: 's1', variant: 'child',
+    });
+    try {
+      assert.doesNotMatch(h.html, /data-agent-id="r1"/, 'standalone archive must not wait for the archive receipt');
+      receipt.resolve({ ok: true, json: async () => ({ ok: true, archived: true }) });
+      await stopRequested.promise;
+      assert.doesNotMatch(h.html, /data-agent-id="r1"/, 'source must not reappear while stop is pending');
+    } finally {
+      receipt.resolve({ ok: false });
+      stop.resolve({ ok: true });
+      await operation;
+    }
   });
 });
 

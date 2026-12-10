@@ -237,6 +237,7 @@ function normalizeSidebarOperation(raw = {}) {
     sourceSessionId,
     sessionId: sourceSessionId,
     sourceRuntimeId: String(raw.sourceRuntimeId || '').trim(),
+    ...(raw.threadId ? { threadId: String(raw.threadId).trim() } : {}),
     targetSessionId: String(raw.targetSessionId || '').trim(),
     targetRuntimeId: String(raw.targetRuntimeId || '').trim(),
     projectId,

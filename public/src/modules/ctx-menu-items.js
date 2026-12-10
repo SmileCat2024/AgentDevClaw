@@ -676,16 +676,12 @@ async function ctxArchiveAndStopRuntime(target) {
       setLastRenderedWorkspaceHtml('');
       window.renderCurrentMainView();
     }
+    // 归档请求期间由 operation 隐藏；归档回执后由待关停状态接手。
+    // 先登记再结束 operation，避免旧 runtime 在两次渲染之间闪回。
+    if (variant !== 'remote') markPendingRuntimeStop(agentId, sessionId, runtimeId);
     finishSidebarOperation(archiveOperation.operationId, 'settled', {
       serverRevision: result?.revision ?? null,
     });
-    // 乐观退场：归档已提交，源 runtime 的侧栏条目立即消失，不再等导航与
-    // 关停链路走完。stop 仍按原有顺序执行（先导航后关停），轮询快照确认
-    // runtime 消失后抑制自动解除；关停失败时下方 catch 会解除并恢复呈现。
-    if (variant !== 'remote') {
-      markPendingRuntimeStop(agentId, sessionId, runtimeId);
-      invalidateSidebarProjection();
-    }
     const targetSessionId = String(result?.targetSessionId || '').trim();
     if (targetSessionId) {
       await navigateToSessionMutationTarget(agentId, result, runtimeId);
@@ -733,7 +729,7 @@ async function ctxArchiveAndStopRuntime(target) {
     if (!result?.targetSessionId && affectedRuntimeId && currentRuntimeAgentId === affectedRuntimeId) {
       selectWorkspaceSurface(agentId);
     }
-    refreshSidebarRuntimeAfterMutation().catch(e => console.warn(e));
+    await refreshSidebarRuntimeAfterMutation().catch(e => console.warn(e));
   } catch (e) {
     // The archive itself is already committed. Runtime cleanup is independent
     // and must not retroactively mark that session mutation as failed.
@@ -1326,37 +1322,54 @@ function dispatchCtxAction(action, target) {
       const isZh = getCurrentLanguage() === 'zh';
       const threadToArchive = resolveCtxThread();
       if (!threadToArchive?.threadId) break;
-      (async () => {
+      const archiveThreadId = threadToArchive.threadId;
+      const agentId = threadToArchive.agentId || ns;
+      const toastId = 'ctx-thread-archive-' + archiveThreadId;
+      const operation = beginSidebarOperation({ type: 'thread-archive', kind: 'archive',
+        phase: 'committing', agentId, threadId: archiveThreadId,
+        sourceRuntimeId: target.role === 'runtime' ? id : '', sourceSessionId: sessionId });
+      return (async () => {
+        let payload;
         try {
-          const payload = await ctxThreadRequest(threadToArchive.threadId, '/protoclaw/threads/' + encodeURIComponent(threadToArchive.threadId) + '/archive');
-          // 文案按归档事务实际发生的事实展示：只有真的取消了排队中的消息
-          // 才说明后果；空闲归档只报结果，避免「什么指令」式的无来由提醒。
-          const cleanup = payload?.cleanup;
-          const cancelled = Number(cleanup?.commandsCancelled) || 0;
-          const partial = cleanup?.status === 'partial';
-          ClawToast.show({
-            id: 'ctx-thread-archive-' + threadToArchive.threadId,
-            status: partial ? 'warning' : 'success',
-            title: isZh
-              ? (partial ? '已归档（部分收尾未确认）' : '已归档')
-              : (partial ? 'Archived (partial cleanup unconfirmed)' : 'Archived'),
-            description: cancelled > 0
-              ? (isZh
-                ? `${cancelled} 条排队中的消息已取消，取消归档后不会自动重新发送。`
-                : `${cancelled} queued message(s) cancelled; unarchiving won't resend them.`)
-              : undefined,
-          });
-          await afterThreadMutation(ns);
-          // 归档事务停掉整链 runtime：若被归档会话正停靠在前台，切回
-          // 工作台面，避免停留在一个已无 runtime 的对话上。
-          if (id && currentRuntimeAgentId === id) {
-            selectWorkspaceSurface(ns);
-          }
+          payload = await ctxThreadRequest(archiveThreadId, '/protoclaw/threads/' + encodeURIComponent(archiveThreadId) + '/archive');
         } catch (error) {
-          ClawToast.error(error?.message || 'Thread archive failed');
+          finishSidebarOperation(operation.operationId, 'failed', { errorCode: 'archive_failed' });
+          ClawToast.show({ id: toastId, status: 'error', title: isZh ? '归档失败' : 'Archive failed', description: error?.message });
+          return;
         }
+
+        // Let the receipt take over before dropping the pending operation. A
+        // connected snapshot started before the receipt must not undo this fact.
+        const host = allAgents.find((agent) => agent.id === agentId);
+        if (payload?.archivedAt && host?.sidebar_threads?.some((thread) => thread.threadId === archiveThreadId)) {
+          updateAgentRecord(agentId, { sidebar_threads: host.sidebar_threads.map((thread) => (
+            thread.threadId === archiveThreadId ? { ...thread, archivedAt: payload.archivedAt } : thread
+          )) });
+        }
+        finishSidebarOperation(operation.operationId);
+
+        // 文案只报告服务端确认的收尾结果，不把摘除左栏条目当成归档成功。
+        const cleanup = payload?.cleanup;
+        const cancelled = Number(cleanup?.commandsCancelled) || 0;
+        const partial = cleanup?.status === 'partial';
+        ClawToast.show({
+          id: toastId,
+          status: partial ? 'warning' : 'success',
+          title: isZh
+            ? (partial ? '已归档（部分收尾未确认）' : '已归档')
+            : (partial ? 'Archived (partial cleanup unconfirmed)' : 'Archived'),
+          description: cancelled > 0
+            ? (isZh
+              ? `${cancelled} 条排队中的消息已取消，取消归档后不会自动重新发送。`
+              : `${cancelled} queued message(s) cancelled; unarchiving won't resend them.`)
+            : undefined,
+        });
+        if (id && currentRuntimeAgentId === id) selectWorkspaceSurface(ns);
+        await Promise.all([
+          refreshSidebarRuntimeAfterMutation().catch(error => console.warn('Archived thread sidebar refresh failed:', error)),
+          afterThreadMutation(ns).catch(error => console.warn('Archived thread list refresh failed:', error)),
+        ]);
       })();
-      break;
     }
 
     case 'thread-unarchive': {

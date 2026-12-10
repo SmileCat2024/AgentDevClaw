@@ -4,7 +4,7 @@
 > 每次遇到渲染层的新问题或提炼出新结论时，请更新对应章节，或在文末追加新章节。
 > 保持每个条目简短、有代码示例、有判断依据，便于后续 agent 直接复用。
 >
-> 最后更新：2026-12-05（正式 user 行的技能/会话/主题三类药丸的数据来源与位置归属规则见 §2a 末节；此前的 2026-12-01 条目：首页易变字段就地更新 + 悬浮条挂载即定型，两类状态 / R1–R3 / searchSig 与 topicsSig、容器一致性守卫 / 缓存不变量见 §12k；工作空间表面挂载后恢复唯一入口与 DOM 派生态幂等同步见 §12j）
+> 最后更新：2026-12-10（左栏归档即时退场与权威回执交接见 §12h）
 
 
 ---
@@ -1159,13 +1159,14 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 
 ---
 
-## 12h. 关闭对话后的侧栏存在性（2026-10-28）
+## 12h. 关闭与归档对话的侧栏存在性
 
 - `get_connected_agents` 同一响应携带运行时和宿主的 `sidebar_threads`（仅活跃实例关联线程及接续线程）；侧栏不读取独立的 `ClawThreads` 缓存来决定叶子存在性、head 或接续占位。普通 Session 路径不变；线程归属按 `agentId`，不特判 PH/Coder/Memo。
 - `sidebar-snapshot.js` 在投影前后核对线程呈现事实与托管运行时身份/存活事实。确有并发变化才重新读取，持续变化则显式拒绝本次读取，前端保留上一份完整快照。服务端以已确认 READY 的实例补齐晚于 Viewer 列表注册的 successor，避免提交 head 后空一帧；不是以线程看板猜测实例存在。
 - 接续期间由同一响应中的 `rotating` 挡板保持一条线程叶子，提交后由真实 successor 原位承接；不依赖页面缓存或前端 TTL。线程 SSE 只触发统一快照刷新，不直接修改侧栏存在性。
 - 服务端 `agent-connected.js` 合流时，托管 Runtime 的 `stopping`、`stopped` 与进程退出事实优先于 Viewer 连接缓存；已退役实例不能降级成 viewer-only child。异步元数据/通知读取完成后，发布前再次核对实例存活与归属。
 - 关闭意图按 Runtime 实例隐藏，不误伤同一 Session 的新实例；停止失败明确释放，权威运行时快照不再包含目标时解除。不得用 TTL 推断停止失败，也不得因列表刷新失败撤销已经确认的关闭。
+- 归档意图在请求发出时摘除左栏条目，但不提前确认归档。线程按 `threadId` 隐藏，包括换代后的 head 与接续占位；收到成功回执后，将回执中的 `archivedAt` 应用到侧栏线程记录，再移除临时状态。独立会话则在归档成功后由待关停状态继续隐藏原实例。归档请求失败时撤销临时状态、按当前快照恢复呈现，不回写旧侧栏快照。
 - `refreshSidebarRuntimeAfterMutation()` 在提交回执后推进既有 mutation epoch，拒绝提交前发起的快照，并在在途读取结束后发起新读取；不以固定延时充当完成屏障。
 - 回归：`frontend-sidebar-freshness.test.js` 复现独立快照错位及旧轮询晚到；`sidebar-projection-succession.test.js` 复现 Viewer 滞后与查询中途关闭；`ph-project-restart-runtime.mjs` 用隔离 Viewer、共享子进程、真实关闭 HTTP 和浏览器渲染验证关闭、后续轮询、页面刷新与兄弟会话。
 

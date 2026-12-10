@@ -225,7 +225,7 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
     // ADR-0019：挂起等待（idle + 上次 outcome 为 suspended），显示静止绿灯；
     // calling / restarting 优先于挂起显示
     const suspended = !calling && !disconnected && !restarting && isRuntimeSuspended(entry.runtimeId);
-    const retiring = !!entry.replacementMutation || entry.sidebarOperation?.type === 'archive-close';
+    const retiring = !!entry.replacementMutation;
     const replacementPending = entry.pendingReplacement === true;
     const operationPending = entry.pendingOperation === true;
     const deleting = entry.deleting === true;
