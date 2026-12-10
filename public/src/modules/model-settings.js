@@ -451,11 +451,11 @@ function renderModelCatalogSettingsOverlay(host, data) {
   const isCodexAuthPage = tab === 'codex' && codexConnectionView;
   const isRelaySharingPage = tab === REMOTE_TAB && relaySharingView;
   const codexAuthHeadTitle = !isCodexAuthPage ? '' : codexLoginTarget
-    ? (codexLoginTarget.providerName ? (isZh ? '设置 · 重新登录' : 'Settings · Re-login') : (isZh ? '设置 · 添加账号' : 'Settings · Add account'))
-    : (isZh ? '设置 · Codex 账号' : 'Settings · Codex Accounts');
+    ? (codexLoginTarget.providerName ? (isZh ? '模型设置 · 重新登录' : 'Model settings · Re-login') : (isZh ? '模型设置 · 添加账号' : 'Model settings · Add account'))
+    : (isZh ? '模型设置 · Codex 账号' : 'Model settings · Codex Accounts');
   const codexBackAction = codexLoginTarget ? 'modelSettings.backFromCodexLoginPage' : 'modelSettings.closeCodexConnections';
   const subPageTitle = isCodexAuthPage ? codexAuthHeadTitle
-    : isRelaySharingPage ? (isZh ? '设置 · 模型共享' : 'Settings · Model sharing') : '';
+    : isRelaySharingPage ? (isZh ? '模型设置 · 模型共享' : 'Model settings · Model sharing') : '';
   const subPageSubtitle = isCodexAuthPage
     ? (isZh ? '连接 OpenAI 账户以使用 Codex 模型' : 'Connect your OpenAI account to use Codex models')
     : (isZh ? '让其他设备使用本机配置的模型' : 'Let other devices use models configured on this Claw');
@@ -464,7 +464,7 @@ function renderModelCatalogSettingsOverlay(host, data) {
     ? '<div style="display:flex;align-items:center;gap:4px;">'
       + '<button class="feature-detail-close" type="button" title="' + (isZh ? '返回' : 'Back') + '" data-action="' + subPageBackAction + '" style="margin-right:8px;font-size:16px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></svg></button>'
       + '<div><div class="feature-detail-title">' + subPageTitle + '</div><div class="feature-detail-subtitle">' + subPageSubtitle + '</div></div></div>'
-    : '<div><div class="feature-detail-title">' + (isZh ? '设置' : 'Settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div>';
+    : '<div><div class="feature-detail-title">' + (isZh ? '模型设置' : 'Model settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div>';
   host.innerHTML = '<div class="feature-detail-overlay"><div class="feature-detail-window ph-settings-window">'
     + '<div class="feature-detail-head">' + headLeftHtml + '<button class="feature-detail-close" type="button" data-action="modelSettings.close">×</button></div>'
     + '<div class="ph-settings-layout"><div class="ph-settings-sidebar">' + nav + '</div><div class="ph-settings-content settings-catalog-page' + (tab === 'codex' || tab === 'opencode' ? ' settings-scroll-quiet' : '') + '">' + body + '</div></div>'
@@ -1047,7 +1047,7 @@ function renderSettingsOverlay() {
   }
   const isZh = getCurrentLanguage() === 'zh';
   host.innerHTML = '<div class="feature-detail-overlay"><div class="feature-detail-window ph-settings-window">'
-    + '<div class="feature-detail-head"><div><div class="feature-detail-title">' + (isZh ? '设置' : 'Settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div><button class="feature-detail-close" type="button" data-action="modelSettings.close">×</button></div>'
+    + '<div class="feature-detail-head"><div><div class="feature-detail-title">' + (isZh ? '模型设置' : 'Model settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div><button class="feature-detail-close" type="button" data-action="modelSettings.close">×</button></div>'
     + '<div class="ph-settings-empty">' + (isZh ? '正在加载…' : 'Loading…') + '</div>'
     + '</div></div>';
 }

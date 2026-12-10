@@ -7338,7 +7338,7 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .ph-mount-feature-chip:hover { color: var(--text-primary); border-color: var(--text-secondary); }
 .ph-mount-feature-chip.is-disabled { opacity: 0.55; text-decoration: line-through; }
 /* 布局配方对齐主设置页（ph-settings-layout + ph-settings-sidebar）：
-   左栏固定 190px 贴窗口左缘、分隔线全高；容器不提供侧距，
+   左栏固定 190px、分隔线全高；容器与 .ph-settings-sidebar 同款提供 12px 侧距 + 4px 行距（胶囊 tab 配方），
    右侧 24px 内容缘由行级（ph-mc-row / ph-settings-content-header）自持 */
 .fs-editor-body {
   display: grid;
@@ -7352,11 +7352,12 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .fs-editor-nav {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   border-right: 1px solid var(--border-color);
-  padding: 8px 4px 8px 0;
+  padding: 12px;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
@@ -7383,7 +7384,7 @@ body[data-theme="light"] .user-choice-card:focus-within {
   .ph-mounts-body { padding: 12px; }
   .ph-mount-list { grid-template-columns: minmax(0, 1fr); }
   .fs-editor-body { grid-template-columns: 120px minmax(0, 1fr); }
-  .fs-editor-nav { padding-right: 6px; }
+  .fs-editor-nav { padding: 8px 6px; }
   .fs-editor-nav .ph-settings-tab { padding: 8px 6px; font-size: 12px; }
   .fs-store-panel { padding: 12px; }
   .fs-category-tabs { padding-inline: 12px; }
@@ -7392,7 +7393,7 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .ph-settings-layout {
   display: flex; flex: 1; min-height: 0; overflow: hidden;
 }
-.general-settings-window { box-sizing: border-box; width: min(760px, calc(100vw - 36px)); height: min(680px, calc(100dvh - 36px)); max-height: none; overflow: hidden; }
+.general-settings-window { box-sizing: border-box; width: min(1040px, calc(100vw - 36px)); height: min(820px, calc(100dvh - 36px)); max-height: none; overflow: hidden; }
 .general-settings-window > .feature-detail-head { flex: 0 0 auto; }
 .general-settings-window > .general-settings-layout { flex: 1 1 auto; min-height: 0; }
 .general-settings-layout { display: flex; flex: 1; min-height: 0; overflow: hidden; }
@@ -7411,7 +7412,7 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .general-color-input { width: 44px; height: 34px; padding: 3px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--panel-bg); cursor: pointer; }
 .general-color-reset { min-height: 32px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
 @media (max-width: 620px) {
-  .general-settings-window { width: min(520px, calc(100vw - 36px)); height: min(680px, calc(100dvh - 36px)); }
+  .general-settings-window { width: min(520px, calc(100vw - 36px)); height: min(820px, calc(100dvh - 36px)); }
   .general-settings-layout { flex-direction: column; }
   .general-settings-nav { flex: 0 0 auto; flex-direction: row; overflow-x: auto; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--border-color); }
   .general-settings-tab { width: auto; flex: 0 0 auto; white-space: nowrap; }
@@ -7518,31 +7519,36 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .ccb-model-source-tab { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 5px 10px; font: inherit; font-size: 12px; font-weight: 600; color: var(--text-muted); background: none; cursor: pointer; white-space: nowrap; transition: color 0.15s, border-color 0.15s; }
 .ccb-model-source-tab:hover { color: var(--text-primary); }
 .ccb-model-source-tab.active { color: var(--accent-color); border-bottom-color: var(--accent-color); }
+/* 与通用设置左栏（.general-settings-nav）同款容器节奏：12px 四周留白 + 4px 行距，
+   胶囊 tab 的圆角高亮需要四周留白才成立（原贴左缘是为竖线选中态服务） */
 .ph-settings-sidebar {
+  display: flex; flex-direction: column; gap: 4px;
   width: 190px; flex-shrink: 0;
   border-right: 1px solid var(--border-color);
-  padding: 8px 4px 8px 0; overflow-y: auto;
+  padding: 12px; overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
+/* 选中态与通用设置左栏同款：圆角胶囊高亮（.general-settings-tab 配方），
+   不再使用左侧竖线 + 通栏矩形；容器侧距与行距由 .ph-settings-sidebar 的 padding/gap 提供 */
 .ph-settings-tab {
   display: flex; align-items: center; gap: 10px;
-  width: 100%; padding: 10px 16px; cursor: pointer;
+  width: 100%; padding: 10px 12px; cursor: pointer;
   font-size: 13px; font-weight: 500; color: var(--text-secondary);
-  text-align: left; background: transparent; border: 0; border-left: 2px solid transparent;
+  text-align: left; background: transparent; border: 0; border-radius: 8px;
   transition: background 0.12s, color 0.12s;
 }
 .ph-settings-tab:hover { background: var(--hover-bg); color: var(--text-primary); }
 .ph-settings-tab.active {
   background: var(--accent-bg);
   color: var(--accent-text);
-  border-left-color: var(--accent-text);
 }
 .ph-settings-tab-icon { display: flex; flex-shrink: 0; }
 .ph-settings-tab.active .ph-settings-tab-icon { opacity: 1; }
-/* 侧栏分组小标题：弱化为分隔语义，不参与点击；左边距 18px 与 tab 文字对齐（2px 左边框 + 16px 内边距） */
+/* 侧栏分组小标题：弱化为分隔语义，不参与点击；左边距 12px 与 tab 文字对齐（tab 12px 内边距），
+   顶距 10px + 容器 gap 4px 保持原 14px 分组间距 */
 .ph-settings-tab-group {
-  padding: 14px 16px 4px 18px;
+  padding: 10px 16px 4px 12px;
   font-size: 11px; font-weight: 600;
   letter-spacing: 0.5px; text-transform: uppercase;
   color: var(--text-tertiary);

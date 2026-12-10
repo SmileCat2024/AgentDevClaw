@@ -53,6 +53,7 @@
 | 子级标签 | `.settings-subsection-label` | 11px/600 / uppercase / 0.4px / opacity 0.7 | 同上，仅限英文短标签 |
 | 消息列宽 | `.message-row` 等 | `max-width: 800px; margin: 0 auto` | 对话流所有行级元素的统一列宽，新元素跟随 |
 | 文档元数据（frontmatter） | `.md-frontmatter`（components.css Markdown 区段） | radius 12 / padding 10×14 / 12px / 键列 11px 等宽 + 次级色 / 值沿用容器文字色 / 半透明染色 + 描边（与 `.md-table-wrap` 同档） | 文档开头 YAML frontmatter 的键值卡片，由 `markdown-utils.js` 的 `renderFrontmatterHtml` 产出（`server/conversation-renderer.js` 有同源副本供导出使用）。**不要在调用方另行解析或另造样式**：`renderMarkdown` 已统一处理，直接拿它的输出 |
+| 设置弹窗左栏导航 tab | `.ph-settings-tab` / `.general-settings-tab`（components.css 设置区段） | radius 8 / padding 10×12 / 13px/500 / hover `--hover-bg` / active `--accent-bg` + `--accent-text` | **全部设置类弹窗左栏页签的统一选中形态**：圆角胶囊高亮，模型设置、工作空间设置、参数配置编辑器（`.fs-editor-nav`）、通用设置共用。胶囊高亮依赖容器四周留白——配套容器 `.ph-settings-sidebar` / `.fs-editor-nav` / `.general-settings-nav` 都是 padding 12 + gap 4，新界面接入时容器同款。**不要恢复左侧竖线选中态**（竖线 + 通栏矩形是本配方收敛前的旧形态） |
 
 ### 2.4 输入框
 

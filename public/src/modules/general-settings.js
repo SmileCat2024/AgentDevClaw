@@ -3,6 +3,7 @@ import { escapeHtml } from './markdown-utils.js';
 import { openAuthSettings } from './auth-client.js';
 import { openWorkspaceSettings } from './workspace-settings.js';
 import { openProxySettings } from './proxy-overlay.js';
+import { enhanceAll } from './claw-select.js';
 
 const TABS = [
   { id: 'appearance', zh: '外观', en: 'Appearance' },
@@ -77,14 +78,14 @@ function renderAppearance(container) {
     `<div class="settings-section-title">${isZh ? '主题' : 'Theme'}</div>`,
     '<div class="general-setting-row">',
     `<div><div class="general-setting-label">${isZh ? '颜色模式' : 'Color mode'}</div><div class="general-setting-description">${isZh ? '切换白天与黑夜模式' : 'Switch between light and dark mode'}</div></div>`,
-    `<select class="settings-input" data-action="generalSettings.theme" aria-label="${isZh ? '颜色模式' : 'Color mode'}"><option value="dark"${getCurrentTheme() === 'dark' ? ' selected' : ''}>${isZh ? '黑夜' : 'Dark'}</option><option value="light"${getCurrentTheme() === 'light' ? ' selected' : ''}>${isZh ? '白天' : 'Light'}</option></select>`,
+    `<select class="settings-input" data-claw-select data-action="generalSettings.theme" aria-label="${isZh ? '颜色模式' : 'Color mode'}"><option value="dark"${getCurrentTheme() === 'dark' ? ' selected' : ''}>${isZh ? '黑夜' : 'Dark'}</option><option value="light"${getCurrentTheme() === 'light' ? ' selected' : ''}>${isZh ? '白天' : 'Light'}</option></select>`,
     '</div>',
     '</div>',
     '<div class="settings-section">',
     `<div class="settings-section-title">${isZh ? '聊天' : 'Chat'}</div>`,
     '<div class="general-setting-row">',
     `<div><div class="general-setting-label">${isZh ? '聊天区字体大小' : 'Chat font size'}</div><div class="general-setting-description">${isZh ? '以“中”为默认，可按档位缩小或放大所有聊天内容' : 'Medium is the default; scale all chat content by steps'}</div></div>`,
-    `<select class="settings-input" data-action="generalSettings.fontSize" aria-label="${isZh ? '聊天区字体大小' : 'Chat font size'}">${fontOptions}</select>`,
+    `<select class="settings-input" data-claw-select data-action="generalSettings.fontSize" aria-label="${isZh ? '聊天区字体大小' : 'Chat font size'}">${fontOptions}</select>`,
     '</div>',
     '<div class="general-setting-row">',
     `<div><div class="general-setting-label">${isZh ? '行内代码颜色' : 'Inline code color'}</div><div class="general-setting-description">${isZh ? '用于反引号包裹的代码文本' : 'Color for text wrapped in backticks'}</div></div>`,
@@ -137,6 +138,9 @@ function render() {
     openProxySettings();
   }
   if (activeTab === 'appearance') applyAppearance();
+  // 外观页两个下拉接入 claw-select 自绘增强（与模型设置等工作区设置页同款）；
+  // 其余页签由嵌入模块自行增强，enhanceAll 只接管 data-claw-select 且幂等
+  enhanceAll(host);
 }
 
 export function openGeneralSettings(tab = activeTab) {
