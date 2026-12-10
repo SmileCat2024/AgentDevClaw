@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 
 const DATA_ROOT = mkdtempSync(join(tmpdir(), 'claw-create-ready-gate-'));
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
@@ -26,6 +27,7 @@ process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
 const { setupSessionRoutes, waitForCreatedRuntimeSettled } = await import('../server/routes/session.js');
 const { managedAgents, getManagedRuntimeKey } = await import('../server/shared/agent-access.js');
 const { buildLocalFailureResponse } = await import('../server/shared/operation-contract.js');
+const { notifyRuntimeReady } = await import('../server/shared/runtime-hooks.js');
 
 after(() => {
   rmSync(DATA_ROOT, { recursive: true, force: true });
@@ -174,16 +176,45 @@ describe('waitForCreatedRuntimeSettled', () => {
   test('ready 且运行中 → 立即 ok（join 路径返回前已置 ready 的形态）', async () => {
     const runtime = registerRuntime('gate-unit', 's-ready', { ready: true });
     const startedAt = Date.now();
-    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-ready', 1000, 5);
+    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-ready', 1000);
     assert.equal(settled.ok, true);
     assert.equal(settled.runtime, runtime);
     assert.ok(Date.now() - startedAt < 100, 'ready 路径不得轮询等待');
   });
 
+  test('目标 runtime 发出 READY 即唤醒创建，不等下一个轮询周期', async () => {
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+    const runtime = registerRuntime('gate-unit', 's-ready-event', { process: child });
+    let outcome;
+    const waiting = waitForCreatedRuntimeSettled('gate-unit', 's-ready-event', 1000).then(value => { outcome = value; });
+    notifyRuntimeReady('gate-unit', 's-other');
+    notifyRuntimeReady('gate-unit', 's-ready-event');
+    await new Promise(setImmediate);
+    assert.equal(outcome, undefined, '就绪通知不能替代当前运行时的就绪事实');
+    runtime.ready = true;
+    notifyRuntimeReady('gate-unit', 's-ready-event');
+    await new Promise(setImmediate);
+    assert.deepEqual(outcome, { ok: true, runtime });
+    assert.equal(child.listenerCount('exit'), 0);
+    await waiting;
+  });
+
+  test('进程在等待中退出 → 立即失败', async () => {
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+    const runtime = registerRuntime('gate-unit', 's-exit-event', { process: child });
+    let outcome;
+    const waiting = waitForCreatedRuntimeSettled('gate-unit', 's-exit-event', 1000).then(value => { outcome = value; });
+    child.exitCode = 1;
+    child.emit('exit', 1);
+    await new Promise(setImmediate);
+    assert.deepEqual(outcome, { ok: false, runtime });
+    await waiting;
+  });
+
   test('进程存活但永不 ready → 窗口耗尽后 timedOut', async () => {
     registerRuntime('gate-unit', 's-hang', { ready: false });
     const startedAt = Date.now();
-    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-hang', 80, 5);
+    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-hang', 80);
     assert.equal(settled.ok, false);
     assert.equal(settled.timedOut, true);
     assert.ok(Date.now() - startedAt >= 75, '必须等满窗口才判超时');
@@ -193,14 +224,14 @@ describe('waitForCreatedRuntimeSettled', () => {
     const runtime = registerRuntime('gate-unit', 's-dead', { stopped: true });
     runtime.process = makeFakeProcess({ dead: true });
     const startedAt = Date.now();
-    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-dead', 5000, 5);
+    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-dead', 5000);
     assert.equal(settled.ok, false);
     assert.equal(settled.timedOut, undefined);
     assert.ok(Date.now() - startedAt < 100, '退出事实已知，不得干等');
   });
 
   test('记录不存在 → 立即失败，runtime 为 null', async () => {
-    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-missing', 5000, 5);
+    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-missing', 5000);
     assert.equal(settled.ok, false);
     assert.equal(settled.runtime, null);
   });

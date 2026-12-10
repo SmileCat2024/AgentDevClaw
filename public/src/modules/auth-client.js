@@ -46,13 +46,21 @@
  *     `this` 引用，strict 化无行为差异。
  */
 
+import { markWorkbenchStartup } from './startup-report.js';
+
 const nativeFetch = window.fetch.bind(window);
 let authState = { enabled: false, configured: false, authenticated: true };
 let overlay = null;
 let resolveReady;
 let rejectReady;
 /** 认证闸：initialize() / 登录成功后兑现，失败时 reject。 */
-export const authReady = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+export const authReady = new Promise((resolve, reject) => {
+  resolveReady = (state) => {
+    markWorkbenchStartup('authReadyMs');
+    resolve(state);
+  };
+  rejectReady = reject;
+});
 
 function appUrl(pathname) {
   return typeof window.__PROTOCLAW_APP_URL__ === 'function'

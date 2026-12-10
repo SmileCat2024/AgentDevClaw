@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createApplicationStartup } from '../public/src/modules/application-startup.js';
-import { reportWorkbenchInteractive } from '../public/src/modules/startup-report.js';
+import { markWorkbenchStartup, reportWorkbenchInteractive } from '../public/src/modules/startup-report.js';
 
 function fixture(overrides = {}) {
   const calls = [];
@@ -64,6 +64,7 @@ test('interactive report is only sent after loadAgents settles, never on a faile
 // 导入 + 注入 fetch stub（该模块的 fetch 面是显式注入的接缝）。
 test('startup report posts exactly once per page load and swallows failures', async () => {
   const requests = [];
+  markWorkbenchStartup('authReadyMs');
   reportWorkbenchInteractive((url, init) => { requests.push([url, init]); return Promise.reject(new Error('offline')); });
   reportWorkbenchInteractive((url) => { requests.push([url, null]); return Promise.resolve({ ok: true }); });
   await Promise.resolve();
@@ -71,4 +72,7 @@ test('startup report posts exactly once per page load and swallows failures', as
   assert.equal(requests[0][0], '/protoclaw/startup-report');
   assert.equal(requests[0][1].method, 'POST');
   assert.equal(requests[0][1].keepalive, true);
+  const body = JSON.parse(requests[0][1].body);
+  assert.ok(body.timeOriginMs > 0);
+  assert.ok(body.authReadyMs >= 0 && body.interactiveMs >= body.authReadyMs);
 });

@@ -641,8 +641,8 @@ app.get('/protoclaw/runtime/envelopes_by_source', (req, res) => {
 // ── Agent Status & Lifecycle API → server/routes/agent-lifecycle.js ──
 agentLifecycle.setupRoutes(app, express);
 setupSidebarDiagnosticsRoutes(app, express);
-// 首屏可用上报：前端首屏首次带数据渲染完成后上报一次，服务端记首次本机上报。
-setupStartupReportRoutes(app, express);
+// 按页面记录本机首屏计时，包括桌面窗口连到已有服务的情形。
+setupStartupReportRoutes(app, express, { dataDir: resolveUserDataDir() });
 
 // ── Capability control plane (slash / feature command registry transport) ──
 setupCapabilityRoutes(app, express);

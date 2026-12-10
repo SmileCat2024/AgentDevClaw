@@ -1,6 +1,9 @@
-const _readyCallbacks = [];
+const _readyCallbacks = new Set();
 
-export function onRuntimeReady(cb) { _readyCallbacks.push(cb); }
+export function onRuntimeReady(cb) {
+  _readyCallbacks.add(cb);
+  return () => _readyCallbacks.delete(cb);
+}
 
 export function notifyRuntimeReady(agentId, sessionId) {
   for (const cb of _readyCallbacks) {

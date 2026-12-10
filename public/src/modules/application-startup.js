@@ -1,7 +1,10 @@
+import { markWorkbenchStartup } from './startup-report.js';
+
 // Called only after the existing authentication promise settles. First paint
 // and foreground listeners remain installed synchronously by classic bootstrap.
 export function createApplicationStartup(host) {
   async function startApplication() {
+    markWorkbenchStartup('startupBeginMs');
     await host.waitViewer();
     const templatesLoaded = await host.loadTemplates();
     // loadAgents 内部同步完成首屏带数据渲染（侧栏 renderList / 面板 renderPanel

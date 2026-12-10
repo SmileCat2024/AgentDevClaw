@@ -1,17 +1,49 @@
-/**
- * 首屏可用计时上报（纯观测端点，桌面冷启动诊断用）。
- *
- * 前端在「首屏首次带数据渲染完成」时上报一次；本端点只记录每个服务进程收到的
- * 第一次、且 TCP 对端为回环地址的上报。之后的上报（重复上报、经反向代理进来
- * 的上报）一律静默丢弃——计时只关心本机首次可操作时刻。
- *
- * 记录格式与 server.js 的 workbench-document-request 一致：一行
- * `[startup-phase] {json}`，桌面壳按前缀转存到 logs/desktop-startup.log。
- * 只写阶段名与时间戳，不写 URL、凭证或请求内容；请求体忽略。
- *
- * 访问保护与同源校验不在此处特判：本路由与其它 POST 接口一样注册在
- * authMiddleware 之后，由它统一裁决（不新增豁免）。
- */
+import { appendFile, mkdir, rename, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+
+// Desktop only captures the stdout of the service it started. Persist a separate
+// page trace server-side so that a window attaching to an existing service is measured too.
+const MAX_LOG_BYTES = 1024 * 1024;
+const MAX_PENDING_WRITES = 32;
+const REQUIRED_PHASES = ['authReadyMs', 'startupBeginMs', 'interactiveMs'];
+
+function parseTiming(body) {
+  const timeOriginMs = body?.timeOriginMs;
+  if (!Number.isSafeInteger(timeOriginMs) || timeOriginMs <= 0) return null;
+  const phases = {};
+  let previous = 0;
+  for (const field of ['authReadyMs', 'startupBeginMs', 'snapshotReadyMs', 'interactiveMs']) {
+    const value = body[field];
+    if (value == null && !REQUIRED_PHASES.includes(field)) continue;
+    if (!Number.isFinite(value) || value < previous || value > 86_400_000) return null;
+    phases[field] = Math.round(value * 10) / 10;
+    previous = value;
+  }
+  if (Number.isFinite(body.loadMs) && body.loadMs > 0 && body.loadMs <= body.interactiveMs) {
+    phases.loadMs = Math.round(body.loadMs * 10) / 10;
+  }
+  return { timeOriginMs, ...phases };
+}
+
+function createPageTraceWriter(dataDir) {
+  const logDir = join(dataDir, 'logs');
+  const file = join(logDir, 'workbench-startup.jsonl');
+  let queue = Promise.resolve();
+  let pending = 0;
+  return (record) => {
+    if (pending >= MAX_PENDING_WRITES) return;
+    pending++;
+    queue = queue.then(async () => {
+      const line = `${JSON.stringify(record)}\n`;
+      await mkdir(logDir, { recursive: true });
+      const current = await stat(file).catch(() => null);
+      if (current && current.size + Buffer.byteLength(line) > MAX_LOG_BYTES) {
+        await rename(file, `${file}.1`);
+      }
+      await appendFile(file, line, 'utf8');
+    }).catch(() => {}).finally(() => { pending--; });
+  };
+}
 
 /** TCP 对端是否为回环地址（含 IPv4 映射形式，与 workbench-document-request 同口径）。 */
 export function isLoopbackAddress(address) {
@@ -23,18 +55,32 @@ export function setupStartupReportRoutes(app, express, options = {}) {
   // 也让测试可以各自装配独立实例。
   let reported = false;
   const emit = options.emit || ((line) => console.log(line));
+  const writePageTrace = options.writePageTrace || (options.dataDir ? createPageTraceWriter(options.dataDir) : null);
+  const parseBody = express.json({ limit: '1kb' });
 
+  // Registered after authMiddleware; do not trust proxy-declared peer addresses.
   app.post('/protoclaw/startup-report', (req, res) => {
-    // 请求体无意义：排空后直接结束，避免 keep-alive 连接上残留未读数据。
-    req.resume();
-    if (isLoopbackAddress(req.socket?.remoteAddress) && !reported) {
-      reported = true;
-      emit(`[startup-phase] ${JSON.stringify({
-        pid: process.pid,
-        name: 'workbench-interactive',
-        atUnixMs: Date.now(),
-      })}`);
+    const finish = () => res.status(204).end();
+    if (!isLoopbackAddress(req.socket?.remoteAddress)) {
+      req.resume();
+      return finish();
     }
-    res.status(204).end();
+    parseBody(req, res, (error) => {
+      if (error) return finish();
+      const page = parseTiming(req.body);
+      if (!page && req.is('application/json')) return finish();
+      const receivedAtUnixMs = Date.now();
+      if (page) writePageTrace?.({ pid: process.pid, receivedAtUnixMs, ...page });
+      // Keep the original stdout marker for the desktop that launched the service.
+      if (!reported) {
+        reported = true;
+        emit(`[startup-phase] ${JSON.stringify({
+          pid: process.pid,
+          name: 'workbench-interactive',
+          atUnixMs: receivedAtUnixMs,
+        })}`);
+      }
+      return finish();
+    });
   });
 }

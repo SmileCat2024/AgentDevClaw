@@ -37,12 +37,14 @@ import {
 import {
   buildStatus,
   getAgentRuntime,
+  getManagedRuntimeKey,
   isChildProcessRunning,
   isManagedRuntimeRunning,
   managedAgents,
   stopAssemblyRuntime,
 } from '../shared/agent-access.js';
 import { isRuntimeSessionLoaded } from '../shared/runtime-readiness.js';
+import { onRuntimeReady } from '../shared/runtime-hooks.js';
 import { renderConversationHtml, renderConversationMarkdown } from '../conversation-renderer.js';
 import { readWorkspaceState } from './workspace.js';
 import { getPhProject } from './ph-projects.js';
@@ -187,21 +189,39 @@ export function turnBelongsTo(turn, turnFilter) {
  *   拒绝 READY / 崩溃），ready 永不再来，立即返回而非等满窗口。
  * - timedOut:true — 窗口内未就绪且进程仍活（挂死 / 极慢启动）。
  */
-export async function waitForCreatedRuntimeSettled(agentId, sessionId, timeoutMs = RUNTIME_READY_WAIT_MS, pollMs = 200) {
-  const start = Date.now();
-  for (;;) {
-    const runtime = getAgentRuntime(agentId, sessionId);
-    if (isRuntimeSessionLoaded(runtime)) {
-      return { ok: true, runtime };
+export async function waitForCreatedRuntimeSettled(agentId, sessionId, timeoutMs = RUNTIME_READY_WAIT_MS) {
+  const runtime = getAgentRuntime(agentId, sessionId);
+  const result = () => {
+    // READY is a wake-up signal, not proof that the exact runtime is still current.
+    if (getAgentRuntime(agentId, sessionId) !== runtime || !isManagedRuntimeRunning(runtime)) {
+      return { ok: false, runtime };
     }
-    if (!runtime || runtime.stopped || !isChildProcessRunning(runtime?.process)) {
-      return { ok: false, runtime: runtime || null };
-    }
-    if (Date.now() - start >= timeoutMs) {
-      return { ok: false, runtime, timedOut: true };
-    }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
+    return isRuntimeSessionLoaded(runtime) ? { ok: true, runtime } : null;
+  };
+  const settled = result();
+  if (settled) return settled;
+  if (timeoutMs <= 0) return { ok: false, runtime, timedOut: true };
+
+  const key = getManagedRuntimeKey(agentId, sessionId);
+  const child = runtime.process;
+  return new Promise((resolve) => {
+    const finish = (outcome) => {
+      clearTimeout(timer);
+      unsubscribe();
+      child.removeListener('exit', onExit);
+      child.removeListener('error', onExit);
+      resolve(outcome);
+    };
+    const onExit = () => finish({ ok: false, runtime });
+    const unsubscribe = onRuntimeReady((readyAgentId, readySessionId) => {
+      if (getManagedRuntimeKey(readyAgentId, readySessionId) !== key) return;
+      const outcome = result();
+      if (outcome) finish(outcome);
+    });
+    const timer = setTimeout(() => finish(result() || { ok: false, runtime, timedOut: true }), timeoutMs);
+    child.once('exit', onExit);
+    child.once('error', onExit);
+  });
 }
 
 export function setupSessionRoutes(app, express, ctx) {

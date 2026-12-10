@@ -1,11 +1,7 @@
 /**
  * 首屏可用上报端点（POST /protoclaw/startup-report）语义：
- *   - 每个服务进程只记录第一次本机（回环）上报；
- *   - 重复上报与非回环来源不产生记录；
- *   - 响应 204，请求体被忽略。
- *
- * 端点只做纯观测（一行 console.log），不需要数据目录或鉴权装配：这里用真实
- * express + 真实 HTTP 请求验证线上的 TCP 对端判定，并用注入的 emit 收集日志。
+ * 每个有效本机页面独立采样，原有 stdout 标记仍只发一次；非回环或无效样本不入库。
+ * 使用真实 HTTP 请求验证请求体解析及观测行为。
  */
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
@@ -23,12 +19,13 @@ afterEach(async () => {
 /** 起一个装配了上报端点的测试服务，返回端口与收集到的日志行。 */
 async function startReportServer() {
   const lines = [];
+  const pages = [];
   const app = express();
-  setupStartupReportRoutes(app, express, { emit: (line) => lines.push(line) });
+  setupStartupReportRoutes(app, express, { emit: (line) => lines.push(line), writePageTrace: (page) => pages.push(page) });
   const server = app.listen(0, '127.0.0.1');
   servers.push(server);
   await new Promise((resolve) => server.once('listening', resolve));
-  return { port: server.address().port, lines };
+  return { port: server.address().port, lines, pages };
 }
 
 /** 发一次 POST；请求体可选，用来证明请求体被忽略。 */
@@ -50,9 +47,11 @@ function postReport(port, body = '') {
 }
 
 describe('startup-report endpoint', () => {
-  it('records the first loopback report once with the workbench-interactive phase', async () => {
-    const { port, lines } = await startReportServer();
-    const first = await postReport(port, JSON.stringify({ ignored: 'body' }));
+  const sample = { timeOriginMs: 1796880000000, loadMs: 80, authReadyMs: 85, startupBeginMs: 90, snapshotReadyMs: 120, interactiveMs: 165 };
+
+  it('records valid page timings without copying arbitrary request fields', async () => {
+    const { port, lines, pages } = await startReportServer();
+    const first = await postReport(port, JSON.stringify({ ...sample, ignored: 'body' }));
     assert.equal(first.status, 204);
     assert.equal(first.body, '');
     assert.equal(lines.length, 1);
@@ -63,14 +62,26 @@ describe('startup-report endpoint', () => {
     assert.equal(typeof payload.atUnixMs, 'number');
     // 只写阶段名、pid 与时间：不含 URL / 凭证 / 请求内容。
     assert.deepEqual(Object.keys(payload).sort(), ['atUnixMs', 'name', 'pid']);
+    assert.deepEqual(pages, [{ ...sample, pid: process.pid, receivedAtUnixMs: payload.atUnixMs }]);
   });
 
-  it('ignores later reports from the same process', async () => {
-    const { port, lines } = await startReportServer();
-    assert.equal((await postReport(port)).status, 204);
-    assert.equal((await postReport(port)).status, 204);
-    assert.equal((await postReport(port, '{"x":1}')).status, 204);
+  it('records a new page on the same service and drops invalid samples', async () => {
+    const { port, lines, pages } = await startReportServer();
+    const second = { timeOriginMs: sample.timeOriginMs + 1000, authReadyMs: 10, startupBeginMs: 12, interactiveMs: 30 };
+    for (const body of [{ ...sample, snapshotReadyMs: 200 }, sample, second]) {
+      assert.equal((await postReport(port, JSON.stringify(body))).status, 204);
+    }
     assert.equal(lines.length, 1);
+    assert.deepEqual(pages.map(page => page.timeOriginMs), [sample.timeOriginMs, second.timeOriginMs]);
+    assert.equal(Object.hasOwn(pages[1], 'snapshotReadyMs'), false);
+  });
+
+  it('accepts an older page without inventing detailed timings', async () => {
+    const { port, lines, pages } = await startReportServer();
+    assert.equal((await postReport(port)).status, 204);
+    assert.equal((await postReport(port)).status, 204);
+    assert.equal(lines.length, 1);
+    assert.deepEqual(pages, []);
   });
 
   it('classifies loopback peers only', () => {
