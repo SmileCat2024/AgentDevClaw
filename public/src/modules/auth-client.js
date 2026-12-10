@@ -29,9 +29,8 @@
  *
  * ## 时序审计（R1–R4 + S，2026-11-18）
  *
- *   - R1：没有任何 classic 文件在顶层读写本文件的键（`grep -rnw` 全量核过；
- *     `window.closeAuthSettings` / `window.openAuthSettings` 的消费方是 app-ui 的
- *     click 回调，运行时触达）。
+ *   - R1：没有任何 classic 文件在顶层读写本文件的键（全量核过；
+ *     `window.closeAuthSettings` 的消费方是 app-ui 的模型配置 click 回调，运行时触达）。
  *   - R2：boot 窗口——app-main 的 `await window.__clawAuthReady` 读的是本文件在
  *     模块相发布的桥键；由「本入口早于 app-main 入口」保证（与 ^ 同一条约束，
  *     index.html 注释与 test/frontend-boot-chain.test.js 双向钉住）。
@@ -170,22 +169,16 @@ function ensureAuthSettingsHost() {
 export function closeAuthSettings() {
   const host = document.getElementById('auth-settings-overlay-host');
   if (host) host.innerHTML = '';
+  const container = document.getElementById('general-auth-container');
+  if (container) container.innerHTML = '';
 }
 
 function renderAuthSettings(config) {
   const isZh = (localStorage.getItem('agentdev-language') || 'zh') === 'zh';
   const auth = config || { enabled: false, configured: false };
-  const host = ensureAuthSettingsHost();
+  const host = document.getElementById('general-auth-container');
+  if (!host) return;
   host.innerHTML = [
-    '<div class="feature-detail-overlay">',
-    '<div class="feature-detail-window auth-settings-window">',
-    '<div class="feature-detail-head">',
-    '<div>',
-    '<div class="feature-detail-title">' + (isZh ? '访问保护' : 'Access protection') + '</div>',
-    '<div class="feature-detail-subtitle">' + (isZh ? '配置此 Claw 的单密码访问保护' : 'Configure single-password access protection for this Claw') + '</div>',
-    '</div>',
-    '<button class="feature-detail-close" type="button" title="' + (isZh ? '关闭' : 'Close') + '" data-action="authClient.close">×</button>',
-    '</div>',
     '<div class="settings-tab-content auth-settings-content">',
     '<div class="settings-section">',
     '<div class="settings-auth-warning">' + text(
@@ -201,13 +194,11 @@ function renderAuthSettings(config) {
     '</div>',
     '<div class="settings-auth-status">' + (auth.enabled ? (isZh ? '当前状态：已开启' : 'Status: enabled') : (isZh ? '当前状态：未开启' : 'Status: disabled')) + '</div>',
     '</div>',
-    '</div>',
     '<div class="settings-footer">',
     '<div class="settings-actions">',
     auth.enabled ? '<button class="settings-btn settings-btn-secondary" type="button" data-action="authClient.logout">' + (isZh ? '退出登录' : 'Sign out') + '</button>' : '',
     '<button class="settings-btn settings-btn-secondary" type="button" data-action="authClient.close">' + (isZh ? '取消' : 'Cancel') + '</button>',
     '<button class="settings-btn settings-btn-primary" type="button" id="auth-settings-save" data-action="authClient.save">' + (isZh ? '保存保护设置' : 'Save protection settings') + '</button>',
-    '</div>',
     '</div>',
     '</div>',
     '</div>',
@@ -241,7 +232,8 @@ async function saveAuthSettings() {
     authState.enabled = data.enabled === true;
     authState.configured = data.configured === true;
     authState.authenticated = true;
-    closeAuthSettings();
+    if (document.getElementById('general-auth-container')) window.closeGeneralSettings?.();
+    else closeAuthSettings();
     window.alert(text('访问保护设置已保存。', 'Access protection settings saved.'));
   } catch (error) {
     window.alert(error.message || text('保存失败', 'Save failed'));
@@ -281,7 +273,10 @@ const authApi = {
 // ── 事件接线（data-action="authClient.*"）─────────────────────────────
 // 动作分发器由 index.html 的 classic 标签先于一切模块装载（模块相必然就位）。
 window.ClawFW.actions.registerMany({
-  'authClient.close': () => closeAuthSettings(),
+  'authClient.close': () => {
+    if (document.getElementById('general-auth-container')) window.closeGeneralSettings?.();
+    else closeAuthSettings();
+  },
   'authClient.save': () => saveAuthSettings(),
   // 登出走模块内部 API（logout 内含 reload），不复制其实现
   'authClient.logout': () => authApi.logout(),

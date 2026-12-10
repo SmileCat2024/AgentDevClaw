@@ -3996,6 +3996,9 @@ body[data-theme="light"] .settings-group-meta {
   margin-bottom: 0;
 }
 
+.general-settings-window > .feature-detail-head { position: relative; z-index: 1; }
+.general-settings-window > .feature-detail-head > .feature-detail-close { position: relative; z-index: 1; }
+.general-settings-window > .feature-detail-head::before { content: none; }
 .feature-detail-head {
   display: flex;
   align-items: flex-start;
@@ -6531,7 +6534,7 @@ body[data-theme="light"] .project-docset-detail-empty {
    即该方案的主 accent；亮色取同方案的中调紫 #69648d，保住白底对比度）。
    与全局 --accent-text 解耦——那套靛紫服务选中态/设置页等 40 处 UI，不随此调整。 */
 .markdown-body code.inline-code-accent {
-  color: #a6a8e7 !important;
+  color: var(--inline-code-accent, #a6a8e7) !important;
   background: transparent !important;
   padding: 0 !important;
   border-radius: 0 !important;
@@ -6542,7 +6545,7 @@ body[data-theme="light"] .project-docset-detail-empty {
 }
 
 body[data-theme="light"] .markdown-body code.inline-code-accent {
-  color: #69648d !important;
+  color: var(--inline-code-accent, #69648d) !important;
 }
 
 .markdown-body pre code {

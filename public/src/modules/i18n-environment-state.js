@@ -98,12 +98,12 @@ export function applyLanguage() {
   // 此前是这里逐按钮 getElementById 的平行翻译清单。
   if (typeof window.syncRailButtons === 'function') window.syncRailButtons();
   const settingsConfigItem = document.getElementById('settings-flyout-config');
-  const settingsAuthItem = document.getElementById('settings-flyout-auth');
+  const settingsGeneralItem = document.getElementById('settings-flyout-general');
   const settingsRemoteServersItem = document.getElementById('settings-flyout-remote-servers');
   const settingsUsageItem = document.getElementById('settings-flyout-usage');
   const settingsExitItem = document.getElementById('settings-flyout-exit');
   if (settingsConfigItem) settingsConfigItem.textContent = language === 'zh' ? '模型配置' : 'Model settings';
-  if (settingsAuthItem) settingsAuthItem.textContent = language === 'zh' ? '访问保护' : 'Access protection';
+  if (settingsGeneralItem) settingsGeneralItem.textContent = language === 'zh' ? '通用设置' : 'General settings';
   if (settingsRemoteServersItem) settingsRemoteServersItem.textContent = t('rcon_flyout_servers');
   if (settingsUsageItem) settingsUsageItem.textContent = language === 'zh' ? '用量信息' : 'Usage';
   if (settingsExitItem) settingsExitItem.textContent = language === 'zh' ? '退出程序' : 'Quit';
@@ -156,6 +156,7 @@ export function applyTheme(theme) {
     ? './vendor/github-markdown-css/github-markdown-light.css'
     : './vendor/github-markdown-css/github-markdown-dark.css');
   renderThemeToggle();
+  window.dispatchEvent(new CustomEvent('claw:theme-changed', { detail: { theme: state.currentTheme } }));
 }
 
 export function setThemeStylesheet(id, href) {

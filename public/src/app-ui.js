@@ -182,7 +182,7 @@ import { renderFeaturePanel, syncRailButtons } from './modules/debug-panel-host.
 import { filesSceneCapability } from './modules/files-scenes.js';
 import { createSceneContextSource } from './react-panels/workspace-files/scene-context.js';
 import { openSettings, renderSettingsOverlay } from './modules/model-settings.js';
-import { openProxySettings } from './modules/proxy-overlay.js';
+import { openGeneralSettings } from './modules/general-settings.js';
 import { openRemoteConnectionsManager } from './modules/remote-connections.js';
 import { openUsageInfo } from './modules/usage-info-overlay.js';
 import { openMcpGateway } from './modules/mcp-gateway-ui.js';
@@ -2095,8 +2095,15 @@ domRefs.settingsToggle.addEventListener('click', (e) => {
   settingsFlyout.classList.toggle('open');
 });
 
+document.getElementById('settings-flyout-general').addEventListener('click', () => {
+  settingsFlyout.classList.remove('open');
+  if (typeof window.closeSettings === 'function' && window.ClawFW?.settingsOpen) window.closeSettings();
+  openGeneralSettings();
+});
+
 document.getElementById('settings-flyout-config').addEventListener('click', () => {
   settingsFlyout.classList.remove('open');
+  window.closeGeneralSettings();
   // 桥接期：定义于 auth-client（访问保护设置面）。不具名 import——该模块求值期
   // 要求 action 分发器与桥存储就位，静态边会把装载期副作用铺进主视图域整张图。
   if (typeof window.closeAuthSettings === 'function') window.closeAuthSettings();
@@ -2108,33 +2115,10 @@ document.getElementById('settings-flyout-config').addEventListener('click', () =
   }
 });
 
-document.getElementById('settings-flyout-auth')?.addEventListener('click', () => {
-  settingsFlyout.classList.remove('open');
-  if (typeof window.closeSettings === 'function' && window.ClawFW?.settingsOpen) window.closeSettings();
-  if (typeof window.openAuthSettings === 'function') {
-    window.openAuthSettings();
-  }
-});
-
 document.getElementById('settings-flyout-plugins')?.addEventListener('click', () => {
   settingsFlyout.classList.remove('open');
   if (typeof window.clawOpenPluginManager === 'function') {
     window.clawOpenPluginManager();
-  }
-});
-
-document.getElementById('settings-flyout-workspace')?.addEventListener('click', () => {
-  settingsFlyout.classList.remove('open');
-  if (typeof window.closeSettings === 'function' && window.ClawFW?.settingsOpen) window.closeSettings();
-  if (typeof window.openWorkspaceSettings === 'function') {
-    window.openWorkspaceSettings();
-  }
-});
-
-document.getElementById('settings-flyout-proxy')?.addEventListener('click', () => {
-  settingsFlyout.classList.remove('open');
-  if (typeof openProxySettings === 'function') {
-    openProxySettings();
   }
 });
 

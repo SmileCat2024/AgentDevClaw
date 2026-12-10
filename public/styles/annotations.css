@@ -17,7 +17,7 @@
 mark.anno-highlight {
   background: transparent;
   color: inherit;
-  --anno-underline-color: var(--warning-color);
+  --anno-underline-color: var(--annotation-underline-color, var(--warning-color));
   text-decoration: none;
   /* 用背景绘制连续下划线，避免 text-decoration 的浏览器间距差异。 */
   background-image: linear-gradient(var(--anno-underline-color), var(--anno-underline-color));
@@ -58,7 +58,7 @@ mark.anno-highlight.anno-hover-peer {
 
 /* 浅色主题下 warning 色与白底对比不足，向文字色压暗一档 */
 body[data-theme="light"] mark.anno-highlight {
-  --anno-underline-color: color-mix(in srgb, var(--warning-color) 75%, var(--text-primary));
+  --anno-underline-color: var(--annotation-underline-color, color-mix(in srgb, var(--warning-color) 75%, var(--text-primary)));
 }
 
 /* 面板定位命中时的闪烁提示：下半部荧光带脉冲（同 STYLE/02 半遮语言，终态透明） */

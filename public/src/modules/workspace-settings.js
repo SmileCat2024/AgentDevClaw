@@ -26,11 +26,14 @@ import { escapeHtml } from './markdown-utils.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { enhanceAll } from './claw-select.js';
 
+
 // 面板开合状态：本模块唯一 owner（原 window.ClawFW.workspaceSettingsOpen 的散装位）
 let workspaceSettingsOpen = false;
 
 function ensureWorkspaceSettingsHost() {
-  let host = document.getElementById('workspace-settings-overlay-host');
+  let host = document.getElementById('general-workspace-container');
+  if (host) return host;
+  host = document.getElementById('workspace-settings-overlay-host');
   if (!host) {
     host = document.createElement('div');
     host.id = 'workspace-settings-overlay-host';
@@ -49,6 +52,7 @@ function closeWorkspaceSettings() {
   workspaceSettingsOpen = false;
   const host = document.getElementById('workspace-settings-overlay-host');
   if (host) host.innerHTML = '';
+  if (document.getElementById('general-workspace-container')) window.closeGeneralSettings?.();
 }
 
 function renderWorkspaceSettingsOverlay() {
@@ -58,6 +62,10 @@ function renderWorkspaceSettingsOverlay() {
     return;
   }
   const isZh = getCurrentLanguage() === 'zh';
+  if (host.id === 'general-workspace-container') {
+    host.innerHTML = '<div id="workspace-settings-container" class="settings-tab-content"></div>';
+    return;
+  }
   host.innerHTML = [
     '<div class="feature-detail-overlay">',
     '<div class="feature-detail-window" style="width:min(100%,520px);max-height:min(100%,80vh);">',

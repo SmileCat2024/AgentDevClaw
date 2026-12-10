@@ -12,6 +12,7 @@
 
 import { escapeHtml } from './markdown-utils.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
+
 import {
   createProxyAutoSave,
   deriveProxyStrip,
@@ -56,7 +57,9 @@ const ICONS = {
 };
 
 function ensureProxyHost() {
-  let host = document.getElementById('proxy-overlay-host');
+  let host = document.getElementById('general-proxy-container');
+  if (host) return host;
+  host = document.getElementById('proxy-overlay-host');
   if (!host) {
     host = document.createElement('div');
     host.id = 'proxy-overlay-host';
@@ -75,12 +78,17 @@ function closeProxySettings() {
   window.ClawFW.proxyOverlayOpen = false;
   let host = document.getElementById('proxy-overlay-host');
   if (host) host.innerHTML = '';
+  if (document.getElementById('general-proxy-container')) window.closeGeneralSettings?.();
 }
 
 function renderProxyOverlay() {
   let host = ensureProxyHost();
   if (!window.ClawFW.proxyOverlayOpen) {
     host.innerHTML = '';
+    return;
+  }
+  if (host.id === 'general-proxy-container') {
+    host.innerHTML = '<div id="settings-proxy-container"></div>';
     return;
   }
   host.innerHTML = [

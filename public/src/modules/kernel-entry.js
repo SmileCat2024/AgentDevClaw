@@ -174,6 +174,7 @@ import './oauth-flow.js';
 import './proxy-overlay.js';
 import './workspace-settings.js';
 import './model-settings.js';
+import './general-settings.js';
 import './mcp-gateway-ui.js';
 import './context-guard-toggle.js';
 import './conversation-export-dialog.js';
