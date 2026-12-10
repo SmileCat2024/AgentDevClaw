@@ -62,6 +62,7 @@
 - [0008 远程 Claw 连接架构](0008-remote-claw-connection-architecture.md) — 平台间远程模型（ADR-0037 后实质退役，存量冻结待处置）
 - [0011 ProtoClaw 远程写适配](0011-protoclaw-remote-write-adaptation.md)
 - [0012 远程会话历史统一呈现](0012-remote-session-history-unified-presentation.md)
+- [0068 同端口 HTTP/HTTPS 并存监听](0068-same-port-http-https-listener.md) — 显式启用、共用 PORT、原生首字节分流（内部 server listen 内部 IPC 以保超时语义，该端点拒绝一切业务流量）、证书按需生成且不静默换证、会话 Cookie 按入口分名、升级鉴权与有界停机
 
 ## 前端呈现
 
