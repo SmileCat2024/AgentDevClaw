@@ -1,17 +1,15 @@
-//! SFX payload 读取：安装器 exe 尾部附加的 zip 数据定位与校验。
+//! SFX 安装数据：定位安装器内的 Zstandard 帧，流式读取其中的 PAX tar。
 //!
-//! 分发物布局（由 scripts/build-desktop-installer.mjs 拼接）：
 //! ```text
-//! [cargo 编译的安装器 exe] [payload.zip] [u64 LE: zip 长度] [8B 魔数 ACLAWSET]
+//! [安装器 exe] [payload.tar.zst] [u64 LE: 压缩长度] [8B 魔数 ACLAWZST]
 //! ```
-//! 读取时从自身文件末尾定位魔数与长度，再回读 zip 字节。裸 cargo 产物
-//! （开发运行）没有尾部数据，`locate` 返回 `Ok(None)`，UI 展示开发提示。
+//! 旧 ZIP 安装器自带旧解码器，无需在新安装器里保留 ZIP 读取路径。
 
-use std::fs;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
 
-/// SFX 尾部魔数，8 字节。
-pub const MAGIC: &[u8; 8] = b"ACLAWSET";
+pub const MAGIC: &[u8; 8] = b"ACLAWZST";
 /// 尾部元数据长度：u64 长度 + 魔数。
 const TAIL_LEN: u64 = 16;
 
@@ -35,11 +33,9 @@ impl std::fmt::Display for PayloadError {
 }
 
 /// 定位到的 payload 元数据。
-pub struct SelfPayload {
-    /// zip 数据在 exe 文件中的起始偏移。
-    pub offset: u64,
-    /// zip 数据字节数。
-    pub len: u64,
+struct SelfPayload {
+    offset: u64,
+    len: u64,
 }
 
 /// 当前 exe 的路径。测试可经 `CLAW_SETUP_SELF_EXE` 指向拼接产物。
@@ -50,46 +46,139 @@ pub fn self_exe_path() -> Result<PathBuf, std::io::Error> {
     std::env::current_exe()
 }
 
-/// 定位自身 payload。`Ok(None)` 表示这是一个没有拼接 payload 的裸 exe。
-pub fn locate() -> Result<Option<SelfPayload>, PayloadError> {
-    locate_in(&self_exe_path().map_err(PayloadError::Io)?)
-}
-
-/// 在指定文件中定位 payload（`locate` 的可测试形态）。
-pub fn locate_in(path: &std::path::Path) -> Result<Option<SelfPayload>, PayloadError> {
-    let file_len = fs::metadata(path).map_err(PayloadError::Io)?.len();
+/// 从已打开的文件定位 payload，避免定位与解码之间重新打开文件。
+fn locate(file: &mut File) -> Result<Option<SelfPayload>, PayloadError> {
+    let file_len = file.metadata().map_err(PayloadError::Io)?.len();
     if file_len < TAIL_LEN {
         return Ok(None);
     }
-    let mut f = fs::File::open(path).map_err(PayloadError::Io)?;
-    use std::io::{Read, Seek, SeekFrom};
-    f.seek(SeekFrom::Start(file_len - TAIL_LEN)).map_err(PayloadError::Io)?;
-    let mut tail = [0u8; TAIL_LEN as usize];
-    f.read_exact(&mut tail).map_err(PayloadError::Io)?;
+    let mut tail = [0; TAIL_LEN as usize];
+    file.seek(SeekFrom::Start(file_len - TAIL_LEN)).map_err(PayloadError::Io)?;
+    file.read_exact(&mut tail).map_err(PayloadError::Io)?;
     let (len_bytes, magic) = tail.split_at(8);
     if magic != MAGIC {
         return Ok(None);
     }
     let len = u64::from_le_bytes(len_bytes.try_into().unwrap());
-    // 越界校验必须先于 offset 计算：len 超界时下面的减法会下溢
-    // （debug 下 panic，release 下静默算出垃圾偏移读错数据）。
-    if len > file_len - TAIL_LEN {
+    if len == 0 || len >= file_len - TAIL_LEN {
         return Err(PayloadError::Corrupt);
     }
     let offset = file_len - TAIL_LEN - len;
     Ok(Some(SelfPayload { offset, len }))
 }
 
-/// 读出完整 payload zip 字节。
-pub fn read() -> Result<Vec<u8>, PayloadError> {
-    let exe = self_exe_path().map_err(PayloadError::Io)?;
-    let meta = locate()?.ok_or(PayloadError::NoPayload)?;
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = fs::File::open(&exe).map_err(PayloadError::Io)?;
-    f.seek(SeekFrom::Start(meta.offset)).map_err(PayloadError::Io)?;
-    let mut buf = vec![0u8; meta.len as usize];
-    f.read_exact(&mut buf).map_err(PayloadError::Io)?;
-    Ok(buf)
+pub struct Payload {
+    file: File,
+    meta: SelfPayload,
+}
+
+pub struct Content {
+    pub entries: u64,
+    pub bytes: u64,
+}
+
+impl Payload {
+    pub fn open_self() -> Result<Self, PayloadError> {
+        Self::open(&self_exe_path().map_err(PayloadError::Io)?)
+    }
+
+    fn open(path: &Path) -> Result<Self, PayloadError> {
+        let mut file = File::open(path).map_err(PayloadError::Io)?;
+        let meta = locate(&mut file)?.ok_or(PayloadError::NoPayload)?;
+        Ok(Self { file, meta })
+    }
+
+    pub fn compressed_len(&self) -> u64 {
+        self.meta.len
+    }
+
+    // 在清理旧安装前读完整包，验证条目和帧尾，并取得进度分母。
+    pub fn inspect(&mut self) -> io::Result<Content> {
+        self.visit(None, |_, _| {})
+    }
+
+    pub fn extract(
+        &mut self,
+        destination: &Path,
+        progress: impl FnMut(&Path, u64),
+    ) -> io::Result<()> {
+        self.visit(Some(destination), progress).map(|_| ())
+    }
+
+    fn visit(
+        &mut self,
+        destination: Option<&Path>,
+        mut progress: impl FnMut(&Path, u64),
+    ) -> io::Result<Content> {
+        self.file.seek(SeekFrom::Start(self.meta.offset))?;
+        let mut decoder = zstd::stream::read::Decoder::new((&mut self.file).take(self.meta.len))?;
+        // 与打包端的窗口上限匹配，避免安装器为异常帧分配过大的内存。
+        decoder.window_log_max(23)?;
+        let mut archive = tar::Archive::new(decoder);
+        archive.set_preserve_mtime(false);
+        let mut content = Content { entries: 0, bytes: 0 };
+        let mut desktop = false;
+        let mut server = false;
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            let kind = entry.header().entry_type();
+            if !kind.is_file() && !kind.is_dir() {
+                return Err(invalid("安装数据只支持普通文件和目录"));
+            }
+            let path = entry.path()?.into_owned();
+            let relative = validate_path(&path)?;
+            if relative.as_os_str().is_empty() && kind.is_dir() {
+                continue;
+            }
+            let is_desktop = relative == Path::new("agentdev-claw-desktop.exe") && kind.is_file();
+            if !is_desktop && !relative.starts_with("app") {
+                return Err(invalid("安装数据条目不在 app/ 或桌面主程序路径内"));
+            }
+            desktop |= is_desktop;
+            server |= relative == Path::new("app/server.js") && kind.is_file();
+            if let Some(destination) = destination {
+                if !entry.unpack_in(destination)? {
+                    return Err(invalid("安装数据包含无效目标路径"));
+                }
+            } else if io::copy(&mut entry, &mut io::sink())? != entry.size() {
+                return Err(invalid("安装数据条目不完整"));
+            }
+            content.entries += 1;
+            content.bytes = content.bytes.checked_add(entry.size())
+                .ok_or_else(|| invalid("安装数据总长度超出范围"))?;
+            if kind.is_file() {
+                progress(&relative, content.bytes);
+            }
+        }
+        // tar 到结束标记会停止，仍须继续消费 Zstandard 帧以验证校验和。
+        io::copy(&mut archive.into_inner(), &mut io::sink())?;
+        if !desktop || !server {
+            return Err(invalid("安装数据缺少桌面主程序或服务入口"));
+        }
+        Ok(content)
+    }
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn validate_path(path: &Path) -> io::Result<PathBuf> {
+    let mut relative = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => (),
+            Component::Normal(name) => {
+                let name_str = name.to_str().ok_or_else(|| invalid("安装数据路径不是 UTF-8"))?;
+                if name_str.contains([':', '\\']) || name_str.ends_with(['.', ' ']) {
+                    return Err(invalid("安装数据包含无效 Windows 路径"));
+                }
+                relative.push(name);
+            }
+            _ => return Err(invalid("安装数据路径超出安装目录")),
+        }
+    }
+    Ok(relative)
 }
 
 #[cfg(test)]
@@ -108,35 +197,107 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn locate_rejects_plain_exe() {
-        // 少于尾部长度的文件 → None（裸 exe 语义）
-        let p = test_dir().join("plain.exe");
-        std::fs::write(&p, b"MZ...short").unwrap();
-        assert!(locate_in(&p).unwrap().is_none());
+    fn sfx(path: &Path, compressed: &[u8], len: u64) {
+        let mut bytes = b"MZ-TEST-HEADER".to_vec();
+        bytes.extend_from_slice(compressed);
+        bytes.extend_from_slice(&len.to_le_bytes());
+        bytes.extend_from_slice(b"ACLAWZST");
+        std::fs::write(path, bytes).unwrap();
     }
 
+    fn fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        for &(name, content) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(content.len() as u64);
+            header.set_cksum();
+            tar.append_data(&mut header, name, content).unwrap();
+        }
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.include_checksum(true).unwrap();
+        io::copy(&mut tar.into_inner().unwrap().as_slice(), &mut encoder).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    const FILES: &[(&str, &[u8])] = &[
+        ("agentdev-claw-desktop.exe", b"MZ-sample"),
+        ("app/server.js", b"export {};"),
+        ("app/guide/中文.txt", b"guide"),
+    ];
+
     #[test]
-    fn locate_finds_appended_payload() {
+    fn reads_and_overlays_payload_preserving_unrelated_files() {
+        let root = test_dir().join("extract");
         let p = test_dir().join("sfx.exe");
-        let zip = b"FAKE-ZIP-BYTES".to_vec();
-        let mut bytes = b"MZ-EXE-HEADER".to_vec();
-        bytes.extend_from_slice(&zip);
-        bytes.extend_from_slice(&(zip.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(MAGIC);
-        std::fs::write(&p, &bytes).unwrap();
-        let meta = locate_in(&p).unwrap().expect("payload 应被定位");
-        assert_eq!(meta.len as usize, zip.len());
-        assert_eq!(meta.offset as usize, b"MZ-EXE-HEADER".len());
+        let compressed = fixture(FILES);
+        sfx(&p, &compressed, compressed.len() as u64);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(root.join("app/server.js"), b"old").unwrap();
+        std::fs::write(root.join("kept.txt"), b"keep").unwrap();
+        let mut payload = Payload::open(&p).unwrap();
+        let content = payload.inspect().unwrap();
+        assert_eq!(content.entries, 3);
+        assert_eq!(content.bytes, 24);
+        let mut progress = Vec::new();
+        payload.extract(&root, |_, bytes| progress.push(bytes)).unwrap();
+        for &(name, content) in FILES {
+            assert_eq!(std::fs::read(root.join(name)).unwrap(), content);
+        }
+        assert_eq!(std::fs::read(root.join("kept.txt")).unwrap(), b"keep");
+        assert_eq!(progress, [9, 19, 24]);
+        drop(payload);
+        std::fs::remove_file(p).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 本地大包验收：用实际安装器解包路径，不写注册表或快捷方式。
+    /// CLAW_SETUP_TEST_EXE=... CLAW_SETUP_TEST_DEST=... cargo test actual_sfx -- --ignored --nocapture
+    #[test]
+    #[ignore = "需要真实 SFX 与独立的空解包目录"]
+    fn actual_sfx() {
+        let exe = std::env::var_os("CLAW_SETUP_TEST_EXE").expect("CLAW_SETUP_TEST_EXE");
+        let dest = std::env::var_os("CLAW_SETUP_TEST_DEST").expect("CLAW_SETUP_TEST_DEST");
+        let dest = PathBuf::from(dest);
+        assert!(!dest.exists());
+        let mut payload = Payload::open(Path::new(&exe)).unwrap();
+        let start = std::time::Instant::now();
+        let content = payload.inspect().unwrap();
+        eprintln!("{} entries, {} bytes; scan {:?}", content.entries, content.bytes, start.elapsed());
+        std::fs::create_dir_all(&dest).unwrap();
+        let start = std::time::Instant::now();
+        let mut written = 0;
+        payload.extract(&dest, |_, bytes| written = bytes).unwrap();
+        assert_eq!(written, content.bytes);
+        eprintln!("extract {:?}", start.elapsed());
     }
 
     #[test]
-    fn locate_flags_corrupt_tail() {
-        let p = test_dir().join("corrupt.exe");
-        let mut bytes = b"MZ".to_vec();
-        bytes.extend_from_slice(&9999u64.to_le_bytes()); // 声明长度越界
-        bytes.extend_from_slice(MAGIC);
-        std::fs::write(&p, &bytes).unwrap();
-        assert!(matches!(locate_in(&p), Err(PayloadError::Corrupt)));
+    fn rejects_bare_exe_and_invalid_footer() {
+        let p = test_dir().join("invalid.exe");
+        std::fs::write(&p, b"MZ...short").unwrap();
+        assert!(matches!(Payload::open(&p), Err(PayloadError::NoPayload)));
+        for len in [0, 9999] {
+            sfx(&p, b"content", len);
+            assert!(matches!(Payload::open(&p), Err(PayloadError::Corrupt)));
+        }
+        std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn rejects_damaged_frame_or_missing_required_file_before_extraction() {
+        let p = test_dir().join("broken.exe");
+        let mut compressed = fixture(FILES);
+        *compressed.last_mut().unwrap() ^= 1;
+        sfx(&p, &compressed, compressed.len() as u64);
+        assert!(Payload::open(&p).unwrap().inspect().is_err());
+        let complete = fixture(FILES);
+        let truncated = &complete[..complete.len() - 1];
+        sfx(&p, truncated, truncated.len() as u64);
+        assert!(Payload::open(&p).unwrap().inspect().is_err());
+        let compressed = fixture(&FILES[1..]);
+        sfx(&p, &compressed, compressed.len() as u64);
+        assert!(Payload::open(&p).unwrap().inspect().is_err());
+        std::fs::remove_file(p).unwrap();
     }
 }

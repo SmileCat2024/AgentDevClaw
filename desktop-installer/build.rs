@@ -6,8 +6,8 @@
 //! 形态一致提权，行为可预期（exe 属性页可见"以管理员身份运行此程序"）。
 //!
 //! debug 构建保持默认 asInvoker：开发调试不必每次弹 UAC。
-//! 注意构建链 build-desktop-installer.mjs 的 --selfcheck 是 node 侧等价校验
-//! （读尾部布局 + bsdtar 解析），不启动安装器进程，构建全程无需 UAC。
+//! 构建链在 Node 侧读取拼接尾部、解码 Zstandard 帧并检查 tar 布局，
+//! 不启动 release 安装器，构建全程无需 UAC。
 //!
 //! manifest 必须保留 Common-Controls v6 依赖：tauri-plugin-dialog 的目录
 //! 选择对话框需要（tauri-build 文档明示自定义 manifest 时必须自带）。

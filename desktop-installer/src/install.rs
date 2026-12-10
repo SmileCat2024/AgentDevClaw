@@ -2,8 +2,8 @@
 //!
 //! 布局约定（与 NSIS 时代完全一致，升级无缝）：
 //! ```text
-//! <安装目录>\agentdev-claw-desktop.exe   ← payload zip 根（构建脚本放入）
-//! <安装目录>\app\...                     ← payload zip 的 staging 树
+//! <安装目录>\agentdev-claw-desktop.exe   ← tar 根（构建脚本放入）
+//! <安装目录>\app\...                     ← tar 中的 staging 树
 //! <安装目录>\uninstall.exe               ← 集成阶段自拷
 //! ```
 //! 覆盖升级语义对齐原 NSIS 钩子：解压前清 `app\guide`（纯分发资产，
@@ -13,11 +13,9 @@ use crate::integrate;
 use crate::payload;
 use crate::procguard;
 use serde::{Deserialize, Serialize};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use tauri::Emitter;
-use zip::ZipArchive;
 
 /// 序列化契约：UI（begin_install invoke）发 camelCase 键（installDir 等），
 /// 与 Tauri 顶层参数的自动转换规则无关——嵌套结构体严格按 serde 定义解析。
@@ -94,13 +92,9 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
         }
     }
 
-    // 2. payload 读取
-    let zip_bytes = payload::read().map_err(|e| e.to_string())?;
-    let mut archive = ZipArchive::new(std::io::Cursor::new(zip_bytes))
-        .map_err(|e| format!("payload 损坏（无法打开 zip）：{e}"))?;
-    let total_bytes: u64 = (0..archive.len())
-        .map(|i| archive.by_index(i).map(|f| f.size()).unwrap_or(0))
-        .sum();
+    // 2. 校验完整帧与布局；损坏安装包不应先删除旧版资产。
+    let mut payload = payload::Payload::open_self().map_err(|e| e.to_string())?;
+    let total_bytes = payload.inspect().map_err(|e| format!("安装数据损坏：{e}"))?.bytes;
 
     // 3. 覆盖升级清理（NSIS PREINSTALL 语义）
     let guide_dir = install_dir.join("app").join("guide");
@@ -112,37 +106,11 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
     // 旧前端脚本也仍能通过静态路由访问；仅清安装目录内的分发文件，不碰用户数据根。
     remove_retired_work_group(&install_dir.join("app"))?;
 
-    // 4. 解压（按累计字节推进进度）
-    let mut done_bytes: u64 = 0;
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("读取 zip 条目失败：{e}"))?;
-        let entry_path = match entry.enclosed_name() {
-            Some(p) => p.to_path_buf(),
-            // zip-slip：条目名逃逸出目标目录（../ 或绝对路径），拒绝落盘
-            None => continue,
-        };
-        let dest = install_dir.join(&entry_path);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&dest).map_err(|e| format!("创建目录失败 {dest:?}：{e}"))?;
-            continue;
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败 {parent:?}：{e}"))?;
-        }
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("解压失败 {dest:?}：{e}"))?;
-        std::fs::write(&dest, &buf).map_err(|e| format!("写入失败 {dest:?}：{e}（目标可能被占用）"))?;
-        done_bytes += buf.len() as u64;
-        let pct = if total_bytes > 0 { ((done_bytes * 100) / total_bytes) as u8 } else { 100 };
-        emit_progress(
-            sink,
-            Progress::Extracting { detail: entry_path.display().to_string(), pct },
-        );
-    }
+    // 4. 流式解压，进度按已落盘的内容字节计算。
+    payload.extract(&install_dir, |path, done_bytes| {
+        let pct = if total_bytes > 0 { ((done_bytes as u128 * 100) / total_bytes as u128) as u8 } else { 0 };
+        emit_progress(sink, Progress::Extracting { detail: path.display().to_string(), pct });
+    }).map_err(|e| format!("解压失败：{e}"))?;
 
     // 5. 先验证主程序并准备快捷方式（Shell Link COM 写入可能失败；
     // 在所有本地文件操作成功前不发布 ARP/右键菜单，避免半安装入口）。

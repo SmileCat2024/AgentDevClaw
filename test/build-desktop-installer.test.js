@@ -1,13 +1,13 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isExecutable, assembleSfx } from '../scripts/build-desktop-installer.mjs';
+import { zstdDecompressSync } from 'node:zlib';
+import { isExecutable, assembleSfx, packPayload, selfcheck } from '../scripts/build-desktop-installer.mjs';
 
-// SFX 契约同步自 desktop-installer/src/payload.rs：
-// [exe] [zip] [u64 LE zip 长度] [8B 魔数 ACLAWSET]
-const MAGIC = Buffer.from('ACLAWSET', 'ascii');
+// SFX 契约同步自 desktop-installer/src/payload.rs。
+const MAGIC = Buffer.from('ACLAWZST', 'ascii');
 
 const root = mkdtempSync(join(tmpdir(), 'desktop-installer-sfx-'));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -19,29 +19,35 @@ function fakeExe(bytes = 1_100_000) {
 }
 
 describe('SFX 拼接（自研安装器）', () => {
-  it('exe + zip + 长度 + 魔数按契约拼接，产物仍是有效 exe', () => {
+  it('Windows 打包产物携带可完整读取的 Zstandard tar，保留中文路径与文件内容', { skip: process.platform !== 'win32' }, async () => {
     const exe = fakeExe();
-    const zip = Buffer.from('PK-fake-zip-payload');
+    const tree = join(root, 'payload');
     const exePath = join(root, 'installer.exe');
-    const zipPath = join(root, 'payload.zip');
+    const payloadPath = join(root, 'payload.tar.zst');
     const dest = join(root, 'AgentDevClaw_0.1.0_x64-setup.exe');
+    mkdirSync(join(tree, 'app', '指南'), { recursive: true });
+    writeFileSync(join(tree, 'agentdev-claw-desktop.exe'), fakeExe());
+    writeFileSync(join(tree, 'app', 'server.js'), 'export {};');
+    writeFileSync(join(tree, 'app', '指南', '安装.txt'), '离线安装');
     writeFileSync(exePath, exe);
-    writeFileSync(zipPath, zip);
-
-    const out = assembleSfx(dest, { exe: exePath, zip: zipPath });
+    await packPayload(tree, payloadPath);
+    const out = assembleSfx(dest, { exe: exePath, payload: payloadPath });
     assert.equal(out, dest);
 
     const merged = readFileSync(dest);
-    assert.equal(merged.length, exe.length + zip.length + 16);
-    // 前段 = exe（MZ 头保持）
-    assert.equal(merged.subarray(0, 2).toString(), 'MZ');
-    assert.ok(merged.subarray(0, exe.length).equals(exe));
-    // 中段 = zip
-    assert.ok(merged.subarray(exe.length, exe.length + zip.length).equals(zip));
-    // 尾 16 字节 = u64 LE 长度 + 魔数
-    assert.equal(merged.readBigUInt64LE(exe.length + zip.length), BigInt(zip.length));
-    assert.ok(merged.subarray(exe.length + zip.length + 8).equals(MAGIC));
+    assert.deepEqual(merged.subarray(0, exe.length), exe);
+    const compressed = merged.subarray(exe.length, -16);
+    assert.equal(merged.readBigUInt64LE(merged.length - 16), BigInt(compressed.length));
+    assert.deepEqual(merged.subarray(-8), MAGIC);
+    const tar = zstdDecompressSync(compressed);
+    assert.ok(tar.includes(Buffer.from('app/指南/安装.txt')));
+    assert.ok(tar.includes(Buffer.from('离线安装')));
     assert.ok(isExecutable(dest));
+    await selfcheck(dest);
+
+    merged[merged.length - 17] ^= 1; // 帧校验和受损，不能只检查是否能列出条目。
+    writeFileSync(dest, merged);
+    await assert.rejects(selfcheck(dest), /自检失败/);
   });
 
   it('isExecutable 拒绝非 MZ 或过小的文件', () => {

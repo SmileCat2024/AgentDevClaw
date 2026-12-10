@@ -102,36 +102,19 @@ fn launch_app() -> Result<(), String> {
 
 /// `--selfcheck`：校验 payload 并输出摘要（供构建链拼接后验证）。
 fn selfcheck() -> i32 {
-    match payload::locate() {
-        Ok(Some(meta)) => {
-            // zip 中央目录可读才算完整
-            let readable = payload::read()
-                .ok()
-                .and_then(|bytes| {
-                    zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok().map(|a| a.len())
-                });
-            match readable {
-                Some(entries) => {
-                    println!(
-                        "{{\"ok\":true,\"payloadBytes\":{},\"zipEntries\":{}}}",
-                        meta.len, entries
-                    );
-                    0
-                }
-                None => {
-                    println!("{{\"ok\":false,\"error\":\"payload zip 无法解析\"}}");
-                    1
-                }
-            }
-        }
-        Ok(None) => {
-            println!("{{\"ok\":false,\"error\":\"no payload\"}}");
-            1
-        }
-        Err(e) => {
-            println!("{{\"ok\":false,\"error\":\"{e}\"}}");
-            1
-        }
+    let result = (|| -> Result<serde_json::Value, String> {
+        let mut payload = payload::Payload::open_self().map_err(|e| e.to_string())?;
+        let content = payload.inspect().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "payloadBytes": payload.compressed_len(),
+            "tarEntries": content.entries,
+            "unpackedBytes": content.bytes,
+        }))
+    })();
+    match result {
+        Ok(summary) => { println!("{summary}"); 0 }
+        Err(error) => { eprintln!("{}", serde_json::json!({"ok": false, "error": error})); 1 }
     }
 }
 

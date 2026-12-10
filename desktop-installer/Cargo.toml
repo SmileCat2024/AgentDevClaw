@@ -18,8 +18,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "=2.12.0", features = [] }
 # 目录选择对话框（选项屏「浏览…」）
 tauri-plugin-dialog = "2"
-# SFX payload（zip/deflate）解压
-zip = { version = "2", default-features = false, features = ["deflate"] }
+# SFX payload（tar + Zstandard）流式解压
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.13", default-features = false }
 # 注册表：ARP 卸载项接管、右键菜单、（测试用）键名覆盖
 winreg = "0.55"
 # 命令参数与事件的序列化

@@ -39,6 +39,8 @@ claw-desktop.exe（Tauri 主进程）
 
 发布形态从安装目录 `app/` 加载服务资源，优先使用随包 Node；开发形态从仓库加载，Node 缺失时取 PATH。桌面发布包在组装时生成带 `modulepreload` 的工作台 HTML，收到首个页面请求时直接读取该文件，不扫描前端模块。源码版仍按实时导入关系生成预加载提示；两种形态均可用 `CLAW_MODULEPRELOAD=0` 返回原始页面。端口沿用 `PORT`/`AGENTDEV_VIEWER_PORT`（默认 14200/2026）；动态端口分配尚未实现，见“边界与非目标”。
 
+Windows x64 自解压安装器内嵌一个带校验和的 Zstandard 帧，帧内是 PAX tar；尾部记录压缩长度（小端 u64）与格式标记 `ACLAWZST`。构建端用系统 bsdtar 生成 tar、用 Node 24 压缩；安装端在清理旧版资产前流式校验，再流式解包，无需联网或调用系统 tar。主程序仍在安装目录根，服务资源仍落 `app/`。旧 ZIP 安装器自带其解码器，新版覆盖升级不读取旧安装包。
+
 ### 同端口 HTTPS（默认关闭）
 
 `CLAW_HTTPS_ENABLED=1` 时，服务不再用 `app.listen(PORT)`，而由外层 `net.Server` 接管同一个 `PORT`，读到连接的第一个字节后分流：`0x16`（TLS 记录层握手）交给 `https.Server`，其余交给 `http.Server`（[ADR-0068](../adr/0068-same-port-http-https-listener.md)、[server/boot/https-listener.js](../../server/boot/https-listener.js)）。两端共用同一个 Express 应用、同一份数据与同一套鉴权。
