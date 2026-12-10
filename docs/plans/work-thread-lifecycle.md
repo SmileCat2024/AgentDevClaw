@@ -71,7 +71,9 @@
 - 崩溃恢复：挡板随线程记录落盘；server 重启后 `convergeInterruptedSuccessions`
   按 stage 收敛——commit 未达 → 不推进 head、旧 head 有效；旧 head 会话
   已不存在 → 其 pending 指令以 `head_session_missing` 失败（永不投向
-  未知目标）。
+  未知目标）。监听前只读索引摘要显示交接未终结的线程，就绪 5 秒后后台
+  全量补跑；本进程有在办登记的线程两种范围都跳过
+  （格子与回归见 `docs/reference/thread-state-matrix.md` §3.7）。
 - 会话侧身份继承：`createCompactedResumeFromHandoff`（
   `server/routes/session-handoff-helpers.js`）从 handoff 材料的
   `sourceRecord.sessionType` 继承 successor 的 sessionType；缺失时不伪造

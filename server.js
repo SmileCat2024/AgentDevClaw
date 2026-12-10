@@ -129,6 +129,7 @@ import { setupThreadTranscriptRoute } from './server/routes/thread-transcript.js
 import { setupThreadConversationSearchRoute } from './server/routes/thread-conversation-search.js';
 import { setupThreadDirectoryRoute } from './server/routes/thread-directory.js';
 import { setupSidebarDiagnosticsRoutes } from './server/routes/sidebar-diagnostics.js';
+import { setupStartupReportRoutes } from './server/routes/startup-report.js';
 import { setupCapabilityRoutes } from './server/routes/capability.js';
 import { setupContainerImagesRoutes } from './server/routes/container-images.js';
 import { setupOAuthCodexRoutes } from './server/routes/oauth-codex.js';
@@ -640,6 +641,8 @@ app.get('/protoclaw/runtime/envelopes_by_source', (req, res) => {
 // ── Agent Status & Lifecycle API → server/routes/agent-lifecycle.js ──
 agentLifecycle.setupRoutes(app, express);
 setupSidebarDiagnosticsRoutes(app, express);
+// 首屏可用上报：前端首屏首次带数据渲染完成后上报一次，服务端记首次本机上报。
+setupStartupReportRoutes(app, express);
 
 // ── Capability control plane (slash / feature command registry transport) ──
 setupCapabilityRoutes(app, express);
@@ -1840,9 +1843,10 @@ async function main() {
   const startup = createStartupTimer();
   let phaseStart = startup.now();
   console.log('[startup-entry]', JSON.stringify({ pid: process.pid, entryMs: Math.round(phaseStart * 10) / 10, entryAtUnixMs: Date.now() }));
-  // 结束当前阶段并开启下一段：名称需能对回下方代码位置。
-  const markPhase = (name) => {
-    startup.record(name, phaseStart);
+  // 结束当前阶段并开启下一段：名称需能对回下方代码位置。给出 startedAt 时记的是
+  // 「从该偏移到现在」的合并段——中间的分段标记已经推进过当前段起点。
+  const markPhase = (name, startedAt = phaseStart) => {
+    startup.record(name, startedAt);
     phaseStart = startup.now();
   };
 
@@ -2050,7 +2054,9 @@ async function main() {
 
   // Finish interrupted archive decisions and repair cancelled Inbox mirrors
   // before any startup path can offer inputs to a replacement runtime.
+  const archiveAndLegacyInputStartedAt = phaseStart;
   await threadLifecycle.reconcileArchivesOnStartup();
+  markPhase('archive-reconciliation');
 
   // Before cleanup or runtime startup, take over only legacy inputs that have
   // both a durable conversation owner and evidence of remaining in the old queue.
@@ -2084,11 +2090,13 @@ async function main() {
     },
     warn: (file, reason) => console.warn('[manual-stop-migration]', file, reason),
   });
+  markPhase('legacy-input-import');
 
   // Cancel expired/orphaned dispatch inputs before any replacement can claim them.
   prepareScheduledInputsOnBoot();
-  // 启动期归档对账 + legacy 输入接管 + 到期调度输入取消合并为一段。
-  markPhase('startup-archive-and-legacy-input');
+  // 合并段 = 归档对账 + legacy 输入接管 + 到期调度输入取消，范围与细分之前一致；
+  // 前两步的分段标记推进过当前段起点，所以显式给段起点。
+  markPhase('startup-archive-and-legacy-input', archiveAndLegacyInputStartedAt);
 
   // 初始化 crash recovery 缓存：读取上次异常关闭时的 open-sessions → 内存，然后清空文件
   for (const agentId of WORKSPACE_SESSION_AGENT_IDS) {
@@ -2105,20 +2113,24 @@ async function main() {
   // 不依赖时间（TTL）；无残留时 no-op。启动收敛是崩溃残留的第一收敛点，
   // 瞬时 IO 失败（Windows 文件占用等）立即重试一次；仍失败不阻断启动——
   // 残留交下方运行期幽灵扫描兜底，收敛不依赖用户交互触发。
-  const runStartupConvergence = async () => {
+  // 监听前只跑 indexed 范围：按索引摘要只读「交接未终结」的线程记录，健康
+  // 线程零记录级开销（逐条读全部记录是启动初始化里最重的一段）。索引可能
+  // 旧于记录（先记录后索引，崩溃可致记录新于索引），全量收敛改到服务就绪
+  // 后在后台补跑一次。
+  const runStartupConvergence = async (options) => {
     try {
-      return await threadRecovery.convergeInterruptedSuccessions();
+      return await threadRecovery.convergeInterruptedSuccessions(options);
     } catch (err) {
       console.warn('[thread-recovery] startup convergence failed, retrying once:', err.message);
       try {
-        return await threadRecovery.convergeInterruptedSuccessions();
+        return await threadRecovery.convergeInterruptedSuccessions(options);
       } catch (retryErr) {
         console.warn('[thread-recovery] startup convergence retry failed:', retryErr.message);
         return null;
       }
     }
   };
-  const convergence = await runStartupConvergence();
+  const convergence = await runStartupConvergence({ scope: 'indexed' });
   await manualStop.reconcileStartupHeads(threadControl.core);
   if (convergence) {
     if (convergence.converged.length > 0) {
@@ -2196,6 +2208,32 @@ async function main() {
   markPhase('scheduled-input-reconciliation');
   serviceLifecycle.markReady();
   console.log('[startup-timing]', JSON.stringify({ pid: process.pid, readyAtUnixMs: Date.now(), ...startup.summary() }));
+
+  // 后台全量收敛：补上 indexed 范围看不到的残留（记录新于索引），随后重做
+  // head 对账。延迟几秒起跑，不与就绪后紧接着的工作台首屏加载抢 IO；不阻塞
+  // 就绪，失败只告警。[startup-phase] 行由桌面壳转存进启动日志。
+  const backgroundConvergenceDelay = setTimeout(() => {
+    const startedAt = Date.now();
+    runStartupConvergence().then(async (report) => {
+      await manualStop.reconcileStartupHeads(threadControl.core);
+      if (report?.converged.length > 0) {
+        console.log(`[thread-recovery] background convergence converged ${report.converged.length} interrupted succession(s):`, report.converged);
+      }
+      if (report?.skipped.length > 0) {
+        console.warn(`[thread-recovery] background convergence left ${report.skipped.length} thread(s) unconverged:`, report.skipped);
+      }
+      console.log('[startup-phase]', JSON.stringify({
+        pid: process.pid,
+        name: 'background-succession-convergence',
+        durationMs: Date.now() - startedAt,
+        examined: report?.examined ?? null,
+        converged: report?.converged.length ?? null,
+        skipped: report?.skipped.length ?? null,
+      }));
+    }).catch((err) => console.warn('[thread-recovery] background convergence failed:', err.message));
+  }, 5_000);
+  // 不阻止进程退出。
+  backgroundConvergenceDelay.unref();
   scheduleConversationSearchWarmup();
   if (coderJobExecutor) {
     let scanning = false;

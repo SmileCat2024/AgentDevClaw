@@ -435,15 +435,41 @@ export function createThreadRecoveryService({
   }
 
   /**
-   * 扫描全部线程记录，收敛「交接进行中」的崩溃残留（启动态：进程刚起，
-   * 任何在办登记都不可能存在，全部按落盘状态判定）。
+   * 索引摘要是否显示「交接未终结」。摘要由框架写记录时同步落索引，字段都从
+   * pendingSuccession 派生；只看摘要、不触记录文件。rotation_failed 一律读
+   * 记录：挡板已清的正常失败态与失败后崩溃的挡板残留，要靠记录里的
+   * pendingSuccession 区分。
+   */
+  function summaryShowsPendingSuccession(summary) {
+    const status = String(summary?.status || '');
+    return status === 'rotating'
+      || status === 'rotation_failed'
+      || Number(summary?.handoffStartedAt) > 0
+      || (summary?.handoffStage ?? null) != null;
+  }
+
+  /**
+   * 收敛「交接进行中」的崩溃残留。两种范围：
+   *   - indexed：只读索引摘要显示交接未终结的线程，其余不触记录文件。用于
+   *     缩短启动关键路径。摘要随记录更新，但记录与索引不是同一笔写入（先
+   *     记录后索引），崩溃可能让记录新于索引——所以它不替代全量。
+   *   - all（缺省）：逐条读记录，覆盖索引未反映的残留；服务就绪后补跑一次。
+   *
+   * 两种范围都跳过本进程在办登记（rotation-registry）的线程：有接续编排
+   * 正在进行就不是崩溃残留。启动态登记为空，等价于全部按落盘状态判定。
+   *
+   * @param {{ scope?: 'all' | 'indexed' }} [options]
    * @returns {Promise<{examined: number, converged: Array<object>, skipped: Array<object>}>}
    */
-  async function convergeInterruptedSuccessions() {
+  async function convergeInterruptedSuccessions({ scope = 'all' } = {}) {
     const summaries = await core.listThreads();
     const report = { examined: 0, converged: [], skipped: [] };
 
     for (const summary of summaries) {
+      if (scope === 'indexed' && !summaryShowsPendingSuccession(summary)) continue;
+      const threadId = String(summary?.threadId || '').trim();
+      if (threadId && registry.isActive(threadId)) continue;
+
       const record = await core.getThread(summary?.threadId).catch(() => null);
       if (!record) {
         report.skipped.push({ threadId: summary?.threadId || null, reason: 'record_unreadable' });
@@ -451,6 +477,8 @@ export function createThreadRecoveryService({
       }
       report.examined += 1;
       if (record.status === 'closed' || !record.pendingSuccession) continue;
+      // 写前复核（登记复查）：读记录期间可能有并发接续登记在办——不是残留。
+      if (registry.isActive(record.threadId)) continue;
 
       try {
         report.converged.push(await convergeInterruptedThread(record, {

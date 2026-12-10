@@ -536,6 +536,105 @@ describe('T002: 进程重启按落盘状态收敛', () => {
     }
   });
 
+  // ── 启动收敛范围：indexed 预筛 + 在办登记复核 ──────────────────
+  // 监听前只读索引摘要显示「交接未终结」的线程记录；全量范围留给服务就绪
+  // 后的后台补跑，并跳过本进程在办的接续。
+
+  /** 以可控的索引摘要装配恢复服务：记录读写仍走真实 store。 */
+  function recoveryOver(env, listThreads, getThread = id => env.core.getThread(id)) {
+    return createThreadRecoveryService({
+      threadControl: {
+        core: {
+          listThreads,
+          getThread,
+          store: env.core.store,
+          failSessionHandoff: (...args) => env.core.failSessionHandoff(...args),
+        },
+      },
+      rotationRegistry: env.registry,
+    });
+  }
+
+  test('indexed scope reads only the threads whose index summary shows an unfinished handoff', async () => {
+    await seedCoderSessionIndex(['s1', 's2', 's3']);
+    const env = makeEnvironment();
+    try {
+      const healthy = await startCoderThread(env, 's1');
+      const interrupted = await startCoderThread(env, 's2');
+      await seedInterruptedHandoff(env, interrupted);
+      // 失败事实已落盘、收敛前崩溃：rotation_failed 且挡板仍在。运行期幽灵
+      // 扫描只认 rotating，这类残留归启动收敛——监听前的索引范围必须读到它。
+      const failedWithBarrier = await startCoderThread(env, 's3');
+      await seedInterruptedHandoff(env, failedWithBarrier);
+      await env.core.failSessionHandoff(failedWithBarrier.threadId, { reason: 'x', stage: 'compact_or_successor' });
+      const failedBefore = await env.core.getThread(failedWithBarrier.threadId);
+      assert.equal(failedBefore.status, 'rotation_failed', '场景前置：失败态');
+      assert.ok(failedBefore.pendingSuccession, '场景前置：挡板仍在');
+
+      const read = [];
+      const recovery = recoveryOver(env, () => env.core.listThreads(), async (id) => {
+        read.push(id);
+        return env.core.getThread(id);
+      });
+      const indexed = await recovery.convergeInterruptedSuccessions({ scope: 'indexed' });
+      assert.deepEqual(indexed.converged.map(row => row.threadId).sort(),
+        [interrupted.threadId, failedWithBarrier.threadId].sort());
+      assert.equal(indexed.examined, 2, '摘要命中的才读记录');
+      assert.ok(!read.includes(healthy.threadId), '健康线程不触记录文件');
+      for (const id of [interrupted.threadId, failedWithBarrier.threadId]) {
+        assert.equal((await env.core.getThread(id)).pendingSuccession, null, `${id} 挡板已收敛`);
+      }
+
+      // 缺省范围仍是全量：健康线程照常读记录
+      read.length = 0;
+      const full = await recovery.convergeInterruptedSuccessions();
+      assert.equal(full.examined, 3);
+      assert.ok(read.includes(healthy.threadId));
+    } finally {
+      await fs.rm(env.root, { recursive: true, force: true });
+    }
+  });
+
+  test('indexed scope trusts the index summary; the full scope still converges a record newer than its index', async () => {
+    await seedCoderSessionIndex(['s1']);
+    const env = makeEnvironment();
+    try {
+      const thread = await startCoderThread(env, 's1');
+      await seedInterruptedHandoff(env, thread);
+      // 崩溃落在「记录已写、索引未写」之间：摘要还是健康态
+      const staleIndex = recoveryOver(env, async () => [
+        { threadId: thread.threadId, status: 'open', handoffStartedAt: 0, handoffStage: null },
+      ]);
+      const preListen = await staleIndex.convergeInterruptedSuccessions({ scope: 'indexed' });
+      assert.equal(preListen.examined, 0);
+      assert.ok((await env.core.getThread(thread.threadId)).pendingSuccession, '监听前不动它');
+
+      const background = await staleIndex.convergeInterruptedSuccessions();
+      assert.equal(background.converged.length, 1);
+      assert.equal((await env.core.getThread(thread.threadId)).pendingSuccession, null);
+    } finally {
+      await fs.rm(env.root, { recursive: true, force: true });
+    }
+  });
+
+  test('full scope leaves a registry-active rotation untouched', async () => {
+    const env = makeEnvironment();
+    try {
+      const thread = await startCoderThread(env, 's1');
+      await seedInterruptedHandoff(env, thread);
+      env.registry.begin(thread.threadId, { reason: 'summary' });
+
+      const active = await env.recovery.convergeInterruptedSuccessions();
+      assert.equal(active.converged.length, 0, '有接续编排在办，不是崩溃残留');
+      assert.ok((await env.core.getThread(thread.threadId)).pendingSuccession, '挡板原样保留');
+
+      env.registry.end(thread.threadId);
+      const released = await env.recovery.convergeInterruptedSuccessions();
+      assert.equal(released.converged.length, 1, '登记释放后才按落盘状态收敛');
+    } finally {
+      await fs.rm(env.root, { recursive: true, force: true });
+    }
+  });
 });
 
 // ─── 5b. 运行期幽灵挡板收敛（rotation-registry 事实判定）──────────

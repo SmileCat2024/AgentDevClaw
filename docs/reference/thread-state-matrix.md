@@ -29,7 +29,7 @@
 | E5 append | `core.appendCommand` | 新指令入箱（幂等键去重） |
 | E6 archive / unarchive | Claw `thread-lifecycle.js` | 归档 seal 事务 / 恢复 |
 | E7 close | `core.closeThread` | 无守卫终态化（Claw 归档不走此路，走 hold 语义） |
-| E8 restart | Claw `convergeInterruptedSuccessions` | server 重启扫描收敛（状态判定） |
+| E8 restart | Claw `convergeInterruptedSuccessions` | server 重启收敛（状态判定）：监听前按索引摘要只读交接未终结的线程，就绪后后台全量补跑 |
 | E8b sweep | Claw `convergePhantomRotating` | 运行期幽灵挡板扫描（rotation-registry 事实判定，15s 周期）：rotating + 本进程无编排在办 → 立即收敛（reason=phantom_rotation_sweep） |
 
 ## 3. 核心矩阵
@@ -117,6 +117,8 @@
 
 ### 3.7 E8 restart（`convergeInterruptedSuccessions`：状态判定非时间判定——**挡板非空即 interrupted**）
 
+两种范围。`indexed` 用于监听前的启动收敛：只读线程索引摘要显示交接未终结的线程记录，健康线程不触记录文件。`all` 是缺省范围，逐条读记录，在服务就绪 5 秒后于后台补跑：线程记录与索引不是同一笔写入，崩溃可能让记录新于索引，这部分残留只能由全量范围看到。
+
 | 格 | 前置 | 预期 | 覆盖 |
 |---|---|---|---|
 | M8-R-F | rotating, 挡板fresh（崩溃残留） | 失败事实先落（fail + stage）→ 挡板收敛（abort）→ 旧 head 权威 | succession「fresh interrupted converged」 |
@@ -125,6 +127,10 @@
 | **M8-RF-F** | **rotation_failed, 挡板仍在（已失败已落账）** | **同样收敛**：再落一条 handoff_failed（reason=restart_convergence）+ 清挡板 + status 保持 RF。重启使 fresh 挡板失效——投递恢复 | G5 |
 | M8-∅ | 无挡板（含纯 open / RF-∅） | 不动 | succession「untouched」（仅 RF-∅ 外加 open 隐含） |
 | M8-C-* | closed | 跳过 | 实现锚 334 行 |
+| M8-IDX-∅ | indexed 范围，摘要无交接（open，无交接起点与阶段） | 预筛跳过，不读记录文件；全量范围仍读 | succession「indexed scope reads only」 |
+| M8-IDX-RF | indexed 范围，rotation_failed（挡板在或已清） | 一律读记录：靠记录里的挡板区分已收敛的失败态与失败后崩溃的残留，后者同样收敛 | succession「indexed scope reads only」 |
+| M8-IDX-STALE | 记录有挡板，索引摘要仍是健康态（记录新于索引） | indexed 不动；全量范围收敛 | succession「indexed scope trusts the index summary」 |
+| M8-ACTIVE-* | 本进程有在办登记（rotation-registry） | 两种范围都跳过：有编排在办就不是崩溃残留。后台全量在服务运行期执行，靠这一条不误清真实接续 | succession「registry-active rotation untouched」 |
 
 ### 3.7b E8b sweep（`convergePhantomRotating`：rotation-registry 事实判定——**rotating + 无在办登记即幽灵**）
 

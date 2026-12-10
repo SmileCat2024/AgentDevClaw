@@ -1,8 +1,10 @@
 // Claw 桌面壳（Tauri）。
 //
 // 桌面进程启动并观察服务（见 docs/protocols/service-lifecycle.md）：
-//   启动：主窗口直接加载壳内嵌的启动页，不依赖服务探测或进程创建。
+//   启动：冷启动时主窗口直接加载壳内嵌的启动页，不依赖服务探测或进程创建；
 //         后台连接已有 ready 服务，或启动 supervisor；服务就绪后导航到工作台。
+//         重开（后台 watcher 的首次探测在有界等待内确认已有 ready 服务）时
+//         主窗口首帧直接加载工作台，跳过启动页、健康等待与导航。
 //   单实例：重复运行 exe 只激活已有实例（聚焦主窗口），第二实例随即退出；
 //           第二实例携带右键唤起参数（--claw-open/--claw-new-chat）时同时
 //           把请求转发给已运行实例的 webview（见 deliver_open_request）
@@ -32,7 +34,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem};
@@ -220,16 +222,27 @@ fn http_status(line: &str) -> Option<u16> {
     parts.next()?.parse().ok()
 }
 
+/// 常规调用点（watcher 周期探测、退出前的身份确认）的连接超时。
+const HEALTH_CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+/// 响应读超时：与连接超时分开，服务已接受连接但应答偏慢时仍要拿到结果。
+const HEALTH_READ_TIMEOUT: Duration = Duration::from_millis(700);
+/// 启动等待期间的单轮探测连接超时：端口尚未监听时一次探测可能一直耗到
+/// 连接超时，把实际轮询周期拉长（实测「服务就绪 → 桌面确认」空隙上界
+/// 约 750ms，远大于轮询间隔能解释的范围）。启动路径单独用短超时。
+const STARTUP_PROBE_CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
+/// 启动等待期间的轮询间隔：短超时下重试代价低，间隔同步收紧。
+const STARTUP_PROBE_INTERVAL: Duration = Duration::from_millis(50);
+
 /// 发一次健康探测，返回 (状态码, 响应体)。连不上或应答不是 HTTP 时为 None。
-fn health_get(port: u16) -> Option<(u16, String)> {
+fn health_get(port: u16, connect_timeout: Duration) -> Option<(u16, String)> {
     let address = format!("127.0.0.1:{port}");
     let Ok(mut stream) = TcpStream::connect_timeout(
         &address.parse().expect("loopback addr"),
-        Duration::from_millis(500),
+        connect_timeout,
     ) else {
         return None;
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
+    let _ = stream.set_read_timeout(Some(HEALTH_READ_TIMEOUT));
     if stream.write_all(health_request(port).as_bytes()).is_err() {
         return None;
     }
@@ -256,8 +269,10 @@ fn ready_pid(port: u16, status: u16, body: &str) -> Option<u32> {
 
 /// 只把返回 Claw ready 健康响应的本地服务视为可连接目标。
 /// PID 用于后续比较，不是经认证的进程身份。401 不触发凭证重试。
-fn service_ready_pid(port: u16) -> Option<u32> {
-    let (status, body) = health_get(port)?;
+/// connect_timeout 供启动等待用短超时（见 STARTUP_PROBE_CONNECT_TIMEOUT），
+/// 其余调用点沿用 HEALTH_CONNECT_TIMEOUT。
+fn service_ready_pid(port: u16, connect_timeout: Duration) -> Option<u32> {
+    let (status, body) = health_get(port, connect_timeout)?;
     ready_pid(port, status, &body)
 }
 
@@ -305,15 +320,75 @@ fn drain_logs<R: Read + Send + 'static>(stream: R, trace: Option<StartupTrace>) 
     });
 }
 
+/// 启动路径专用的就绪探测：短连接超时 + 短间隔轮询（见
+/// STARTUP_PROBE_CONNECT_TIMEOUT / STARTUP_PROBE_INTERVAL），把「服务已
+/// 就绪 → 桌面确认」的空隙压到轮询间隔量级。
+fn startup_ready_pid(port: u16) -> Option<u32> {
+    service_ready_pid(port, STARTUP_PROBE_CONNECT_TIMEOUT)
+}
+
 fn wait_service_ready(port: u16, timeout: Duration) -> Option<u32> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if let Some(pid) = service_ready_pid(port) {
+        if let Some(pid) = startup_ready_pid(port) {
             return Some(pid);
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(STARTUP_PROBE_INTERVAL);
     }
     None
+}
+
+/// 建窗时首次服务探测的结论。TimedOut 与 NotReady 同样走启动页，分开只为
+/// 让测试区分「服务确实不在」和「来不及确认」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeOutcome {
+    Ready,
+    NotReady,
+    TimedOut,
+}
+
+/// watcher 首次探测的发布口径：只有拿到 ready PID 才算确认就绪。
+fn probe_outcome(existing_pid: Option<u32>) -> ProbeOutcome {
+    if existing_pid.is_some() {
+        ProbeOutcome::Ready
+    } else {
+        ProbeOutcome::NotReady
+    }
+}
+
+/// 首屏选择：只有建窗时已确认存在就绪服务才直达工作台。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstScreen {
+    Workbench,
+    StartupPage,
+}
+
+impl FirstScreen {
+    /// trace 只记枚举值，不记 URL。
+    fn trace_value(self) -> &'static str {
+        match self {
+            FirstScreen::Workbench => "workbench",
+            FirstScreen::StartupPage => "startup-page",
+        }
+    }
+}
+
+fn first_screen(outcome: ProbeOutcome) -> FirstScreen {
+    match outcome {
+        ProbeOutcome::Ready => FirstScreen::Workbench,
+        ProbeOutcome::NotReady | ProbeOutcome::TimedOut => FirstScreen::StartupPage,
+    }
+}
+
+/// 建窗线程等待 watcher 首次探测结果的上界。探测通常几毫秒返回；上界只
+/// 防止探测卡住时拖长建窗——超时按未确认就绪处理（走启动页）。
+const INITIAL_PROBE_WAIT: Duration = Duration::from_millis(150);
+
+/// 在有界等待内取 watcher 首次探测结论；到点未发布或通道已断开都视为
+/// 未确认就绪（回退启动页）。watcher 只发布一次，之后照旧进入周期探测，
+/// 建窗侧回退与否都不影响它。
+fn await_initial_probe(results: &mpsc::Receiver<ProbeOutcome>, timeout: Duration) -> ProbeOutcome {
+    results.recv_timeout(timeout).unwrap_or(ProbeOutcome::TimedOut)
 }
 
 fn service_listener_is_open(port: u16) -> bool {
@@ -350,7 +425,7 @@ fn wait_service_stopped(port: u16, timeout: Duration) -> bool {
 /// 请求 server 自主有序关闭（SSE 通知、runtime 停机、端口释放在 server 侧完成）。
 /// 仅在用户明确退出且已确认 Claw 服务就绪时调用；请求失败不阻塞。
 fn request_server_shutdown(port: u16, expected_pid: u32) {
-    if service_ready_pid(port) != Some(expected_pid) {
+    if service_ready_pid(port, HEALTH_CONNECT_TIMEOUT) != Some(expected_pid) {
         eprintln!("[claw-desktop] Claw service identity changed; skipping shutdown request");
         return;
     }
@@ -948,14 +1023,18 @@ fn main() {
                 window_created: false,
                 unavailable_since: None,
             }));
+            // 首次服务探测结论交给建窗线程：重开时据此直接加载工作台。
+            let (probe_tx, probe_rx) = mpsc::channel::<ProbeOutcome>();
             let watcher = app.handle().clone();
             let watcher_trace = trace.clone();
             std::thread::spawn(move || {
                 // 服务探测和子进程创建不占用 Tauri 事件循环，也不阻塞建窗。
-                let existing_pid = service_ready_pid(port);
+                let existing_pid = service_ready_pid(port, HEALTH_CONNECT_TIMEOUT);
                 if let Some(pid) = existing_pid {
                     watcher_trace.health_ready(pid);
                 }
+                // 结论先于 supervisor 创建发布：建窗线程的等待上界只花在探测上。
+                let _ = probe_tx.send(probe_outcome(existing_pid));
                 {
                     let state = watcher.state::<Mutex<DesktopService>>();
                     let mut guard = state.lock().unwrap();
@@ -982,7 +1061,7 @@ fn main() {
                 }
                 loop {
                     std::thread::sleep(Duration::from_millis(500));
-                    let ready_pid = service_ready_pid(port);
+                    let ready_pid = service_ready_pid(port, HEALTH_CONNECT_TIMEOUT);
                     if let Some(pid) = ready_pid {
                         watcher_trace.health_ready(pid);
                     }
@@ -1042,6 +1121,13 @@ fn main() {
             // 主线程上直接 build 会因 WebView2 初始化等不到循环分发而挂死（实测）。
             let open_request = open_request.clone();
             std::thread::spawn(move || {
+                // 首屏选择：在有界等待内拿到 watcher 首次探测结论，确认已有就绪
+                // 服务时直接以工作台建窗；超时 / 未就绪 / 探测失败都回退启动页，
+                // 不改变冷启动行为。
+                let probe = await_initial_probe(&probe_rx, INITIAL_PROBE_WAIT);
+                let first = first_screen(probe);
+                trace.number("first-screen-chosen", "screen", first.trace_value());
+                let direct_workbench = first == FirstScreen::Workbench;
                 // 工作台地址。冷启动右键唤起：参数拼进 URL query，前端 boot 序列消费。
                 let mut url_string = format!("http://127.0.0.1:{port}/");
                 if let Some(request) = &open_request {
@@ -1051,7 +1137,7 @@ fn main() {
                     url_string.push_str(&percent_encode(&request.dir));
                 }
                 let service_url: tauri::Url = url_string.parse().expect("service url");
-                // 首屏始终用本地资源；端口未响应也不耽误用户看到窗口。
+                // 首屏默认用本地资源；端口未响应也不耽误用户看到窗口。
                 // 默认普通态尺寸按主显示器工作区钳制（见 default_inner_size），
                 // 并直接定位在工作区居中——这个位置与尺寸就是「向下还原」的
                 // 目标状态。位置用逻辑坐标传入（builder 语义），与 work_area
@@ -1083,9 +1169,12 @@ fn main() {
                 let shown_on_load = Arc::clone(&shown);
                 let page_trace = trace.clone();
                 let startup_url = startup_page_url();
+                // 直达工作台时首屏 URL 就是服务地址（query 原样保留）；否则启动页。
+                let initial_url =
+                    if direct_workbench { service_url.clone() } else { startup_url.clone() };
                 let workbench_started = AtomicBool::new(false);
                 let workbench_finished = AtomicBool::new(false);
-                let mut builder = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(startup_url.clone()))
+                let mut builder = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(initial_url))
                     .title("Agent 工作台")
                     .inner_size(width, height)
                     .min_inner_size(MAIN_MIN_INNER.0, MAIN_MIN_INNER.1)
@@ -1144,25 +1233,29 @@ fn main() {
                         });
                         let state = handle.state::<Mutex<DesktopService>>();
                         state.lock().unwrap().window_created = true;
-                        // 此处已在建窗线程中，等待不会占用 Tauri 事件循环。
-                        // 超时仍导航，让启动故障留在窗口里可见。
-                        trace.mark("health-wait-started");
-                        if let Some(pid) = wait_service_ready(port, Duration::from_secs(15)) {
-                            trace.health_ready(pid);
-                            trace.number("health-wait-succeeded", "servicePid", pid);
-                        } else {
-                            trace.mark("health-wait-timed-out");
-                            eprintln!(
-                                "[claw-desktop] Claw service not ready on port {port} after 15s; opening the workbench so the startup problem remains visible"
-                            );
-                        }
-                        if let Some(window) = handle.get_webview_window("main") {
-                            trace.mark("workbench-navigation-requested");
-                            match window.navigate(service_url) {
-                                Ok(()) => trace.mark("workbench-navigation-dispatched"),
-                                Err(err) => {
-                                    trace.mark("workbench-navigation-failed");
-                                    eprintln!("[claw-desktop] failed to open the workbench: {err}");
+                        // 直达工作台时首屏已在加载工作台：跳过健康等待与导航
+                        // （health-ready 由 watcher 在发布探测结论前记录）。
+                        if !direct_workbench {
+                            // 此处已在建窗线程中，等待不会占用 Tauri 事件循环。
+                            // 超时仍导航，让启动故障留在窗口里可见。
+                            trace.mark("health-wait-started");
+                            if let Some(pid) = wait_service_ready(port, Duration::from_secs(15)) {
+                                trace.health_ready(pid);
+                                trace.number("health-wait-succeeded", "servicePid", pid);
+                            } else {
+                                trace.mark("health-wait-timed-out");
+                                eprintln!(
+                                    "[claw-desktop] Claw service not ready on port {port} after 15s; opening the workbench so the startup problem remains visible"
+                                );
+                            }
+                            if let Some(window) = handle.get_webview_window("main") {
+                                trace.mark("workbench-navigation-requested");
+                                match window.navigate(service_url) {
+                                    Ok(()) => trace.mark("workbench-navigation-dispatched"),
+                                    Err(err) => {
+                                        trace.mark("workbench-navigation-failed");
+                                        eprintln!("[claw-desktop] failed to open the workbench: {err}");
+                                    }
                                 }
                             }
                         }
@@ -1396,6 +1489,87 @@ SINGLE='keep  spaces'
         assert_eq!(ready_pid(24200, 503, r#"{"ok":false,"state":"starting","pid":1234,"appPort":24200}"#), None);
         assert_eq!(ready_pid(24200, 200, r#"{"ok":true,"state":"ready","pid":1234,"appPort":14200}"#), None);
         assert_eq!(ready_pid(24200, 200, r#"{"ok":true,"state":"ready","appPort":24200}"#), None);
+    }
+
+    #[test]
+    fn first_screen_only_reaches_workbench_on_confirmed_ready_service() {
+        assert_eq!(first_screen(ProbeOutcome::Ready), FirstScreen::Workbench);
+        // 未就绪与「来不及确认」同样走启动页，冷启动行为不变
+        assert_eq!(first_screen(ProbeOutcome::NotReady), FirstScreen::StartupPage);
+        assert_eq!(first_screen(ProbeOutcome::TimedOut), FirstScreen::StartupPage);
+        // trace 只落枚举值，不落 URL
+        assert_eq!(FirstScreen::Workbench.trace_value(), "workbench");
+        assert_eq!(FirstScreen::StartupPage.trace_value(), "startup-page");
+    }
+
+    #[test]
+    fn probe_outcome_only_treats_a_ready_pid_as_confirmed() {
+        assert_eq!(probe_outcome(Some(1234)), ProbeOutcome::Ready);
+        assert_eq!(probe_outcome(None), ProbeOutcome::NotReady);
+    }
+
+    #[test]
+    fn await_initial_probe_takes_the_published_outcome() {
+        // 已发布（先于建窗线程发布）：立即取到结论
+        let (tx, rx) = mpsc::channel();
+        tx.send(ProbeOutcome::Ready).unwrap();
+        assert_eq!(await_initial_probe(&rx, Duration::from_millis(50)), ProbeOutcome::Ready);
+        // 等待期间发布：不等满上界就返回
+        let (tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        let publisher = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = tx.send(ProbeOutcome::NotReady);
+        });
+        assert_eq!(await_initial_probe(&rx, Duration::from_secs(5)), ProbeOutcome::NotReady);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        publisher.join().unwrap();
+    }
+
+    #[test]
+    fn await_initial_probe_is_bounded_when_nothing_is_published() {
+        // 探测卡住 / 通道提前断开：建窗线程最多等满上界，然后按未确认就绪
+        // 回退启动页——建窗不会被无限期推迟。
+        let (tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        assert_eq!(await_initial_probe(&rx, Duration::from_millis(30)), ProbeOutcome::TimedOut);
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(30), "elapsed = {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(500), "elapsed = {elapsed:?}");
+        drop(tx);
+        assert_eq!(await_initial_probe(&rx, Duration::from_millis(30)), ProbeOutcome::TimedOut);
+    }
+
+    /// 取一个当前无人监听的回环端口：绑定后立刻释放。
+    fn unused_loopback_port() -> u16 {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        listener.local_addr().expect("local addr").port()
+    }
+
+    #[test]
+    fn startup_probe_returns_within_short_timeout_when_port_is_closed() {
+        // 启动等待期间的探测用短连接超时：端口未监听时单轮探测必须在
+        // 「短超时 + 少量调度余量」内返回，而不是耗到常规 500ms 连接超时。
+        let port = unused_loopback_port();
+        let started = Instant::now();
+        assert_eq!(startup_ready_pid(port), None);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < STARTUP_PROBE_CONNECT_TIMEOUT + Duration::from_millis(200),
+            "未监听端口的单轮启动探测应在新超时内返回，实际 {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn startup_wait_respects_deadline_without_ready_service() {
+        // 短间隔轮询不改变总预算：无就绪服务时按给定超时返回 None。
+        let port = unused_loopback_port();
+        let started = Instant::now();
+        assert_eq!(wait_service_ready(port, Duration::from_millis(250)), None);
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(250), "elapsed = {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(1), "elapsed = {elapsed:?}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createApplicationStartup } from '../public/src/modules/application-startup.js';
+import { reportWorkbenchInteractive } from '../public/src/modules/startup-report.js';
 
 function fixture(overrides = {}) {
   const calls = [];
@@ -8,6 +9,7 @@ function fixture(overrides = {}) {
     waitViewer: async () => calls.push('viewer'), loadTemplates: async () => { calls.push('templates'); return false; },
     loadAgents: async () => calls.push('agents'), consumeDesktopOpen: async () => calls.push('desktop'),
     reloadTemplates: async () => calls.push('reload'), loadMcp: async force => calls.push(['mcp', force]),
+    reportInteractive: () => calls.push('interactive'),
     poll: () => calls.push('poll'), log() {}, ...overrides,
   };
   return { ...createApplicationStartup(host), calls };
@@ -16,13 +18,13 @@ function fixture(overrides = {}) {
 test('startup restores focus before desktop intent, retries missing templates and starts poll after MCP', async () => {
   const f = fixture();
   await f.startApplication();
-  assert.deepEqual(f.calls, ['viewer', 'templates', 'agents', 'desktop', 'reload', ['mcp', false], 'poll']);
+  assert.deepEqual(f.calls, ['viewer', 'templates', 'agents', 'interactive', 'desktop', 'reload', ['mcp', false], 'poll']);
 });
 
 test('loaded templates are not retried and viewer readiness false does not block the established startup policy', async () => {
   const f = fixture({ waitViewer: async () => false, loadTemplates: async () => true });
   await f.startApplication();
-  assert.deepEqual(f.calls, ['agents', 'desktop', ['mcp', false], 'poll']);
+  assert.deepEqual(f.calls, ['agents', 'interactive', 'desktop', ['mcp', false], 'poll']);
 });
 
 test('desktop intent must settle before MCP and poll start', async () => {
@@ -41,4 +43,32 @@ test('startup failure propagates without starting a partial polling loop', async
   const f = fixture({ loadAgents: async () => { throw new Error('agents failed'); } });
   await assert.rejects(f.startApplication(), /agents failed/);
   assert.deepEqual(f.calls, ['viewer', 'templates']);
+});
+
+test('interactive report is only sent after loadAgents settles, never on a failed load', async () => {
+  let loadSettled = false;
+  const reportedAt = [];
+  const f = fixture({
+    loadAgents: async () => { await Promise.resolve(); loadSettled = true; },
+    reportInteractive: () => reportedAt.push(loadSettled),
+  });
+  await f.startApplication();
+  assert.deepEqual(reportedAt, [true]);
+
+  const failed = fixture({ loadAgents: async () => { throw new Error('boom'); } });
+  await assert.rejects(failed.startApplication(), /boom/);
+  assert.equal(failed.calls.includes('interactive'), false);
+});
+
+// startup-report 模块自身的「每次页面加载只上报一次、失败静默」语义：真实 ESM
+// 导入 + 注入 fetch stub（该模块的 fetch 面是显式注入的接缝）。
+test('startup report posts exactly once per page load and swallows failures', async () => {
+  const requests = [];
+  reportWorkbenchInteractive((url, init) => { requests.push([url, init]); return Promise.reject(new Error('offline')); });
+  reportWorkbenchInteractive((url) => { requests.push([url, null]); return Promise.resolve({ ok: true }); });
+  await Promise.resolve();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][0], '/protoclaw/startup-report');
+  assert.equal(requests[0][1].method, 'POST');
+  assert.equal(requests[0][1].keepalive, true);
 });

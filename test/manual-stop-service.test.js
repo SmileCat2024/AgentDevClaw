@@ -37,6 +37,8 @@ test('startup imports owned unleased legacy input once and does not execute ambi
     await next.importLegacyInputs(options);
     assert.equal(await readFile(path, 'utf8'), old);
     assert.match(warnings[0][1], /2 input\(s\)/);
+    // 队列自首次导入后未变：不再重复导入，也就不再重复告警
+    assert.equal(warnings.length, 1);
     const binding = next.bind(runtime('s'), 'replacement');
     const box = next.mailbox(binding.viewerId, identity(binding));
     assert.deepEqual(box.list().map(row => row.text), ['safe']);
@@ -50,6 +52,82 @@ test('startup imports owned unleased legacy input once and does not execute ambi
     assert.equal(box.submit(payload).duplicate, true);
     assert.equal(box.list().length, 1);
   } finally { next.close(); }
+});
+
+// 完成标记：旧队列目录不再被当前运行时写入，内容未变时跳过读取与归属判定；
+// 内容变化、上次导入中断或标记损坏时照常完整导入。
+test('an unchanged legacy queue is skipped; a changed file is imported again', async t => {
+  const root = await fixture(t);
+  const oldDir = join(root, 'viewer-queued-inputs', 'queued-inputs');
+  await mkdir(oldDir, { recursive: true });
+  const path = join(oldDir, 'agent.json');
+  await writeFile(path, JSON.stringify({ items: [{ id: '1', sessionId: 's', text: 'first' }] }));
+  let resolved = 0;
+  const options = {
+    resolveOwner: sessionId => { resolved++; return { agentId: 'app', sessionId }; },
+    warn() {},
+  };
+  const first = createManualStopService(root);
+  try { await first.importLegacyInputs(options); } finally { first.close(); }
+  assert.equal(resolved, 1);
+
+  const next = createManualStopService(root);
+  try {
+    await next.importLegacyInputs(options);
+    assert.equal(resolved, 1, '内容未变：不读输入、不做归属判定');
+
+    await writeFile(path, JSON.stringify({ items: [
+      { id: '1', sessionId: 's', text: 'first' },
+      { id: '2', sessionId: 's', text: 'second' },
+    ] }));
+    await next.importLegacyInputs(options);
+    assert.equal(resolved, 3, '文件变了：重新导入');
+    const binding = next.bind(runtime('s'), 'replacement');
+    const box = next.mailbox(binding.viewerId, identity(binding));
+    assert.deepEqual(box.list().map(row => row.text).sort(), ['first', 'second']);
+  } finally { next.close(); }
+});
+
+test('an interrupted legacy import is retried on the next boot', async t => {
+  const root = await fixture(t);
+  const oldDir = join(root, 'viewer-queued-inputs', 'queued-inputs');
+  await mkdir(oldDir, { recursive: true });
+  await writeFile(join(oldDir, 'agent.json'), JSON.stringify({ items: [{ id: '1', sessionId: 's', text: 'retry me' }] }));
+  const interrupted = createManualStopService(root);
+  try {
+    await assert.rejects(interrupted.importLegacyInputs({
+      resolveOwner: async () => { throw new Error('session index unreadable'); },
+      warn() {},
+    }), /session index unreadable/);
+  } finally { interrupted.close(); }
+
+  const next = createManualStopService(root);
+  try {
+    await next.importLegacyInputs({ resolveOwner: sessionId => ({ agentId: 'app', sessionId }), warn() {} });
+    const binding = next.bind(runtime('s'), 'replacement');
+    const box = next.mailbox(binding.viewerId, identity(binding));
+    assert.deepEqual(box.list().map(row => row.text), ['retry me']);
+  } finally { next.close(); }
+});
+
+test('a missing legacy queue and a corrupt stamp both leave the normal import path intact', async t => {
+  const root = await fixture(t);
+  const empty = createManualStopService(root);
+  try {
+    await empty.importLegacyInputs({ resolveOwner: () => { throw new Error('must not resolve'); }, warn() {} });
+  } finally { empty.close(); }
+
+  const oldDir = join(root, 'viewer-queued-inputs', 'queued-inputs');
+  await mkdir(oldDir, { recursive: true });
+  await writeFile(join(oldDir, 'agent.json'), JSON.stringify({ items: [{ id: '1', sessionId: 's', text: 'after corrupt stamp' }] }));
+  await writeFile(join(root, 'viewer-queued-inputs', 'legacy-import-stamp.json'), 'not a fingerprint');
+  const host = createManualStopService(root);
+  try {
+    await host.importLegacyInputs({ resolveOwner: sessionId => ({ agentId: 'app', sessionId }), warn() {} });
+    const binding = host.bind(runtime('s'), 'replacement');
+    const box = host.mailbox(binding.viewerId, identity(binding));
+    assert.deepEqual(box.list().map(row => row.text), ['after corrupt stamp']);
+  } finally { host.close(); }
 });
 
 test('portal input waits for its own turn; a stop settles it without admitting its payload', async t => {

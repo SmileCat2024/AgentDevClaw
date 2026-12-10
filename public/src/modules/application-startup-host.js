@@ -4,6 +4,7 @@ import { loadFeatureTemplateMap, reloadFeatureTemplateMap } from './agent-loader
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { poll } from './poll-coordinator-host.js';
 import { createViewerReadinessHost } from './transport.js';
+import { reportWorkbenchInteractive } from './startup-report.js';
 
 const startup = createApplicationStartup({
   ...window.createApplicationStartupHost(),
@@ -11,6 +12,8 @@ const startup = createApplicationStartup({
   loadTemplates: loadFeatureTemplateMap,
   reloadTemplates: reloadFeatureTemplateMap,
   loadAgents,
+  // 首屏可用上报：只发一次，失败静默（见 startup-report.js 头注）。
+  reportInteractive: () => reportWorkbenchInteractive(),
   poll,
 });
 export const { startApplication } = startup;
