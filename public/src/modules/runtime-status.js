@@ -199,9 +199,7 @@ function buildChildRuntimeEntry(runtimeAgent) {
 }
 
 function getSidebarOperationPendingName(operation) {
-  // 线程宿主（coder）的 trim / summary 是线程内上下文接力，接续过程提示
-  // 由顶栏「上下文接力中…」统一承载（用户要求：接续 UI 只留这一个），
-  // 侧栏操作文案回归通用形态，不再特化。
+  // 侧栏待处理操作沿用通用文案；线程接续的状态灯由线程快照驱动。
   if (operation?.kind === 'branch') {
     return getCurrentLanguage() === 'zh' ? '正在创建分支…' : 'Creating branch…';
   }
@@ -227,6 +225,10 @@ function getSidebarOperationFailureName(operation) {
     return getCurrentLanguage() === 'zh' ? '摘要会话启动失败' : 'Summarized session failed to start';
   }
   return getCurrentLanguage() === 'zh' ? '新会话启动失败' : 'New session failed to start';
+}
+
+function isSidebarThreadHandoffInProgress(thread) {
+  return thread.status === 'rotating' && Number(thread.handoffStartedAt) > 0 && !thread.deleting;
 }
 
 export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
@@ -415,9 +417,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
           && sourceSessionId
           && String(candidate.headSessionId || '') === sourceSessionId
           && !candidate.archivedAt
-          && candidate.status === 'rotating'
-          && !candidate.deleting
-          && Number(candidate.handoffStartedAt) > 0
+          && isSidebarThreadHandoffInProgress(candidate)
         )) || null;
       }
       if (thread && (thread.archivedAt || thread.status === 'closed')) return;
@@ -429,6 +429,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       }
       if (threadAlive) {
         childEntry.threadId = thread.threadId;
+        childEntry.handoffInProgress = isSidebarThreadHandoffInProgress(thread);
         // 条目名跟随 head 会话。ADR-0041：标题只认当前 head Session 的索引
         // 标题；线程记录自带的 title 是历史实现残留，不回退（否则换代后会
         // 停在创建时的标题，形成双真相）。
@@ -461,7 +462,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       if (renderedThreadIds.has(threadId)) continue;
       const cached = _threadSidebarEntries.get(threadId);
       if (cached && seenRuntimeIds.has(cached.runtimeId)) continue;
-      const handoffInProgress = thread.status === 'rotating' && Number(thread.handoffStartedAt) > 0 && !thread.deleting;
+      const handoffInProgress = isSidebarThreadHandoffInProgress(thread);
       const replacementPending = typeof window.findSidebarOperation === 'function'
         && Boolean(window.findSidebarOperation((operation) => operation?.agentId === hostAgentId
           && operation?.type === 'create'
@@ -482,6 +483,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
           ...cached.entry,
           status: 'disconnected',
           transitionPending: true,
+          handoffInProgress,
         }
         : {
           id: `thread:${threadId}`,
@@ -497,6 +499,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
           openDirectory: String(thread.headProjectDir || '').trim(),
           threadId,
           transitionPending: true,
+          handoffInProgress,
         });
     }
   }

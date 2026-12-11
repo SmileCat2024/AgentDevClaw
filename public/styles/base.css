@@ -29,6 +29,7 @@
   --accent-bg: rgba(166, 166, 231, 0.15);
   --accent-text: #a6a8e7;
   --file-ref-text: #f2bb74;
+  --thread-handoff-color: #ffa347;
   --dropdown-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
   /* ── glass variables ── */
   --glass-bg: rgba(20, 20, 23, 0.72);
@@ -84,6 +85,7 @@ body[data-theme="light"] {
   --accent-bg: rgba(105, 100, 141, 0.10);
   --accent-text: #69648d;
   --file-ref-text: #784400;
+  --thread-handoff-color: #9b4a00;
   --dropdown-shadow: 0 12px 36px rgba(0, 0, 0, 0.15);
 }
 

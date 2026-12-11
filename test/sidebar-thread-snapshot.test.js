@@ -79,22 +79,25 @@ for (const agentId of ['programming-helper', 'coder', 'memo', 'custom-thread-hos
     const old = runtime('old');
     managedAgents.set(old.key, old);
     viewer = [{ id: 'r-old', connected: true }];
-    const frame = async expected => {
+    const frame = async (expected, handoff = false) => {
       const agents = await query.getConnectedAgents();
       ctx.agents = agents;
-      const entries = ctx.run('collectRuntimeEntriesForPrebuilt(agents[0], agents)');
-      assert.equal(entries.length, expected ? 1 : 0);
-      if (expected) { assert.equal(entries[0].threadId, 't1'); assert.equal(entries[0].sessionId, expected); }
-      return entries;
+      ctx.entries = ctx.run('collectRuntimeEntriesForPrebuilt(agents[0], agents)');
+      assert.equal(ctx.entries.length, expected ? 1 : 0);
+      if (expected) { assert.equal(ctx.entries[0].threadId, 't1'); assert.equal(ctx.entries[0].sessionId, expected); }
+      const html = ctx.run('renderSidebarChildItems(entries, agents[0].id)');
+      assert.equal((html.match(/agent-session-pin-spinner is-handoff/g) || []).length, handoff ? 1 : 0);
+      return ctx.entries;
     };
     try {
       await frame('old');
       thread = { ...thread, status: 'rotating', handoffStartedAt: 1 };
+      await frame('old', true); // old head still present
       old.stopped = true;
-      await frame('old'); // explicit handoff, even with an old timestamp (no UI TTL)
+      await frame('old', true); // explicit handoff, even with an old timestamp (no UI TTL)
       const next = runtime('new');
       managedAgents.set(next.key, next);
-      await frame('old'); // ready successor before head commit must not be a second leaf
+      await frame('old', true); // ready successor before head commit must not be a second leaf
       duringMeta = () => { thread = { ...thread, status: 'open', headSessionId: 'new', sessionIds: ['old', 'new'], handoffStartedAt: 0 }; };
       const [newEntry] = await frame('new'); // query straddles commit; Viewer still only has the old runtime
       assert.equal(newEntry.status, 'disconnected', 'host READY preserves the leaf but cannot prove Viewer connectivity');
@@ -103,7 +106,7 @@ for (const agentId of ['programming-helper', 'coder', 'memo', 'custom-thread-hos
       ctx.__esmDomain.runtimeStatus._threadSidebarEntries.clear();
       await frame(null); // cold cache / reload
       thread = { ...thread, status: 'rotating', handoffStartedAt: 1 };
-      await frame('new');
+      await frame('new', true); // first snapshot already in handoff, with no cached entry
       thread = { ...thread, status: 'rotation_failed', handoffStartedAt: 0 };
       await frame(null); // failed handoff has no leftover placeholder
       next.stopped = false;

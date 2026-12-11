@@ -220,6 +220,7 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
     const active = window.isRuntimeItemActive(entry.runtimeId, entry);
     const disconnected = isSidebarRuntimeDisconnected(entry);
     const remoteDisabled = entry.source === 'remote' && disconnected;
+    const handoffInProgress = entry.handoffInProgress === true;
     const calling = !disconnected && isRuntimeCalling(entry.runtimeId);
     const restarting = sidebarUi.restartingRuntimeIds.has(entry.runtimeId);
     // ADR-0019：挂起等待（idle + 上次 outcome 为 suspended），显示静止绿灯；
@@ -241,9 +242,7 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
       && typeof window.isThreadHostAgentId === 'function'
       && window.isThreadHostAgentId(ownerAgentId, entry.sessionId);
     const zh = getCurrentLanguage() === 'zh';
-    // 接续过程提示统一由顶栏「上下文接力中…」承载：线程宿主的 replacement
-    // 不再叠加条目内文字标签（占位条目的断连视觉已足够）；失败场景的异常
-    // 反馈不属于过程提示，保留。
+    // 接续期间左栏只切换状态灯，不在标题旁叠加过程文字；失败反馈仍保留。
     const retiringLabel = targetStartDegraded
       ? (isThreadRelay ? (zh ? '接力会话启动未完成' : 'Relay session start incomplete') : (zh ? '新会话启动未完成' : 'New session start incomplete'))
       : operationDegraded
@@ -276,8 +275,10 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
         ${entry.source === 'remote' ? '' : 'draggable="true" ondragstart="onSidebarSessionDragStart(event, this)"'}
         onpointermove="onSidebarItemPointerMove(event, this)" onpointerleave="onSidebarItemPointerLeave(this)"
       >
-        ${entry.source !== 'remote' ? `<span class="agent-session-pin-slot">${calling
-          ? '<span class="agent-session-pin-spinner" title="' + escapeHtml(zh ? '会话运行中' : 'Session is running') + '"></span>'
+        ${entry.source !== 'remote' ? `<span class="agent-session-pin-slot">${(handoffInProgress || calling)
+          ? `<span class="agent-session-pin-spinner${handoffInProgress ? ' is-handoff' : ''}" title="${escapeHtml(handoffInProgress
+            ? (zh ? '上下文接续中' : 'Relaying context')
+            : (zh ? '会话运行中' : 'Session is running'))}"></span>`
           : (suspended
             ? '<span class="agent-session-pin-suspended" title="' + escapeHtml(zh ? '挂起中：等待后台任务唤醒' : 'Suspended: waiting for background tasks') + '"></span>'
             : (justFinished

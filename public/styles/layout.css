@@ -584,6 +584,16 @@ body[data-theme="light"] .agent-entry.has-active-runtime > .agent-item:not(.acti
   animation: call-spin 0.8s linear infinite;
 }
 
+/* 接续沿用运行灯的形状和动效，颜色跟随顶栏接续提示。 */
+.agent-session-pin-spinner.is-handoff {
+  border-color: var(--thread-handoff-color);
+  border-top-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-session-pin-spinner.is-handoff { animation: none; }
+}
+
 /* 刚完成（just-finished）：蓝色脉冲点替代 pin 显示在槽位 */
 .agent-session-pin-finished {
   width: 8px;

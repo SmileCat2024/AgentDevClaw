@@ -2250,11 +2250,11 @@ body[data-theme="light"] .workspace-docset-row {
   font-size: 13px;
 }
 
-/* 交接窗口顶栏指示器（脉动）：接续过程提示的唯一 UI */
+/* 交接窗口顶栏文字提示（脉动） */
 .thread-header-indicator.relaying {
-  border-color: rgba(255, 163, 71, 0.45);
-  background: rgba(255, 163, 71, 0.1);
-  color: #ffa347;
+  border-color: color-mix(in srgb, var(--thread-handoff-color) 45%, transparent);
+  background: color-mix(in srgb, var(--thread-handoff-color) 10%, transparent);
+  color: var(--thread-handoff-color);
   animation: thread-handoff-pulse 1.4s ease-in-out infinite;
 }
 
