@@ -15,7 +15,7 @@ import { promises as fs } from 'node:fs';
 const DATA_ROOT = path.join(os.tmpdir(), `agentdev-search-v2-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
 
-const { searchSessionsContent, loadPersistentSearchIndex, ensureSearchIndex, invalidateSearchIndex } = await import('../server/routes/session-search-index.js');
+const { searchSessionsContent } = await import('../server/routes/session-search-index.js');
 const { readSessionIndex, writeSessionIndex } = await import('../server/shared/session-access.js');
 after(async () => {
   const { closeAllSessionDbs } = await import('../server/shared/session-access.js');
@@ -296,12 +296,10 @@ describe('search index persistence', () => {
       id: 'first', title: 'Original', updatedAt: '2026-10-01T00:00:00.000Z',
       messages: [{ role: 'user', content: 'old needle' }],
     }]);
-    const cached = await ensureSearchIndex(agentId);
-    assert.equal(await ensureSearchIndex(agentId), cached, 'unchanged metadata reuses the same index');
+    assert.equal((await searchSessionsContent(agentId, 'old needle', '')).total, 1);
     let index = await readSessionIndex(agentId);
     Object.assign(index.sessions[0], { title: 'Renamed', archived: true, todo: true, openDirectory: 'D:/moved' });
     await writeSessionIndex(agentId, index);
-    assert.notEqual(await ensureSearchIndex(agentId), cached);
     const renamed = await searchSessionsContent(agentId, 'needle', 'D:/moved', { scope: 'archived' });
     assert.equal(renamed.results[0].title, 'Renamed');
     assert.equal(renamed.results[0].todo, true);
@@ -327,11 +325,7 @@ describe('search index persistence', () => {
     index.sessions = index.sessions.filter((entry) => entry.id !== 'first');
     await writeSessionIndex(agentId, index);
     assert.equal((await searchSessionsContent(agentId, 'replacement keyword', '')).total, 0);
-    assert.equal((await loadPersistentSearchIndex(agentId)).first, undefined);
-
-    const beforeInvalidation = await ensureSearchIndex(agentId);
-    invalidateSearchIndex(agentId);
-    assert.notEqual(await ensureSearchIndex(agentId), beforeInvalidation);
+    assert.equal((await searchSessionsContent(agentId, 'added keyword', '')).total, 1);
   });
 
   it('retries a previously unreadable session without requiring metadata changes', async () => {
@@ -364,18 +358,39 @@ describe('search index persistence', () => {
       id: `lazy-${i}`, title: `Lazy ${i}`, updatedAt: new Date(Date.UTC(2026, 9, i + 1)).toISOString(),
       messages: Array.from({ length: 12 }, () => ({ role: 'user', content: 'needle' })),
     })));
-    const entries = await ensureSearchIndex(agentId);
-    let unreturnedSnippetReads = 0;
-    for (const msg of entries.get('lazy-0').msgs) {
-      const text = msg.t;
-      Object.defineProperty(msg, 't', { get() { unreturnedSnippetReads += 1; return text; } });
-    }
     const result = await searchSessionsContent(agentId, 'needle', '', { limit: 1 });
     assert.equal(result.total, 3);
     assert.equal(result.results[0].sessionId, 'lazy-2');
     assert.equal(result.results[0].matchCount, 12);
     assert.equal(result.results[0].matches.length, 10);
-    assert.equal(unreturnedSnippetReads, 12, 'off-page messages are read once for matching, never for snippets');
+    assert.deepEqual(result.results[0].matches.map(match => match.index), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it('finds full Unicode text beyond the thread-search cutoff and preserves raw message positions', async () => {
+    const agentId = 'search-full-unicode';
+    await writeAgentFixture(agentId, [{ id: 'long', title: 'Long chat', messages: [
+      { role: 'user', content: 'Where?' },
+      { role: 'tool', content: 'ÄBC 中文' },
+      { role: 'assistant', content: 'x'.repeat(12000) + ' ÄBC 中文' },
+    ] }]);
+    const dir = path.join(DATA_ROOT, 'prebuilt-sessions', agentId);
+    const oldFile = path.join(dir, 'search-index.json');
+    await fs.writeFile(oldFile, '{"version":2,"entries":');
+    const read = fs.readFile;
+    fs.readFile = async (file, ...args) => {
+      assert.notEqual(String(file), oldFile, 'must not load the obsolete whole-index JSON');
+      return read(file, ...args);
+    };
+    try {
+      const result = await searchSessionsContent(agentId, 'äbc 中', '');
+      assert.equal(result.total, 1);
+      assert.equal(result.results[0].matchCount, 1);
+      assert.equal(result.results[0].matches[0].index, 2);
+      assert.match(result.results[0].matches[0].snippet, /ÄBC 中文/);
+      assert.equal(result.results[0].matches[0].context.index, 0);
+    } finally {
+      fs.readFile = read;
+    }
   });
 
   it('rejects a v1 persistent index and rebuilds from session files', async () => {
@@ -396,12 +411,10 @@ describe('search index persistence', () => {
         messages: [{ role: 'user', content: 'legacy keyword in real session' }],
       },
     ]);
-    const loaded = await loadPersistentSearchIndex('search-v2-legacy');
-    assert.equal(loaded, null, 'v1 persistent index must be rejected');
     const result = await searchSessionsContent('search-v2-legacy', 'legacy keyword', '');
     assert.deepEqual(result.results.map(r => r.sessionId), ['real-session']);
-    // Rebuilt persistent index is readable again (v2).
-    const reloaded = await loadPersistentSearchIndex('search-v2-legacy');
-    assert.ok(reloaded && Array.isArray(reloaded['real-session'].msgs), 'v2 persistent index stores per-message records');
+    assert.equal(result.results[0].matches[0].index, 0);
+    await fs.rm(path.join(dir, 'real-session.json'));
+    assert.deepEqual(await searchSessionsContent('search-v2-legacy', 'legacy keyword', ''), result);
   });
 });
