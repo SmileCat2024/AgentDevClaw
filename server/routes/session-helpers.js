@@ -50,16 +50,7 @@ import {
   cleanStudioFeatureIds,
 } from './session-helpers-pure.js';
 
-import {
-  getSearchIndexPath,
-  loadPersistentSearchIndex,
-  savePersistentSearchIndex,
-  extractSessionSearchText,
-  ensureSearchIndex,
-  searchInText,
-  searchSessionsContent,
-  invalidateSearchIndex,
-} from './session-search-index.js';
+import { searchSessionsContent } from './session-search-index.js';
 
 // Re-export pure functions for backward compatibility
 export {
@@ -836,7 +827,6 @@ async function deletePrebuiltSession(agentId, sessionId, options = {}) {
   if (deletedHandoffPath) {
     await fs.rm(deletedHandoffPath, { force: true }).catch(e => console.warn(e));
   }
-  invalidateSearchIndex(agentId);
   // Remove from open-sessions tracker
   removeOpenSession(agentId, sessionId).catch(e => console.warn(e));
 
@@ -1064,9 +1054,6 @@ async function deletePrebuiltProject(agentId, projectId, options = {}) {
   for (const session of sessionsToDelete) {
     await fs.rm(getPrebuiltSessionFilePath(agentId, session.id), { force: true }).catch(e => console.warn(e));
   }
-  if (sessionsToDelete.length > 0) {
-    invalidateSearchIndex(agentId);
-  }
 
   const result = {
     protocolVersion: 2,
@@ -1116,12 +1103,6 @@ async function resolveContextLength(agentId) {
     buildSessionTrimPreview,
     buildSessionTrimMessagePreview,
     estimatePreambleCharCount,
-    getSearchIndexPath,
-    loadPersistentSearchIndex,
-    savePersistentSearchIndex,
-    extractSessionSearchText,
-    ensureSearchIndex,
-    searchInText,
     searchSessionsContent,
     listPrebuiltSessions,
     updateSessionIndex,

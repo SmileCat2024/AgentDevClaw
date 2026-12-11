@@ -36,7 +36,6 @@ import { getContextHandoffsRoot } from '../context-continuity/handoff-package.js
 import { getManagedRuntimeKey } from '../shared/agent-access.js';
 import { releaseRuntimeState } from '../runtime-call-envelope.js';
 import { removeOpenSession } from '../shared/open-sessions-tracker.js';
-import { invalidateSearchIndex } from '../routes/session-search-index.js';
 
 function cleanText(value) {
   return String(value || '').trim();
@@ -52,14 +51,12 @@ function uniqueIds(sessionIds) {
  * @param {Function} [deps.sessionFileResolver] - (agentId, sessionId) => 会话文件路径
  * @param {Function} [deps.sessionIndexUpdate] - (agentId, mutFn) => Promise，session index 事务
  * @param {Function} [deps.removeOpenSessionImpl] - (agentId, sessionId) => Promise
- * @param {Function} [deps.invalidateSearchIndexImpl] - (agentId) => void
  */
 export function createThreadDeleteResources({
   userDataRoot = null,
   sessionFileResolver = getPrebuiltSessionFilePath,
   sessionIndexUpdate = updateSessionIndex,
   removeOpenSessionImpl = removeOpenSession,
-  invalidateSearchIndexImpl = invalidateSearchIndex,
 } = {}) {
   const handoffsRoot = (userDataRoot || USER_DATA_ROOT).trim();
 
@@ -93,12 +90,10 @@ export function createThreadDeleteResources({
       removed.push({ kind: 'session-file', sessionId });
     }
 
-    // 运行恢复跟踪与 search index 是瞬态加速层：best-effort，失败不产生
-    // 线程数据残留（恢复卡片下次校验时自行丢弃已删会话）。
+    // 恢复卡片下次校验时自行丢弃已删会话；搜索同步以会话索引为准。
     for (const sessionId of ids) {
       await removeOpenSessionImpl(normalizedAgentId, sessionId).catch(() => {});
     }
-    invalidateSearchIndexImpl(normalizedAgentId);
 
     return { removed, indexRevision: Number(updated?.revision) || null };
   }

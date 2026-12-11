@@ -152,4 +152,3 @@ export const USAGE_MAX_INDEX_IDS = 20000;
 
 // ── Session search ───────────────────────────────────────────────
 export const SESSION_SEARCH_MAX_RESULTS = 50;
-export const SESSION_INDEX_BATCH_SIZE   = 10;

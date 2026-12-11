@@ -3,7 +3,7 @@ import { ShellFeature } from '@agentdevjs/shell-feature';
 import { WebSearchFeature } from '@agentdevjs/websearch-feature';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { AgentStudioFeature } from '../../../local-features/dist/index.js';
+import { AgentStudioFeature } from '../../../local-features/dist/agent-studio/src/index.js';
 import { ContextGuardFeature } from '../../../local-features/dist/context-guard/src/index.js';
 import { ModelSelectionFeature } from '../../../local-features/dist/model-selection/src/index.js';
 import { ForceContinuation } from '../../../features/force-continuation/dist/index.js';

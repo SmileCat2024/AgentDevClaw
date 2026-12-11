@@ -15,8 +15,8 @@ import {
   buildConversationListRow,
   buildChildRuntimeAgent,
 } from './session-helpers-pure.js';
-import { querySessionIndexPage, readSessionIndexShared } from '../shared/session-access.js';
-import { createVersionStampedMemo, objectVersionToken } from '../shared/version-stamped-memo.js';
+import { querySessionIndexPage, readSessionIndexVersion } from '../shared/session-access.js';
+import { createVersionStampedMemo } from '../shared/version-stamped-memo.js';
 import { readWorkspaceVisibilityOverrides, readSidebarSessionsVisibilityOverrides } from './workspace-settings.js';
 import { getThreadControl } from '../thread-control/thread-controller.js';
 import { readThreadMembershipSnapshot } from '../shared/thread-membership.js';
@@ -46,9 +46,8 @@ const CONNECTED_PAGE_LIMIT = 60;
 // 因为它是**产物缓存**而不是原始数据缓存：结果只取决于下面这几份数据。
 //
 // 版本由四份依赖的版本组成（任一变化即 miss）：
-//   1. 会话索引对象身份 —— readSessionIndexShared 的 revision + data_version
-//      双重校验产物，换对象即「索引真的变了」；取其 token 等价于同时钉住
-//      本进程写入与外部直连 db 写入（后者 revision 不动，只有 data_version 变）。
+//   1. 会话索引版本 —— 连接代次、revision 和 data_version，覆盖本进程写入
+//      与外部连接提交；取版本不装载会话记录。
 //   2. 线程成员快照版本 —— 文件 mtime+size（thread-membership 同一份缓存）。
 //   3. 归属过滤口径 —— projectId / projectDir / limit，参与 SQL 谓词。
 //   4. 删除事务中成员集合 —— excludeSessionIds 参与 SQL 谓词，且不进任何
@@ -77,7 +76,7 @@ async function readWireSessionPage(agentId, { projectId = '', projectDir = '', l
   const cacheable = limit > 0 && threadSnapshot.version != null;
   let version = null;
   if (cacheable) {
-    const indexToken = objectVersionToken(await readSessionIndexShared(agentId));
+    const indexToken = readSessionIndexVersion(agentId);
     version = JSON.stringify([
       agentId,
       indexToken,

@@ -124,9 +124,21 @@ const _dbConnections = new Map();
 // 未变的行沿用上一版的共享行对象，只有真正变更的行是新对象。下游按行身份做
 // 缓存的场景因此不会因为一次无关写入而整体失效。
 const _indexReadCache = new Map();
+// PRAGMA data_version is relative to a connection and ignores its own writes.
+// Rotate this generation on reconnect and on explicit full replacement, which
+// can keep the same revision unlike normal incremental commits.
+const _indexVersionGeneration = new WeakMap();
+let nextIndexVersionGeneration = 0;
+
+// Only IDs changed by sanitizeSessionFragment need compatibility matching.
+// Keep them in a small partial index so canonical lookups never scan the workspace.
+const NONCANONICAL_SESSION_ID_SQL = `(
+  id = '' OR id GLOB '*[^a-zA-Z0-9_-]*' OR id GLOB '*--*' OR id GLOB '-*' OR id GLOB '*-'
+)`;
 
 // db → 预编译语句。高频读路径（侧栏轮询每秒多次）避免逐次 prepare。
 const _stmtCache = new WeakMap();
+const _runtimeSessionLookupStatements = new WeakMap();
 
 function getSessionStatements(db) {
   let stmts = _stmtCache.get(db);
@@ -171,6 +183,7 @@ function openSessionDb(dbPath) {
   db.exec('PRAGMA synchronous = NORMAL');
   db.exec('PRAGMA busy_timeout = 5000');
   db.function('session_contains', (value, query) => String(value || '').toLowerCase().includes(String(query || '')) ? 1 : 0);
+  db.function('session_id_fragment', sanitizeSessionFragment);
   db.exec(`
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS sessions (
@@ -188,6 +201,8 @@ function openSessionDb(dbPath) {
     CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_order ON sessions(updated_at DESC, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);
+    CREATE INDEX IF NOT EXISTS idx_sessions_noncanonical_id ON sessions(position, id)
+      WHERE ${NONCANONICAL_SESSION_ID_SQL};
   `);
   return db;
 }
@@ -355,6 +370,18 @@ function readMetaRevision(db) {
 
 function readDataVersion(db) {
   return getSessionStatements(db).dataVersion.get().data_version;
+}
+
+/** Version for derived read caches, without materializing any session records. */
+export function readSessionIndexVersion(agentId) {
+  const db = ensureSessionDb(agentId);
+  if (!db) return 'empty';
+  let generation = _indexVersionGeneration.get(db);
+  if (generation === undefined) {
+    generation = ++nextIndexVersionGeneration;
+    _indexVersionGeneration.set(db, generation);
+  }
+  return `${generation}:${readMetaRevision(db)}:${readDataVersion(db)}`;
 }
 
 // 单条记录归一化：读侧（迁移导入）与写侧（updateSessionIndex / writeSessionIndex
@@ -891,6 +918,7 @@ export async function writeSessionIndex(agentId, index) {
     throw err;
   }
   _indexReadCache.delete(agentId);
+  _indexVersionGeneration.delete(db);
 }
 
 export function sessionIndexContentSignature(index = {}) {
@@ -1271,6 +1299,31 @@ export function normalizeSessionMetadata(raw = {}) {
   return Object.fromEntries(
     Object.entries(metadata).filter(([, value]) => (Array.isArray(value) ? value.length > 0 : value === 0 || Boolean(value))),
   );
+}
+
+// Local runtime and the container's host route both need a single record.
+// Compare positions before reading record JSON to preserve the first match for
+// legacy IDs that normalize to the same fragment as a canonical ID.
+export function readRuntimeSessionRecord(agentId, sessionId) {
+  const db = ensureSessionDb(agentId);
+  if (!db) return null;
+  let lookup = _runtimeSessionLookupStatements.get(db);
+  if (!lookup) {
+    lookup = db.prepare(`
+      SELECT record FROM sessions WHERE id = (
+        SELECT id FROM (
+          SELECT id, position FROM sessions WHERE id = ?1
+          UNION ALL
+          SELECT id, position FROM sessions INDEXED BY idx_sessions_noncanonical_id
+          WHERE ${NONCANONICAL_SESSION_ID_SQL} AND session_id_fragment(id) = ?1
+        ) ORDER BY position LIMIT 1
+      )
+    `);
+    _runtimeSessionLookupStatements.set(db, lookup);
+  }
+  const fragment = sanitizeSessionFragment(sessionId);
+  const row = lookup.get({ '?1': fragment });
+  return row ? JSON.parse(row.record) : null;
 }
 
 // 同步读：DatabaseSync 直查，返回与异步变体一致的归一化形态（库内存储即

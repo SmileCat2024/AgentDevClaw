@@ -40,7 +40,7 @@ import { buildHandoffSeedConfig, parseHandoffContent } from '../server/shared/ha
 import { internalAuthHeaders } from '../server/shared/internal-auth.js';
 import { resolveWorkspaceAgent, resolveWorkspaceAgentClass, workspaceAgentDisplayName } from '../server/shared/workspace-agents.js';
 import { resolveSessionRuntimeDirectory } from '../server/shared/session-project.js';
-import { readSessionIndexSync } from '../server/shared/session-access.js';
+import { readRuntimeSessionRecord } from '../server/shared/session-access.js';
 import { extractLastMessagePreview } from '../server/routes/session-helpers-pure.js';
 import { applyProxy, initializeProxy, PROXY_CONFIG_APPLIED, PROXY_CONFIG_CHANGED } from '../server/shared/proxy-manager.js';
 import { createProcessResourceSampler, RESOURCE_REQUEST, RESOURCE_RESULT } from '../server/shared/process-resource-sample.js';
@@ -127,9 +127,7 @@ async function fetchSessionRecordRemote(agentId, sessionId) {
 
 async function lookupSessionRecord(agentId, sessionId) {
   if (SESSION_INDEX_REMOTE) return fetchSessionRecordRemote(agentId, sessionId);
-  const parsed = readSessionIndexSync(agentId);
-  const sessions = Array.isArray(parsed?.sessions) ? parsed.sessions : [];
-  return sessions.find((session) => sanitizeSessionFragment(session?.id) === sanitizeSessionFragment(sessionId)) || null;
+  return readRuntimeSessionRecord(agentId, sessionId);
 }
 
 async function resolveSessionWorkspaceCwd(agentId, sessionId) {
