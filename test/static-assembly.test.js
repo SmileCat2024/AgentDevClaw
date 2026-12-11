@@ -96,9 +96,9 @@ describe('静态装配清单：真实装配与清单一致', () => {
     assert.equal(requests.length, 2);
     const system = requests[0].messages.filter((message) => message.role === 'system')
       .map((message) => message.content).join('\n');
-    assert.match(system, /对话内 Rich UI/);
-    assert.match(system, /\*\*rich-ui\*\*/);
-    assert.doesNotMatch(system, /ui_surface_|```rich-ui/);
+    assert.match(system, /### 富文本UI/);
+    assert.match(system, /\*\*rich-ui\*\*[^\r\n]*带截图和来源的推荐/);
+    assert.doesNotMatch(system, /ui_surface_|```rich-ui|references\/\S+-examples\.md/);
     assert.ok(requests[0].names.includes('ask_user_choice'));
     assert.ok(!requests[0].names.some((name) => name.startsWith('ui_surface_') || name === 'rich_ui_validate'));
     const toolResult = requests[1].messages.find((message) => message.role === 'tool');
@@ -123,8 +123,11 @@ describe('静态装配清单：真实装配与清单一致', () => {
     for (const path of ['SKILL.md', ...references]) {
       const document = path === 'SKILL.md' ? skill.result : readFileSync(join(runtimeSkillDir, path), 'utf8');
       if (path === 'references/components.md') {
-        for (const [, types] of document.matchAll(/^\| (?!`type` \|)(`[^|]+) \|/gm)) {
-          for (const [, type] of types.matchAll(/`([\w-]+)`/g)) documented.add(type);
+        const componentTables = document.matchAll(/^\| `type` \|[^\r\n]*\r?\n\|[ -]+\|[^\r\n]*\r?\n((?:^\|[^\r\n]*\r?\n)+)/gm);
+        for (const [, rows] of componentTables) {
+          for (const [, types] of rows.matchAll(/^\| ([^|]+) \|/gm)) {
+            for (const [, type] of types.matchAll(/`([\w-]+)`/g)) documented.add(type);
+          }
         }
       }
       const examples = [...document.matchAll(/^```rich-ui\r?\n([\s\S]+?)\r?\n```$/gm)];

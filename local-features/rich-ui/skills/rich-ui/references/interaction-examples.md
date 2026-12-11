@@ -1,6 +1,25 @@
 # 表单与本地交互
 
-控件只改变当前富文本UI 块在浏览器中的状态，不会发送消息或触发任务。把初值放在 `initialState`，输入用 `stateKey` 写入，预览用 `{ "state": "键名" }` 读取。只在用户要比较结果时放控件；需要实际确认时请用户回复或用 `ask_user_choice`。
+用控件做本地试算、切换视图或整理预览，不用它收集要交给助手的答复。把初值放在 `initialState`，输入用 `stateKey` 写入，预览用 `{ "state": "键名" }` 读取。同一块内的控件和结果共享状态；不同块各自独立。需要实际确认时请用户回复或用 `ask_user_choice`。
+
+## 调一个参数，同时看数字和图形
+
+假设用户要比较两种构建方式。正文交代假设：编译固定 10 分钟，测试耗时可调，打包固定 5 分钟。一个滑块就够，不必做表单。数字回答「节省多久」，柱状图回答「两种方式各要多久」。试着把测试耗时从 15 改成 5，节省时间应从 10 分钟降到 5 分钟。
+
+```rich-ui
+{
+  "version":1,
+  "initialState":{"testMinutes":15},
+  "nodes":[
+    {"type":"slider","stateKey":"testMinutes","label":"测试耗时（分钟）","min":0,"max":40,"step":1},
+    {"type":"computed","label":"并行节省（分钟）","expr":{"op":"min","args":[10,{"state":"testMinutes"}]}},
+    {"type":"chart","kind":"bar","caption":"总耗时","unit":"分钟","data":[
+      {"label":"串行","value":{"op":"add","args":[15,{"state":"testMinutes"}]}},
+      {"label":"并行","value":{"op":"add","args":[5,{"op":"max","args":[10,{"state":"testMinutes"}]}]}}
+    ]}
+  ]
+}
+```
 
 ## 组合表单：编辑、预览、复制
 
