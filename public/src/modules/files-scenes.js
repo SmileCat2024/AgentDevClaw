@@ -3,8 +3,8 @@
  *
  * 页签模型：面板标题恒为「文件」；上方一排对话页签——已固定的对话各占
  * 一个页签（对话标题 + 关闭，任何视角下都能认出所属对话），末尾是「当前
- * 对话」页签（字面标注，hover 提示当前对话名），跟随当前对话并带加号，
- * 点加号即把当前对话固定成页签；当前对话已固定时当前页签隐藏（那个固定
+ * 对话」页签（字面标注，hover 提示当前对话名），跟随当前对话并带图钉按钮，
+ * 点图钉即把当前对话固定成页签；当前对话已固定时当前页签隐藏（那个固定
  * 页签就是它）。固定页签的现场（目录树 + 打开文件 + 分栏）在切对话、切
  * 面板、收起右栏时保活；接续按线程 head session 重新寻址文件请求，绝不
  * 改投当前焦点对话。分支是另一条线程，天然不会被接走（身份按 threadId 认）。
@@ -41,6 +41,11 @@ import {
 } from './panel-layout-store.js';
 
 const PANEL_ID = 'files';
+
+// 「固定此对话」入口图标：正立图钉，与侧栏会话 pin（sidebar-render.js）同一字形。
+// 这里必须是 SVG 而不是「+」文字——加号会被读成「新建」（设计系统 §6.3 也禁止
+// 用文字符号冒充图标）。
+const PIN_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1"/></svg>';
 
 const pinnedScenes = new Map(); // key → { key, agentId, threadId, sessionId, label }
 let selectedSceneKey = ''; // '' = 当前页签（跟随当前对话）
@@ -373,7 +378,7 @@ function renderStrip(stripEl) {
   }).join('') + (showCurrent
     ? `<div class="feature-panel-scene${!selectedKey ? ' is-active' : ''}" role="presentation">`
       + `<button type="button" class="feature-panel-scene-select" role="tab" aria-selected="${!selectedKey}" data-scene-current title="${escapeHtml(sessionLabel(identity))}">当前对话</button>`
-      + `<button type="button" class="feature-panel-scene-pin" aria-label="固定此对话" data-pin-scene>+</button></div>`
+      + `<button type="button" class="feature-panel-scene-pin" aria-label="固定此对话" title="固定此对话" data-pin-scene>${PIN_ICON_SVG}</button></div>`
     : '');
   stripEl.querySelector('[data-scene-current]')?.addEventListener('click', selectCurrentScene);
   stripEl.querySelectorAll('[data-scene-key]').forEach((button) => {

@@ -1099,6 +1099,15 @@ body[data-theme="light"] .agent-icon {
 }
 .feature-panel-scene-close:hover,
 .feature-panel-scene-pin:hover { background: var(--hover-bg); color: var(--text-primary); }
+/* 固定入口是 SVG 图标钮：靠 flex 居中（button 默认按文字行内盒居中，对 SVG
+   会有 1~2px 基线偏差）。 */
+.feature-panel-scene-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.feature-panel-scene-pin svg { display: block; }
 
 body[data-theme="light"] .feature-panel-header {
   border-bottom-color: #e0e0e0;

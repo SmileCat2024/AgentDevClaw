@@ -472,14 +472,20 @@ test('固定文件现场在右栏切换后保留原 DOM，重新选择并关闭�
     const originalHost = instanceLayer.children[0];
     assert.equal(originalHost.dataset.renderedFor, 'session-a');
     const strip = document.getElementById('feature-panel-scenes');
-    assert.match(strip.innerHTML, /data-pin-scene/, '未固定对话的当前页签应带加号');
+    // 固定入口是图钉图标钮：按钮内容是 SVG（不是会被读成「新建」的「+」文字），
+    // 并带可访问名称与 hover 提示。
+    const pinButton = strip.innerHTML.match(/<button([^>]*)data-pin-scene>([\s\S]*?)<\/button>/);
+    assert.ok(pinButton, '未固定对话的当前页签应带固定按钮');
+    assert.match(pinButton[2], /^<svg[\s\S]*<\/svg>$/, '固定入口的图标是 SVG 图钉');
+    assert.match(pinButton[1], /aria-label="固定此对话"/);
+    assert.match(pinButton[1], /title="固定此对话"/);
     await scenes.pinCurrentScene();
     assert.doesNotMatch(strip.innerHTML, /data-pin-scene/, '当前对话固定后当前页签隐藏');
     assert.equal(scenes.listPinnedScenes().length, 1, '固定入口应登记一个 A 文件现场');
 
     currentSessionId = 'session-b';
     scenes.selectCurrentScene();
-    assert.match(strip.innerHTML, /data-pin-scene/, '切到未固定对话后当前页签（带加号）重新出现');
+    assert.match(strip.innerHTML, /data-pin-scene/, '切到未固定对话后当前页签（带固定按钮）重新出现');
     // A 暂存原地留在实例层（children[0]），B 是随后追加的在位节点
     const currentHost = instanceLayer.children[instanceLayer.children.length - 1];
     assert.notEqual(currentHost, originalHost, '当前对话入口应创建 B 的独立文件现场');
