@@ -134,6 +134,8 @@ import {
   topicReferenceChipsHtml,
   TOPIC_REF_METADATA_KEY,
 } from './topic-reference-picker.js';
+import { peekFileReferences, consumeFileReferences, restoreFileReferences, fileReferenceChipsHtml } from './file-reference-picker.js';
+import { FILE_REF_METADATA_KEY } from './file-reference-format.js';
 
 // 排队投影与通话结束时间的状态 owner 在 p2-w2-3a-* 模块（import 活绑定 + setter
 // 消费），window 上不再注册这些状态键。
@@ -415,7 +417,7 @@ export function _renderAttachmentPreview() {
   // 与图片缩略图同区渲染
   const refChipsHtml = ((typeof window.SessionReference?.chipsHtml === 'function')
     ? window.SessionReference.chipsHtml()
-    : '') + topicReferenceChipsHtml();
+    : '') + topicReferenceChipsHtml() + fileReferenceChipsHtml();
   const pendingImages = _imageBucket();
   if (pendingImages.length === 0 && refChipsHtml === '') {
     previews.forEach(function(preview) {
@@ -648,7 +650,7 @@ export function handlePersistentInputKey(event) {
 
 function hasAttachments(key) {
   return !!(_pendingImageBuckets.get(key)?.length || window.SessionReference?.peek?.(key)?.length
-    || peekTopicReferences(key).length || window.ClawSlash?.hasPendingPrompts?.(key));
+    || peekTopicReferences(key).length || peekFileReferences(key).length || window.ClawSlash?.hasPendingPrompts?.(key));
 }
 
 function hasSendableDraft(textarea) {
@@ -691,6 +693,7 @@ function recoverSubmission(draft, cacheKey, attachmentKey, sendId, error, outcom
     if (draft.images.length) _pendingImageBuckets.set(attachmentKey, draft.images);
     window.SessionReference?.restore?.(draft.sessionRefs, attachmentKey);
     restoreTopicReferences(draft.topicRefs, attachmentKey);
+    restoreFileReferences(draft.fileRefs, attachmentKey);
     window.ClawSlash?.restorePrompts?.(draft.prompts, attachmentKey);
     if (_imageBucketKey() === attachmentKey) _renderAttachmentPreview();
     return true;
@@ -757,7 +760,7 @@ export async function submitQueuedInput() {
     && (!!threadVisit || isSessionViewTokenCurrent(viewToken));
   const slash = window.ClawSlash;
   const draft = { value: textarea.value, images: _pendingImageBuckets.get(targetImageKey) || [],
-    sessionRefs: [], topicRefs: [], prompts: [] };
+    sessionRefs: [], topicRefs: [], fileRefs: [], prompts: [] };
   let accepted = false;
   let posted = false;
   let rejection;
@@ -772,6 +775,7 @@ export async function submitQueuedInput() {
     _pendingImageBuckets.delete(targetImageKey);
     draft.sessionRefs = window.SessionReference?.consume?.() || [];
     draft.topicRefs = consumeTopicReferences();
+    draft.fileRefs = consumeFileReferences(targetImageKey);
     draft.prompts = slash?.takePrompts?.(targetImageKey) || [];
     _renderAttachmentPreview();
     textarea.focus?.();
@@ -790,6 +794,7 @@ export async function submitQueuedInput() {
     const metadata = {
       ...(draft.sessionRefs.length ? { 'session-reference': draft.sessionRefs } : {}),
       ...(draft.topicRefs.length ? { [TOPIC_REF_METADATA_KEY]: draft.topicRefs } : {}),
+      ...(draft.fileRefs.length ? { [FILE_REF_METADATA_KEY]: draft.fileRefs } : {}),
     };
     const payload = {
       text: text || ' ',
@@ -807,7 +812,7 @@ export async function submitQueuedInput() {
       const consumedImmediately = !!targetRuntimeId && !window.isRuntimeCalling(targetRuntimeId);
       if (consumedImmediately) {
         cancelOptimisticEcho = window.ClawFW?.pushOptimisticUserEcho?.({ text, images, matchImages: images,
-          skillActivations, sessionReferences: draft.sessionRefs, topicReferences: draft.topicRefs,
+          skillActivations, sessionReferences: draft.sessionRefs, topicReferences: draft.topicRefs, fileReferences: draft.fileRefs,
           fromIndex: echoFromIndex, requireCommandIdentity: true, runtimeId: targetRuntimeId }) || null;
       }
       const result = await window.submitThreadInput(activeConversation.threadId, { ...payload, images });
@@ -941,11 +946,11 @@ export async function submitQueuedInput() {
       } else if (targetRuntimeId && delivery.delivery !== 'consumed') {
         // 空闲直投（lease / 即时消费）：乐观回显先上屏，真实消息经
         // poll 回流后由对账无缝替换；排队路径走上方气泡，不回显。
-        // 技能 / 会话 / 主题三类 chips 随乐观气泡呈现，与正式行同一批渲染
+        // 技能与引用 chips 随乐观气泡呈现，与正式行同一批渲染
         // 函数、同一顺序；正式行的数据来源是随后写入的提醒系统消息 tag。
         if (stillOwnsView) {
           window.ClawFW?.pushOptimisticUserEcho?.({ text, images, skillActivations,
-            sessionReferences: draft.sessionRefs, topicReferences: draft.topicRefs,
+            sessionReferences: draft.sessionRefs, topicReferences: draft.topicRefs, fileReferences: draft.fileRefs,
             fromIndex: echoFromIndex });
         }
         clearInterruptSuppression(targetRuntimeId);

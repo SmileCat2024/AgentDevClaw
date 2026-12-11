@@ -120,7 +120,10 @@ export function createFrontendSandbox(overrides = {}) {
     addEventListener() {},
     body: { ...elementStub },
     head: { ...elementStub },
-    documentElement: { ...elementStub },
+    documentElement: { ...elementStub, style: {
+      setProperty(name, value) { this[name] = String(value); },
+      removeProperty(name) { const old = this[name] || ''; delete this[name]; return old; },
+    } },
     // Document 的真实必备面（子节点操作与命中判断），模块在模块相直接调用。
     contains() { return false; },
     readyState: 'complete',

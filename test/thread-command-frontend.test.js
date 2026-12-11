@@ -84,7 +84,7 @@ function createDocumentStub(elements) {
     addEventListener() {},
     removeEventListener() {},
     body: element(),
-    documentElement: element(),
+    documentElement: { ...element(), style: { setProperty() {}, removeProperty() {} } },
     activeElement: null,
     hidden: false,
     readyState: 'complete',
@@ -366,6 +366,7 @@ describe('submitQueuedInput restores consumed attachments to the originating con
         visit = await c.load('public/src/modules/conversation-visit.js');
         const sessionPicker = await c.load('public/src/modules/session-reference-picker.js');
         const topicPicker = await c.load('public/src/modules/topic-reference-picker.js');
+        const filePicker = await c.load('public/src/modules/file-reference-picker.js');
         c.expose('ClawToast', { show: (value) => toasts.push(value) });
         c.expose('ClawSlash', {
           takePrompts: () => ['skill.grill-me'],
@@ -383,8 +384,9 @@ describe('submitQueuedInput restores consumed attachments to the originating con
         assert.equal(sessionPicker.addSessionReference({ agentId: 'programming-helper', sessionId: 'session-X', title: '被引用的会话' }), true);
         assert.equal(topicPicker.addTopicReference({ topicId: 'topic-1', title: '被引用的主题' }), true);
 
+        filePicker.restoreFileReferences([{ path: 'D:/fixture/src/main.js' }]);
         await persistent.submitQueuedInput();
-        opened = { visit, sessionPicker, topicPicker, visitA };
+        opened = { visit, sessionPicker, topicPicker, filePicker, visitA };
       });
     } finally {
       logs.restore();
@@ -392,9 +394,10 @@ describe('submitQueuedInput restores consumed attachments to the originating con
     return { restoredActivations, toasts, textarea, logs: logs.entries, userTurnCalls, ...opened };
   }
 
-  it('returns session references, topic references and activations to conversation A, not to the newly opened B', async () => {
+  it('returns references and activations to conversation A, not to the newly opened B', async () => {
     const env = await submitQueuedInputInSessionVisitCase();
-    const { visit, sessionPicker, topicPicker, visitA } = env;
+    const { visit, sessionPicker, topicPicker, filePicker, visitA } = env;
+    assert.deepEqual(filePicker.peekFileReferences(), []);
 
     // 前置：确实走了非线程 user-turn 路径，且响应前已导航到 B。
     assert.equal(env.userTurnCalls.length, 1, 'the send must take the user-turn route');
@@ -413,6 +416,7 @@ describe('submitQueuedInput restores consumed attachments to the originating con
     visit.selectEditableConversation({ agentId: 'programming-helper', sessionId: 'session-A' });
     assert.deepEqual(topicPicker.peekTopicReferences().map((r) => r.topicId), ['topic-1']);
     assert.deepEqual(sessionPicker.peekSessionReferences().map((r) => r.sessionId), ['session-X']);
+    assert.deepEqual(filePicker.peekFileReferences(), [{ path: 'D:/fixture/src/main.js' }]);
     assert.equal(env.textarea.value, '继续');
     assert.ok(env.toasts.some((t) => t.status === 'error'));
 

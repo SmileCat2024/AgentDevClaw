@@ -26,6 +26,8 @@
 // 副本，缺失时回退 PATH。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod file_reference_drop;
 mod startup_trace;
 
 use startup_trace::StartupTrace;
@@ -1216,7 +1218,11 @@ fn main() {
                 trace.mark("webview-build-started");
                 let result = builder.build();
                 match result {
-                    Ok(_) => {
+                    Ok(window) => {
+                        #[cfg(windows)]
+                        if let Err(err) = file_reference_drop::install(&window) {
+                            eprintln!("[claw-desktop] could not access WebView2 for file references: {err}");
+                        }
                         // 兜底显示：页面导航永不完成时（见
                         // MAIN_WINDOW_SHOW_FALLBACK 注释）超时强制显示，
                         // 不与页面加载回调抢——shown 已置位则说明首帧

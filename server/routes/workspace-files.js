@@ -198,7 +198,7 @@ export function createWorkspaceFileService({
           if (entry.isSymbolicLink()) continue;
           const relativePath = [target.relativePath, entry.name].filter(Boolean).join('/');
           if (entry.isDirectory()) {
-            result.push({ name: entry.name, path: relativePath, kind: 'directory' });
+            result.push({ name: entry.name, path: relativePath, absolutePath: path.join(target.absolutePath, entry.name), kind: 'directory' });
           } else if (entry.isFile()) {
             let stat;
             try { stat = await fsApi.stat(path.join(target.absolutePath, entry.name)); } catch { continue; }
@@ -208,6 +208,8 @@ export function createWorkspaceFileService({
               name: entry.name,
               path: relativePath,
               kind: 'file',
+              // 引用原文件不依赖接收消息的对话目录（例如从固定页签拖出）。
+              absolutePath: path.join(target.absolutePath, entry.name),
               size: stat.size,
               supported: previewKind !== null,
             });

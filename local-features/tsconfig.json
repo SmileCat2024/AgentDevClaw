@@ -59,6 +59,8 @@
     "./model-selection/src/**/*.ts",
     "./model-selection/test/**/*.ts",
     "./topic-management/src/**/*.ts",
-    "./topic-management/test/**/*.ts"
+    "./topic-management/test/**/*.ts",
+    "./file-reference/src/**/*.ts",
+    "./file-reference/test/**/*.ts"
   ]
 }

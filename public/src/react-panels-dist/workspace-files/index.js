@@ -38885,6 +38885,9 @@ function parseSceneAddress(raw) {
   };
 }
 
+// public/src/modules/file-reference-format.js
+var FILE_REF_MIME = "application/x-claw-file-ref";
+
 // public/src/react-panels/workspace-files/index.tsx
 import { jsx as jsx2, jsxs as jsxs2 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 var TREE_TAB2 = "tree";
@@ -40135,8 +40138,17 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
           {
             className: `wf-entry ${entry.kind === "directory" ? "wf-directory" : ""} ${!entry.supported && entry.kind === "file" ? "wf-unsupported" : ""}`,
             style: { paddingLeft: `${8 + depth * 14}px` },
-            disabled: entry.kind === "file" && !entry.supported,
-            title: !entry.supported && entry.kind === "file" ? "\u6B64\u6587\u4EF6\u7C7B\u578B\u6682\u4E0D\u652F\u6301\u9884\u89C8" : entry.path,
+            disabled: entry.kind === "file" && !entry.supported && !entry.absolutePath,
+            draggable: !!entry.absolutePath,
+            onDragStart: (event) => {
+              if (!entry.absolutePath) return;
+              event.dataTransfer.setData(FILE_REF_MIME, JSON.stringify({
+                path: entry.absolutePath,
+                ...entry.kind === "directory" ? { kind: "directory" } : {}
+              }));
+              event.dataTransfer.effectAllowed = "copy";
+            },
+            title: !entry.supported && entry.kind === "file" ? "\u6B64\u6587\u4EF6\u7C7B\u578B\u6682\u4E0D\u652F\u6301\u9884\u89C8\uFF0C\u53EF\u62D6\u5230\u804A\u5929\u6846\u5F15\u7528" : entry.path,
             onClick: () => entry.kind === "directory" ? toggleDirectory(entry) : void openFile(entry),
             children: [
               /* @__PURE__ */ jsx2("span", { className: "wf-entry-icon", "aria-hidden": "true", children: entry.kind === "directory" ? expanded.has(entry.path) ? /* @__PURE__ */ jsx2(FolderOpenIcon, { size: 16 }) : /* @__PURE__ */ jsx2(FolderCloseIcon, { size: 16 }) : /* @__PURE__ */ jsx2(FileTypeIcon, { path: entry.name, size: 16 }) }),

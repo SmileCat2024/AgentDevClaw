@@ -52,6 +52,7 @@
  * 分发器动作（data-action 命名空间 chat.*，注册见文件尾部）。
  */
 import { renderMarkdown, escapeHtml, enhanceMarkdownTables, enhanceMathInElement } from './markdown-utils.js';
+import { fileReferenceIcon, fileReferenceLabel, normalizeFileReference } from './file-reference-format.js';
 import { openPanelRequest } from './debug-panel-host.js';
 import {
   parseToolResult, renderJsonHighlight, applyTemplate,
@@ -949,7 +950,7 @@ function pushOptimisticUserEcho(options) {
   }
 }
 
-function mountOptimisticUserEcho({ text, images, matchImages = images, skillActivations, sessionReferences, topicReferences, fromIndex = currentMessages.length, requireCommandIdentity = false, runtimeId } = {}, pending) {
+function mountOptimisticUserEcho({ text, images, matchImages = images, skillActivations, sessionReferences, topicReferences, fileReferences, fromIndex = currentMessages.length, requireCommandIdentity = false, runtimeId } = {}, pending) {
   if (!isChatSurfaceActive() || !container) return null;
   const echoText = (typeof text === 'string' && text.length > 0) ? text : ' ';
   const safeImages = Array.isArray(images) ? images : [];
@@ -963,10 +964,11 @@ function mountOptimisticUserEcho({ text, images, matchImages = images, skillActi
     '<div class="message-meta"><div class="role-badge">user</div>' + messageCopyActionHtml('') + '</div>'
     + '<div class="message-content markdown-body">' + renderMarkdown(echoText, { fileLinks: true }) + '</div>'
     + renderUserImages(safeImages)
-    // 顺序与正式行一致：技能 → 会话引用 → 主题引用。
+    // 顺序与正式行一致：技能 → 会话引用 → 主题引用 → 文件引用。
     + renderSkillChips(skillActivations)
     + renderSessionReferenceChips(sessionReferences)
-    + renderTopicReferenceChips(topicReferences);
+    + renderTopicReferenceChips(topicReferences)
+    + renderFileReferenceChips(fileReferences);
   // 时间分隔线预渲染（message-timeline.js）：回显气泡上屏的同时出线，消除
   // "消息先出现、分隔线随真实消息回流才插入把内容往下搓一下"的滞后跳动。
   // 本地时钟近似 + 保守余量（resolveEchoTimeSeparator）；真实行的分隔线落地后，
@@ -1879,6 +1881,13 @@ const copyMessageContent = async function(index, btn, pendingText = '') {
       text = JSON.stringify(JSON.parse(text), null, 2);
     } catch (e) { /* 非 JSON 文本，保持原文 */ }
   }
+  if (!await copyChatText(text, btn)) {
+    const isZh = getCurrentLanguage() === 'zh';
+    ClawToast.show({ id: 'chat-copy-msg', status: 'error', title: isZh ? '复制失败' : 'Failed to copy message' });
+  }
+};
+
+async function copyChatText(text, btn) {
   let ok = false;
   if (navigator.clipboard && window.isSecureContext) {
     try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { ok = false; }
@@ -1897,11 +1906,7 @@ const copyMessageContent = async function(index, btn, pendingText = '') {
       document.body.removeChild(ta);
     } catch (e) { ok = false; }
   }
-  if (!ok) {
-    const isZh = getCurrentLanguage() === 'zh';
-    ClawToast.show({ id: 'chat-copy-msg', status: 'error', title: isZh ? '复制失败' : 'Failed to copy message' });
-    return;
-  }
+  if (!ok) return false;
   if (btn) {
     btn.classList.add('copied');
     if (btn._copyResetTimer) clearTimeout(btn._copyResetTimer);
@@ -1909,7 +1914,8 @@ const copyMessageContent = async function(index, btn, pendingText = '') {
       btn.classList.remove('copied');
     }, 1200);
   }
-};
+  return true;
+}
 
 // ── Image rendering ──────────────────────────────────────────────
 
@@ -1978,7 +1984,7 @@ function renderUserImages(images) {
  * 技能用技能名）；身份键所需字段缺失的畸形条目不参与去重、原样保留。
  */
 function collectUserRowChips(messages, index) {
-  const result = { skillActivations: [], sessionReferences: [], topicReferences: [] };
+  const result = { skillActivations: [], sessionReferences: [], topicReferences: [], fileReferences: [] };
   if (!Array.isArray(messages) || !Number.isInteger(index)) return result;
   // 倒序扫描按行收集：每行的引用作为一个整体入列，行内数组保持存储顺序。
   const rows = [];
@@ -2000,10 +2006,11 @@ function collectUserRowChips(messages, index) {
     if (refs.length === 0) continue;
     if (tag.kind === 'session-reference') rows.push({ skills: [], session: refs, topic: [] });
     else if (tag.kind === 'topic-reference') rows.push({ skills: [], session: [], topic: refs });
+    else if (tag.kind === 'file-reference') rows.push({ skills: [], session: [], topic: [], files: refs });
   }
   rows.reverse(); // 行序回到对话顺序；行内数组原样不动
 
-  const seen = { skills: new Set(), session: new Set(), topic: new Set() };
+  const seen = { skills: new Set(), session: new Set(), topic: new Set(), files: new Set() };
   for (const row of rows) {
     for (const skill of row.skills) {
       if (seen.skills.has(skill)) continue;
@@ -2021,6 +2028,12 @@ function collectUserRowChips(messages, index) {
       if (key && seen.topic.has(key)) continue;
       if (key) seen.topic.add(key);
       result.topicReferences.push(ref);
+    }
+    for (const value of row.files || []) {
+      const ref = normalizeFileReference(value);
+      if (!ref || seen.files.has(ref.path)) continue;
+      seen.files.add(ref.path);
+      result.fileReferences.push(ref);
     }
   }
   return result;
@@ -2048,10 +2061,11 @@ function topicReferenceIdentity(ref) {
  * 主题，位置都在图片缩略图之后），保证临时行被权威行替换时观感不跳变。
  */
 function renderUserRowChips(messages, index) {
-  const { skillActivations, sessionReferences, topicReferences } = collectUserRowChips(messages, index);
+  const { skillActivations, sessionReferences, topicReferences, fileReferences } = collectUserRowChips(messages, index);
   return renderSkillChips(skillActivations)
     + renderSessionReferenceChips(sessionReferences)
-    + renderTopicReferenceChips(topicReferences);
+    + renderTopicReferenceChips(topicReferences)
+    + renderFileReferenceChips(fileReferences);
 }
 
 /**
@@ -2105,6 +2119,22 @@ function renderTopicReferenceChips(references) {
   return chips ? '<div class="message-session-refs">' + chips + '</div>' : '';
 }
 
+function renderFileReferenceChips(references) {
+  if (!Array.isArray(references)) return '';
+  const chips = references.map(normalizeFileReference).filter(Boolean).map(({ path, kind }) => {
+    const escapedPath = escapeHtml(path);
+    const css = 'session-ref-chip file-ref-chip is-echo';
+    const label = fileReferenceIcon(kind) + '<span class="session-ref-chip-label">'
+      + escapeHtml(fileReferenceLabel(path)) + '</span>';
+    if (kind === 'directory') {
+      const copy = getCurrentLanguage() === 'zh' ? '复制文件夹路径' : 'Copy folder path';
+      return `<button type="button" class="${css}" data-action="chat.copyFolderPath" data-folder-path="${escapedPath}" title="${copy}：${escapedPath}">${label}</button>`;
+    }
+    return `<a class="${css}" href="#" data-file-link="true" data-file-path="${escapedPath}" title="${escapedPath}">${label}</a>`;
+  }).join('');
+  return chips ? '<div class="message-session-refs">' + chips + '</div>' : '';
+}
+
 function openImageZoom(src) {
   let existing = document.getElementById('image-zoom-overlay');
   if (existing) existing.remove();
@@ -2141,6 +2171,15 @@ function openImageZoom(src) {
 
 // ── 分发器动作（原模板内联事件收编，命名空间 chat.*）──────────────
 window.ClawFW.actions.registerMany({
+  'chat.copyFolderPath': async (el) => {
+    const path = el.dataset.folderPath;
+    if (!path) return;
+    const ok = await copyChatText(path);
+    const zh = getCurrentLanguage() === 'zh';
+    ClawToast.show({ id: 'chat-copy-folder-path', status: ok ? 'success' : 'error', autoDismiss: 3000,
+      title: ok ? (zh ? '已复制文件夹路径' : 'Folder path copied') : (zh ? '无法复制文件夹路径' : 'Could not copy folder path'),
+    });
+  },
   // 复制消息原文（copyMessageContent 已收敛为模块级）
   'chat.copyMessage': (el, event, index) => {
     const echo = findOptimisticEchoForElement(el);

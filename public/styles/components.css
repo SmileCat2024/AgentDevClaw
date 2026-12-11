@@ -12579,6 +12579,13 @@ body[data-theme="light"] .session-ref-chip.skill-ref-chip {
    系统消息 tag（见 chat-renderer.js 的 collectUserRowChips）。 */
 .message-session-refs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .session-ref-chip.is-echo { padding-right: 11px; }
+.session-ref-chip.file-ref-chip,
+body[data-theme="light"] .session-ref-chip.file-ref-chip {
+  --ref-pill-text: var(--file-ref-text);
+  --ref-pill-bg: color-mix(in srgb, var(--file-ref-text) 14%, transparent);
+}
+:is(a, button).session-ref-chip.file-ref-chip { color: var(--ref-pill-text); cursor: pointer; }
+:is(a, button).session-ref-chip.file-ref-chip:hover .session-ref-chip-label { text-decoration: underline; }
 
 /* 拖拽影像（drag ghost）：三处引用拖拽源 setDragImage 截取的离屏 pill。
    结构分两层（见 setReferenceDragImage）：透明 frame 负责离屏定位与

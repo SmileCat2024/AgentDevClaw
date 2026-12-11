@@ -28,6 +28,7 @@
   /* ── selection / dropdown active state（薰衣草紫系，取自正文标注视觉方案）── */
   --accent-bg: rgba(166, 166, 231, 0.15);
   --accent-text: #a6a8e7;
+  --file-ref-text: #f2bb74;
   --dropdown-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
   /* ── glass variables ── */
   --glass-bg: rgba(20, 20, 23, 0.72);
@@ -82,6 +83,7 @@ body[data-theme="light"] {
   /* ── selection / dropdown active state (light) ── */
   --accent-bg: rgba(105, 100, 141, 0.10);
   --accent-text: #69648d;
+  --file-ref-text: #784400;
   --dropdown-shadow: 0 12px 36px rgba(0, 0, 0, 0.15);
 }
 

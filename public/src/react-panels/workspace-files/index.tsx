@@ -37,8 +37,9 @@ import { FileTypeIcon, FolderCloseIcon, FolderOpenIcon, ZoomInIcon, ZoomOutIcon 
 import type { Identity, PanelContext, SceneContextSource } from './scene-context.js';
 import { buildSceneAddress, parseSceneAddress } from './scene-address.ts';
 import type { ReactNode } from 'react';
+import { FILE_REF_MIME } from '../../modules/file-reference-format.js';
 
-type Entry = { name: string; path: string; kind: 'directory' | 'file'; supported?: boolean; size?: number };
+type Entry = { name: string; path: string; absolutePath?: string; kind: 'directory' | 'file'; supported?: boolean; size?: number };
 type TreeNode = { entries?: Entry[]; loading?: boolean; error?: string };
 type StreamedKind = 'pdf' | 'video' | 'audio' | 'office-pdf' | 'docx' | 'xlsx';
 type StreamedPreview = { [Kind in StreamedKind]: { state: Kind; url: string; mimeType: string } }[StreamedKind];
@@ -1438,8 +1439,16 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
           <button
             className={`wf-entry ${entry.kind === 'directory' ? 'wf-directory' : ''} ${!entry.supported && entry.kind === 'file' ? 'wf-unsupported' : ''}`}
             style={{ paddingLeft: `${8 + depth * 14}px` }}
-            disabled={entry.kind === 'file' && !entry.supported}
-            title={!entry.supported && entry.kind === 'file' ? '此文件类型暂不支持预览' : entry.path}
+            disabled={entry.kind === 'file' && !entry.supported && !entry.absolutePath}
+            draggable={!!entry.absolutePath}
+            onDragStart={event => {
+              if (!entry.absolutePath) return;
+              event.dataTransfer.setData(FILE_REF_MIME, JSON.stringify({
+                path: entry.absolutePath, ...(entry.kind === 'directory' ? { kind: 'directory' } : {}),
+              }));
+              event.dataTransfer.effectAllowed = 'copy';
+            }}
+            title={!entry.supported && entry.kind === 'file' ? '此文件类型暂不支持预览，可拖到聊天框引用' : entry.path}
             onClick={() => entry.kind === 'directory' ? toggleDirectory(entry) : void openFile(entry)}
           >
             <span className="wf-entry-icon" aria-hidden="true">

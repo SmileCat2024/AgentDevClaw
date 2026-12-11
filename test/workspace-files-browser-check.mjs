@@ -30,13 +30,30 @@ const messages = [
   { role: 'user', content: 'Show a file' },
   { role: 'assistant', content: '[Preview example](./example.js) · [Go to line 80](./example.js#L80)' },
 ];
-const entry = { path: 'example.js', name: 'example.js', kind: 'file', supported: true };
+const filePath = 'D:/fixture with spaces/源/example.js';
+const entry = { path: 'example.js', absolutePath: filePath, name: 'example.js', kind: 'file', supported: true };
+const folderPath = 'D:/fixture with spaces/子目录';
+const folder = { path: '子目录', absolutePath: folderPath, name: '子目录', kind: 'directory' };
+let transcriptVersion = 'fixture.1';
+let submitted = null;
 
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
 const loadGate = Promise.withResolvers();
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(5000);
+  // Stub only the native edge: production code still handles the drop and reply.
+  await page.addInitScript(() => {
+    const bridge = new EventTarget();
+    (window.chrome ??= {}).webview = bridge;
+    window.enableDesktopDropFixture = (references) => {
+      bridge.postMessageWithAdditionalObjects = (message, files) => {
+        const { kind, id } = JSON.parse(message);
+        if (files.length !== 1 || files[0].name !== 'example.js') throw new Error('Expected the original dropped File');
+        queueMicrotask(() => bridge.dispatchEvent(new MessageEvent('message', { data: { kind, id, references } })));
+      };
+    };
+  });
   const errors = [];
   const reads = [];
   let content = 'const previewVersion = 1;';
@@ -55,11 +72,15 @@ try {
     if (pathname === '/api/agents') return json({ agents: [{ id: 'rt-a', name: 'Fixture', connected: true, messageCount: 2, sessionId: 's1' }] });
     if (pathname === '/protoclaw/agent_detail') return json({ ok: true, agent: workspace });
     if (pathname === '/api/agents/rt-a/message-sync') {
-      return json(url.searchParams.get('from') === 'fixture.1'
-        ? { messageSync: { kind: 'unchanged', version: 'fixture.1' } }
-        : { messageSync: { kind: 'snapshot', version: 'fixture.1' }, messages, timestamps: [null, null] });
+      return json(url.searchParams.get('from') === transcriptVersion
+        ? { messageSync: { kind: 'unchanged', version: transcriptVersion } }
+        : { messageSync: { kind: 'snapshot', version: transcriptVersion }, messages, timestamps: messages.map(() => null) });
     }
-    if (pathname === '/protoclaw/workspace-files/list') return json({ ok: true, entries: [entry] });
+    if (pathname === '/api/agents/rt-a/user-turn') {
+      submitted = route.request().postDataJSON();
+      return json({ success: true, delivery: 'input' });
+    }
+    if (pathname === '/protoclaw/workspace-files/list') return json({ ok: true, entries: [folder, entry] });
     if (pathname === '/protoclaw/workspace-files/read') {
       reads.push(route.request().postDataJSON());
       const response = { ok: true, kind: 'text', content };
@@ -75,9 +96,11 @@ try {
     if (pathname.startsWith('/api/') || pathname.startsWith('/protoclaw/')) return json({ ok: true });
     if (pathname === panelModule) await loadGate.promise;
     const prefix = Object.keys(vendor).find(key => pathname.startsWith(key));
-    const file = prefix
+    const pickerOverride = pathname === '/src/modules/file-reference-picker.js'
+      ? process.env.CLAW_FILE_REFERENCE_PICKER_FIXTURE : null;
+    const file = pickerOverride || (prefix
       ? path.join(root, 'node_modules', vendor[prefix], pathname.slice(prefix.length))
-      : path.join(root, 'public', pathname === '/' ? 'index.html' : pathname);
+      : path.join(root, 'public', pathname === '/' ? 'index.html' : pathname));
     try {
       if (path.extname(file) === '.js') {
         return route.fulfill({ contentType: 'text/javascript', body: await fs.readFile(file) });
@@ -160,6 +183,92 @@ try {
     firstRefresh.release.resolve();
   }
   console.log('Overlapping opens: a late response does not replace the newest preview');
+
+  await page.evaluate(async () => {
+    const { selectEditableConversation } = await import('/src/modules/conversation-visit.js');
+    selectEditableConversation({ agentId: 'programming-helper', sessionId: 's1' });
+  });
+  await panel.getByRole('tab', { name: '文件树' }).click();
+  const input = page.locator('#input-persistent');
+  const fileRow = panel.getByRole('button', { name: 'example.js', exact: true });
+  const chips = page.locator('.user-input-card .file-ref-chip');
+  const chip = chips.filter({ hasText: 'example.js' });
+  const folderRow = panel.getByRole('button', { name: '子目录', exact: true });
+  const folderChip = chips.filter({ hasText: '子目录' });
+  await input.dispatchEvent('drop', { dataTransfer: await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['fixture'], 'example.js', { type: 'text/plain' }));
+    return transfer;
+  }) });
+  assert.equal(await chip.count(), 0, 'browser drops without original paths are not references');
+  await page.evaluate(path => window.enableDesktopDropFixture([{ path }]), filePath);
+  await input.dispatchEvent('drop', { dataTransfer: await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['fixture'], 'example.js', { type: 'text/plain' }));
+    return transfer;
+  }) });
+  try {
+    await chip.waitFor();
+  } catch (error) {
+    const toast = await page.getByText(/未取得可引用的本地文件路径|No local file path to reference/).count();
+    throw new Error(`Desktop reply with an absolute file path was not attached (missing-path toast: ${toast})`, { cause: error });
+  }
+  assert.equal(await chip.getAttribute('title'), filePath);
+  await chip.getByRole('button').click();
+  await chip.waitFor({ state: 'detached' });
+  console.log('Desktop bridge reply: ordinary file attaches to the composer');
+  await fileRow.dragTo(input);
+  await chip.waitFor();
+  assert.equal(await chip.getAttribute('title'), filePath);
+  await chip.getByRole('button').click();
+  await chip.waitFor({ state: 'detached' });
+  await fileRow.dragTo(input);
+  await chip.waitFor();
+  await folderRow.dragTo(input);
+  await folderChip.waitFor();
+  assert.equal(await folderChip.getAttribute('title'), folderPath);
+  for (const theme of ['dark', 'light']) {
+    const colors = await chip.evaluate((el, theme) => {
+      document.body.dataset.theme = theme;
+      const sessionChip = el.cloneNode(true);
+      sessionChip.classList.remove('file-ref-chip');
+      el.after(sessionChip);
+      const colors = [getComputedStyle(el).color, getComputedStyle(sessionChip).color];
+      sessionChip.remove();
+      return colors;
+    }, theme);
+    assert.notEqual(colors[0], colors[1], `file and session chips must differ in ${theme} theme`);
+  }
+  await input.fill('看看这个文件');
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/user-turn')),
+    input.press('Enter'),
+  ]);
+  await chip.waitFor({ state: 'detached' });
+  assert.deepEqual(submitted?.metadata?.['file-reference'], [{ path: filePath }, { path: folderPath, kind: 'directory' }]);
+  assert.equal(submitted?.images, undefined, 'a file reference is not an upload');
+  assert.equal(submitted?.text, '看看这个文件');
+
+  messages.push({ role: 'system', source: 'file-reference', content: 'file pointer',
+    tag: { kind: 'file-reference', references: [{ path: filePath }, { path: folderPath, kind: 'directory' }] } }, { role: 'user', content: '看看这个文件' });
+  transcriptVersion = 'fixture.2';
+  await page.reload({ waitUntil: 'commit' });
+  const sentRow = chat.locator('.message-row.user').filter({ hasText: '看看这个文件' });
+  const historicalLink = sentRow.getByRole('link', { name: 'example.js', exact: true });
+  await historicalLink.waitFor();
+  await page.evaluate(async () => {
+    const { applySessionViewPatch } = await import('/src/modules/session-view-state.js');
+    applySessionViewPatch({ identity: { agentId: 'programming-helper', sessionId: 's1' } });
+  });
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const readCount = reads.length;
+  await chat.getByRole('button', { name: '子目录', exact: true }).click();
+  await page.waitForFunction(async expected => await navigator.clipboard.readText() === expected, folderPath);
+  assert.equal(reads.length, readCount, 'copying a folder path does not try to preview it');
+  await historicalLink.click();
+  await waitForContent(content);
+  assert.deepEqual(reads.at(-1), { agentId: 'programming-helper', sessionId: 's1', path: filePath });
+  console.log('File reference: real tree drag, removal, send without upload, and open from a reloaded transcript');
   assert.deepEqual(errors, []);
 } finally {
   loadGate.resolve();

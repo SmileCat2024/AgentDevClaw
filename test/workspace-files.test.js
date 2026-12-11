@@ -91,10 +91,12 @@ test('HTTP routes parse session identity and return the authorized directory lis
 });
 
 test('lists only direct children and identifies directories and previewable files', async t => {
-  const { service } = await fixture(t);
+  const { service, root } = await fixture(t);
   const res = response();
   await service.list({ agentId: 'programming-helper', sessionId: 'session-1', path: '' }, res);
   assert.equal(res.statusCode, 200);
+  assert.equal(res.body.entries.find(entry => entry.name === 'blob.bin').absolutePath, path.join(root, 'blob.bin'));
+  assert.equal(res.body.entries.find(entry => entry.name === 'src').absolutePath, path.join(root, 'src'));
   // 白名单外一律可预览（文本兜底）；只有已知二进制容器保持 supported:false
   assert.deepEqual(res.body.entries.map(item => [item.name, item.kind, item.supported]), [
     ['src', 'directory', undefined],

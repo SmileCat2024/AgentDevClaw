@@ -34,6 +34,7 @@ import { ModelSelectionFeature } from '../../../local-features/dist/model-select
 import { AutoTitlePolicyFeature } from '../../../local-features/dist/auto-title-policy/src/index.js';
 import { CraftAwarenessFeature } from '../../../local-features/dist/craft-awareness/src/index.js';
 import { TopicManagementFeature } from '../../../local-features/dist/topic-management/src/index.js';
+import { FileReferenceFeature } from '../../../local-features/dist/file-reference/src/index.js';
 import { CapabilityShellFeature } from '../../../local-features/dist/capability-shell/src/index.js';
 import { PlaywrightShellFeature } from '../../../local-features/dist/capability-shell/src/index.js';
 import {
@@ -285,6 +286,10 @@ export const staticFeatureManifest = [
     // 文件）后注入读者视角写法标准，每会话一次。状态经框架会话快照持久化。
     name: 'craft-awareness',
     create: () => new CraftAwarenessFeature(),
+  },
+  {
+    name: 'file-reference',
+    create: () => new FileReferenceFeature(),
   },
   {
     // 主题簇管理（Topic 看板的工具面）：主题由会话引用关系客观形成，agent

@@ -15,5 +15,10 @@ tauri-plugin-single-instance = "2"
 # requireInteraction 在 WebView2 不生效，持久通知经自定义 command 走系统 toast
 tauri-winrt-notification = "0.8"
 
+[target.'cfg(windows)'.dependencies]
+serde_json = "1"
+webview2-com = "0.39"
+windows-core = "0.62"
+
 # 桌面壳是独立 crate，不与任何上层 Rust workspace 关联
 [workspace]

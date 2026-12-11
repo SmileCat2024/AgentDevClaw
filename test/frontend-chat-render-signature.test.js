@@ -147,7 +147,7 @@ function makeDocument(container) {
     querySelectorAll: () => [],
     createElement: () => generic(),
     createTextNode: (text) => ({ textContent: text }),
-    body: generic(), head: generic(), documentElement: generic(),
+    body: generic(), head: generic(), documentElement: { ...generic(), style: { setProperty() {}, removeProperty() {} } },
   };
 }
 
