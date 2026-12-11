@@ -3,7 +3,7 @@
  * authoritative; the SQLite file is a disposable projection. This index is
  * distinct from thread search: keep full text and raw message positions.
  */
-import path from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
 
@@ -19,8 +19,8 @@ const SEARCH_MATCHES_PER_SESSION = 10;
 const SEARCH_DEFAULT_PAGE_SIZE = 20;
 const searchQueues = new Map();
 
-function openIndex(file) {
-  const db = new DatabaseSync(file);
+function openIndex(directory) {
+  const db = new DatabaseSync(join(directory, 'session-content-search-v1.db'));
   try {
     db.exec(`
       PRAGMA busy_timeout = 5000;
@@ -42,10 +42,6 @@ function openIndex(file) {
     db.close();
     throw error;
   }
-}
-
-function getSearchIndexPath(agentId) {
-  return path.join(getPrebuiltAgentSessionDir(agentId), 'session-content-search-v1.db');
 }
 
 function searchableText(message) {
@@ -196,7 +192,7 @@ function readMatches(db, id, queryLower) {
   return matches;
 }
 
-async function search(agentId, file, query, queryLower, openDirectory, options) {
+async function search(agentId, directory, query, queryLower, openDirectory, options) {
   const scope = options.scope === 'main' || options.scope === 'archived' ? options.scope : 'all';
   const sort = options.sort === 'recency' ? 'recency' : 'relevance';
   const offset = Number.isFinite(Number(options.offset)) && Number(options.offset) > 0 ? Math.floor(Number(options.offset)) : 0;
@@ -207,7 +203,7 @@ async function search(agentId, file, query, queryLower, openDirectory, options) 
   const projectFilter = cleanSessionText(options.projectId);
   const response = { query, scope, sort, offset, limit, results: [], total: 0, indexed: 0 };
   const { sessions } = await readSessionIndexShared(agentId);
-  const db = openIndex(file);
+  const db = openIndex(directory);
   try {
     const indexed = await synchronize(db, agentId, sessions);
     const count = db.prepare('SELECT count(*) AS matches FROM messages WHERE sid = ? AND instr(lower_text, ?) > 0');
@@ -252,14 +248,14 @@ async function search(agentId, file, query, queryLower, openDirectory, options) 
 export async function searchSessionsContent(agentId, query, openDirectory, options = {}) {
   const queryLower = String(query || '').trim().toLowerCase();
   if (!queryLower) return { query: '', results: [], total: 0, indexed: 0 };
-  const file = getSearchIndexPath(agentId);
-  const previous = searchQueues.get(file);
+  const directory = getPrebuiltAgentSessionDir(agentId);
+  const previous = searchQueues.get(directory);
   const work = (previous ? previous.catch(() => {}) : Promise.resolve())
-    .then(() => search(agentId, file, query, queryLower, openDirectory, options));
-  searchQueues.set(file, work);
+    .then(() => search(agentId, directory, query, queryLower, openDirectory, options));
+  searchQueues.set(directory, work);
   try {
     return await work;
   } finally {
-    if (searchQueues.get(file) === work) searchQueues.delete(file);
+    if (searchQueues.get(directory) === work) searchQueues.delete(directory);
   }
 }
