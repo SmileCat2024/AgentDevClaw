@@ -91,3 +91,4 @@
 - [0030 OS 通知投递面](0030-os-notification-delivery-and-app-adoption.md) — 统一出口、通知权限项与应用承接
 - [0031 后台工作薄接入与领域 Shell](0031-background-work-and-domain-shell.md) — 执行关联、BackgroundAccess、Coder 非阻塞监视、just-bash 领域 Shell 基座
 - [0063 Coder 工单与持久结果交付](0063-coder-durable-job-delivery.md) — Coder 工单账本、执行授权与结果交付；中断后正常接单，确认旧执行退出后开工
+- [0069 Claw 系统诊断](0069-claw-system-diagnostics.md) — 宿主留证、系统页资源监视与启动回看、现有面板承接执行诊断（Proposed）
