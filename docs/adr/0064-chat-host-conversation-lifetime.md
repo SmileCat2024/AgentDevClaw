@@ -68,6 +68,8 @@
 
 ## 实施注记
 
+新建或激活使用操作回执携带的线程身份；运行中对话使用与侧栏运行时同一快照中的成员归属。独立刷新全量线程列表不参与这些入口定键。延迟绑定到已打开的同一会话时沿用访问标识。见[对话打开时的身份：竞态反例与回归验证](../investigations/2026-12-11-conversation-entry-identity.md)。
+
 聊天阅读位置收归视口模块（`public/src/modules/chat-viewport.js`）独占持有：一条按对话键（`getChatViewportContextKey()`）存放的记录 `{ generation, anchor }`，带记录时的会话代次，容量四条、自身淘汰；没有记录即「上次离开时在跟随最新」。
 
 导航只经两个动作使用它——离开对话时 `commitChatReadingPosition()` 提交、到达对话时 `openChatReadingPosition(sessionId)` 恢复（恢复动作同时决定跟随模式）。视图缓存只承载会话正文，不再携带跟随模式、锚点或像素位置；换到新一代正文时 `prepareChatViewportForNewBaseline(sessionId)` 更新展示代次，因此旧代次的记录不会被沿用。

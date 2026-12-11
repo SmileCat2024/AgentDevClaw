@@ -35,6 +35,16 @@ export function editableConversationKey({ agentId, sessionId, threadId }) {
   return conversationKey({ agentId, sessionId, threadId });
 }
 
+// The host's connected snapshot carries sidebar membership for its live
+// Sessions. This is not the independently refreshed thread board.
+export function findProjectedConversationThread(agents, agentId, { sessionId, threadId }) {
+  if (agentId !== 'programming-helper' || (!sessionId && !threadId)) return undefined;
+  const workspace = agents?.find(agent => agent.id === agentId);
+  return workspace?.sidebar_threads?.find(thread => thread.agentId === agentId
+    && (threadId ? thread.threadId === threadId
+      : thread.headSessionId === sessionId || thread.sessionIds?.includes(sessionId)));
+}
+
 // The first migration covers local Programming Helper conversations only.
 export function selectEditableConversation({ agentId, sessionId, threadId, readOnly, loadBaseline = false }) {
   const key = editableConversationKey({ agentId, sessionId, threadId });

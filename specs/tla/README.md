@@ -26,6 +26,8 @@ Coder 工单协议的实验见 [CoderJobDelivery.tla](CoderJobDelivery.tla) 与[
 
 本试验检查“领取命令 → 写入内存 Context → 保存 Session 快照 → ack”与保存失败、取消、runtime 重启的交错。它是诊断工具，不是新的产品契约，也不代表整个命令系统已获证明。生产实现未因本试验改变。
 
+对话打开时的身份见 [ConversationEntryIdentity.tla](ConversationEntryIdentity.tla)。运行 `node specs/tla/check-conversation-entry-identity.mjs`，检查已具备明确目标时，导航不等待全量线程列表，且列表与运行时就绪的先后不改变编辑状态归属。修复前定键、只补新建、等待全量列表均保留为反例；实现回放及范围见[调查记录](../../docs/investigations/2026-12-11-conversation-entry-identity.md)。
+
 ## 基准与前置条件
 
 首次验证基准（2026-11-16）：
