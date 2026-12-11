@@ -25,7 +25,7 @@ import { existsSync, readFileSync } from 'fs';
 import { ClawDispatchFeature } from '../../../local-features/dist/dispatch/src/index.js';
 import { ClawHelpFeature } from '../../../local-features/dist/claw-help/src/index.js';
 import { ContextGuardFeature } from '../../../local-features/dist/context-guard/src/index.js';
-import { GenerativeUISurfaceFeature } from '../../../local-features/dist/generative-ui/src/index.js';
+import { RichUIFeature } from '../../../local-features/dist/rich-ui/src/index.js';
 import { GitHubShellFeature } from '../../../local-features/dist/github/src/index.js';
 import { SessionReferenceFeature } from '../../../local-features/dist/session-reference/src/index.js';
 import { ConversationAnnotationsFeature } from '../../../local-features/dist/conversation-annotations/src/index.js';
@@ -403,8 +403,8 @@ export const staticFeatureManifest = [
     create: () => new UserInputFeature(),
   },
   {
-    name: 'generative-ui-surface',
-    create: () => new GenerativeUISurfaceFeature(),
+    name: 'rich-ui',
+    create: () => new RichUIFeature(),
   },
   {
     name: 'github',

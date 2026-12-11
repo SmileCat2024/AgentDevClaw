@@ -12,8 +12,8 @@
  * 1. APP 装配：coder APP → CoderAgent；编程小助手 APP → ProgrammingHelperAgent；
  * 2. 提示词：coder 提示词含 coder 身份标记、不含 main 身份标记（互斥，
  *    防止装配退回 main 时两个标记同时出现或互换）；
- * 3. 工具：coder 工具集不含 main 独有的交互工具（ask_user_choice /
- *    ui_surface_* / mcp_*），且保留 coder 专属的 tickets_flow_skill——
+ * 3. 工具：coder 不装配 ask_user_choice 或 MCP；两侧均不装配旧交互页面工具，
+ *    coder 保留专属的 tickets_flow_skill——
  *    两侧工具集存在真实差异即证明装配没有共用同一实例。
  *
  * 竞态/时序：spawn 子进程 + 120s 硬超时兜底（probe 实测 <2s；超时视为
@@ -87,12 +87,10 @@ describe('T007 真实运行链：coder 身份装配（提示词 + 工具未退�
       const mainTools = main.tools; // 数组（保留顺序供 filter）
       const mainToolSet = new Set(mainTools);
 
-      // main 独有的交互/面板/MCP 工具：coder（无人值守）必须没有
-      const mainOnlyTools = mainTools.filter((name) => !coderTools.has(name));
-      assert.ok(mainOnlyTools.length > 0, '两侧工具集存在真实差异');
-      for (const name of ['ask_user_choice', 'ui_surface_upsert', 'ui_surface_get', 'ui_surface_list', 'ui_surface_close']) {
-        assert.ok(mainToolSet.has(name), `main 应有交互工具 ${name}（fixture 前提）`);
-        assert.ok(!coderTools.has(name), `coder 不得装配 main 交互工具 ${name}（无人值守场景会永久 pending）`);
+      assert.ok(mainToolSet.has('ask_user_choice'), 'main 保留真实用户选择入口');
+      assert.ok(!coderTools.has('ask_user_choice'), 'coder 无人值守，不等待用户选择');
+      for (const toolNames of [mainTools, coder.tools]) {
+        assert.deepEqual(toolNames.filter((name) => name.startsWith('ui_surface_')), [], '旧交互页面工具已下线');
       }
       // MCP：coder 刻意不挂 MCPFeature（无人值守），无论环境如何都成立。
       // main 侧挂载 MCPFeature，但 mcp_* 工具需真实 MCP server 配置才注册，

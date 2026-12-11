@@ -1,8 +1,9 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { parseRichSpec } from '../public/src/react-panels/rich-ui/core/schema.ts';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const dataRoot = mkdtempSync(join(tmpdir(), 'claw-static-assembly-'));
 process.env.AGENTDEV_DATA_DIR = dataRoot;
@@ -63,6 +64,52 @@ describe('静态装配清单：真实装配与清单一致', () => {
         shell.getBgRegistry()?.dispose();
         await shell.onDestroy();
       }
+    }
+  });
+
+  it('编程小助手只装配对话内 Rich UI，保留用于实际确认的选择工具', () => {
+    const agent = agentOf(mainModule.default);
+    assert.ok(agent.features.has('rich-ui'));
+    assert.ok(!agent.features.has('generative-ui-surface'));
+    assert.ok(agent.features.get('user-input').getTools().some((tool) => tool.name === 'ask_user_choice'));
+    assert.ok(!agentOf(coderModule.default).features.has('rich-ui'));
+  });
+
+  it('首轮向模型公布 Rich UI 策略和技能；只有激活后才加载可渲染示例', async (t) => {
+    const requests = [];
+    const agent = new mainModule.default({
+      workspaceDir: dataRoot,
+      llm: {
+        modelName: 'rich-ui-test',
+        async chat(messages, tools) {
+          requests.push({ messages: structuredClone(messages), names: tools.map((tool) => tool.name) });
+          return requests.length === 1
+            ? { content: '', stopReason: 'tool_calls', toolCalls: [{ id: 'rich-ui-test', name: 'invoke_skill', arguments: { skill: 'rich-ui' } }] }
+            : { content: '试算说明', stopReason: 'stop' };
+        },
+      },
+    });
+    // 不探测外部服务或播放音频；真实提示词装配、工具调用和技能发现都保留。
+    for (const name of ['mcp', 'websearch', 'audio-feedback', 'claw-dispatch']) agent.removeFeature(name);
+    t.after(() => agent.dispose());
+    await agent.onCall('做一个可调构建次数的费用计算器');
+    assert.equal(requests.length, 2);
+    const system = requests[0].messages.filter((message) => message.role === 'system')
+      .map((message) => message.content).join('\n');
+    assert.match(system, /对话内 Rich UI/);
+    assert.match(system, /\*\*rich-ui\*\*/);
+    assert.doesNotMatch(system, /ui_surface_|```rich-ui/);
+    assert.ok(requests[0].names.includes('ask_user_choice'));
+    assert.ok(!requests[0].names.some((name) => name.startsWith('ui_surface_') || name === 'rich_ui_validate'));
+    const toolResult = requests[1].messages.find((message) => message.role === 'tool');
+    const skill = JSON.parse(toolResult.content);
+    assert.equal(skill.success, true);
+    const runtimeSkillDir = join(dirname(agent.features.get('rich-ui').source), 'skills', 'rich-ui');
+    const reference = readFileSync(join(runtimeSkillDir, 'references/components.md'), 'utf8');
+    for (const [document, count] of [[skill.result, 2], [reference, 1]]) {
+      const examples = [...document.matchAll(/```rich-ui\r?\n([\s\S]+?)\r?\n```/g)];
+      assert.equal(examples.length, count);
+      for (const [, json] of examples) parseRichSpec(JSON.parse(json));
     }
   });
 

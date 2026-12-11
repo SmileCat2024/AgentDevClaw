@@ -641,6 +641,10 @@ async function runRichUiScenario(browser, url) {
     await page.goto(`${url}/?sse=0`);
     await page.waitForFunction(() => document.querySelector('[data-agent-id="rt-a1"]')?.dataset.threadId);
     const initial = await openConversation(page, 'a1');
+    await page.locator('.rail-button[data-panel="plan"]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('.rail-button[data-panel="genui"]').count(), 0, 'retired panel has no rail button');
+    assert.equal(await page.evaluate(() => Boolean(window.ClawPanels.get('genui'))), false,
+      'retired panel is absent from the registry used by rail customization');
     assert.ok(initial.gap <= 1, fmt(initial));
     const reading = (await scrollUp(page, 2600)).final;
     assert.ok(reading.gap > 100, fmt(reading));

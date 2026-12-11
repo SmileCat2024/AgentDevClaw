@@ -25,6 +25,7 @@
     "./agent-studio/test/**/*.ts",
     "./claw-help/src/**/*.ts",
     "./claw-help/test/**/*.ts",
+    "./rich-ui/src/**/*.ts",
     "./dispatch/src/**/*.ts",
     "./dispatch/test/**/*.ts",
     "./conversation-export/src/**/*.ts",
