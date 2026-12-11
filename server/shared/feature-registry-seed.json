@@ -18,7 +18,7 @@
     { "name": "context-rotation-trigger", "displayName": { "zh": "上下文轮换触发器", "en": "Context Rotation Trigger" }, "type": "governance", "capabilities": ["policy"], "provenance": "local" },
     { "name": "claw-dispatch", "displayName": { "zh": "Claw 调度桥接", "en": "Claw Dispatch" }, "type": "system", "capabilities": [], "provenance": "local" },
     { "name": "generative-ui-surface", "displayName": { "zh": "交互面板", "en": "Interactive Panel" }, "type": "interface", "capabilities": ["tools"], "provenance": "local" },
-    { "name": "rich-ui", "displayName": { "zh": "对话内 Rich UI", "en": "Inline Rich UI" }, "type": "interface", "capabilities": ["skills"], "provenance": "local" },
+    { "name": "rich-ui", "displayName": { "zh": "富文本UI", "en": "Inline Rich UI" }, "type": "interface", "capabilities": ["skills"], "provenance": "local" },
     { "name": "claw-coder-dispatch", "displayName": { "zh": "Coder 代理调度", "en": "Coder Agent Dispatch" }, "type": "system", "capabilities": ["tools"], "provenance": "local" },
     { "name": "github", "displayName": { "zh": "GitHub", "en": "GitHub" }, "type": "ability", "capabilities": ["tools"], "provenance": "local" },
     { "name": "session-reference", "displayName": { "zh": "会话引用", "en": "Session Reference" }, "type": "ability", "capabilities": ["tools"], "provenance": "local" },

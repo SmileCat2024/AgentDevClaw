@@ -531,7 +531,7 @@ async function reloadRuntimeForSessionSwitch(runtimeId) {
 
 ### 正文内的 Rich UI 代码块
 
-编程小助手通过 `rich-ui` Feature 发布按需技能；Feature 不注册工具或面板。组件由聊天渲染器消费，不依赖会话在线或旧「交互页面」模块。旧 `generative-ui` 实现保留，不进入编程小助手的装配或生产前端入口。
+编程小助手通过 `rich-ui` Feature 发布按需技能；Feature 不注册工具或面板。组件由聊天渲染器消费，不依赖会话在线或旧「交互页面」模块。旧 `generative-ui` 实现保留，不进入编程小助手的装配或生产前端入口。右栏文件面板和旧面板共用的页签基样由 `public/styles/surface-tabs.css` 提供，主页面独立加载，不依赖旧面板样式表。
 
 助手正文可把已闭合的 `rich-ui` Markdown 代码块交给声明式组件渲染器。原始 Markdown 保持不变；未闭合、JSON 无效或渲染模块加载失败时显示普通代码块。用户消息和通用 Markdown 不启用这个渲染入口。
 

@@ -26,9 +26,20 @@ const workspace = {
   active_workspace_session_id: 's1', active_workspace_agent_name: 'Programming Helper',
   sidebarSessionsPolicy: 'visible', sessionOps: true, message_count: 2,
 };
+const tableSpec = {
+  version: 1,
+  nodes: [{
+    type: 'table', caption: '发布前检查 · 演示数据', sortable: true, filterable: true,
+    columns: [{ key: 'module', label: '模块' }, { key: 'status', label: '状态' }],
+    rows: [{ module: '文件面板', status: '待复核' }, { module: '对话渲染', status: '已通过' }],
+  }],
+};
 const messages = [
   { role: 'user', content: 'Show a file' },
-  { role: 'assistant', content: '[Preview example](./example.js) · [Go to line 80](./example.js#L80)' },
+  { role: 'assistant', content: [
+    '[Preview example](./example.js) · [Go to line 80](./example.js#L80)',
+    '```rich-ui\n' + JSON.stringify(tableSpec) + '\n```',
+  ].join('\n\n') },
 ];
 const filePath = 'D:/fixture with spaces/源/example.js';
 const entry = { path: 'example.js', absolutePath: filePath, name: 'example.js', kind: 'file', supported: true };
@@ -141,6 +152,52 @@ try {
   });
   assert.deepEqual(reads, [{ agentId: 'programming-helper', sessionId: 's1', path: 'example.js' }]);
   console.log('Cold open: one Markdown click opens the panel and reads the requested file once');
+
+  // Check actual styles in the booted page, not just the presence of tab buttons.
+  // The file panel must still be styled without the retired interaction panel.
+  assert.equal(await page.locator('link[href$="/generative-ui.css"]').count(), 0);
+  const richBlock = chat.locator('claw-rich-ui').filter({ visible: true }).last();
+  const table = richBlock.getByRole('table', { name: tableSpec.nodes[0].caption });
+  const search = richBlock.locator('input[type="search"]');
+  const fileTab = panel.getByRole('tab', { name: 'example.js', exact: true });
+  const styleFailures = [];
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => { document.body.dataset.theme = theme; }, theme);
+    await search.fill('待复核');
+    await table.locator('tbody tr').filter({ hasText: '对话渲染' }).waitFor({ state: 'detached' });
+    assert.match(await table.locator('tbody').innerText(), /文件面板/);
+    const filter = await search.evaluate(el => ({
+      focused: el.matches(':focus-visible'),
+      outline: getComputedStyle(el).outlineStyle,
+      wrapperShadow: getComputedStyle(el.parentElement).boxShadow,
+    }));
+    if (!filter.focused || filter.outline !== 'none' || filter.wrapperShadow === 'none') {
+      styleFailures.push(`${theme}: search must show only the outer focus ring: ${JSON.stringify(filter)}`);
+    }
+    const caption = await table.locator('caption').evaluate(el => ({
+      top: parseFloat(getComputedStyle(el).paddingTop),
+      bottom: parseFloat(getComputedStyle(el).paddingBottom),
+    }));
+    if (caption.bottom < 8 || caption.bottom !== caption.top) {
+      styleFailures.push(`${theme}: caption needs balanced vertical spacing: ${JSON.stringify(caption)}`);
+    }
+    const tab = await fileTab.evaluate(el => {
+      const item = el.parentElement;
+      const close = item.querySelector('button[aria-label]');
+      const style = getComputedStyle(item);
+      return {
+        selected: el.getAttribute('aria-selected'), display: style.display, radius: style.borderTopLeftRadius,
+        close: close && getComputedStyle(close).display,
+      };
+    });
+    // A flex item with display:inline-grid is blockified to grid in Chromium.
+    if (tab.selected !== 'true' || tab.display !== 'flex' || parseFloat(tab.radius) === 0 || tab.close !== 'grid') {
+      styleFailures.push(`${theme}: selected file tab must retain its layout, shape and close control: ${JSON.stringify(tab)}`);
+    }
+    await search.clear();
+  }
+  assert.deepEqual(styleFailures, []);
+  console.log('Rich UI + file panel: one filter focus ring, balanced caption spacing, and styled file tabs in both themes');
 
   content = 'const previewVersion = 2;';
   await panel.getByRole('tab', { name: '文件树' }).click();

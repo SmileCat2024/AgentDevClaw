@@ -1,5 +1,5 @@
 /* 文件面板样式（DSH 式）。
-   页签条本体复用全局 gen-ui-surface-tabs 体系，此处只做 wf 域内的覆盖与补充：
+   页签条本体复用宿主 surface-tabs.css，此处只做 wf 域内的覆盖与补充：
    非激活页签给可见轮廓（用户反馈：默认态太"无界"）、divider 带可视分隔线、
    文件类型图标配色取自 DSH design-platform 的静态 token 值。 */
 

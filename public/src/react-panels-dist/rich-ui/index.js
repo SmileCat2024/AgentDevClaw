@@ -7678,10 +7678,13 @@ body[data-ds-dark-theme] .rich-ui {
   min-width: 0;
   border: 0;
   background: transparent;
-  outline: none;
   padding: 7px 0;
   font-size: 12.5px;
   color: var(--ru-ink);
+}
+/* Focus belongs to the composite search field, not its inner input. */
+.ru-table-filter input:focus-visible {
+  outline: none;
 }
 .ru-table-filter svg {
   flex-shrink: 0;
@@ -7718,7 +7721,7 @@ body[data-ds-dark-theme] .rich-ui {
 .rich-ui caption {
   caption-side: top;
   text-align: left;
-  padding: 10px 14px 0;
+  padding: 10px 14px;
   font-size: 12px;
   color: var(--ru-muted);
 }

@@ -1,0 +1,128 @@
+/* Shared page tabs: workspace files and the legacy interaction panel. */
+.gen-ui-surface-tabs {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 0;
+  margin-bottom: 0;
+  padding: 0 4px;
+  /* Page tabs must never be a scroll container. Titles shrink and ellipsize;
+     tabs that no longer fit continue on the next row. */
+  overflow: visible;
+  border: 0;
+  border-bottom: 1px solid var(--border-color, rgba(255,255,255,0.1));
+  border-radius: 0;
+  background: transparent;
+}
+
+.gen-ui-surface-tab-item {
+  position: relative;
+  display: flex;
+  height: 38px;
+  min-width: min(104px, 100%);
+  max-width: 176px;
+  flex: 1 1 140px;
+  align-items: center;
+  margin: 0 1px -1px;
+  padding: 0 6px 0 12px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-bottom-color: transparent;
+  border-radius: 9px 9px 0 0;
+  background: transparent;
+  color: var(--text-secondary, #667085);
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.gen-ui-surface-tab-item:hover {
+  background: #171719;
+  color: var(--text-primary, #1f2329);
+}
+
+.gen-ui-surface-tab-item.is-active {
+  z-index: 1;
+  border-color: #303034;
+  border-bottom-color: var(--panel-bg, #111114);
+  background: #1c1c1f;
+  color: var(--text-primary, #1f2329);
+  box-shadow: 0 -1px 6px rgba(0,0,0,0.12);
+}
+
+body[data-theme="light"] .gen-ui-surface-tab-item.is-active {
+  border-color: #dbdbde;
+  border-bottom-color: var(--panel-bg, #f4f4f6);
+  background: #f7f7f8;
+  box-shadow: 0 -1px 5px rgba(0,0,0,0.04);
+}
+
+body[data-theme="light"] .gen-ui-surface-tab-item:hover {
+  background: #ededee;
+}
+
+.gen-ui-surface-tab {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 160ms ease;
+}
+
+.gen-ui-surface-tab-item.is-active .gen-ui-surface-tab {
+  color: var(--text-primary, #1f2329);
+  font-weight: 600;
+}
+
+.gen-ui-surface-tab-close {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  place-items: center;
+  margin-left: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted, #98a2b3);
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 300;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: background 160ms ease, color 160ms ease, opacity 160ms ease;
+}
+
+.gen-ui-surface-tab-item:hover .gen-ui-surface-tab-close,
+.gen-ui-surface-tab-item.is-active .gen-ui-surface-tab-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.gen-ui-surface-tab-close:hover {
+  background: rgba(229, 62, 62, 0.1);
+  color: var(--danger, #d9363e);
+}
+
+.gen-ui-surface-tab:focus-visible,
+.gen-ui-surface-tab-close:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #6391ff) 22%, transparent);
+}
+
+@media (max-width: 520px) {
+  .gen-ui-surface-tabs { padding-right: 4px; padding-left: 4px; }
+  .gen-ui-surface-tab-item { min-width: min(84px, 100%); max-width: 136px; }
+}
