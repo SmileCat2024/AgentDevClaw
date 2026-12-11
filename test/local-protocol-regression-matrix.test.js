@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Writable } from 'node:stream';
 
 import { createAgentLoader } from '../public/src/modules/agent-loader.js';
 import { proxyToViewer } from '../server/shared/proxy.js';
@@ -41,20 +42,24 @@ test('runtime request matrix keeps two explicit runtime/session targets isolated
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), init });
-    return response({ ok: true });
+    return Response.json({ target: new URL(url).searchParams.get('sessionId') });
   };
 
-  const results = [];
-  const makeRes = () => ({
-    statusCode: null,
-    body: null,
-    status(code) { this.statusCode = code; return this; },
-    setHeader() {},
-    end(body) { this.body = body; },
-  });
+  const makeRes = () => {
+    const chunks = [];
+    const res = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } });
+    res.status = code => { res.statusCode = code; return res; };
+    res.setHeader = () => {};
+    res.readBody = () => JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return res;
+  };
   try {
-    results.push(await proxyToViewer(proxyRequest('runtime-a', 'session-a'), makeRes()));
-    results.push(await proxyToViewer(proxyRequest('runtime-b', 'session-b'), makeRes()));
+    const left = makeRes();
+    const right = makeRes();
+    await proxyToViewer(proxyRequest('runtime-a', 'session-a'), left);
+    await proxyToViewer(proxyRequest('runtime-b', 'session-b'), right);
+    assert.deepEqual(left.readBody(), { target: 'session-a' });
+    assert.deepEqual(right.readBody(), { target: 'session-b' });
 
     assert.equal(calls.length, 2);
     assert.equal(calls[0].url, 'http://127.0.0.1:2026/api/agents/runtime-a/message-sync?sessionId=session-a');
@@ -68,7 +73,6 @@ test('runtime request matrix keeps two explicit runtime/session targets isolated
       await proxyToViewer(target, resourceRes);
       assert.equal(calls.at(-1).url, `http://127.0.0.1:2026/api/agents/runtime-b/${resource}?sessionId=session-b`);
     }
-    assert.deepEqual(results, [undefined, undefined]);
   } finally {
     globalThis.fetch = originalFetch;
   }
