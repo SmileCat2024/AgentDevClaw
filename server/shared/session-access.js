@@ -147,6 +147,7 @@ function getSessionStatements(db) {
       getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
       setMeta: db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)'),
       listRecords: db.prepare('SELECT record FROM sessions ORDER BY position'),
+      getRecordById: db.prepare('SELECT record FROM sessions WHERE id = ?'),
       clearSessions: db.prepare('DELETE FROM sessions'),
       insertSession: db.prepare(`INSERT INTO sessions (
         id, position, record, updated_at, archived, project_id,
@@ -1299,6 +1300,15 @@ export function normalizeSessionMetadata(raw = {}) {
   return Object.fromEntries(
     Object.entries(metadata).filter(([, value]) => (Array.isArray(value) ? value.length > 0 : value === 0 || Boolean(value))),
   );
+}
+
+// UI routes address the exact stored session ID (unlike runtime startup, which
+// accepts aliases for legacy IDs). Do not materialize the workspace index.
+export function readSessionRecordById(agentId, sessionId) {
+  const db = ensureSessionDb(agentId);
+  if (!db) return null;
+  const row = getSessionStatements(db).getRecordById.get(sessionId);
+  return row ? JSON.parse(row.record) : null;
 }
 
 // Local runtime and the container's host route both need a single record.

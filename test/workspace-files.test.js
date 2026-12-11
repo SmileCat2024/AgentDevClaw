@@ -1,11 +1,20 @@
 import { listenHttp } from '../local-features/http-test-listener.mjs';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
+import { get } from 'node:http';
 import express from 'express';
-import { createWorkspaceFileService, setupWorkspaceFileRoutes } from '../server/routes/workspace-files.js';
+
+const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-workspace-files-index-'));
+process.env.AGENTDEV_DATA_DIR = dataDir;
+const { createWorkspaceFileService, setupWorkspaceFileRoutes } = await import('../server/routes/workspace-files.js');
+const { closeAllSessionDbs, writeSessionIndex } = await import('../server/shared/session-access.js');
+after(async () => {
+  closeAllSessionDbs();
+  await fs.rm(dataDir, { recursive: true, force: true });
+});
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-workspace-files-'));
@@ -62,20 +71,25 @@ function response() {
 
 test('HTTP routes parse session identity and return the authorized directory listing', async t => {
   const { root } = await fixture(t);
+  await writeSessionIndex('programming-helper', { sessions: [
+    { id: 'session.1', openDirectory: root },
+    { id: 'session-1', openDirectory: root, archived: true },
+  ] });
   const app = express();
-  setupWorkspaceFileRoutes(app, { resolveRoot: async (agentId, sessionId) => {
-    assert.equal(agentId, 'programming-helper');
-    assert.equal(sessionId, 'session-1');
-    return { root };
-  } });
+  setupWorkspaceFileRoutes(app, { requireAgentLight: async agentId => ({ id: agentId }) });
   const server = await listenHttp(app);
   t.after(() => new Promise(resolve => server.close(resolve)));
 
   const { port } = server.address();
-  const request = (action, filePath) => fetch(`http://127.0.0.1:${port}/protoclaw/workspace-files/${action}`, {
+  const request = (action, filePath, sessionId = 'session.1') => fetch(`http://127.0.0.1:${port}/protoclaw/workspace-files/${action}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ agentId: 'programming-helper', sessionId: 'session-1', path: filePath }),
+    body: JSON.stringify({ agentId: 'programming-helper', sessionId, path: filePath }),
   });
+  for (const id of ['session-1', 'session--1']) {
+    const denied = await request('read', 'src/main.js', id);
+    assert.equal(denied.status, 404);
+    assert.deepEqual(await denied.json(), { error: 'session_not_found' });
+  }
   const listing = await request('list', '');
   assert.equal(listing.status, 200);
   assert.deepEqual((await listing.json()).entries.map(entry => entry.name), [
@@ -193,10 +207,17 @@ test('reads csv and html as text and pdf/video/audio as raw-url handshake', asyn
   }
 });
 
-test('raw endpoint streams media bytes with fixed content type and rejects non-media kinds', async t => {
+test('raw endpoint streams media bytes without buffering whole files and rejects non-media kinds', async t => {
   const { root } = await fixture(t);
   const app = express();
-  setupWorkspaceFileRoutes(app, { resolveRoot: async () => ({ root }) });
+  const service = createWorkspaceFileService({
+    resolveRoot: async () => ({ root }),
+    fsApi: {
+      ...fs,
+      readFile() { assert.fail('binary preview must not buffer the whole file'); },
+    },
+  });
+  app.get('/protoclaw/workspace-files/raw', (req, res) => service.raw(req.query, res));
   const server = await listenHttp(app);
   t.after(() => new Promise(resolve => server.close(resolve)));
 
@@ -224,6 +245,52 @@ test('raw endpoint streams media bytes with fixed content type and rejects non-m
   const xls = await fetch(`http://127.0.0.1:${port}/protoclaw/workspace-files/raw?${xlsParams}`);
   assert.equal(xls.status, 200);
   assert.equal(xls.headers.get('content-type'), 'application/vnd.ms-excel');
+});
+
+test('closing a preview response releases its file without draining it', { timeout: 2000 }, async t => {
+  const { root } = await fixture(t);
+  const previewPath = path.join(root, 'large.pdf');
+  const fixtureFile = await fs.open(previewPath, 'w');
+  try { await fixtureFile.truncate(32 * 1024 * 1024); }
+  finally { await fixtureFile.close(); }
+  const closed = Promise.withResolvers();
+  let bytesRead = 0;
+  const service = createWorkspaceFileService({
+    resolveRoot: async () => ({ root }),
+    fsApi: {
+      ...fs,
+      async open(...args) {
+        const file = await fs.open(...args);
+        return {
+          stat: () => file.stat(),
+          createReadStream(options) {
+            const stream = file.createReadStream(options);
+            stream.on('data', chunk => { bytesRead += chunk.length; });
+            return stream;
+          },
+          async close() { await file.close(); closed.resolve(); },
+        };
+      },
+    },
+  });
+  const app = express();
+  app.get('/raw', (req, res) => service.raw(req.query, res));
+  const server = await listenHttp(app);
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const params = new URLSearchParams({ agentId: 'programming-helper', sessionId: 'session-1', path: 'large.pdf' });
+  const request = get(`http://127.0.0.1:${server.address().port}/raw?${params}`);
+  t.after(() => { request.destroy(); });
+  const response = await new Promise((resolve, reject) => {
+    request.once('response', resolve);
+    request.once('error', reject);
+  });
+  assert.equal(response.statusCode, 200);
+  await new Promise((resolve, reject) => {
+    response.once('error', reject);
+    response.once('data', () => { response.destroy(); resolve(); });
+  });
+  await closed.promise;
+  assert.ok(bytesRead > 0 && bytesRead < 32 * 1024 * 1024, `read ${bytesRead} bytes`);
 });
 
 test('office-pdf endpoint converts doc/ppt/pptx through the injected converter', async t => {
@@ -286,10 +353,15 @@ test('rejects traversal while allowing local absolute files only through read-ca
   const mediaPath = path.join(externalDirectory, 'outside.pdf');
   const mediaBytes = Buffer.from('%PDF outside');
   await fs.writeFile(mediaPath, mediaBytes);
-  const rawAbsolute = response();
-  await service.raw({ agentId: 'programming-helper', sessionId: 'session-1', path: mediaPath }, rawAbsolute);
-  assert.deepEqual(rawAbsolute.body, mediaBytes);
-  assert.equal(rawAbsolute.headers['Content-Type'], 'application/pdf');
+  const app = express();
+  setupWorkspaceFileRoutes(app, { resolveRoot: async () => ({ root }) });
+  const server = await listenHttp(app);
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const params = new URLSearchParams({ agentId: 'programming-helper', sessionId: 'session-1', path: mediaPath });
+  const rawAbsolute = await fetch(`http://127.0.0.1:${server.address().port}/protoclaw/workspace-files/raw?${params}`);
+  assert.equal(rawAbsolute.status, 200);
+  assert.equal(rawAbsolute.headers.get('content-type'), 'application/pdf');
+  assert.deepEqual(Buffer.from(await rawAbsolute.arrayBuffer()), mediaBytes);
   const officePath = path.join(externalDirectory, 'outside.doc');
   await fs.writeFile(officePath, Buffer.from('office document'));
   const converter = fakeConverter();
@@ -308,16 +380,21 @@ test('rejects traversal while allowing local absolute files only through read-ca
     assert.equal(rejected.statusCode, 400, rejectedPath);
     assert.equal(rejected.body.error, 'invalid_path', rejectedPath);
   }
-  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'claw-outside-'));
-  t.after(() => fs.rm(outside, { recursive: true, force: true }));
-  await fs.writeFile(path.join(outside, 'secret.txt'), 'private');
-  try {
-    await fs.symlink(outside, path.join(root, 'escape'), 'dir');
-  } catch (error) {
-    if (error.code === 'EPERM' || error.code === 'EACCES') return t.skip('symlink creation requires elevated Windows permissions');
-    throw error;
-  }
-  const res = response();
-  await service.list({ agentId: 'programming-helper', sessionId: 'session-1', path: 'escape' }, res);
-  assert.equal(res.statusCode, 403);
+  await t.test('symbolic links cannot expose another directory', async t => {
+    const link = path.join(root, 'escape');
+    try {
+      await fs.symlink(externalDirectory, link, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      if (error.code === 'EPERM' || error.code === 'EACCES') return t.skip('link creation is not permitted');
+      throw error;
+    }
+    try {
+      const res = response();
+      await service.list({ agentId: 'programming-helper', sessionId: 'session-1', path: 'escape' }, res);
+      assert.equal(res.statusCode, 403);
+      assert.equal(res.body.error, 'symlink_not_allowed');
+    } finally {
+      await fs.unlink(link);
+    }
+  });
 });

@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { json as jsonBody } from 'express';
 import { promises as fs } from 'node:fs';
-import { readSessionIndexShared } from '../shared/session-access.js';
+import { pipeline } from 'node:stream/promises';
+import { readSessionRecordById } from '../shared/session-access.js';
 import { resolveSessionRuntimeDirectory } from '../shared/session-project.js';
 import { cleanSessionText } from '../shared/string-helpers.js';
 import { sharedOfficeConverter } from '../shared/office-converter.js';
@@ -117,8 +118,7 @@ async function resolveSessionRoot(agentId, sessionId, requireAgentLight) {
   if (agentId !== 'programming-helper') return { error: 'unsupported_workspace' };
   const agent = await requireAgentLight(agentId);
   if (!agent) return { error: 'agent_not_found' };
-  const index = await readSessionIndexShared(agentId);
-  const record = index.sessions.find(item => item.id === sessionId);
+  const record = readSessionRecordById(agentId, sessionId);
   if (!record || record.archived) return { error: 'session_not_found' };
   let directory;
   try {
@@ -322,34 +322,39 @@ export function createWorkspaceFileService({
       }, { allowAbsolute: true });
     },
     async raw(body, res) {
-      // pdf / video / audio 的同源字节流端点：iframe 与 <video>/<audio> 的 src
-      // 直连此 URL（同源满足页面 CSP）。仅放行媒体类 kind，文本/图片仍走 read()。
+      // 预览使用同源字节流；文本和图片仍走 read()。HTTP 背压和客户端关闭
+      // 经 pipeline 传给文件流，不在主进程为每个并发预览留一份完整正文。
       return withTarget(body, res, async (_root, target) => {
-        let stat;
-        try { stat = await fsApi.stat(target.absolutePath); }
-        catch (error) { return sendError(res, error.code === 'ENOENT' ? 'not_found' : 'read_failed'); }
-        if (!stat.isFile()) return sendError(res, 'not_a_file');
-        const extension = path.extname(target.absolutePath).toLowerCase();
-        const previewKind = previewKindOf(extension);
-        if (previewKind !== 'pdf' && previewKind !== 'video' && previewKind !== 'audio'
-          && previewKind !== 'docx' && previewKind !== 'xlsx') {
-          return sendError(res, 'unsupported_file_type');
-        }
-        if (stat.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
+        let file;
         try {
-          const bytes = await fsApi.readFile(target.absolutePath);
-          res.setHeader('Content-Type',
-            MEDIA_MIME_BY_EXTENSION[extension] || OFFICE_MIME_BY_EXTENSION[extension]);
+          const stat = await fsApi.stat(target.absolutePath);
+          if (!stat.isFile()) return sendError(res, 'not_a_file');
+          const extension = path.extname(target.absolutePath).toLowerCase();
+          const mimeType = MEDIA_MIME_BY_EXTENSION[extension] || OFFICE_MIME_BY_EXTENSION[extension];
+          if (!mimeType) return sendError(res, 'unsupported_file_type');
+          if (stat.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
+          if (res.destroyed) return;
+          file = await fsApi.open(target.absolutePath, 'r');
+          // 以已打开的文件为准；读取期间追加的字节不纳入本次响应。
+          const opened = await file.stat();
+          if (res.destroyed) return;
+          if (!opened.isFile()) return sendError(res, 'not_a_file');
+          if (opened.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Content-Length', opened.size);
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Content-Disposition', 'inline');
-          // 范围限定的嵌框例外：本端点就是给应用自身的 PDF 查看器 iframe 消费的，
-          // 全局 frame-ancestors 'none' 会把同源嵌框一并拒绝。仍只允许自身源
-          // （frame-ancestors 'self' / X-Frame-Options SAMEORIGIN），不放开外站。
+          // PDF 查看器只允许应用自身同源嵌框，不放开外站。
           res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
           res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-          res.end(bytes);
-        } catch {
-          sendError(res, 'read_failed');
+          if (opened.size === 0) return res.end();
+          await pipeline(file.createReadStream({ end: opened.size - 1 }), res);
+        } catch (error) {
+          if (!res.destroyed && !res.headersSent) {
+            sendError(res, error.code === 'ENOENT' ? 'not_found' : 'read_failed');
+          }
+        } finally {
+          await file?.close();
         }
       }, { allowAbsolute: true });
     },

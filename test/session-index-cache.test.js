@@ -26,6 +26,7 @@ const {
   updateSessionIndex,
   upsertSessionIndexAt,
   readSessionIndexSync,
+  readSessionRecordById,
   readRuntimeSessionRecord,
   migrateAllPrebuiltSessionIndexes,
   closeAllSessionDbs,
@@ -65,6 +66,18 @@ function writeLegacyJson(agentId, index) {
 after(() => {
   closeAllSessionDbs();
   rmSync(DATA_ROOT, { recursive: true, force: true });
+});
+
+test('界面按原始会话 ID 寻址，不将旧 ID 或其他变体映射到另一条记录', () => {
+  const agentId = 'ui-lookup-exact';
+  writeLegacyJson(agentId, { sessions: [
+    { id: 'session.old', title: '原会话' },
+    { id: 'session-old', title: '另一会话', archived: true },
+  ] });
+  assert.equal(readSessionRecordById(agentId, 'session.old')?.title, '原会话');
+  assert.equal(readSessionRecordById(agentId, 'session-old')?.title, '另一会话');
+  assert.equal(readSessionRecordById(agentId, 'session-old')?.archived, true);
+  assert.equal(readSessionRecordById(agentId, 'session--old'), null);
 });
 
 describe('runtime 会话记录查找', () => {
