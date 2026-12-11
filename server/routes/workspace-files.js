@@ -229,12 +229,15 @@ export function createWorkspaceFileService({
         const extension = path.extname(target.absolutePath).toLowerCase();
         const previewKind = previewKindOf(extension);
         if (previewKind === null) return sendError(res, 'unsupported_file_type');
+        // 读取结果统一带 absolutePath：面板的文件页签据此获得可引用的绝对路径
+        // （把页签拖到聊天框生成文件引用）。相对路径打开的页签（文件树点击）在
+        // 刷新后恢复、文件树尚未展开时，只有服务端知道它对应的根目录。
+        const sendPreview = (fields) => res.json({ path: target.relativePath, absolutePath: target.absolutePath, ...fields });
         try {
           if (previewKind === 'image') {
             if (stat.size > MAX_IMAGE_BYTES) return sendError(res, 'file_too_large');
             const bytes = await fsApi.readFile(target.absolutePath);
-            res.json({
-              path: target.relativePath,
+            sendPreview({
               kind: 'image',
               mimeType: IMAGE_MIME_BY_EXTENSION[extension],
               dataUrl: `data:${IMAGE_MIME_BY_EXTENSION[extension]};base64,${bytes.toString('base64')}`,
@@ -247,8 +250,7 @@ export function createWorkspaceFileService({
             if (stat.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
             // 轻量握手：只回报类型元数据；字节流经 GET /raw 同源 URL 输出
             // （base64 dataUrl 在页面 CSP 下无法进 iframe/video，不作传输形态）。
-            res.json({
-              path: target.relativePath,
+            sendPreview({
               kind: previewKind,
               mimeType: MEDIA_MIME_BY_EXTENSION[extension],
               size: stat.size,
@@ -259,8 +261,7 @@ export function createWorkspaceFileService({
           if (previewKind === 'docx' || previewKind === 'xlsx') {
             if (stat.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
             // 同 raw 握手模式：前端 fetch /raw 取 arrayBuffer 交给渲染库。
-            res.json({
-              path: target.relativePath,
+            sendPreview({
               kind: previewKind,
               mimeType: OFFICE_MIME_BY_EXTENSION[extension],
               size: stat.size,
@@ -273,8 +274,7 @@ export function createWorkspaceFileService({
             // 引擎缺失在握手阶段就回报：面板能直接显示安装提示，而不是先挂
             // 一个会返回 JSON 错误的 iframe。
             if (!(await officeConverter.available())) return sendError(res, 'office_engine_unavailable');
-            res.json({
-              path: target.relativePath,
+            sendPreview({
               kind: 'office-pdf',
               mimeType: 'application/pdf',
               size: stat.size,
@@ -285,7 +285,7 @@ export function createWorkspaceFileService({
           if (stat.size > MAX_FILE_BYTES) return sendError(res, 'file_too_large');
           const content = decodeTextContent(await fsApi.readFile(target.absolutePath));
           if (content === null) return sendError(res, 'binary_content');
-          res.json({ path: target.relativePath, kind: 'text', content, size: stat.size, modifiedAt: stat.mtimeMs });
+          sendPreview({ kind: 'text', content, size: stat.size, modifiedAt: stat.mtimeMs });
         } catch {
           sendError(res, 'read_failed');
         }

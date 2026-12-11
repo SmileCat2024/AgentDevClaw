@@ -124,6 +124,8 @@ test('reads text and image files by preview kind and rejects unsupported or over
   await service.read({ agentId: 'programming-helper', sessionId: 'session-1', path: 'src/main.js' }, text);
   assert.equal(text.body.kind, 'text');
   assert.match(text.body.content, /answer = 42/);
+  // 读取结果带回服务端解析的绝对路径：文件面板的页签靠它生成文件引用
+  assert.equal(text.body.absolutePath, path.join(root, 'src', 'main.js'));
   const image = response();
   await service.read({ agentId: 'programming-helper', sessionId: 'session-1', path: 'image.png' }, image);
   assert.equal(image.statusCode, 200);
@@ -154,7 +156,7 @@ test('reads text and image files by preview kind and rejects unsupported or over
 });
 
 test('reads csv and html as text and pdf/video/audio as raw-url handshake', async t => {
-  const { service } = await fixture(t);
+  const { service, root } = await fixture(t);
   const cases = [
     { path: 'data.csv', kind: 'text', expect: body => assert.match(body.content, /"two, part"/) },
     { path: 'page.html', kind: 'text', expect: body => assert.match(body.content, /doctype html/) },
@@ -185,6 +187,8 @@ test('reads csv and html as text and pdf/video/audio as raw-url handshake', asyn
     await service.read({ agentId: 'programming-helper', sessionId: 'session-1', path: item.path }, res);
     assert.equal(res.statusCode, 200, item.path);
     assert.equal(res.body.kind, item.kind, item.path);
+    // 每一种预览形态都带绝对路径（文件页签不区分文件类型，都可被拖去引用）
+    assert.equal(res.body.absolutePath, path.join(root, item.path), item.path);
     item.expect(res.body);
   }
 });
@@ -276,6 +280,7 @@ test('rejects traversal while allowing local absolute files only through read-ca
   await service.read({ agentId: 'programming-helper', sessionId: 'session-1', path: absolutePath }, absoluteRead);
   assert.equal(absoluteRead.statusCode, 200);
   assert.equal(absoluteRead.body.path, absolutePath);
+  assert.equal(absoluteRead.body.absolutePath, absolutePath);
   assert.equal(absoluteRead.body.kind, 'text');
   assert.equal(absoluteRead.body.content, 'outside workspace');
   const mediaPath = path.join(externalDirectory, 'outside.pdf');

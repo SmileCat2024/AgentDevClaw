@@ -94,7 +94,9 @@ try {
     if (pathname === '/protoclaw/workspace-files/list') return json({ ok: true, entries: [folder, entry] });
     if (pathname === '/protoclaw/workspace-files/read') {
       reads.push(route.request().postDataJSON());
-      const response = { ok: true, kind: 'text', content };
+      // 与服务端 read 响应同形（成功响应没有 ok 字段）：相对路径请求也带回
+      // 解析后的绝对路径。
+      const response = { path: 'example.js', absolutePath: filePath, kind: 'text', content };
       if (heldRead) {
         const gate = heldRead;
         heldRead = null;
@@ -326,6 +328,104 @@ try {
   await waitForContent(content);
   assert.deepEqual(reads.at(-1), { agentId: 'programming-helper', sessionId: 's1', path: filePath });
   console.log('File reference: real tree drag, removal, send without upload, and open from a reloaded transcript');
+
+  // ── 页签拖拽：真实鼠标事件走原生拖放 ──────────────────────────────
+  // 页签按住后才「拿起」（拿起后面板内分栏与拖出面板是同一条手势）。
+  const panes = panel.locator('.wf-pane-row > .wf-pane');
+  // data-tab-id 就是页签 id：对话链接打开的是绝对路径，相对链接 / 文件树打开的
+  // 是相对路径。
+  const tabItem = id => panel.locator(`.gen-ui-surface-tab-item[data-tab-id="${id}"]`);
+  const draggingItem = id => panel.locator(`.gen-ui-surface-tab-item.is-drag-source[data-tab-id="${id}"]`);
+  const center = async (locator) => {
+    const box = await locator.boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const holdDragTo = async (source, point, beforeRelease) => {
+    const from = await center(source);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.waitForFunction(() => document.querySelector('.wf-draggable-tab.is-drag-ready') !== null);
+    await page.mouse.move(from.x + 4, from.y + 2);
+    await page.mouse.move(point.x, point.y, { steps: 12 });
+    // 突发的连续移动会被 Chromium 限流合并，落在目标点的最后一步可能不派发 dragover，
+    // 鼠标随后静止就不会再有。像真实手势那样在目标点继续微动几次，目标自己才会
+    // 收到悬停（输入框据此刻画投放高亮）。
+    for (let nudge = 0; nudge < 4; nudge += 1) {
+      await page.waitForTimeout(40);
+      await page.mouse.move(point.x + (nudge % 2 ? 0 : 1), point.y + (nudge % 2 ? 1 : 0));
+    }
+    if (beforeRelease) await beforeRelease();
+    await page.mouse.up();
+  };
+  await page.evaluate(async () => {
+    const { selectEditableConversation } = await import('/src/modules/conversation-visit.js');
+    selectEditableConversation({ agentId: 'programming-helper', sessionId: 's1' });
+  });
+  assert.equal(await input.inputValue(), '', 'the composer starts empty before the tab drag');
+
+  // 面板内落点：拖到内容区下半 → 向下分栏；再拖回另一栏的页签条 → 并回单栏。
+  // 此时的文件页签由对话里的文件链接打开，页签 id 就是绝对路径。
+  assert.equal(await panes.count(), 1);
+  assert.equal(await tabItem(filePath).count(), 1);
+  const body = await panes.first().locator('.wf-pane-body').boundingBox();
+  await holdDragTo(tabItem(filePath).locator('.wf-tab-label'),
+    { x: body.x + body.width / 2, y: body.y + body.height * 0.75 },
+    () => panel.locator('.wf-dock-hint.wf-dock-bottom').waitFor({ state: 'attached' }));
+  assert.equal(await panes.count(), 2, 'dropping a tab on the lower half splits the pane downwards');
+  assert.equal(await panes.nth(1).locator('.gen-ui-surface-tab-item').count(), 1, 'the dragged tab moves to the new pane');
+  assert.equal(await panes.nth(0).locator('.gen-ui-surface-tab-item[data-tab-id="tree"]').count(), 1, 'the file tree stays in the first pane');
+  assert.equal(await tabItem(filePath).count(), 1, 'moving a tab never duplicates it');
+  await waitForContent(content);
+  await holdDragTo(tabItem(filePath).locator('.wf-tab-label'), await center(panes.nth(0).locator('.wf-tab-row')));
+  assert.equal(await panes.count(), 1, 'moving the tab back empties and removes the second pane');
+  assert.equal(await tabItem('tree').count(), 1);
+  assert.equal(await tabItem(filePath).count(), 1);
+  await waitForContent(content);
+  console.log('Tab docking: in-panel split and move-back still work with the reference payload attached');
+
+  // 面板外落点：文件页签拖到输入框卡片 → 文件引用，与文件树行拖拽同一份
+  // FILE_REF_MIME 数据。引用只是「指向文件」：页签留在面板里，路径也不以纯文本
+  // 落进输入框。
+  const dropCard = page.locator('.user-input-card.session-ref-drop-target');
+  const tabBecomesReference = async (id) => {
+    await holdDragTo(tabItem(id).locator('.wf-tab-label'), await center(input), async () => {
+      await draggingItem(id).waitFor({ state: 'attached' });
+      await dropCard.waitFor({ state: 'attached' });
+    });
+    await draggingItem(id).waitFor({ state: 'detached' });
+    await chip.waitFor();
+    assert.equal(await chip.getAttribute('title'), filePath);
+    assert.equal(await tabItem(id).count(), 1, 'dragging a tab to the composer must not remove it from the panel');
+    assert.equal(await input.inputValue(), '', 'a tab dropped on the composer becomes a reference, not raw text');
+    await chip.getByRole('button').click();
+    await chip.waitFor({ state: 'detached' });
+  };
+  // 对话里的文件链接打开的页签：页签 id 自身就是绝对路径。
+  await tabBecomesReference(filePath);
+  console.log('Tab reference: hold-drag a file tab to the composer, the tab stays and no raw text is inserted');
+
+  // 相对链接打开的页签：页签 id 是相对路径（example.js），引用用的是读取结果
+  // 带回的绝对路径（read 响应的 absolutePath）。
+  await link.click();
+  await tabItem('example.js').waitFor();
+  // 同一文件此时有两个页签（绝对路径 / 相对路径），内容相同：只认可见的那一份。
+  await panel.locator('.wf-code:visible').filter({ hasText: content }).waitFor({ state: 'visible' });
+  assert.equal(await tabItem('example.js').evaluate(el => el.classList.contains('is-active')), true,
+    'the tab opened by the link becomes the active one');
+  assert.deepEqual(reads.at(-1), { agentId: 'programming-helper', sessionId: 's1', path: 'example.js' });
+  await tabBecomesReference('example.js');
+  console.log('Tab reference: a tab opened by relative path references the absolute path returned by the read');
+
+  // 「文件树」页签不是文件：拖到输入框不产生引用，也不往输入框里落任何文本；
+  // 拖出面板不改变面板内的页签与分栏。
+  await holdDragTo(tabItem('tree').locator('.wf-tab-label'), await center(input));
+  assert.equal(await panel.locator('.gen-ui-surface-tab-item.is-drag-source').count(), 0);
+  assert.equal(await chips.count(), 0, 'the tree tab never becomes a file reference');
+  assert.equal(await input.inputValue(), '', 'dropping the tree tab inserts nothing into the composer');
+  assert.equal(await panes.count(), 1, 'dragging out of the panel leaves the pane layout untouched');
+  assert.equal(await tabItem('tree').count(), 1);
+  assert.equal(await tabItem(filePath).count(), 1);
+  assert.equal(await tabItem('example.js').count(), 1);
   assert.deepEqual(errors, []);
 } finally {
   loadGate.resolve();

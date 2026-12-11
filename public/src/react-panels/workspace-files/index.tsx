@@ -6,6 +6,10 @@
 //   向下拆分，构成倒 T 命中区；最多 2 个 pane，divider 按方向
 //   调整宽度/高度。双 pane 时整块对方 pane 是移动落区，不再拆第三栏；
 //   松开后移动页签到对方 pane（源 pane 因此变空则并回单 pane）。
+// - 文件页签的拖拽有两种落点：面板内（分栏/转移/排序，按住拿起后拖）与面板外
+//   的聊天输入框（生成文件引用，与文件树行拖拽同一份 FILE_REF_MIME 数据，
+//   页签本身留在面板里）。引用用服务端解析出的绝对路径（FileTab.absolutePath）；
+//   「文件树」页签不是文件，只参与面板内拖拽。
 // - 页签行滚轮：悬停页签条时滚轮不穿透滚动页面；该行有隐藏页签（溢出）
 //   时滚轮量转为该行横向滚动，未溢出则只拦截不动作。
 // - 非激活页签保持挂载（display:none），滚动与视图状态不丢。
@@ -37,7 +41,7 @@ import { FileTypeIcon, FolderCloseIcon, FolderOpenIcon, ZoomInIcon, ZoomOutIcon 
 import type { Identity, PanelContext, SceneContextSource } from './scene-context.js';
 import { buildSceneAddress, parseSceneAddress } from './scene-address.ts';
 import type { ReactNode } from 'react';
-import { FILE_REF_MIME } from '../../modules/file-reference-format.js';
+import { FILE_REF_MIME, normalizeFileReference } from '../../modules/file-reference-format.js';
 
 type Entry = { name: string; path: string; absolutePath?: string; kind: 'directory' | 'file'; supported?: boolean; size?: number };
 type TreeNode = { entries?: Entry[]; loading?: boolean; error?: string };
@@ -50,7 +54,7 @@ type Preview =
   | { state: 'image'; dataUrl: string; mimeType: string }
   | StreamedPreview;
 type LineNavigation = { line: number };
-type FileTab = { path: string; name: string; preview: Preview; readToken?: symbol; navigation?: LineNavigation };
+type FileTab = { path: string; name: string; preview: Preview; readToken?: symbol; navigation?: LineNavigation; absolutePath?: string };
 type Pane = { id: number; tabs: string[]; active: string }; // 页签 id：'tree' 或文件路径
 // center = 双 pane 时的落区形态：整个对方 pane 高亮，语义是移动页签而非再拆分。
 type SplitDirection = 'horizontal' | 'vertical'; // horizontal = 左右分栏，vertical = 上下分栏
@@ -927,39 +931,57 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     return identityEquals(readIdentity(current.identity ?? null), identity);
   };
 
-  // 文件内容读取（openFile 与地址恢复共用）：命中即按 kind 归一为 Preview。
-  const fetchPreviewFor = async (normalizedPath: string): Promise<Preview> => {
+  // 文件内容读取（openFile 与地址恢复共用）：命中即按 kind 归一为 Preview，
+  // 并带回服务端解析出的绝对路径（页签拖出面板生成文件引用时使用）。
+  const fetchPreviewFor = async (normalizedPath: string): Promise<{ preview: Preview; absolutePath?: string }> => {
     const response = await fetch('/protoclaw/workspace-files/read', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...identity, path: normalizedPath }),
     });
     const body = await response.json();
     if (!response.ok) throw new Error(previewErrorMessage(String(body.error || `HTTP ${response.status}`)));
+    const absolutePath = typeof body.absolutePath === 'string' ? body.absolutePath : undefined;
     if (body.kind === 'image') {
-      return { state: 'image', dataUrl: String(body.dataUrl || ''), mimeType: String(body.mimeType || '') };
+      return {
+        preview: { state: 'image', dataUrl: String(body.dataUrl || ''), mimeType: String(body.mimeType || '') },
+        absolutePath,
+      };
     }
     if (body.kind === 'office-pdf' || body.kind === 'pdf' || body.kind === 'video' || body.kind === 'audio'
       || body.kind === 'docx' || body.kind === 'xlsx') {
       const endpoint = body.kind === 'office-pdf' ? 'office-pdf' : 'raw';
-      return { state: body.kind, url: streamedPreviewUrl(endpoint, identity, normalizedPath, body.modifiedAt, body.size), mimeType: String(body.mimeType || '') };
+      return {
+        preview: {
+          state: body.kind,
+          url: streamedPreviewUrl(endpoint, identity, normalizedPath, body.modifiedAt, body.size),
+          mimeType: String(body.mimeType || ''),
+        },
+        absolutePath,
+      };
     }
-    return { state: 'text', content: String(body.content ?? '') };
+    return { preview: { state: 'text', content: String(body.content ?? '') }, absolutePath };
   };
 
   // 恢复与显式打开共用读回边界。页签被关闭、重开或再次刷新后，旧读取不得写回。
   const readFileTab = async (path: string, readToken: symbol, line?: number) => {
-    let preview: Preview;
+    let read: { preview: Preview; absolutePath?: string };
     try {
-      preview = await fetchPreviewFor(path);
+      read = await fetchPreviewFor(path);
     } catch (error) {
-      preview = { state: 'error', message: error instanceof Error ? error.message : String(error) };
+      read = { preview: { state: 'error', message: error instanceof Error ? error.message : String(error) } };
     }
     if (!identityGuarded()) return;
+    const { preview } = read;
     const navigation = line && preview.state === 'text' ? { line } : undefined;
     setFiles(current => {
       const tab = current[path];
       if (tab?.readToken !== readToken) return current;
-      return { ...current, [path]: { ...tab, preview, readToken: undefined, navigation } };
+      // 读取失败时保留页签此前已知的绝对路径（文件树条目带入 / 上次读取结果），
+      // 读不出来的页签仍然可以被引用。
+      return {
+        ...current,
+        [path]: { ...tab, preview, readToken: undefined, navigation, absolutePath: read.absolutePath || tab.absolutePath },
+      };
     });
   };
 
@@ -1074,7 +1096,12 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     const readToken = Symbol();
     setFiles(current => ({
       ...current,
-      [path]: { path, name: entry.name, preview: current[path]?.preview ?? { state: 'loading' }, readToken },
+      [path]: {
+        path, name: entry.name, preview: current[path]?.preview ?? { state: 'loading' }, readToken,
+        // 从文件树打开时条目自带绝对路径；其他来源（对话链接）由读取结果补齐，
+        // 期间保留页签此前已知的绝对路径。
+        absolutePath: entry.absolutePath || current[path]?.absolutePath,
+      },
     }));
     void readFileTab(path, readToken, line);
   };
@@ -1176,6 +1203,13 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     };
   }, []);
 
+  /** 页签拖出面板时可引用的绝对路径；「文件树」页签与路径未知的页签返回 undefined。 */
+  const tabReferencePath = (tabId: string) => {
+    if (tabId === TREE_TAB) return undefined;
+    // 以绝对路径打开的页签（对话链接）自身就是绝对路径：读取未完成或失败时也能引用。
+    return files[tabId]?.absolutePath || normalizeFileReference({ path: tabId })?.path;
+  };
+
   const onTabDragStart = (tabId: string) => (event: ReactDragEvent) => {
     if (!dragArmedRef.current) {
       event.preventDefault();
@@ -1185,7 +1219,15 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     setDragTab(tabId);
     dragStartOrigin.current = { x: event.clientX, y: event.clientY };
     event.dataTransfer.setData('text/plain', tabId);
-    event.dataTransfer.effectAllowed = 'move';
+    const referencePath = tabReferencePath(tabId);
+    if (referencePath) {
+      // 与文件树行拖拽同一份引用数据，聊天输入框按同一落点逻辑生成文件引用。
+      event.dataTransfer.setData(FILE_REF_MIME, JSON.stringify({ path: referencePath }));
+      // 面板内落点（分栏/排序）用 move，聊天输入框用 copy，两者都要放行。
+      event.dataTransfer.effectAllowed = 'copyMove';
+    } else {
+      event.dataTransfer.effectAllowed = 'move';
+    }
   };
 
   const moveTabToPosition = (targetPaneId: number, targetTabId: string, after: boolean) => {
