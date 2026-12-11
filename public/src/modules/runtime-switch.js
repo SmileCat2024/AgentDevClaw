@@ -79,8 +79,15 @@ export function createRuntimeSwitch(host) {
         : (host.isRemote(newAgentId) || host.isRemote(runtimeId))
           && host.remote()?.isRemoteWriteEnabled?.(newAgentId) !== true;
       if (host.browseOnly()) state.readOnlyMode = true;
-      const visit = selectEditableConversation({ agentId: hostId, sessionId, readOnly: state.readOnlyMode,
-        threadId: options.threadId ?? host.threadForSession?.(hostId, sessionId)?.threadId });
+      const currentVisit = readConversationVisit();
+      const threadId = options.threadId ?? host.threadForSession?.(hostId, sessionId)?.threadId;
+      // The create/open receipt may have already opened this exact target. A
+      // runtime arriving for it is not a second visit (even to the same key).
+      const continuesVisit = options.continueVisit && !state.readOnlyMode && currentVisit?.agentId === hostId
+        && (threadId ? currentVisit.threadId === threadId && currentVisit.initialSessionId === sessionId
+          : currentVisit.kind === 'session' && currentVisit.sessionId === sessionId);
+      const visit = continuesVisit ? currentVisit
+        : selectEditableConversation({ agentId: hostId, sessionId, readOnly: state.readOnlyMode, threadId });
       host.updateThreadIndicators();
       host.resetSurface();
       // 没有可编辑对话的运行时保留原语义（进入即重置过程显隐）；可编辑对话的显隐

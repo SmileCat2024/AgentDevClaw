@@ -10,6 +10,7 @@ for (const isThread of [false, true]) {
       runtime_session_id: 'runtime-a', active_workspace_session_id: 'session-a' };
     const thread = { threadId: 'wt-a', agentId: host.id, headSessionId: 'session-a',
       sessionIds: ['session-a'], status: 'open' };
+    host.sidebar_threads = isThread ? [thread] : [];
     const navigations = [];
     await withThreadCaseEnv({
       label: 'conversation-visit',

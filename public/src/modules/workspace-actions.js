@@ -1284,7 +1284,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           void navigateToSessionMutationTarget(activeAgent.id, {
             targetSessionId,
             operationId: sidebarOperation.operationId,
-          }, navigationSourceRuntimeId).then((navigated) => {
+          }, navigationSourceRuntimeId, { threadId, continueVisit: true }).then((navigated) => {
             // Settle unconditionally: the operation is a data-mutation state,
             // not a view state. Leaving it pending after a failed startup (or
             // after the user navigated away) would pin a stale placeholder.

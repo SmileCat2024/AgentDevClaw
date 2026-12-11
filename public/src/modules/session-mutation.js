@@ -121,7 +121,7 @@ function reconcileArchivedSourceRuntime(agentId, sessionId, sourceRuntimeId = ''
   })();
 }
 
-async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId) {
+async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId, options) {
   const targetSessionId = String(result?.targetSessionId || '').trim();
   if (!agentId || !targetSessionId || (sourceRuntimeId && currentRuntimeAgentId !== sourceRuntimeId)) {
     return false;
@@ -146,7 +146,7 @@ async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId)
 
   window.setPreferredUnitMode('chat', connectedTarget);
   beginChatLoadingSession();
-  return (await requestSwitch(targetRuntimeId, 'session-mutation-target')).switched;
+  return (await requestSwitch(targetRuntimeId, 'session-mutation-target', options)).switched;
 }
 
 function markSessionArchivedForMutation(agentId, sessionId, kind = 'summary') {

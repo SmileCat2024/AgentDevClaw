@@ -47,6 +47,7 @@
 - [消息同步的版本正确性与断线恢复实验](investigations/2026-12-02-message-sync-contract.md) — 跨版本增量、并发交错、漏通知与上游发布恢复
 - [对话运行状态：性质、TLA+ 模型与代码反例](investigations/2026-12-02-runtime-status-contract.md) — 执行事实、停止归属、旧状态隔离与两段链路恢复
 - [手动停止：统一取消截点、消费确认与恢复](investigations/2026-12-02-stop-admission-contract.md) — 跨队列取消与快照恢复反例、TLA+ 模型及实施验收
+- [对话打开时的身份：竞态反例与回归验证](investigations/2026-12-11-conversation-entry-identity.md) — 线程列表后到时的草稿与引用归属、TLA+ 对照和浏览器复跑
 - [Coder ACP 排障](reference/coder-acp-troubleshooting.md)
 
 ## 工单与发布历史

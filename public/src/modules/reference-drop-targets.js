@@ -93,8 +93,7 @@ export function sidebarItemFromEvent(event) {
 
 /**
  * 侧栏条目的会话身份（条目 data-agent-id 是 runtimeId，寻址用二元组）。
- * threadId 只在条目自带时非空；运行中条目通常不带，由使用方按会话查线程
- * 索引（见 sidebarItemReferenceKey）。
+ * threadId 由同帧侧栏投影提供；独立会话不携带线程身份。
  */
 export function sidebarItemIdentity(item) {
   return {
@@ -112,8 +111,8 @@ export function sidebarItemIdentity(item) {
  *   - 编程小助手的可编辑对话 → 对话键（线程 `thread:<threadId>`，独立
  *     Session `host:<agentId>|session:<sessionId>`），与导航打开时的推导同源
  *     （editableConversationKey，ADR-0064：编辑状态属于对话，换头不变）。
- *     线程身份优先取条目 data-thread-id，缺省按会话查线程索引——与
- *     switchAgent 打开时的 threadForSession 是同一数据源
+ *     线程身份取同帧的侧栏投影；新建回执已打开但侧栏尚未刷新时，
+ *     同一初始 Session 可直接使用当前访问携带的线程身份。
  *   - 其余工作空间尚无对话访问，沿用运行时绑定的组合 key（即
  *     activeReferenceKey 在无访问时的回落格式）
  * 身份不全（缺 runtimeId / sessionId）返回空串，调用方据此拒绝投放。
@@ -123,11 +122,10 @@ export function sidebarItemReferenceKey(identity) {
   const agentId = String(identity?.agentId || '').trim();
   const sessionId = String(identity?.sessionId || '').trim();
   if (!runtimeId || !sessionId) return '';
-  // 晚绑定：getThreadForSession 是 thread-store 的桥键；静态 import 会把
-  // thread-store 的装载顺序约束（须先于 thread-store-domain 求值）拉进本模块
-  // 的每个消费方，且该模块自身经 window 晚绑定读 SessionReference.activeKey。
-  const threadId = String(identity?.threadId || '').trim()
-    || String(window.getThreadForSession?.(agentId, sessionId)?.threadId || '').trim();
+  const visit = readConversationVisit();
+  const openedThreadId = visit?.kind === 'thread' && visit.agentId === agentId && visit.initialSessionId === sessionId
+    ? visit.threadId : '';
+  const threadId = String(identity?.threadId || '').trim() || openedThreadId;
   return editableConversationKey({ agentId, sessionId, threadId }) || runtimeAttachmentKey(runtimeId, sessionId);
 }
 

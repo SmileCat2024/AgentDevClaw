@@ -71,7 +71,7 @@ import { clearChatLoadingSession } from './chat-loading-host.js';
 import { commitSessionViewPatch } from './session-view-commit-host.js';
 import { runWorkspaceAction } from './workspace-actions.js';
 import { setViewerSessionBinding } from './identity.js';
-import { selectEditableConversation } from './conversation-visit.js';
+import { findProjectedConversationThread, selectEditableConversation } from './conversation-visit.js';
 import { selectWorkspaceSurface } from './workspace-surface-host.js';
 
 /** 唯一窄宿主：实时状态引用 + 引擎内部操作（无副本、无 mirror）。 */
@@ -185,7 +185,10 @@ function _loadAwaitSurfaceMessages(agentId, sessionId) {
 
 export async function openConversationTarget(target) {
   const threadId = String(target?.threadId || '').trim();
-  const thread = threadId ? window.getThreadById(threadId) : null;
+  // A live sidebar target has membership in the connected snapshot even
+  // before the independent thread board has loaded. Use that same projection.
+  const projected = findProjectedConversationThread(allAgents, target?.agentId, { threadId });
+  const thread = threadId ? projected ?? window.getThreadById(threadId) : null;
   // threadId 已足自解析宿主：接续退役窗口的占位条目点击时 runtimeId 已不在
   // allAgents，调用方只能提供 threadId——宿主从线程事实回退，点击不得静默
   // agent_missing（否则接续中切走后切不回来）。
