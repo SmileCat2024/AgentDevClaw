@@ -86,6 +86,10 @@ CREATE INDEX idx_sessions_project ON sessions(project_id);
 
 本决策的并发模型以「所有访问者共享同一内核的文件锁」为前提——本地形态下 server 与 runtime 子进程并发读写成立（WAL 同内核多进程并发）。容器执行环境（ADR-0037）打破该前提：WAL 的文件锁与共享内存跨不过 Windows 宿主 ↔ 容器 VM 边界，容器进程直连 index.db 会与宿主侧任何活跃连接互撞（`SQLITE_IOERR`，实测复现）。处置见 ADR-0037 容器修订（修订二）：容器内索引读改走平台 HTTP（`session_record_lookup`，与写侧 `session_meta_sync` 对称），本地形态直读不变；`session-access` 在容器形态下直连即抛错防回归。唯一写者契约（上表）由此在容器形态下闭合。
 
+## 运行时单条读取
+
+本地预制 runtime 查工作目录或 Agent 绑定时，直接读取一条 SQLite 记录；容器继续经 `session_record_lookup` 调用宿主，由宿主走同一查询。常规 ID 走主键；非常规历史 ID 只在局部索引中匹配规范化片段，同片段仍取原索引顺序中的首条。查询不装载整份索引，也不引入新的会话缓存。
+
 ## 不变量
 
 - `session-access.js` 导出的签名与返回对象形状不变；除声明的旁路点外消费方零改动。

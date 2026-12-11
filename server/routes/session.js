@@ -23,6 +23,7 @@ import {
   sanitizeSessionFragment,
 } from '../shared/string-helpers.js';
 import {
+  readRuntimeSessionRecord,
   readSessionIndex,
   readSessionIndexShared,
   updateSessionIndex,
@@ -2679,11 +2680,7 @@ app.post('/protoclaw/session_record_lookup', express.json(), async (req, res, ne
       res.status(400).json({ error: 'agentId and sessionId are required' });
       return;
     }
-    const index = await readSessionIndex(agentId);
-    const sessions = Array.isArray(index?.sessions) ? index.sessions : [];
-    const record = sessions.find(
-      (entry) => sanitizeSessionFragment(entry?.id) === sanitizeSessionFragment(sessionId),
-    ) || null;
+    const record = readRuntimeSessionRecord(agentId, sessionId);
     if (!record) {
       res.status(404).json({ error: `Session index record not found: ${sessionId}` });
       return;
