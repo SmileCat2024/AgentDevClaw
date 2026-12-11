@@ -7,6 +7,7 @@ export { ContextGuardFeature, ContextRotationTriggerFeature } from './context-gu
 export { ClawDispatchFeature } from './dispatch/src/index.js';
 export { CheckpointFeature } from './checkpoint/src/index.js';
 export { GenerativeUISurfaceFeature } from './generative-ui/src/index.js';
+export { RichUIFeature } from './rich-ui/src/index.js';
 export { GitHubShellFeature } from './github/src/index.js';
 export { createGitHubShellPolicy, createGitHubShellAdapters, GITHUB_SHELL_NAME } from './github/src/github-shell.js';
 export { SessionReferenceFeature } from './session-reference/src/index.js';

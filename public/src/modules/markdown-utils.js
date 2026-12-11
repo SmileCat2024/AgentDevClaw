@@ -356,16 +356,20 @@ export function renderMarkdown(text, options = {}) {
   const source = frontmatter ? frontmatter.body : text;
   const { markdown, blocks } = extractDisplayMathBlocks(source);
   let html;
-  if (options.fileLinks === true) {
-    const fileRenderer = new marked.Renderer();
-    Object.assign(fileRenderer, renderer);
-    fileRenderer.link = function(link) {
+  if (options.fileLinks === true || options.renderFence) {
+    const localRenderer = new marked.Renderer();
+    Object.assign(localRenderer, renderer);
+    if (options.fileLinks === true) localRenderer.link = function(link) {
       const label = Array.isArray(link?.tokens) && this.parser
         ? this.parser.parseInline(link.tokens)
         : escapeHtml(link?.text || '');
       return renderMarkdownLink(link?.href, link?.title, label, options);
     };
-    html = new marked.Parser({ renderer: fileRenderer }).parse(marked.lexer(markdown));
+    if (options.renderFence) localRenderer.code = function(token) {
+      const renderCode = () => renderer.code.call(this, token);
+      return options.renderFence(token, renderCode) ?? renderCode();
+    };
+    html = new marked.Parser({ renderer: localRenderer }).parse(marked.lexer(markdown));
   } else {
     html = marked.parse(markdown);
   }

@@ -529,6 +529,14 @@ async function reloadRuntimeForSessionSwitch(runtimeId) {
 
 阅读位置与跟随状态都由 `chat-viewport` 按对话键持有：上翻离开会留下记录，回来时恢复同一行并退出跟随；跟随时离开不留记录，回来进入跟随并落底。视图缓存只承载会话正文，不再保存 `followLatest` / `scrollAnchor` / `scrollTop`，因此不存在「缓存值覆盖当前意图」的问题。
 
+### 正文内的 Rich UI 代码块
+
+编程小助手通过 `rich-ui` Feature 发布按需技能；Feature 不注册工具或面板。组件由聊天渲染器消费，不依赖会话在线或旧「交互页面」模块。旧 `generative-ui` 实现保留，不进入编程小助手的装配或生产前端入口。
+
+助手正文可把已闭合的 `rich-ui` Markdown 代码块交给声明式组件渲染器。原始 Markdown 保持不变；未闭合、JSON 无效或渲染模块加载失败时显示普通代码块。用户消息和通用 Markdown 不启用这个渲染入口。
+
+`chat-renderer.js` 在整屏重建、追加消息和末条更新时挂载组件，由 `chat-viewport.js` 继续负责跟随和阅读位置。首次模块异步加载时，挂载前按当前会话和当前跟随意图结算：上翻时保持消息行锚点，跟随时继续贴底。末条正文追加文字时，原代码块内容未变就保留已挂载控件。不要另起 DOM 监听器扫描代码块或直接写 `scrollTop`。浏览器回归入口：`node test/chat-reading-position-browser-check.mjs --rich-ui`。
+
 ### 过程显隐按对话归属（ADR-0064 §2）
 
 「显示过程」是对话的编辑状态，与阅读位置同一归属：记录在 `modules/chat-process-preference.js`，键就是导航选定的 `activeVisit.key`（线程对话跨代同键，独立 Session 各自成键），页面内有效、容量有界。读写口只有一个——`createP2BootstrapChatSurfaceHost().showChatProcess`，get 按当前可编辑对话解析、记录缺席即隐藏（新对话保留欢迎态），set 只在用户显式切换时写该对话。没有可编辑对话的视图（只读浏览、工作空间首页）沿用原单一全局偏好（`agentdev-chat-show-process`）且不碰任何对话记录。因此导航、轮询与渲染回放都不得写这个键：到达时的第一帧就按该对话的显隐渲染，阅读锚点也作用在同一份布局上。`resetScroll` 仍保留原语义，只是按到达目标分流——`switchAgent` 把 `selectEditableConversation` 的结果透传为 `{ editableConversation }`，可编辑对话不重置（显隐来自它自己的记录），没有可编辑对话的运行时照旧回到隐藏，避免旧全局开关覆盖对话偏好。阅读记录同时在采集时记下过程显隐，只作布局匹配凭据：展开与隐藏是两份布局，行号不能互相套用。两处容量不同（偏好 8、记录 4），偏好被淘汰后记录可能仍在，因此恢复要求代次与显隐都一致，否则回到跟随最新；记录不写回显隐，偏好仍只有 `chat-process-preference` 一个真源。回归脚本 `test/chat-reading-position-browser-check.mjs --process`（真实浏览器）钉住 A 显示 / B 隐藏来回保持与 A 的位置精确恢复。

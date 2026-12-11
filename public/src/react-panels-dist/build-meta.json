@@ -5,10 +5,11 @@
     "shared/react-jsx-runtime.js",
     "shared/react-dom-client.js",
     "shared/react-dom.js",
-    "shared/chunks/chunk-3MKOWRKI.js",
+    "shared/chunks/chunk-7DMPVU2Q.js",
     "shared/chunks/chunk-DOEV2W73.js"
   ],
   "panels": [
+    "rich-ui",
     "workspace-files"
   ]
 }

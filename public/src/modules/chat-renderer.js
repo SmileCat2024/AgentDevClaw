@@ -53,6 +53,9 @@
  */
 import { renderMarkdown, escapeHtml, enhanceMarkdownTables, enhanceMathInElement } from './markdown-utils.js';
 import { fileReferenceIcon, fileReferenceLabel, normalizeFileReference } from './file-reference-format.js';
+import { createRichUiFenceRenderer, hasChatRichUi, mountChatRichUi, updateAssistantRichUiBody } from './chat-rich-ui.js';
+import { _sessionViewIdentity, _sessionViewGeneration } from './session-view-identity-state.js';
+import { readConversationVisit } from './conversation-visit.js';
 import { openPanelRequest } from './debug-panel-host.js';
 import {
   parseToolResult, renderJsonHighlight, applyTemplate,
@@ -87,6 +90,26 @@ import {
 // 等价重建 app-core 的 DOM 引用（见头注 R3：元素从不替换）。
 const container = document.getElementById('chat-container');
 let _optimisticEchoContextKey = '';
+
+function renderAssistantMarkdown(content) {
+  return renderMarkdown(content, { fileLinks: true, renderFence: createRichUiFenceRenderer() });
+}
+
+function mountAssistantRichUi(scope) {
+  const visit = readConversationVisit();
+  const generation = _sessionViewGeneration;
+  const runtimeId = currentRuntimeAgentId;
+  const identity = _sessionViewIdentity;
+  mountChatRichUi(scope, identity?.sessionId ? [identity.agentId, identity.sessionId] : null, (mount) => {
+    if (visit !== readConversationVisit() || generation !== _sessionViewGeneration
+      || (!visit && runtimeId !== currentRuntimeAgentId) || !isChatSurfaceActive()) return;
+    const shouldFollow = chatSurface.followLatestEnabled;
+    const anchor = shouldFollow ? null : captureChatViewportAnchor();
+    runWithSuppressedChatViewportObservers(mount);
+    if (anchor) applyChatViewportAnchor(anchor);
+    notifyChatViewportMutation({ reason: 'rich-ui-ready', shouldFollow, preserveAnchor: anchor });
+  });
+}
 
 /**
  * Data-driven welcome page decision: when process is hidden and neither user
@@ -465,7 +488,7 @@ function renderMessage(msg, index) {
     } else if (getAssistantErrorMeta(msg)) {
       innerContent += renderAssistantErrorBlock(msg);
     } else {
-      innerContent += `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
+      innerContent += `<div class="markdown-body">${renderAssistantMarkdown(msg.content)}</div>`;
     }
 
     if (msg.toolCalls && msg.toolCalls.length > 0) {
@@ -714,6 +737,7 @@ function appendNewMessages(newMessages, startIndex) {
         markAssistantBirthProcessState(appendedRow);
         enhanceMathInElement(appendedRow);
         enhanceMarkdownTables(appendedRow);
+        mountAssistantRichUi(appendedRow);
       }
     });
     // 改写快照随 tool 消息抵达：若对应调用块已在早前批次渲染，补装徽章（幂等）
@@ -1208,12 +1232,13 @@ function updateLastMessage(msg) {
       const contentEl = lastRow.querySelector('.markdown-body:not(.reasoning-content)');
       if (contentEl) {
         runWithSuppressedChatViewportObservers(() => {
-          contentEl.innerHTML = renderMarkdown(msg.content || '');
+          updateAssistantRichUiBody(contentEl, renderAssistantMarkdown(msg.content || ''));
         });
       }
       enhanceMathInElement(lastRow);
       enhanceMarkdownTables(lastRow);
     }
+    runWithSuppressedChatViewportObservers(() => mountAssistantRichUi(lastRow));
   } else {
     enhanceMathInElement(lastRow);
   }
@@ -1509,10 +1534,12 @@ function render(messages, { followNewBaseline = false } = {}) {
   // optimistic cache render → loadAgentData render with identical data.
   const _sig = buildChatRenderSignature(messages);
   if (_sig === _lastRenderedChatSig && container.querySelector('.message-row')) {
-    // Equivalent HTML can belong to a new Session. Reuse the rows, not the
-    // outgoing reading position. The standard settle path pins synchronously.
-    if (followNewBaseline) scheduleFollowLatestSettlePass();
-    return;
+    // Stateful islands cannot carry their controls across a Session baseline,
+    // even when the two transcripts have identical source.
+    if (!followNewBaseline || !hasChatRichUi(container)) {
+      if (followNewBaseline) scheduleFollowLatestSettlePass();
+      return;
+    }
   }
   setLastRenderedChatSig(_sig);
   const pendingEchoNodes = _optimisticEchoes.filter(echo => echo.el?.isConnected)
@@ -1614,7 +1641,7 @@ function render(messages, { followNewBaseline = false } = {}) {
       } else if (getAssistantErrorMeta(msg)) {
         innerContent += renderAssistantErrorBlock(msg);
       } else {
-        innerContent += `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
+        innerContent += `<div class="markdown-body">${renderAssistantMarkdown(msg.content)}</div>`;
       }
 
       if (msg.toolCalls && msg.toolCalls.length > 0) {
@@ -1704,6 +1731,7 @@ function render(messages, { followNewBaseline = false } = {}) {
     clearProcessDistance(container);
     enhanceMathInElement(container);
     enhanceMarkdownTables(container);
+    mountAssistantRichUi(container);
   }, 220);
 
   // 全量渲染落地后消费 reveal 标记：自动展开只在新错误并入组的当次渲染生效

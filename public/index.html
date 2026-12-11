@@ -105,7 +105,6 @@
   <link rel="stylesheet" href="./flow-editor.css">
   <link rel="stylesheet" href="./styles/home-dashboard.css">
   <link rel="stylesheet" href="./styles/annotations.css">
-  <link rel="stylesheet" href="./styles/generative-ui.css">
   <link rel="stylesheet" href="./styles/guide.css">
   <link rel="stylesheet" href="./styles/memo-notes.css">
   <link rel="stylesheet" href="./styles/memo-reminders.css">
@@ -479,8 +478,6 @@
        装载；桥键 renderFeaturePanel / loadLogs / loadMcpInfo / syncRailButtons 等
        供 app-ui 面板注册闭包与 app-main 消费（renderLogsPanel 只经具名 import）。 -->
   <!-- debug-features-hooks 已迁 ESM：见上条注释（debug 三件同批）。 -->
-    <!-- generative-ui-panel 已迁 ESM（P4 L2）：classic 标签删除，由 p4-entry 装载；
-         桥键 GenUIPanel 供 agent-data-loader 的 forceRefresh 使用。 -->
   <!-- debug-panel-host 已迁 ESM：见上条注释（debug 三件同批）。 -->
   <!-- panel-plugins 已迁 ESM（P4 L1）：classic 标签删除，由 p4-entry 装载（纯声明，无桥键）。 -->
   <!-- 动态插件面板声明（ADR-0045 P1）：feature-ui-registry 从 server 声明 API

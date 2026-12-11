@@ -79,7 +79,7 @@ import './panel-plugins.js'; // 懒面板声明（纯副作用，无桥键）
 
 // ── L2 长尾编排层（T3 批次二）──
 import './rail-customize.js'; // rail 清单 / 配置 API；桥 applyRailConfig ← app-ui / debug-panel-host
-import './generative-ui-panel.js'; // GenUI 面板；桥 GenUIPanel ← agent-data-loader
+// 旧「交互页面」已下线；generative-ui-panel / renderer 源码保留，不进入生产模块图。
 // desktop-open / desktop-notify 仍是 classic 唯一实现：壳侧 webview eval 在页面装载
 // 完成前就可能投递（`&&` 守卫是静默丢弃而非排队），迁到模块相会多出一段请求被吞
 // 的窗口。见 P4 计划「T2 早期事件窗口」与 test/frontend-desktop-open.test.js。
@@ -178,7 +178,6 @@ import './general-settings.js';
 import './mcp-gateway-ui.js';
 import './context-guard-toggle.js';
 import './conversation-export-dialog.js';
-import './generative-ui-renderer.js';
 
 // 原 index.html 480-500 段（表面块 / 右栏）
 import './annotations.js';

@@ -208,12 +208,12 @@ const pageFailureSets = []; // 每轮页面的错误收集器（两轮合计断�
 /**
  * 延迟相必须出现的核心 rail 面板（chat surface 的产品默认面）：
  * plan（todo-plan）、git / session-controls（panel-plugins 懒面板声明）、
- * genui（generative-ui-panel）、hooks / inspector（debug-features-hooks）、
+ * hooks / inspector（debug-features-hooks）、
  * logs（debug-logs）。它们覆盖 classic 闭包持有与 ESM 批次两类入口；
  * 少一个即说明 rail 投影本身回归了，不能只看"剩下的按钮都能点"。
  */
 const CORE_RAIL_PANELS = [
-  'plan', 'git', 'session-controls', 'genui', 'hooks', 'inspector', 'logs',
+  'plan', 'git', 'session-controls', 'hooks', 'inspector', 'logs',
 ];
 
 /**
@@ -330,6 +330,12 @@ function createMockServer(override) {
     // ── 认证与启动链 ──
     if (pathname === '/protoclaw/auth/status') {
       sendJson(res, { enabled: false, configured: false, authenticated: true });
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/protoclaw/startup-report') {
+      // Consume the keepalive upload before replying, as the production JSON route does.
+      for await (const _ of req) { /* timing payload is not part of this probe */ }
+      res.writeHead(204).end();
       return;
     }
     if (pathname === '/protoclaw/get_connected_agents') {
@@ -527,8 +533,18 @@ function collectBrowserFailures(page) {
   page.on('console', (message) => {
     if (message.type() === 'error') failures.consoleErrors.push(message.text());
   });
+  const acknowledgedStartupReports = new WeakSet();
+  page.on('response', (response) => {
+    if (response.status() === 204 && response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/protoclaw/startup-report') {
+      acknowledgedStartupReports.add(response.request());
+    }
+  });
   page.on('requestfailed', (request) => {
-    failures.failedRequests.push(`${request.url()} ${request.failure()?.errorText || ''}`.trim());
+    const error = request.failure()?.errorText || '';
+    // Chromium can emit ERR_ABORTED for the keepalive request after fetch has received 204.
+    if (error === 'net::ERR_ABORTED' && acknowledgedStartupReports.has(request)) return;
+    failures.failedRequests.push(`${request.url()} ${error}`.trim());
   });
   return failures;
 }

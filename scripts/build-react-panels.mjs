@@ -3,10 +3,8 @@ import { build } from 'esbuild';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const require = createRequire(import.meta.url);
 const panelRoot = path.join(root, 'public', 'src', 'react-panels');
 const outputRoot = path.join(root, 'public', 'src', 'react-panels-dist');
 const sharedRoot = path.join(outputRoot, 'shared');
@@ -38,7 +36,7 @@ const sharedBuild = await build({
     react: 'scripts/react-panel-react.mjs',
     'react-jsx-runtime': 'scripts/react-panel-jsx-runtime.mjs',
     'react-dom-client': 'scripts/react-panel-react-dom-client.mjs',
-    'react-dom': require.resolve('react-dom'),
+    'react-dom': 'scripts/react-panel-react-dom.mjs',
   },
   bundle: true,
   splitting: true,
@@ -55,9 +53,15 @@ for (const entry of entries) {
   const panelId = path.basename(path.dirname(entry));
   const outputDir = path.join(outputRoot, panelId);
   await mkdir(outputDir, { recursive: true });
+  const license = await readFile(path.join(path.dirname(entry), 'LICENSE'), 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  });
   const result = await build({
     absWorkingDir: root,
     entryPoints: [entry],
+    // Keep vendored license notices with the standalone browser bundle.
+    ...(license ? { banner: { js: `/*!\n${license.replaceAll('\r\n', '\n').trimEnd().replaceAll('*/', '* /')}\n*/` } } : {}),
     bundle: true,
     format: 'esm',
     platform: 'browser',

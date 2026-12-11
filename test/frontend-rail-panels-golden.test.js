@@ -39,15 +39,6 @@ const REGISTRATION_HOMES = [
     suffix: '',
   },
   {
-    id: 'genui 自注册',
-    file: 'public/src/modules/generative-ui-panel.js',
-    start: "window.ClawHost.panels.register('genui'",
-    // genui 已迁 ESM（P4 L2）：注册块止于模块命名导出对象的定义处。
-    end: 'const GenUIPanel = {',
-    prefix: '',
-    suffix: '',
-  },
-  {
     id: 'git 插件声明',
     file: 'public/src/panel-plugins/git.js',
     start: 'export default {',
@@ -156,6 +147,5 @@ const GOLDEN_SNAPSHOT = [
   { id: 'logs', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '日志', en: 'Logs' }, description: { zh: '运行日志', en: 'Runtime logs' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 80, onOpenHas: true, onCloseHas: false, titleZh: 't:panel_logs', titleEn: 't:panel_logs' },
   { id: 'preflight', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '装配预检', en: 'Preflight' }, description: null, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: false, order: null, onOpenHas: false, onCloseHas: false, titleZh: '装配预检', titleEn: '装配预检' },
   { id: 'mcp', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: 'MCP', en: 'MCP' }, description: { zh: 'MCP 服务端', en: 'MCP servers' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: null, onOpenHas: true, onCloseHas: false, titleZh: 't:panel_mcp', titleEn: 't:panel_mcp' },
-  { id: 'genui', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '交互页面', en: 'Interactive Pages' }, description: { zh: 'UI 交互页面', en: 'Interactive UI pages' }, preserveOnReRender: true, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 50, onOpenHas: true, onCloseHas: true, titleZh: '交互页面', titleEn: '交互页面' },
   { id: 'session-controls', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '会话控制', en: 'Session Controls' }, description: { zh: 'API 重试与输出风格', en: 'API retries and output styles' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 20, onOpenHas: false, onCloseHas: false, titleZh: '会话控制', titleEn: 'Session Controls' },
 ];

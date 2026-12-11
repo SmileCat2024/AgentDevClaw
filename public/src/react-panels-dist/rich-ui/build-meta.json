@@ -1,0 +1,7 @@
+{
+  "panelId": "rich-ui",
+  "reactVersion": "^19.3.1",
+  "outputs": [
+    "rich-ui/index.js"
+  ]
+}
