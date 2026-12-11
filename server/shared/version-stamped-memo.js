@@ -18,34 +18,6 @@
  */
 
 /**
- * 对象身份 → 单调递增的短 token。
- *
- * 用途：把「某个对象还是原来那个」编码进字符串版本。会话索引读缓存的
- * `revision` 只覆盖经 API 的写入，外部直连 db 的写入由 `PRAGMA data_version`
- * 兜底——后者不出现在返回值里，只能靠 `readSessionIndexShared` 换对象来表达。
- * 用对象身份作版本，等于同时钉住了 revision 与 data_version，且取版本本身
- * 仍然只是那一次已有的便宜读取。
- *
- * WeakMap 键控：对象被回收后 token 一并释放；token 号只增不复用，不会因为
- * 新对象恰好落在同一槽位而误判「还是同一个」。
- *
- * @param {unknown} value
- * @returns {number} 非对象返回 0
- */
-const identityTokens = new WeakMap();
-let identitySequence = 0;
-export function objectVersionToken(value) {
-  if (!value || (typeof value !== 'object' && typeof value !== 'function')) return 0;
-  let token = identityTokens.get(value);
-  if (token === undefined) {
-    identitySequence += 1;
-    token = identitySequence;
-    identityTokens.set(value, token);
-  }
-  return token;
-}
-
-/**
  * @param {{ enabled?: boolean, maxEntries?: number }} [options]
  */
 export function createVersionStampedMemo({ enabled = true, maxEntries = 32 } = {}) {

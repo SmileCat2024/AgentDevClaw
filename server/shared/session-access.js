@@ -124,6 +124,11 @@ const _dbConnections = new Map();
 // 未变的行沿用上一版的共享行对象，只有真正变更的行是新对象。下游按行身份做
 // 缓存的场景因此不会因为一次无关写入而整体失效。
 const _indexReadCache = new Map();
+// PRAGMA data_version is relative to a connection and ignores its own writes.
+// Rotate this generation on reconnect and on explicit full replacement, which
+// can keep the same revision unlike normal incremental commits.
+const _indexVersionGeneration = new WeakMap();
+let nextIndexVersionGeneration = 0;
 
 // Only IDs changed by sanitizeSessionFragment need compatibility matching.
 // Keep them in a small partial index so canonical lookups never scan the workspace.
@@ -365,6 +370,18 @@ function readMetaRevision(db) {
 
 function readDataVersion(db) {
   return getSessionStatements(db).dataVersion.get().data_version;
+}
+
+/** Version for derived read caches, without materializing any session records. */
+export function readSessionIndexVersion(agentId) {
+  const db = ensureSessionDb(agentId);
+  if (!db) return 'empty';
+  let generation = _indexVersionGeneration.get(db);
+  if (generation === undefined) {
+    generation = ++nextIndexVersionGeneration;
+    _indexVersionGeneration.set(db, generation);
+  }
+  return `${generation}:${readMetaRevision(db)}:${readDataVersion(db)}`;
 }
 
 // 单条记录归一化：读侧（迁移导入）与写侧（updateSessionIndex / writeSessionIndex
@@ -901,6 +918,7 @@ export async function writeSessionIndex(agentId, index) {
     throw err;
   }
   _indexReadCache.delete(agentId);
+  _indexVersionGeneration.delete(db);
 }
 
 export function sessionIndexContentSignature(index = {}) {
