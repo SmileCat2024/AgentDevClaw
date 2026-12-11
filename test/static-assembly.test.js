@@ -105,12 +105,37 @@ describe('静态装配清单：真实装配与清单一致', () => {
     const skill = JSON.parse(toolResult.content);
     assert.equal(skill.success, true);
     const runtimeSkillDir = join(dirname(agent.features.get('rich-ui').source), 'skills', 'rich-ui');
-    const reference = readFileSync(join(runtimeSkillDir, 'references/components.md'), 'utf8');
-    for (const [document, count] of [[skill.result, 2], [reference, 1]]) {
-      const examples = [...document.matchAll(/```rich-ui\r?\n([\s\S]+?)\r?\n```/g)];
-      assert.equal(examples.length, count);
-      for (const [, json] of examples) parseRichSpec(JSON.parse(json));
+    const references = [...skill.result.matchAll(/\]\((references\/[\w-]+\.md)\)/g)].map(([, path]) => path);
+    assert.ok(references.includes('references/components.md'));
+    assert.ok(references.some(path => path.endsWith('-examples.md')), 'the activated skill links to complete examples');
+    const documented = new Set();
+    const covered = new Set();
+    const chartKinds = new Set();
+    function visit(nodes) {
+      for (const node of nodes) {
+        covered.add(node.type);
+        if (node.type === 'chart') chartKinds.add(node.kind);
+        visit(node.children ?? []);
+        visit(node.elseChildren ?? []);
+        for (const tab of node.tabs ?? []) visit(tab.children);
+      }
     }
+    for (const path of ['SKILL.md', ...references]) {
+      const document = path === 'SKILL.md' ? skill.result : readFileSync(join(runtimeSkillDir, path), 'utf8');
+      if (path === 'references/components.md') {
+        for (const [, types] of document.matchAll(/^\| (?!`type` \|)(`[^|]+) \|/gm)) {
+          for (const [, type] of types.matchAll(/`([\w-]+)`/g)) documented.add(type);
+        }
+      }
+      const examples = [...document.matchAll(/^```rich-ui\r?\n([\s\S]+?)\r?\n```$/gm)];
+      assert.ok(examples.length, `${path} must contain a complete Rich UI example`);
+      for (const [index, [, json]] of examples.entries()) {
+        assert.doesNotThrow(() => visit(parseRichSpec(JSON.parse(json)).nodes), `${path}: example ${index + 1}`);
+      }
+    }
+    assert.ok(documented.size > 0, 'the field reference lists component types');
+    assert.deepEqual(covered, documented, 'examples cover every component in the field reference');
+    assert.deepEqual(chartKinds, new Set(['bar', 'line', 'area', 'donut', 'scatter']));
   });
 
   it('装配取舍：coder 不挂调度桥与交互 feature，两身份保有基础读写', () => {

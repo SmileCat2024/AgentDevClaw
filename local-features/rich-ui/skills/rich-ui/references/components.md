@@ -1,6 +1,6 @@
 # Rich UI 组件字段参考
 
-每个节点包含 `type`，可选唯一 `id`。以下字段中 `?` 表示可省略，字段外不要再加自定义属性。对象键、状态键和 ID 用英文字母或 `_` 开头，可含数字与 `-`；给用户看的名称放在 `label` 或 `title`。URL 使用实际存在的 HTTP(S) 地址，不嵌入凭据。`Expr` 是字符串、数值、布尔、`null`，或下面的状态表达式。
+根对象包含 `version: 1` 和 `nodes`，可选 `title`、`initialState` 和 `entities`。每个节点包含 `type`，可选唯一 `id`。以下字段中 `?` 表示可省略，字段外不要再加自定义属性。状态键、表格列键和 ID 用英文字母或 `_` 开头，可含数字与 `-`；给用户看的名称放在 `label` 或 `title`。URL 使用实际存在的 HTTP(S) 地址，不嵌入凭据。`Expr` 是字符串、数值、布尔、`null`，或下面的状态表达式。
 
 ## 数据与说明
 
@@ -21,8 +21,8 @@
 | `icon` | `name` | `size`, `tone` |
 
 - 图表：`bar/line/area/donut` 用 `data: [{label,value: Expr}]`。柱状、折线和面积图的多系列写法是 `categories: ["分类 A", "分类 B"]` 加 `series: [{"label":"组 A","values":[12,20]}]`，不再写 `data`；每组值数量与分类一致，最多 6 组。`scatter` 只用 `points: [{x,y,label?}]`，坐标必须是数值，最多 200 点。
-- 表格：行键对应 `columns[].key`，单元格只能是值或表达式，不能放节点。列可选 `align`（`left/right/center`）和 `format`（`text/number/status/progress`）；状态列用 `tones` 将显示值映射到语义色，进度列可加 `max` 和 `tone`。
-- 通用语义色为 `default/muted/success/warning/danger/info/accent`；未确定某组件的颜色取值时省略 `tone`。不用自定义颜色或 CSS。
+- 表格：行键对应 `columns[].key`，单元格只能是值或表达式，不能放节点。列可选 `align`（`left/right/center`）和 `format`（`text/number/status/progress`）；`tones` 配合 `format: "status"`，将显示值映射到语义色（不含 `default`）；`max` 和 `tone` 只用于 `format: "progress"`。`filterPlaceholder` 需要同时设置 `filterable: true`。
+- `icon.tone` 支持 `default/muted/success/warning/danger/info/accent`；`status`、流程步骤和分层条目不填 `default`，用省略表示默认效果。`progress.tone` 和进度列只支持 `success/warning/danger/info/accent`。示例图标名：`clock`、`package`、`calendar-days`、`circle-check`、`image`。不用自定义颜色或 CSS。
 
 ## 布局、媒体与详情
 
