@@ -962,6 +962,27 @@ body[data-theme="light"] .md-frontmatter {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
+.message-row .markdown-body a[href] {
+  color: var(--text-primary);
+  text-decoration: underline dotted color-mix(in srgb, currentColor 65%, transparent);
+  text-decoration-thickness: 1px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.2em;
+}
+.message-row .markdown-body a[href]:is(:hover, :focus-visible) {
+  color: var(--code-accent);
+  text-decoration-color: currentColor;
+}
+.message-row .markdown-body a[href] code.inline-code-accent {
+  color: inherit !important;
+}
+.message-row .markdown-body a[href]::after {
+  /* 用不换行字符把 Lucide ArrowUpRight 贴在链接末尾，不改变锚点的文本内容。 */
+  content: "\2060" / "";
+  padding-inline-end: 1em;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 7h10v10 M7 17 17 7'/%3E%3C/svg%3E") center/contain no-repeat;
+}
 .markdown-body > :first-child {
   margin-top: 0 !important;
 }

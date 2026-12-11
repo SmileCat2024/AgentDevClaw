@@ -7,8 +7,15 @@ app.use(express.static('public'));
 app.use('/vendor/marked/lib', express.static('node_modules/marked/lib'));
 app.use('/vendor/hljs', express.static('node_modules/@highlightjs/cdn-assets'));
 app.use('/vendor/katex/dist', express.static('node_modules/katex/dist'));
-app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><body>
-<div id="chat-container"></div><div class="markdown-body" id="result"></div>
+app.use('/vendor/github-markdown-css', express.static('node_modules/github-markdown-css'));
+app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><head>
+<link id="markdown-theme" rel="stylesheet" href="/vendor/github-markdown-css/github-markdown-dark.css">
+<link rel="stylesheet" href="/styles/base.css">
+<link rel="stylesheet" href="/styles/layout.css">
+<link rel="stylesheet" href="/styles/components.css">
+</head><body>
+<div id="chat-container"><div class="message-row assistant"><div class="message-content"><div class="markdown-body" id="link-result"></div></div></div></div>
+<div class="markdown-body" id="result"></div>
 <script src="/vendor/marked/lib/marked.umd.js"></script>
 <script src="/vendor/hljs/highlight.min.js"></script>
 <script defer src="/vendor/katex/dist/katex.min.js"></script>
@@ -17,7 +24,7 @@ app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><
 <script src="/src/modules/action-dispatcher.js"></script>
 <script>KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');</script>
 <script type="module" src="/src/modules/markdown-utils.js"></script>
-<script>document.querySelector('#chat-container').innerHTML = 'classic first paint'; window.firstPaint = true;</script>
+<script>document.querySelector('#result').textContent = 'classic first paint'; window.firstPaint = true;</script>
 </body></html>`));
 const server = app.listen(0, '127.0.0.1');
 await new Promise((resolve) => server.once('listening', resolve));
@@ -32,11 +39,12 @@ try {
   await page.route('**/src/modules/markdown-utils.js', async (route) => { await gate; await route.continue(); });
   await page.goto(`http://127.0.0.1:${server.address().port}/fixture`, { waitUntil: 'commit' });
   await page.waitForFunction(() => window.firstPaint === true);
-  assert.equal(await page.locator('#chat-container').textContent(), 'classic first paint');
+  assert.equal(await page.locator('#result').textContent(), 'classic first paint');
   assert.equal(await page.evaluate(() => typeof window.renderMarkdown), 'undefined');
   release();
   await page.waitForLoadState('load');
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    const { enhanceMarkdownTables } = await import('/src/modules/markdown-utils.js');
     const source = '---\nname: demo\n---\n\n```js\nconst x = "<";\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n$$x^2$$\n\n<script>bad</script>';
     document.querySelector('#result').innerHTML = renderMarkdown(source);
     enhanceMarkdownTables(document.querySelector('#result'));
@@ -57,8 +65,54 @@ try {
     return replaceMarkdownBlock(source, 2, 'Changed');
   });
   assert.equal(edited, '# Title\n\nChanged');
+
+  const label = 'CrewAI / LangChain 内存持续增长问题讨论';
+  await page.evaluate((label) => {
+    const markdown = `[${label}](https://example.com) [\`src/main.js\`](./src/main.js:12)`;
+    document.querySelector('#link-result').innerHTML = renderMarkdown(markdown, { fileLinks: true });
+    document.querySelector('#result').innerHTML = renderMarkdown(markdown);
+  }, label);
+  const link = page.getByRole('link', { name: label, exact: true }).and(page.locator('#link-result a'));
+  const file = page.locator('#link-result [data-file-link]');
+  const outside = page.locator('#result a').first();
+  assert.equal(await link.textContent(), label);
+  assert.equal(await link.getAttribute('target'), '_blank');
+  assert.equal(await file.getAttribute('data-file-line'), '12');
+  for (const [theme, normal, blue] of [
+    ['dark', 'rgb(237, 237, 237)', 'rgb(88, 166, 255)'],
+    ['light', 'rgb(18, 18, 18)', 'rgb(9, 105, 218)'],
+  ]) {
+    if (theme === 'light') await page.evaluate(async () => {
+      document.body.dataset.theme = 'light';
+      const css = document.querySelector('#markdown-theme');
+      await new Promise((resolve, reject) => {
+        css.onload = resolve;
+        css.onerror = reject;
+        css.href = '/vendor/github-markdown-css/github-markdown-light.css';
+      });
+    });
+    await page.mouse.move(0, 0);
+    assert.equal(await outside.evaluate((el) => getComputedStyle(el, '::after').content), 'none');
+    assert.equal(await outside.evaluate((el) => getComputedStyle(el).textDecorationLine), 'none');
+    assert.deepEqual(await link.evaluate((el) => {
+      const text = getComputedStyle(el);
+      const arrow = getComputedStyle(el, '::after');
+      return [text.color, text.textDecorationLine, text.textDecorationStyle, arrow.backgroundColor, arrow.maskImage.includes('data:image/svg+xml')];
+    }), [normal, 'underline', 'dotted', normal, true]);
+    await link.hover();
+    assert.deepEqual(await link.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el, '::after').backgroundColor]), [blue, blue]);
+    await page.mouse.move(0, 0);
+    await page.keyboard.press('Tab');
+    await link.focus();
+    assert.equal(await link.evaluate((el) => el.matches(':focus-visible') && getComputedStyle(el).color), blue);
+    await page.keyboard.press('Tab');
+    assert.equal(await file.locator('code').evaluate((el) => getComputedStyle(el).color), blue);
+    await file.blur();
+  }
+  await page.setViewportSize({ width: 320, height: 700 });
+  assert.ok(await link.evaluate((el) => el.getClientRects().length > 1));
   assert.deepEqual(errors, []);
-  console.log('PASS: delayed Markdown first paint, real KaTeX/highlight rendering, safe HTML, clipboard actions and block editing');
+  console.log('PASS: delayed Markdown first paint, real KaTeX/highlight rendering, safe HTML, clipboard actions, block editing and chat links');
 } finally {
   release();
   if (browser) await browser.close();
