@@ -70,7 +70,7 @@ export function setupStartupReportRoutes(app, express, options = {}) {
       const page = parseTiming(req.body);
       if (!page && req.is('application/json')) return finish();
       const receivedAtUnixMs = Date.now();
-      if (page) writePageTrace?.({ pid: process.pid, receivedAtUnixMs, ...page });
+      if (page) writePageTrace?.({ pid: process.pid, receivedAtUnixMs, ...(options.version ? { version: options.version } : {}), ...page });
       // Keep the original stdout marker for the desktop that launched the service.
       if (!reported) {
         reported = true;

@@ -3999,6 +3999,19 @@ body[data-theme="light"] .settings-group-meta {
 .general-settings-window > .feature-detail-head { position: relative; z-index: 1; }
 .general-settings-window > .feature-detail-head > .feature-detail-close { position: relative; z-index: 1; }
 .general-settings-window > .feature-detail-head::before { content: none; }
+
+.system-diagnostics-window { width: min(100%, 1040px); }
+.system-diagnostics-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.system-diagnostics-actions [aria-pressed="true"] { background: var(--accent-bg); color: var(--accent-text); }
+.system-diagnostics-content { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 16px; }
+.system-diagnostics-content .settings-section { min-width: 0; }
+.system-diagnostics-content h3,
+.system-diagnostics-content p { margin: 0; }
+.system-diagnostics-content table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.system-diagnostics-content :is(th, td) { padding: 8px 12px; text-align: start; border-bottom: 1px solid var(--border-color); overflow-wrap: anywhere; }
+.system-diagnostics-content th { color: var(--text-secondary); }
+.system-diagnostics-content summary { cursor: pointer; padding: 4px 0; }
+.system-diagnostics-window [data-check]:not([hidden]) { margin: 0 0 12px; }
 .feature-detail-head {
   display: flex;
   align-items: flex-start;

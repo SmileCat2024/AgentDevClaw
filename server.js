@@ -130,6 +130,8 @@ import { setupThreadConversationSearchRoute } from './server/routes/thread-conve
 import { setupThreadDirectoryRoute } from './server/routes/thread-directory.js';
 import { setupSidebarDiagnosticsRoutes } from './server/routes/sidebar-diagnostics.js';
 import { setupStartupReportRoutes } from './server/routes/startup-report.js';
+import { setupSystemDiagnosticsRoutes } from './server/routes/system-diagnostics.js';
+import { createSystemDiagnostics } from './server/shared/system-diagnostics.js';
 import { setupCapabilityRoutes } from './server/routes/capability.js';
 import { setupContainerImagesRoutes } from './server/routes/container-images.js';
 import { setupOAuthCodexRoutes } from './server/routes/oauth-codex.js';
@@ -382,8 +384,16 @@ app.post('/protoclaw/runtime/turn-control', express.json({ limit: '2mb' }), (req
 const getInflightDeleteSessionIds = (agentId) => threadDelete.listInflightDeleteMemberSessions(agentId);
 
 // ── Agent Lifecycle → server/routes/agent-lifecycle.js ──
+const diagnosticsVersion = rootRequire('./package.json').version;
+const systemDiagnostics = createSystemDiagnostics({
+  dataDir: USER_DATA_ROOT,
+  version: diagnosticsVersion,
+  getState: () => serviceLifecycle.getState(),
+  listRuntimes: function* () { yield* managedAgents.values(); yield* assemblyRuntimeProcesses.values(); },
+});
 const agentLifecycle = createAgentLifecycleModule({
   serviceLifecycle,
+  recordStartup: systemDiagnostics.recordStartup,
   manualStop,
   sessionApi,
   getAgents, getAgentsLight, enrichAgent, requireAgentLight,
@@ -642,7 +652,8 @@ app.get('/protoclaw/runtime/envelopes_by_source', (req, res) => {
 agentLifecycle.setupRoutes(app, express);
 setupSidebarDiagnosticsRoutes(app, express);
 // 按页面记录本机首屏计时，包括桌面窗口连到已有服务的情形。
-setupStartupReportRoutes(app, express, { dataDir: resolveUserDataDir() });
+setupStartupReportRoutes(app, express, { dataDir: resolveUserDataDir(), version: diagnosticsVersion });
+setupSystemDiagnosticsRoutes(app, systemDiagnostics);
 
 // ── Capability control plane (slash / feature command registry transport) ──
 setupCapabilityRoutes(app, express);
@@ -2207,7 +2218,13 @@ async function main() {
   reconcileScheduledInputs({ deferRearm: true });
   markPhase('scheduled-input-reconciliation');
   serviceLifecycle.markReady();
-  console.log('[startup-timing]', JSON.stringify({ pid: process.pid, readyAtUnixMs: Date.now(), ...startup.summary() }));
+  const timing = startup.summary();
+  console.log('[startup-timing]', JSON.stringify({ pid: process.pid, readyAtUnixMs: Date.now(), ...timing }));
+  systemDiagnostics.recordStartup({ kind: 'service', outcome: 'ready', phases: [
+    { name: 'entry', ms: timing.entryMs, offset: true },
+    ...timing.phases.map(({ name, durationMs }) => ({ name, ms: durationMs })),
+    { name: 'ready', ms: timing.readyMs, offset: true },
+  ] });
 
   // 后台全量收敛：补上 indexed 范围看不到的残留（记录新于索引），随后重做
   // head 对账。延迟几秒起跑，不与就绪后紧接着的工作台首屏加载抢 IO；不阻塞

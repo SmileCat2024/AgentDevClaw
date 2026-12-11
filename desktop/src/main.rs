@@ -1015,6 +1015,7 @@ fn main() {
             let port = service_port();
             let trace = StartupTrace::new(claw_data_root().as_deref(), startup_started);
             trace.number("desktop-setup", "port", port);
+            trace.number("desktop-version", "version", app.package_info().version.to_string());
             app.manage(Mutex::new(DesktopService {
                 supervisor_exited: false,
                 exiting: false,

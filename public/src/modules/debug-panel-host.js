@@ -462,7 +462,9 @@ function createInstanceFromRecord(panelId, scope, { visible = false, address = n
   entry.lastContext = mountContext;
   panelInstances.set(`${panelId}::${instanceKey}`, entry);
   try {
+    const started = performance.now();
     panel.mountBody(bodyEl, mountContext);
+    entry.mountMs = performance.now() - started;
   } catch (err) {
     console.error(`[panel:${panelId}] mountBody failed (restore)`, err);
     panelInstances.delete(`${panelId}::${instanceKey}`);
@@ -781,7 +783,9 @@ function createInstanceEntry(panel, panelId, plan, baseContext) {
   entry.lastContext = mountContext;
   panelInstances.set(`${panelId}::${plan.instanceKey}`, entry);
   try {
+    const started = performance.now();
     panel.mountBody(bodyEl, mountContext);
+    entry.mountMs = performance.now() - started;
   } catch (err) {
     console.error(`[panel:${panelId}] mountBody failed`, err);
     panelInstances.delete(`${panelId}::${plan.instanceKey}`);
@@ -877,13 +881,35 @@ function mountContainerPanel(panel, panelId, context) {
     unmount: panel.unmountBody || null,
   };
   try {
+    const started = performance.now();
     panel.mountBody(bodyEl, context);
+    if (mountedContainer?.node === bodyEl) mountedContainer.mountMs = performance.now() - started;
   } catch (err) {
     console.error(`[panel:${panelId}] mountBody failed`, err);
     shadowHost?.remove();
     mountedContainer = null; // 挂载失败视作未挂载，防幽灵 unmount
   }
   featurePanel.classList.add('body-ready');
+}
+
+// Read-only projection of the current window; floating content belongs to its original instance.
+export function readPanelDiagnostics() {
+  const floating = new Set();
+  const detached = [];
+  for (const { id, home } of window.ClawHost.getFloatLayoutState()) {
+    const entry = findEntryByHostNode(home);
+    if (entry) floating.add(entry);
+    else if (mountedContainer?.node && home && (mountedContainer.node === home || mountedContainer.node.contains?.(home))) floating.add(mountedContainer);
+    else detached.push({ id, state: 'floating-component', mountMs: null });
+  }
+  const rows = [...panelInstances.values()].map(entry => ({
+    id: entry.panelId, state: floating.has(entry) ? 'floating' : entry.stashed ? 'hidden' : 'visible', mountMs: entry.mountMs ?? null,
+  }));
+  if (mountedContainer) rows.push({ id: mountedContainer.id, state: floating.has(mountedContainer) ? 'floating' : 'visible', mountMs: mountedContainer.mountMs ?? null });
+  else if (!findMountedInstanceEntry() && activeFeaturePanel && featurePanelBody.dataset.panel === activeFeaturePanel && featurePanel.classList.contains('body-ready')) {
+    rows.push({ id: activeFeaturePanel, state: 'visible', mountMs: null });
+  }
+  return [...rows, ...detached];
 }
 
 export function renderFeaturePanel(options = {}) {

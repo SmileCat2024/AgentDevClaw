@@ -433,6 +433,7 @@ describe('background task panel', () => {
       const badgeStream = h.panel.__testBadgeStream();
       assert.ok(badgeStream);
       assert.ok(badgeStream.url.includes('latest=1'));
+      assert.deepEqual(h.panel.readChannelDiagnostics(), { panelOpen: false, subscriptions: 1 });
       badgeStream.emit('open');
       assert.equal(h.requests[0].requestType, 'list');
       h.pending.shift()({ ok: true, tasks: [

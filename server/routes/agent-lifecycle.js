@@ -300,6 +300,7 @@ export function createAgentLifecycleModule(ctx) {
     onCoderJobDispatch: ctx.onCoderJobDispatch,
     onCoderSessionExit: ctx.onCoderSessionExit,
     manualStop: ctx.manualStop,
+    recordStartup: ctx.recordStartup,
   });
 
   // ── Stop managed agent ────────────────────────────────────────

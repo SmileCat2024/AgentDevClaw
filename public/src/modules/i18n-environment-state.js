@@ -101,11 +101,13 @@ export function applyLanguage() {
   const settingsGeneralItem = document.getElementById('settings-flyout-general');
   const settingsRemoteServersItem = document.getElementById('settings-flyout-remote-servers');
   const settingsUsageItem = document.getElementById('settings-flyout-usage');
+  const settingsDiagnosticsItem = document.getElementById('settings-flyout-system-diagnostics');
   const settingsExitItem = document.getElementById('settings-flyout-exit');
   if (settingsConfigItem) settingsConfigItem.textContent = language === 'zh' ? '模型配置' : 'Model settings';
   if (settingsGeneralItem) settingsGeneralItem.textContent = language === 'zh' ? '通用设置' : 'General settings';
   if (settingsRemoteServersItem) settingsRemoteServersItem.textContent = t('rcon_flyout_servers');
   if (settingsUsageItem) settingsUsageItem.textContent = language === 'zh' ? '用量信息' : 'Usage';
+  if (settingsDiagnosticsItem) settingsDiagnosticsItem.textContent = language === 'zh' ? '系统诊断' : 'System diagnostics';
   if (settingsExitItem) settingsExitItem.textContent = language === 'zh' ? '退出程序' : 'Quit';
 
   if (typeof window.updateNotificationStatus === 'function'

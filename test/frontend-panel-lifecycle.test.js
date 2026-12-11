@@ -1941,6 +1941,13 @@ test('浮出节点在面板内部包装层之下也能挂账（祖先链归属�
       assert.ok(host, '实例已创建');
       const chip = host.querySelector('[data-chip="1"]');
       assert.ok(chip, '包装层里的节点可查到');
+      const diagnosticRows = () => mod.readPanelDiagnostics().filter(row => row.id === 'wrap' || row.id === 'wrap-float');
+      const [mounted] = diagnosticRows();
+      assert.equal(mounted.state, 'visible');
+      assert.ok(Number.isFinite(mounted.mountMs));
+      mod.toggleFeaturePanel('wrap');
+      assert.deepEqual(diagnosticRows(), [{ ...mounted, state: 'hidden' }]);
+      mod.toggleFeaturePanel('wrap');
       assert.equal(
         c.window.ClawHost.floats.tearOff('wrap-float', chip),
         true,
@@ -1950,6 +1957,11 @@ test('浮出节点在面板内部包装层之下也能挂账（祖先链归属�
       const record = puts.at(-1)?.body?.layout?.instances?.['wrap@ws:programming-helper'];
       assert.ok(record?.float, '包装层下的浮出节点 float 记录挂账');
       assert.equal(record?.float?.component, 'wrap-float');
+      mod.toggleFeaturePanel('wrap');
+      assert.deepEqual(diagnosticRows(), [{ ...mounted, state: 'floating' }], '浮出后收起右栏仍算原实例，不重复计数');
+      c.window.ClawHost.panels.unregister('wrap');
+      await drainLayout();
+      assert.equal(diagnosticRows().some(row => row.id === 'wrap'), false, '已销毁的面板实例不再报告为存活');
     } finally {
       restoreFetch();
     }

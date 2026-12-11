@@ -115,7 +115,7 @@ export function broadcastLocalProcessRequest(message, resultType) {
     .map(child => requestChildAck(child, message, resultType)));
 }
 
-function requestChildAck(child, message, resultType, opts = {}) {
+export function requestChildAck(child, message, resultType, opts = {}) {
   return new Promise((resolve) => {
     if (typeof child.send !== 'function' || typeof child.on !== 'function') {
       resolve({ ok: false, error: 'runtime IPC not available' });

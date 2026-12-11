@@ -26,6 +26,7 @@ import {
   getPrebuiltSessionFilePath, updateSessionIndex, findPrebuiltSessionRecordShared,
 } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { observeRuntimeStart } from '../shared/system-diagnostics.js';
 import { notifyRuntimeReady } from '../shared/runtime-hooks.js';
 import { waitForViewerRuntimeReady } from '../shared/runtime-readiness.js';
 import { resolveDesktopWorkspace } from '../shared/desktop-workspace.js';
@@ -150,6 +151,7 @@ export function createAgentStartupFns(deps) {
     onCoderJobDispatch,
     onCoderSessionExit,
     manualStop,
+    recordStartup,
   } = deps;
 
   async function waitForProcessExit(child, timeoutMs = PROCESS_EXIT_WAIT_MS) {
@@ -198,6 +200,7 @@ export function createAgentStartupFns(deps) {
   }
 
   async function startManagedSession(agent, resolvedSessionId, runtimeOptions) {
+    const startTime = performance.now();
     const existing = getAgentRuntime(agent.id, resolvedSessionId);
     const thread = resolvedSessionId
       ? await getThreadIntegration().findThreadBySession(agent.id, resolvedSessionId)
@@ -389,6 +392,8 @@ export function createAgentStartupFns(deps) {
               { statusCode: 409, code: 'container_shared_join_unsupported' },
             );
           }
+          const trace = observeRuntimeStart(recordStartup, agent.id, 'reuse-process', startTime);
+          trace.phase('host-preparation');
           const sharedRuntime = {
             key: getManagedRuntimeKey(agent.id, resolvedSessionId),
             agentId: agent.id,
@@ -435,6 +440,8 @@ export function createAgentStartupFns(deps) {
             if (resolvedSessionId) {
               addOpenSession(agent.id, resolvedSessionId).catch(e => console.warn(e));
             }
+            trace.phase('shared-session-load');
+            trace.finish('ready');
             notifyRuntimeReady(agent.id, resolvedSessionId || null);
             persistRuntimeDiagnostic({
               agentId: agent.id,
@@ -558,6 +565,8 @@ export function createAgentStartupFns(deps) {
               },
             }));
           }).catch(err => {
+            trace.phase('shared-session-load');
+            trace.finish(err?.code === 'add-session-timeout' ? 'readiness-timeout' : 'failed');
             // 超时（可能迟到）保留托管记录等待回填；确定性失败才清除。
             if (err?.code !== 'add-session-timeout') {
               managedAgents.delete(sharedRuntime.key);
@@ -567,6 +576,8 @@ export function createAgentStartupFns(deps) {
 
           sharedRuntime.viewerAgentId = readyResult.viewerAgentId;
           sharedRuntime.ready = true;
+          trace.phase('shared-session-load');
+          trace.finish('ready', readyResult.startupTimings);
           notifyRuntimeReady(agent.id, resolvedSessionId || null);
           if (resolvedSessionId) {
             addOpenSession(agent.id, resolvedSessionId).catch(e => console.warn(e));
@@ -594,6 +605,8 @@ export function createAgentStartupFns(deps) {
     // ADR-0037 容器修订：容器 runtime 不直连 index.db（索引读走平台 HTTP，
     // CLAW_SESSION_INDEX_REMOTE=1 由容器后端注入），WAL 锁跨界互斥问题域
     // 消失——宿主连接无需驱逐，本地与容器会话可并存。
+    const trace = observeRuntimeStart(recordStartup, agent.id, 'new-process', startTime);
+    trace.phase('host-preparation');
     let child;
     try {
       child = backend.start({
@@ -616,9 +629,11 @@ export function createAgentStartupFns(deps) {
       }),
       });
     } catch (error) {
+      trace.finish('spawn-failed');
       releaseRuntimeSlot?.();
       throw error;
     }
+    trace.phase('spawn-request');
 
     const runtime = {
       key: getManagedRuntimeKey(agent.id, resolvedSessionId),
@@ -664,6 +679,7 @@ export function createAgentStartupFns(deps) {
       // updated, making this the authoritative identity handoff boundary.
       if (managedAgents.get(runtime.key) !== runtime || runtime.stopped || runtime.stopping) return;
       runtime.viewerAgentId = evt.viewerAgentId;
+      trace.phase('runtime-bootstrap-to-identity');
       try {
         if (manualStop && resolvedSessionId) {
           runtime.stopBinding = manualStop.bind(runtime, evt.runtimeInstanceId, threadHead);
@@ -684,6 +700,13 @@ export function createAgentStartupFns(deps) {
         runtime.viewerAgentId = match[1];
       }
       if (text.includes('[ProtoClaw Runtime] READY session=')) {
+        trace.phase('runtime-bootstrap-to-ready');
+        let timings;
+        const payload = /\[ProtoClaw Runtime\] READY session=\S+ timing=(\{[^\r\n]{1,512}\})/.exec(text)?.[1];
+        if (payload) {
+          try { timings = JSON.parse(payload); } catch { /* Keep the host timings. */ }
+        }
+        trace.finish('ready', timings);
         runtime.ready = true;
         // Notify runtime-ready hook (for event-driven dispatch schedules)
         notifyRuntimeReady(agent.id, resolvedSessionId || null);
@@ -696,6 +719,8 @@ export function createAgentStartupFns(deps) {
     });
 
     child.on('exit', (code, signal) => {
+      trace.phase('runtime-bootstrap');
+      trace.finish('exited-before-ready');
       // Mark ALL runtimes sharing this process as stopped
       const sharedRuntimes = listRuntimesByProcess(child);
       for (const rt of sharedRuntimes) {
@@ -739,6 +764,7 @@ export function createAgentStartupFns(deps) {
     });
 
     child.on('error', (error) => {
+      trace.finish('spawn-failed');
       persistRuntimeDiagnostic({
         agentId: agent.id,
         sessionId: resolvedSessionId,
@@ -854,6 +880,7 @@ export function createAgentStartupFns(deps) {
     });
 
     const runtime = {
+      agentId: agent.id,
       sessionId: normalizedSessionId,
       requestedName: runtimeDisplayName,
       workspaceDir: runtimeWorkdir,

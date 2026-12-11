@@ -2136,6 +2136,12 @@ document.getElementById('settings-flyout-usage').addEventListener('click', () =>
   }
 });
 
+document.getElementById('settings-flyout-system-diagnostics')?.addEventListener('click', async () => {
+  settingsFlyout.classList.remove('open');
+  const { openSystemDiagnostics } = await import('./modules/system-diagnostics.js');
+  openSystemDiagnostics();
+});
+
 document.getElementById('settings-flyout-mcp-gateway')?.addEventListener('click', () => {
   settingsFlyout.classList.remove('open');
   if (typeof openMcpGateway === 'function') {

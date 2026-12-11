@@ -43,6 +43,7 @@ import { resolveSessionRuntimeDirectory } from '../server/shared/session-project
 import { readSessionIndexSync } from '../server/shared/session-access.js';
 import { extractLastMessagePreview } from '../server/routes/session-helpers-pure.js';
 import { applyProxy, initializeProxy, PROXY_CONFIG_APPLIED, PROXY_CONFIG_CHANGED } from '../server/shared/proxy-manager.js';
+import { createProcessResourceSampler, RESOURCE_REQUEST, RESOURCE_RESULT } from '../server/shared/process-resource-sample.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -936,7 +937,9 @@ SessionLifecycle.prototype.start = async function () {
     throw new Error('Agent Studio 需要先选择项目目录。');
   }
 
+  const moduleStarted = performance.now();
   const agentModule = await import(pathToFileURL(agentJsPath).href);
+  const assemblyStarted = performance.now();
   const metadata = JSON.parse(readFileSync(join(agentPath, 'metadata.json'), 'utf8'));
   let boundAgentId;
   let sessionProjectId = '';
@@ -1074,6 +1077,7 @@ SessionLifecycle.prototype.start = async function () {
   if (typeof this.agent.prepareRuntime === 'function') {
     await this.agent.prepareRuntime();
   }
+  const assemblyFinished = performance.now();
 
   if (workspaceCwd) {
     console.log(`[ProtoClaw Runtime] Workspace-bound agent environment => ${workspaceCwd}`);
@@ -1254,8 +1258,16 @@ SessionLifecycle.prototype.start = async function () {
     throw new Error('No model available: 启动模型解析失败且会话恢复未绑定任何模型');
   }
 
+  if (process.env.CLAW_SYSTEM_DIAGNOSTICS !== '0') {
+    this.startupTimings = {
+      moduleMs: assemblyStarted - moduleStarted,
+      assemblyMs: assemblyFinished - assemblyStarted,
+      readinessMs: performance.now() - assemblyFinished,
+    };
+  }
   if (this.announceOnStdout) {
-    console.log('[ProtoClaw Runtime] READY session=' + (this.sessionId || 'none'));
+    const timing = this.startupTimings ? ` timing=${JSON.stringify(this.startupTimings)}` : '';
+    console.log('[ProtoClaw Runtime] READY session=' + (this.sessionId || 'none') + timing);
   }
 
   // ── CallArbiter ──
@@ -1705,8 +1717,17 @@ if (process.connected && !REGISTER_MODE) {
 }
 
 // ── Central IPC dispatcher ────────────────────────────────────
+const sampleProcessResources = createProcessResourceSampler();
 process.on('message', async (msg) => {
   if (processDisposing || !msg || typeof msg !== 'object') return;
+
+  if (msg.type === RESOURCE_REQUEST) {
+    if (!process.connected) return;
+    try {
+      process.send({ type: RESOURCE_RESULT, requestId: msg.requestId, ok: true, meta: sampleProcessResources() }, () => {});
+    } catch { /* Diagnostics never affect the runtime. */ }
+    return;
+  }
 
   if (msg.type === PROXY_CONFIG_CHANGED) {
     const reply = { type: PROXY_CONFIG_APPLIED, requestId: msg.requestId };
@@ -1754,7 +1775,7 @@ process.on('message', async (msg) => {
     sessions.set(newSessionId, newSession);
     try {
       await newSession.start();
-      process.send({ type: 'session-ready', sessionId: newSessionId, viewerAgentId: newSession.agent?.agentId ?? null });
+      process.send({ type: 'session-ready', sessionId: newSessionId, viewerAgentId: newSession.agent?.agentId ?? null, startupTimings: newSession.startupTimings });
     } catch (err) {
       console.error(`[ProtoClaw Runtime] add-session 失败 (session=${newSessionId}):`, err);
       await newSession.remove();
