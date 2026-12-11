@@ -34,6 +34,7 @@
  *       [--process-hidden=b2] --process 下保持隐藏的对话
  * 退出码 0 = 所有回访的阅读位置与离开时一致，过程显隐各自保持，且没有页面异常。
  */
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -74,6 +75,7 @@ const config = {
   latencyB: Number(flag('latency-b')) || 0,
   sameHeights: argv.includes('--same-heights'),
   follow: argv.includes('--follow'),
+  richUi: argv.includes('--rich-ui'),
   // 过程显隐场景：消息带真实可显隐的 reasoning（过程内容），驱动
   // 「A 显示 / B 隐藏、来回各自保持、A 上翻位置精确恢复」。
   process: argv.includes('--process'),
@@ -112,6 +114,7 @@ const MESSAGES = new Map(CONVERSATIONS.map((c) => [c.key, Array.from({ length: M
 const world = {
   primary: flag('primary') || 'b2',
   openDirectory: DIRS.a,
+  messageRevisions: new Map(),
 };
 
 // ── wire 投影（对照 agent-connected.js）───────────────────────────────────
@@ -319,10 +322,17 @@ function createMockServer() {
         if (!c) return sendJson(res, { error: 'unknown runtime' }, 404);
         if (endpoint === 'message-sync') {
           const messages = MESSAGES.get(c.key);
-          const version = `${c.key}.1`;
-          return sendJson(res, url.searchParams.get('from') === version
-            ? { messageSync: { kind: 'unchanged', version } }
-            : { messageSync: { kind: 'snapshot', version }, messages, timestamps: messages.map(() => null) });
+          const revision = world.messageRevisions.get(c.key) ?? 1;
+          const version = `${c.key}.${revision}`;
+          const from = url.searchParams.get('from');
+          if (from === version) return sendJson(res, { messageSync: { kind: 'unchanged', version } });
+          if (revision > 1 && from === `${c.key}.${revision - 1}`) {
+            return sendJson(res, {
+              messageSync: { kind: 'patch', version, base: from, keep: messages.length - 1 },
+              messages: messages.slice(-1), timestamps: [null],
+            });
+          }
+          return sendJson(res, { messageSync: { kind: 'snapshot', version }, messages, timestamps: messages.map(() => null) });
         }
         if (endpoint === 'tools' || endpoint === 'input-requests' || endpoint === 'queued-inputs') return sendJson(res, []);
         if (endpoint === 'notification') return sendJson(res, { ok: true, callActive: false });
@@ -603,6 +613,115 @@ async function runSequence(browser, url, label, seq) {
   return { label, report, mismatches, errors };
 }
 
+// Use the real renderer and navigation even when the fixture drives a last-row
+// update directly. Hold the first bundle response to force the async geometry case.
+async function runRichUiScenario(browser, url) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => { if (message.text().includes('rich-ui')) console.log(message.text()); });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const source = JSON.stringify({ version: 1, title: '预算试算', initialState: { spend: 1200 }, nodes: [
+    { type: 'slider', stateKey: 'spend', label: '月支出', min: 100, max: 5000, step: 100 },
+    { type: 'computed', label: '年支出', expr: { op: 'mul', args: [{ state: 'spend' }, 12] } },
+    { type: 'button', label: '发送到对话', action: { type: 'send-message', text: 'not sent' } },
+    { type: 'entity-list', entityIds: ['example'] },
+  ], entities: [{ id: 'example', kind: '示例', title: '详情条目' }] });
+  const openFence = '```rich-ui\n' + source;
+  const fence = openFence + '\n```';
+  const place = (chat, index, text) => { MESSAGES.get(chat)[index].content += '\n\n' + text; };
+  place('a1', 1, fence);
+  place('a1', 39, openFence);
+  place('a2', 38, fence); // user content remains ordinary code
+  place('a2', 39, '```rich-ui\n{"version":9,"nodes":[]}\n```');
+  try {
+    await page.route('**/react-panels-dist/rich-ui/index.js', async (route) => { await gate; await route.continue(); });
+    await page.goto(`${url}/?sse=0`);
+    await page.waitForFunction(() => document.querySelector('[data-agent-id="rt-a1"]')?.dataset.threadId);
+    const initial = await openConversation(page, 'a1');
+    assert.ok(initial.gap <= 1, fmt(initial));
+    const reading = (await scrollUp(page, 2600)).final;
+    assert.ok(reading.gap > 100, fmt(reading));
+    release();
+    const older = page.locator('#msg-1 claw-rich-ui');
+    try {
+      await older.locator('.rich-ui').waitFor({ state: 'attached', timeout: 3000 });
+    } catch (error) {
+      console.log('Rich UI mount evidence:', await page.evaluate(() => ({
+        older: document.querySelector('#msg-1')?.textContent.slice(-700),
+        seats: [...document.querySelectorAll('claw-rich-ui')].map((seat) => [seat.closest('.message-content')?.id, !!seat.shadowRoot]),
+        assets: performance.getEntriesByType('resource').filter((item) => item.name.includes('react-panels-dist')).map((item) => [item.name, item.responseStatus]),
+      })), errors);
+      throw error;
+    }
+    const mounted = await settle(page);
+    assert.equal(mounted.first?.text, reading.first?.text);
+    assert.ok(Math.abs(mounted.first.offset - reading.first.offset) <= 1, `${fmt(reading)} → ${fmt(mounted)}`);
+    assert.equal(await page.locator('#msg-39 claw-rich-ui').count(), 0, 'unclosed fence');
+    await openConversation(page, 'a2');
+    assert.equal(await page.locator('#msg-38 claw-rich-ui').count(), 0);
+    assert.equal(await page.locator('#msg-39 claw-rich-ui .rich-ui').count(), 0);
+    assert.equal(await page.locator('#msg-39 .md-code-block:visible').count(), 1);
+    const returned = await openConversation(page, 'a1');
+    assert.ok(sameReadingPosition(mounted, returned), `${fmt(mounted)} → ${fmt(returned)}`);
+    const patchTail = async (suffix) => {
+      const messages = MESSAGES.get('a1');
+      messages.at(-1).content += suffix;
+      world.messageRevisions.set('a1', (world.messageRevisions.get('a1') ?? 1) + 1);
+      await page.waitForFunction((text) => window.readCurrentSessionViewState().messages.at(-1)?.content === text,
+        messages.at(-1).content);
+    };
+    await page.locator('#follow-latest-btn').click();
+    await patchTail('\n```');
+    const tail = page.locator('#msg-39 claw-rich-ui');
+    const slider = tail.getByRole('slider', { name: '月支出' });
+    await slider.waitFor({ state: 'attached' });
+    let bottom = await settle(page);
+    assert.ok(bottom.gap <= 1, fmt(bottom));
+    assert.equal(await slider.count(), 1, JSON.stringify(await page.evaluate(() => ({
+      tail: document.querySelector('#msg-39')?.textContent.slice(-650),
+      seats: document.querySelector('#msg-39')?.querySelectorAll('claw-rich-ui').length,
+      source: window.readCurrentSessionViewState().messages.at(-1)?.content.slice(-650),
+    }))));
+    await slider.focus();
+    await slider.press('ArrowRight');
+    assert.equal(await slider.inputValue(), '1300');
+    assert.match(await tail.locator('.rich-ui').innerText(), /15,600/);
+    assert.equal(await tail.getByRole('button', { name: '发送到对话' }).isDisabled(), true);
+    const sliderHasFocus = () => slider.evaluate((el) => el.getRootNode().activeElement === el);
+    assert.equal(await sliderHasFocus(), true);
+    await patchTail('\n\n文字继续流式输出。');
+    assert.equal(await slider.inputValue(), '1300');
+    assert.equal(await sliderHasFocus(), true);
+    bottom = await settle(page);
+    assert.ok(bottom.gap <= 1, fmt(bottom));
+    const colors = await tail.locator('.rich-ui').evaluate((el) => {
+      const orig = document.body.getAttribute('data-theme');
+      const pair = ['dark', 'light'].map((theme) => {
+        document.body.dataset.theme = theme;
+        return getComputedStyle(el).color;
+      });
+      if (orig === null) document.body.removeAttribute('data-theme');
+      else document.body.dataset.theme = orig;
+      return pair;
+    });
+    assert.notEqual(...colors);
+    await page.setViewportSize({ width: 420, height: 760 });
+    await tail.getByRole('button', { name: /details: 详情条目/i }).click();
+    await tail.getByRole('dialog').waitFor();
+    await page.keyboard.press('Escape');
+    await tail.getByRole('dialog').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('body').evaluate((el) => el.style.overflow), '');
+    assert.deepEqual(errors, []);
+    console.log('PASS: delayed first mount preserves row and offset; switch/return restores reading position; closed fence, local controls, streaming patch, follow, theme and details validated');
+  } finally {
+    release();
+    await page.close();
+  }
+}
+
 async function run() {
   const seqArg = flag('seq');
   const mock = createMockServer();
@@ -612,6 +731,10 @@ async function run() {
   try {
     const port = mock.server.address().port;
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+    if (config.richUi) {
+      await runRichUiScenario(browser, `http://127.0.0.1:${port}`);
+      return;
+    }
     const sequences = config.process
       ? []
       : (seqArg

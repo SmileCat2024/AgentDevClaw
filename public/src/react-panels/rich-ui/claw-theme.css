@@ -1,0 +1,89 @@
+/* Applied inside the block's shadow tree. Host theme variables cross it; the
+   Markdown reset and Rich UI's widget rules do not cross in either direction. */
+:host {
+  display: block;
+  min-width: 0;
+  margin-block: 12px;
+}
+
+.rich-ui {
+  --ru-bg: var(--panel-bg);
+  --ru-surface: var(--bg-secondary);
+  --ru-surface-2: var(--active-bg);
+  --ru-elevated: var(--input-card-bg);
+  --ru-ink: var(--text-primary);
+  --ru-ink-soft: var(--text-primary);
+  --ru-muted: var(--text-secondary);
+  --ru-faint: var(--text-secondary);
+  --ru-caption-ink: var(--text-secondary);
+  --ru-border: var(--border-color);
+  --ru-border-strong: color-mix(in srgb, var(--text-secondary) 45%, var(--border-color));
+  --ru-grid: var(--border-color);
+  --ru-accent: var(--code-accent);
+  --ru-accent-ink: var(--bg-color);
+  --ru-accent-soft: var(--accent-bg);
+  --ru-success: color-mix(in srgb, var(--success-color) 70%, var(--text-primary));
+  --ru-warning: color-mix(in srgb, var(--warning-color) 65%, var(--text-primary));
+  --ru-danger: color-mix(in srgb, var(--error-color) 75%, var(--text-primary));
+  --ru-info: var(--code-accent);
+  --ru-success-soft: color-mix(in srgb, var(--ru-success) 12%, var(--ru-bg));
+  --ru-warning-soft: color-mix(in srgb, var(--ru-warning) 12%, var(--ru-bg));
+  --ru-danger-soft: color-mix(in srgb, var(--ru-danger) 12%, var(--ru-bg));
+  --ru-info-soft: var(--accent-bg);
+  --ru-chart-1: var(--code-accent);
+  --ru-chart-2: var(--ru-success);
+  --ru-chart-3: var(--accent-text);
+  --ru-chart-4: var(--ru-warning);
+  --ru-chart-5: var(--ru-danger);
+  --ru-chart-6: var(--file-ref-text);
+  --ru-code-bg: var(--input-card-bg);
+  --ru-code-ink: var(--text-primary);
+  --ru-code-keyword: var(--accent-text);
+  --ru-code-string: var(--ru-success);
+  --ru-code-number: var(--file-ref-text);
+  --ru-code-comment: var(--text-secondary);
+  --ru-code-literal: var(--code-accent);
+  --ru-code-function: var(--accent-text);
+  --ru-code-type: var(--code-accent);
+  --ru-radius: 12px;
+  --ru-shadow: 0 4px 16px var(--shadow-color);
+  color-scheme: dark;
+  font-size: 14px;
+  letter-spacing: normal;
+}
+:host-context(body[data-theme="light"]) .rich-ui { color-scheme: light; }
+.rich-ui .ru-detail {
+  width: min(560px, calc(100% - 32px));
+  height: auto;
+  max-height: 85dvh;
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--ru-border);
+  border-radius: 20px;
+  box-shadow: var(--ru-shadow);
+}
+.ru-detail::backdrop { background: var(--shadow-strong); }
+.ru-detail-top button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--hover-bg);
+}
+.ru-detail-top button:hover { background: var(--active-bg); }
+
+/* Keep a media box in the flow before bytes arrive and on failure. A delayed
+   image above the reader must not displace the current message. */
+.ru-image > :is(img, .ru-image-fallback),
+.ru-media:not(.ru-media-audio) > :is(video, .ru-media-fallback) {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  max-height: 360px;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: var(--ru-surface);
+}
+.ru-media-audio > :is(audio, .ru-media-fallback) { height: 48px; min-height: 0; }

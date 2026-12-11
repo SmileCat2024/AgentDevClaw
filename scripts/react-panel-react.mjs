@@ -1,5 +1,11 @@
 import React from 'react';
 
+export default React;
+export const createElement = React.createElement;
+export const createContext = React.createContext;
+export const forwardRef = React.forwardRef;
+export const useContext = React.useContext;
+
 export const Fragment = React.Fragment;
 export const useCallback = React.useCallback;
 export const useEffect = React.useEffect;
