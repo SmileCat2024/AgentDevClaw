@@ -269,6 +269,64 @@ body[data-theme="light"] .workspace-repo-warning {
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
+/* 只禁选操作文案。不要从 body、[data-action] 或整张可点击卡片推断：
+   面板、会话和文档里的正文默认可选。:where 保持组件自身的选择规则优先。 */
+:where(
+  .ui-text, button, select, label, legend, nav,
+  input:is([type="button"], [type="submit"], [type="reset"]),
+  [role="button"]:not(article, .git-history-row, .oauth-account-row),
+  [role="navigation"], [role="toolbar"], [role="tablist"], [role="tab"],
+  [role="menu"], [role="menuitem"], [role="switch"], [role="tooltip"],
+  /* 壳层、导航、菜单 */
+  .sidebar, .main-content > header, .workspace-tabs-bar, .workspace-tab, .right-rail,
+  .feature-panel-header, .feature-panel-section-title, .feature-panel-collapse-hint,
+  .context-menu, .ctx-menu, .settings-flyout-menu, .slash-menu, .attach-menu-item,
+  .claw-select-trigger, .claw-select-item, .guide-toc-dir, .guide-toc-doc, .guide-pager-cell,
+  /* 工作空间与搜索：只覆盖工具条、空态和标签，不覆盖列表正文 */
+  .workspace-kicker, .workspace-title, .workspace-section-title, .workspace-launch-title,
+  .workspace-actions, .workspace-card-label, .ph-banner, .ph-project-bar,
+  .ph-session-tab-bar, .ph-session-toolbar, .ph-session-select-controls,
+  .ph-sessions-empty-card, .ph-session-empty, .ph-search-toolbar, .ph-search-status,
+  .ph-search-match-role, .ph-search-snippet-title-only, .session-time-indicator,
+  .ph-topic-status, .ph-topic-card-open, .ph-search-result-item .workspace-history-meta,
+  .coder-threads-tabs, .coder-panel-kicker, .dispatch-trigger-tabs, .dispatch-list-tabs,
+  /* 对话操作与状态，不覆盖工具参数、结果、错误详情 */
+  .empty-welcome-title, .empty-welcome-hint, .message-meta, .tool-header,
+  .md-code-actions, .md-table-actions, .persistent-input-toolbar, .input-meta-bar,
+  .user-choice-hint, .user-choice-running-hint, .user-choice-context-label,
+  .trim-title, .trim-hint, .trim-page-config-label, .trim-page-actions,
+  .status-badge, .feature-badge, .feature-cap-badge, .preflight-badge, .oauth-badge,
+  .remote-status-badge, .remote-tunnel-badge, .workspace-config-badge, .ph-session-type-badge,
+  .coder-thread-status, .dispatch-sched-badge, .settings-active-badge, .preset-tag,
+  /* 设置与表单 */
+  .settings-tab-bar, .settings-tab, .ph-settings-sidebar, .ph-settings-feature-tabs,
+  :is(.general-settings-window, .ph-settings-window) .feature-detail-head,
+  .fs-editor-nav, .fs-settings-tabs, .fs-category-tabs, .settings-overview-nav,
+  .settings-section-title, .settings-subsection-label, .settings-section-hint,
+  .settings-active-label, .settings-connection-description, .settings-catalog-toolbar,
+  .fs-settings-row-label, .fs-settings-hint, .workspace-config-label, .workspace-form-label,
+  .workspace-form-field .workspace-form-note:not([data-workspace-output-note]),
+  .slash-form-label, .slash-form-hint, .toast-modal-field-label,
+  .dispatch-label, .dispatch-detail-label, .proxy-hint, .rail-cust-hint
+) {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+}
+
+/* 混合区域只在实际的编辑面、正文或可复制值上恢复选择。 */
+:where(
+  input:not([type="button"], [type="submit"], [type="reset"], [type="checkbox"],
+            [type="radio"], [type="range"], [type="color"], [type="file"], [type="image"]),
+  textarea, [contenteditable=""], [contenteditable="true" i], [contenteditable="plaintext-only" i],
+  pre, code, .markdown-body, .message-content, .tool-content, .selectable-text,
+  .brand-card-value, .ph-selector-path, .ph-project-dropdown-path, .notification-summary
+) {
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  user-select: text;
+}
+
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 4px; }

@@ -2131,6 +2131,11 @@ body[data-theme="light"] .workspace-docset-row {
   text-align: right;
 }
 
+/* 普通列表仍可整卡拖出引用，但 Chromium/WebKit 中不能让它抢走标题编辑框的选字手势。 */
+.workspace-history-item[draggable="true"]:has(.session-title-edit-input) {
+  -webkit-user-drag: none;
+}
+
 .workspace-history-title-row {
   display: flex;
   align-items: center;
@@ -3174,6 +3179,10 @@ body[data-theme="light"] .feature-hook-lifecycle { background: rgba(0, 0, 0, 0.0
   .ph-session-tabs.searching { grid-template-columns: minmax(0, 1fr); }
   .ph-session-tabs.searching > .ph-session-tab-bar { grid-column: 1; grid-row: 1; }
   .ph-session-tabs.searching .ph-search-toolbar { grid-row: 2; }
+}
+
+.ph-search-result-item .workspace-history-meta[draggable="true"] {
+  cursor: grab;
 }
 
 .ph-search-result-item .workspace-history-side {

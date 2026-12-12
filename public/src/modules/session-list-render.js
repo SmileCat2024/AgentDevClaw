@@ -151,8 +151,9 @@ function projectViewIdentity(agent, project) {
  * dataset 读取，sessionType 用 data-ref-session-type——data-session-type
  * 在归档 tab 存的是分区语义（'archived'），不是会话真实身份。
  */
-function onPhSessionDragStart(event, el) {
+function onPhSessionDragStart(event, source) {
   if (!event.dataTransfer) return;
+  const el = source.closest('.workspace-history-item');
   const sessionId = String(el?.dataset?.ctxId || '').trim();
   const agentId = String(el?.dataset?.ctxNs || '').trim();
   if (!sessionId || !agentId) { event.preventDefault(); return; }
@@ -160,7 +161,7 @@ function onPhSessionDragStart(event, el) {
   const payload = {
     agentId,
     sessionId,
-    sessionType: String(el?.dataset?.refSessionType || 'main').trim() || 'main',
+    sessionType: String(source.dataset.refSessionType || 'main').trim() || 'main',
     title: (titleEl?.textContent || '').trim(),
   };
   event.dataTransfer.setData(SESSION_REF_MIME, JSON.stringify(payload));
@@ -236,7 +237,7 @@ function _renderFeatureCreatorSessionList(agent, block, ctx) {
                 '<div class="feature-project-session-item workspace-history-item" data-prebuilt-session-agent-id="' + escapeHtml(agent.id) + '" data-prebuilt-session-id="' + escapeHtml(session.id) + '" data-ctx-role="session" data-ctx-ns="' + escapeHtml(agent.id) + '" data-ctx-id="' + escapeHtml(session.id) + '" data-ctx-variant="' + escapeHtml(isAssemblySession(session) ? 'assembly' : 'default') + '">',
                 '<div class="workspace-history-main">',
                 '<div class="workspace-history-title-row">',
-                '<div class="workspace-history-title" data-action="sessions.titleDblClick" title="' + escapeHtml(getCurrentLanguage() === 'zh' ? '双击编辑标题' : 'Double-click to edit title') + '">' + escapeHtml(session.title || session.id) + '</div>',
+                '<div class="workspace-history-title" data-action="sessions.titleDblClick" data-event="dblclick" title="' + escapeHtml(getCurrentLanguage() === 'zh' ? '双击编辑标题' : 'Double-click to edit title') + '">' + escapeHtml(session.title || session.id) + '</div>',
                 renderSessionResumeBadge(session),
                 session.id === activeSessionId ? '<span class="workspace-history-active">当前</span>' : '',
                 renderSessionArchivedBadge(session),
@@ -329,7 +330,7 @@ function _renderAgentCreatorSessionList(agent, block, ctx) {
                 '<div class="feature-project-session-item workspace-history-item" data-prebuilt-session-agent-id="' + escapeHtml(agent.id) + '" data-prebuilt-session-id="' + escapeHtml(session.id) + '" data-ctx-role="session" data-ctx-ns="' + escapeHtml(agent.id) + '" data-ctx-id="' + escapeHtml(session.id) + '" data-ctx-variant="' + escapeHtml(isAssemblySession(session) ? 'assembly' : 'default') + '">',
                 '<div class="workspace-history-main">',
                 '<div class="workspace-history-title-row">',
-                '<div class="workspace-history-title" data-action="sessions.titleDblClick" title="' + escapeHtml(getCurrentLanguage() === 'zh' ? '双击编辑标题' : 'Double-click to edit title') + '">' + escapeHtml(session.title || session.id) + '</div>',
+                '<div class="workspace-history-title" data-action="sessions.titleDblClick" data-event="dblclick" title="' + escapeHtml(getCurrentLanguage() === 'zh' ? '双击编辑标题' : 'Double-click to edit title') + '">' + escapeHtml(session.title || session.id) + '</div>',
                 renderSessionResumeBadge(session),
                 session.id === activeSessionId ? '<span class="workspace-history-active">当前</span>' : '',
                 renderSessionArchivedBadge(session),
@@ -405,6 +406,7 @@ function _renderAgentCreatorSessionList(agent, block, ctx) {
  *   - bodyHtml: 覆盖 preview+token bar 的正文区（搜索上下文片段用）
  *   - openActionExtra: 并入打开动作 JSON 的额外字段（如 messageIndex 定位）
  *   - extraClasses: 附加到条目根的额外 class
+ *   - dragFromMeta: 只从时间和消息数行拖出引用，正文可选；disableDrag 优先
  */
 /**
  * 对话历史存档计数（ticket 050，菜单与徽标共用的单一口径）：
@@ -557,7 +559,12 @@ function renderPhSessionItemHtml(agent, session, opts = {}) {
   const dragAttrs = (session.remoteHostNsId || opts.disableDrag)
     ? ''
     : ' draggable="true" ondragstart="onPhSessionDragStart(event, this)" data-ref-session-type="' + escapeHtml(session.sessionType || 'main') + '"';
-  const metaHtml = '<div class="workspace-history-meta">' + escapeHtml(formatWorkspaceDate(session.updatedAt))
+  // 搜索结果的标题和片段需要拖选；即使子元素 user-select:text，整卡 draggable 也会抢走手势。
+  const rowDrag = opts.dragFromMeta ? '' : dragAttrs;
+  const metaDrag = opts.dragFromMeta && dragAttrs
+    ? dragAttrs + ' title="' + (isZh ? '拖动以引用此对话' : 'Drag to reference this conversation') + '"'
+    : '';
+  const metaHtml = '<div class="workspace-history-meta"' + metaDrag + '>' + escapeHtml(formatWorkspaceDate(session.updatedAt))
     + ' · ' + escapeHtml(String(session.messageCount ?? 0)) + ' ' + escapeHtml(isZh ? '条消息' : 'messages') + '</div>';
   // 归档徽标按对话归档口径渲染（phConversationArchived，线程优先）：
   // 线程 head 行的徽标跟随线程状态——旧时代会话级 archived 标志不再让
@@ -574,12 +581,12 @@ function renderPhSessionItemHtml(agent, session, opts = {}) {
     ? '<label class="ph-session-select"><input type="checkbox" data-select-session-id="' + escapeHtml(session.id) + '"' + (opts.selected ? ' checked' : '') + ' data-action="sessions.toggleSelect" data-event="change"></label>'
     : '';
   return [
-    '<div class="feature-project-session-item workspace-history-item' + (opts.selected ? ' ph-session-item-selected' : '') + (opts.extraClasses ? ' ' + escapeHtml(opts.extraClasses) : '') + '" data-prebuilt-session-agent-id="' + escapeHtml(sessionNsId) + '" data-prebuilt-session-id="' + escapeHtml(session.id) + '" data-session-type="' + escapeHtml(sType) + '" data-ctx-role="session" data-ctx-ns="' + escapeHtml(sessionNsId) + '" data-ctx-id="' + escapeHtml(session.id) + '" data-ctx-variant="' + escapeHtml(sType) + '"' + dragAttrs + '>',
+    '<div class="feature-project-session-item workspace-history-item' + (opts.selected ? ' ph-session-item-selected' : '') + (opts.extraClasses ? ' ' + escapeHtml(opts.extraClasses) : '') + '" data-prebuilt-session-agent-id="' + escapeHtml(sessionNsId) + '" data-prebuilt-session-id="' + escapeHtml(session.id) + '" data-session-type="' + escapeHtml(sType) + '" data-ctx-role="session" data-ctx-ns="' + escapeHtml(sessionNsId) + '" data-ctx-id="' + escapeHtml(session.id) + '" data-ctx-variant="' + escapeHtml(sType) + '"' + rowDrag + '>',
     '<div class="workspace-history-main">',
     selectCheckboxHtml,
     '<div class="workspace-history-title-row">',
     indicatorHtml,
-    '<div class="workspace-history-title" data-action="sessions.titleDblClick" title="' + escapeHtml(isZh ? '双击编辑标题' : 'Double-click to edit title') + '">' + (opts.titleHtml || escapeHtml(session.title || session.id)) + '</div>',
+    '<div class="workspace-history-title" data-action="sessions.titleDblClick" data-event="dblclick" title="' + escapeHtml(isZh ? '双击编辑标题' : 'Double-click to edit title') + '">' + (opts.titleHtml || escapeHtml(session.title || session.id)) + '</div>',
     renderSessionResumeBadge(session),
     renderSessionThreadBadge(agent.id, session),
     renderSessionTodoBadge(session),
@@ -1210,7 +1217,7 @@ function _renderGenericSessionList(agent, block, ctx) {
         '<div class="workspace-history-item" data-prebuilt-session-agent-id="' + escapeHtml(agent.id) + '" data-prebuilt-session-id="' + escapeHtml(session.id) + '" data-ctx-role="session" data-ctx-ns="' + escapeHtml(agent.id) + '" data-ctx-id="' + escapeHtml(session.id) + '" data-ctx-variant="' + escapeHtml(ctxVariant) + '">',
         '<div class="workspace-history-main">',
         '<div class="workspace-history-title-row">',
-        '<div class="workspace-history-title" data-action="sessions.titleDblClick" title="' + escapeHtml(getCurrentLanguage() === 'zh' ? '双击编辑标题' : 'Double-click to edit title') + '">' + escapeHtml(primaryTitle) + '</div>',
+        '<div class="workspace-history-title" data-action="sessions.titleDblClick" data-event="dblclick" title="' + escapeHtml(getCurrentLanguage() === 'zh' ? '双击编辑标题' : 'Double-click to edit title') + '">' + escapeHtml(primaryTitle) + '</div>',
         renderSessionResumeBadge(session),
         renderSessionThreadBadge(agent.id, session),
         session.id === activeSessionId ? '<span class="workspace-history-active">当前</span>' : '',
@@ -1259,7 +1266,7 @@ function _renderGenericSessionList(agent, block, ctx) {
 // 此处只做转发——session-ui / workspace-actions / ph-thread-history /
 // ph-session-list / ph-project-actions / ph-session-move / app-main）
 window.ClawFW.actions.registerMany({
-  'sessions.titleDblClick': (el, event) => handleSessionTitleDoubleClick(event),
+  'sessions.titleDblClick': handleSessionTitleDoubleClick,
   'sessions.workspaceAction': (el) => window.runWorkspaceAction(el.dataset.workspaceAction, el),
   'sessions.workspaceActionEvent': (el, event) => {
     // 原 runWorkspaceActionFromEvent：preventDefault 由 handler 返回 false 统一触发

@@ -1,6 +1,6 @@
 # 前端设计系统（Claw 主前端）
 
-> 状态：活文档。最后更新：2026-10-21。
+> 状态：活文档。最后更新：2026-12-12。
 >
 > 本文写给 coding agent 与新进开发者，**修改任何 Claw 前端（`public/`）的样式、新增任何 UI 控件之前先读本文**。渲染机制、workspace 切换、数据加载时序等行为层问题见 [frontend-rendering-patterns.md](frontend-rendering-patterns.md)；工具卡片的内容层契约见 [tool-rendering.md](../protocols/tool-rendering.md)——本文只管视觉层。
 >
@@ -54,6 +54,12 @@
 | 消息列宽 | `.message-row` 等 | `max-width: 800px; margin: 0 auto` | 对话流所有行级元素的统一列宽，新元素跟随 |
 | 文档元数据（frontmatter） | `.md-frontmatter`（components.css Markdown 区段） | radius 12 / padding 10×14 / 12px / 键列 11px 等宽 + 次级色 / 值沿用容器文字色 / 半透明染色 + 描边（与 `.md-table-wrap` 同档） | 文档开头 YAML frontmatter 的键值卡片，由 `markdown-utils.js` 的 `renderFrontmatterHtml` 产出（`server/conversation-renderer.js` 有同源副本供导出使用）。**不要在调用方另行解析或另造样式**：`renderMarkdown` 已统一处理，直接拿它的输出 |
 | 设置弹窗左栏导航 tab | `.ph-settings-tab` / `.general-settings-tab`（components.css 设置区段） | radius 8 / padding 10×12 / 13px/500 / hover `--hover-bg` / active `--accent-bg` + `--accent-text` | **全部设置类弹窗左栏页签的统一选中形态**：圆角胶囊高亮，模型设置、工作空间设置、参数配置编辑器（`.fs-editor-nav`）、通用设置共用。胶囊高亮依赖容器四周留白——配套容器 `.ph-settings-sidebar` / `.fs-editor-nav` / `.general-settings-nav` 都是 padding 12 + gap 4，新界面接入时容器同款。**不要恢复左侧竖线选中态**（竖线 + 通栏矩形是本配方收敛前的旧形态） |
+
+#### 文字拖选（`public/styles/base.css`）
+
+- 按用途区分：按钮、菜单、页签、工具栏、状态标签和表单说明不参与拖选。优先用原生控件和既有配方；独立的功能文案用 `.ui-text`。
+- 消息、文章、文档、代码、日志、搜索命中和编辑内容保留选择。混合区域在可复制的值上用 `.selectable-text`，不要给 `body`、所有 `[data-action]` 或整个面板禁选。
+- `draggable="true"` 的祖先会抢走文字拖选，子元素仅设 `user-select: text` 不够。需要兼顾两种操作时分开拖动区域，例如编程小助手搜索结果从时间与消息数一行拖出引用，标题和命中片段用于选字。
 
 ### 2.4 输入框
 

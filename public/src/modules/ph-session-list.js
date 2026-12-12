@@ -407,6 +407,7 @@ function _phResultRowHtml(result, identity, agent) {
       ...(Number.isInteger(primaryIndex) ? { messageIndex: primaryIndex } : {}),
     },
     extraClasses: 'ph-search-result-item',
+    dragFromMeta: true,
     disableDrag: identity.remoteOnly,
   });
 }

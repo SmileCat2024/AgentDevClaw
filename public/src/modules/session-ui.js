@@ -373,11 +373,12 @@ async function generateSessionTitle(sessionId, btnElement) {
 
 // ── Session Title Double-Click Edit ──────────────────────────────────────────
 
-function handleSessionTitleDoubleClick(event) {
+function handleSessionTitleDoubleClick(titleDiv, event) {
+  // 事件委托的 currentTarget 是 document；在编辑框内双击应保持原生选词。
+  if (event.target.closest('input')) return;
   event.preventDefault();
   event.stopPropagation();
 
-  const titleDiv = event.currentTarget;
   const sessionItem = titleDiv.closest('[data-prebuilt-session-id]');
   if (!sessionItem) return;
 
@@ -386,6 +387,9 @@ function handleSessionTitleDoubleClick(event) {
   if (!sessionId || !agentId) return;
 
   const currentTitle = titleDiv.textContent.trim();
+  // 搜索标题包含命中高亮；取消或保存失败时原样放回。
+  const originalNodes = [...titleDiv.childNodes];
+  const restoreTitle = () => titleDiv.replaceChildren(...originalNodes);
   const isSessionId = currentTitle.startsWith('session-');
 
   // Show AI generate button when entering edit mode
@@ -409,7 +413,7 @@ function handleSessionTitleDoubleClick(event) {
     saved = true;
     const newTitle = input.value.trim();
     if (!newTitle || newTitle === currentTitle) {
-      titleDiv.textContent = currentTitle || sessionId;
+      restoreTitle();
       // Hide AI button when exiting edit mode
       if (aiButton) {
         aiButton.classList.add('session-title-ai-btn-hidden');
@@ -432,7 +436,7 @@ function handleSessionTitleDoubleClick(event) {
           if (session) session.title = newTitle;
         }
       } else {
-        titleDiv.textContent = currentTitle || sessionId;
+        restoreTitle();
         console.error('Failed to update session title:', result.error);
       }
       // Hide AI button when exiting edit mode
@@ -440,7 +444,7 @@ function handleSessionTitleDoubleClick(event) {
         aiButton.classList.add('session-title-ai-btn-hidden');
       }
     } catch (error) {
-      titleDiv.textContent = currentTitle || sessionId;
+      restoreTitle();
       console.error('Failed to update session title:', error);
       // Hide AI button when exiting edit mode
       if (aiButton) {
@@ -467,7 +471,7 @@ function handleSessionTitleDoubleClick(event) {
       e.preventDefault();
       if (isGeneratingTitle) return; // Don't close while generating
       saved = true;
-      titleDiv.textContent = currentTitle || sessionId;
+      restoreTitle();
       // Hide AI button when exiting edit mode
       if (aiButton) {
         aiButton.classList.add('session-title-ai-btn-hidden');

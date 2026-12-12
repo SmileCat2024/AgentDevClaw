@@ -82,7 +82,7 @@ try {
   await page.locator('.ph-session-tabs').waitFor();
 
   // 1) 初始态：目录视图。目录选择器=大字目录名（主形态），归属胶囊=「默认项目」
-  assert.equal(await page.locator('.ph-dir-selector > .ph-project-dropdown-trigger .ph-project-header-name').innerText(), 'AgentDevClaw');
+  assert.equal(await page.locator('.ph-dir-selector > .ph-project-dropdown-trigger .ph-project-header-name').innerText(), path.basename(fixture.cwd));
   assert.ok((await page.locator('.ph-dir-selector > .ph-project-dropdown-trigger .ph-selector-path').innerText()).includes(fixture.cwd.split('/').pop()), 'directory path shown small under the name');
   assert.equal(await page.locator('.ph-org-selector .ph-org-pill-label').innerText(), '默认项目');
   assert.equal(await page.locator('.ph-quick-add-btn').count(), 1, 'quick-add button always visible');
@@ -125,7 +125,7 @@ try {
   await page.locator('.ph-org-selector.ph-project-dropdown:not(.open)').waitFor();
   await waitForListIds(['sess_a_1']);
   assert.equal(await page.locator('.ph-org-selector .ph-org-pill-label').innerText(), 'Alpha');
-  assert.equal(await page.locator('.ph-dir-selector > .ph-project-dropdown-trigger .ph-project-header-name').innerText(), 'AgentDevClaw', 'directory unchanged when switching org');
+  assert.equal(await page.locator('.ph-dir-selector > .ph-project-dropdown-trigger .ph-project-header-name').innerText(), path.basename(fixture.cwd), 'directory unchanged when switching org');
   assert.match(fixture.captured.sessions.at(-1).url, new RegExp('projectId=' + fixture.projA.id));
   await page.locator('.ph-new-chat-btn').first().click();
   action = await lastCapturedAction();
@@ -249,7 +249,7 @@ try {
   // 空项目可见：当前空态是会话空态卡（旧 .feature-project-empty-note 只在非分页列表分支）
   await page.locator('.ph-sessions-empty-card').first().waitFor();
   assert.ok((await page.locator('.ph-sessions-empty-card').first().innerText()).includes('还没有对话'), 'created project shows the empty-chat card');
-  assert.equal(await page.locator('.ph-dir-selector > .ph-project-dropdown-trigger .ph-project-header-name').innerText(), 'AgentDevClaw', 'creation keeps current directory');
+  assert.equal(await page.locator('.ph-dir-selector > .ph-project-dropdown-trigger .ph-project-header-name').innerText(), path.basename(fixture.cwd), 'creation keeps current directory');
   await page.locator('.ph-new-chat-btn').first().click();
   action = await lastCapturedAction();
   assert.match(action.projectId, /^prj_/);
