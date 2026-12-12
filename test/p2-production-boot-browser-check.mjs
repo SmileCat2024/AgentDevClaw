@@ -1042,21 +1042,54 @@ async function checkAppearance(page) {
   const panel = page.locator('#general-settings-content');
   const normal = panel.locator('input[name="linkColor"]');
   const hover = panel.locator('input[name="linkHoverColor"]');
-  const triggers = panel.locator('.claw-select-trigger');
+  const theme = panel.locator('.claw-select-trigger');
+  const controls = panel.locator('.claw-select-trigger, .general-font-px');
+  const px = panel.getByRole('spinbutton', { name: '聊天字号' });
+  assert.equal(await panel.getByRole('slider').count(), 0);
+  assert.equal(await px.inputValue(), '16');
+  assert.equal(await panel.locator('.general-font-px span').innerText(), 'px');
   for (const width of [1280, 720, 390, 320]) {
     await page.setViewportSize({ width, height: 800 });
-    const boxes = await triggers.evaluateAll(els => els.map(el => {
+    const boxes = await controls.evaluateAll(els => els.map(el => {
       const { left, right, width } = el.getBoundingClientRect();
       return { left, right, width, rowRight: el.closest('.general-setting-row').getBoundingClientRect().right };
     }));
     assert.equal(boxes.length, 2);
-    assert.deepEqual(boxes[0], boxes[1]);
-    assert.ok(boxes[0].width <= 340 && Math.abs(boxes[0].right - boxes[0].rowRight) < 1, JSON.stringify(boxes));
+    assert.ok(Math.abs(boxes[1].right - boxes[0].right) < 1, JSON.stringify(boxes));
+    const field = await px.boundingBox();
+    const unit = await panel.locator('.general-font-px span').boundingBox();
+    assert.ok(field.width <= 72 && field.x + field.width < unit.x);
+    assert.ok(boxes[0].width <= 180 && Math.abs(boxes[0].right - boxes[0].rowRight) < 1, JSON.stringify(boxes));
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), `overflow at ${width}px`);
+    assert.equal(await panel.locator('.general-setting-description code').evaluate(el => el.getClientRects().length), 1);
   }
   await page.setViewportSize({ width: 1280, height: 800 });
-  await triggers.last().click();
-  await page.locator('.claw-select-panel.visible .claw-select-item').last().click();
+  const code = panel.locator('.general-setting-description code');
+  const codeColor = () => code.evaluate(el => getComputedStyle(el).color);
+  await panel.locator('input[name="inlineCodeColor"]').fill('#123456');
+  assert.equal(await codeColor(), 'rgb(18, 52, 86)');
+  await panel.locator('[data-key="inlineCodeColor"]').click();
+  assert.equal(await codeColor(), 'rgb(166, 168, 231)');
+  await panel.locator('label[for="general-font-px"]').click();
+  assert.ok(await px.evaluate(el => el === document.activeElement));
+  await px.press('ArrowDown');
+  assert.equal(await px.inputValue(), '15');
+  assert.equal(await px.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(el).borderTopColor;
+  }), 'rgb(88, 166, 255)');
+  await px.press('ArrowUp');
+  assert.equal(await px.inputValue(), '16');
+  assert.equal(await code.innerText(), '`npm test`');
+  for (const [text, expected] of [['8', '12'], ['99', '20'], ['', '20'], ['16.7', '17']]) {
+    await px.fill(text);
+    await px.press('Tab');
+    assert.equal(await px.inputValue(), expected);
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--chat-font-scale')), String(Number(expected) / 16));
+  }
+  await px.fill('15');
+  await px.press('Enter');
+  assert.equal(await px.inputValue(), '15');
   assert.equal(await normal.inputValue(), '#ededed');
   assert.equal(await hover.inputValue(), '#58a6ff');
   await normal.fill('#abcdef');
@@ -1066,7 +1099,7 @@ async function checkAppearance(page) {
     const row = document.createElement('div');
     row.className = 'message-row assistant';
     row.style.cssText = 'position:fixed;top:80px;left:80px;z-index:10000';
-    row.innerHTML = `<div class="markdown-body">${window.renderMarkdown('[Link](https://example.com)')}</div>`;
+    row.innerHTML = `<div class="message-content"><div class="markdown-body">${window.renderMarkdown('[Link](https://example.com)')}</div></div>`;
     document.body.appendChild(row);
   });
   const link = page.getByRole('link', { name: 'Link', exact: true });
@@ -1079,18 +1112,50 @@ async function checkAppearance(page) {
   await panel.locator('[data-key="linkColor"]').click();
   assert.equal(await normal.inputValue(), '#ededed');
   assert.equal(await hover.inputValue(), '#fedcba');
-  await triggers.first().click();
+  await theme.click();
   await page.locator('.claw-select-panel.visible .claw-select-item').last().click();
   assert.equal(await normal.inputValue(), '#121212');
   assert.equal(await hover.inputValue(), '#fedcba');
   await panel.locator('[data-key="linkHoverColor"]').click();
   assert.equal(await hover.inputValue(), '#0969da');
-  assert.equal(await panel.locator('#general-font-size').inputValue(), '2');
+  assert.equal(await px.inputValue(), '15');
+  assert.equal(await codeColor(), 'rgb(105, 100, 141)');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('agentdev-appearance')).chatFontPx), 15);
+  assert.equal(await link.evaluate(el => {
+    const zoom = Number(getComputedStyle(el.closest('.message-content')).zoom);
+    return parseFloat(getComputedStyle(el).fontSize) * zoom;
+  }), 15);
   await page.evaluate(() => window.closeGeneralSettings());
   await page.mouse.move(0, 0);
   assert.deepEqual(await colors(), ['rgb(18, 18, 18)', 'rgb(18, 18, 18)']);
   await link.hover();
   assert.deepEqual(await colors(), ['rgb(9, 105, 218)', 'rgb(9, 105, 218)']);
+
+  for (const [stored, expected] of [[{ chatFontScale: -1 }, '14'], [{ chatFontSize: 16 }, '18'], [{ chatFontPx: 99 }, '20']]) {
+    await page.evaluate(value => {
+      localStorage.setItem('agentdev-appearance', JSON.stringify(value));
+      window.openGeneralSettings('appearance');
+    }, stored);
+    assert.equal(await px.inputValue(), expected);
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--chat-font-scale')), String(Number(expected) / 16));
+  }
+  await page.route('**/protoclaw/workspace_settings', route => route.fulfill({ json: {} }));
+  await page.evaluate(async () => {
+    const store = await import('/src/modules/agent-store-state.js');
+    store.setAllAgents([{ id: 'coder', name: 'Coder', source: 'prebuilt', visibility: 'on-demand' }]);
+    window.openGeneralSettings('workspace');
+  });
+  const visibility = panel.locator('.claw-select-trigger');
+  await visibility.waitFor({ state: 'visible' });
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.ok(await visibility.evaluate(el => {
+      const label = el.querySelector('.claw-select-label');
+      const box = el.getBoundingClientRect();
+      return box.width <= 180 && label.scrollWidth <= label.clientWidth
+        && Math.abs(box.right - el.closest('.proxy-toggle-row').getBoundingClientRect().right) < 1;
+    }), `workspace visibility at ${width}px`);
+  }
 }
 
 async function run() {

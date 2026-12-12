@@ -6565,7 +6565,7 @@ body[data-theme="light"] .project-docset-detail-empty {
 /* 行内代码强调色：取自《正文标注视觉方案》的薰衣草紫（深色 #a6a8e7，
    即该方案的主 accent；亮色取同方案的中调紫 #69648d，保住白底对比度）。
    与全局 --accent-text 解耦——那套靛紫服务选中态/设置页等 40 处 UI，不随此调整。 */
-.markdown-body code.inline-code-accent {
+:is(.markdown-body, .general-setting-description) code.inline-code-accent {
   color: var(--inline-code-accent, #a6a8e7) !important;
   background: transparent !important;
   padding: 0 !important;
@@ -6576,7 +6576,7 @@ body[data-theme="light"] .project-docset-detail-empty {
   line-height: inherit !important;
 }
 
-body[data-theme="light"] .markdown-body code.inline-code-accent {
+body[data-theme="light"] :is(.markdown-body, .general-setting-description) code.inline-code-accent {
   color: var(--inline-code-accent, #69648d) !important;
 }
 

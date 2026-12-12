@@ -15,7 +15,10 @@ const APPEARANCE_KEY = 'agentdev-appearance';
 const COLOR_SETTINGS = {
   inlineCodeColor: {
     property: '--inline-code-accent', defaultColor: () => getCurrentTheme() === 'light' ? '#69648d' : '#a6a8e7',
-    zh: '行内代码颜色', en: 'Inline code color',
+    zh: '代码强调色', en: 'Code accent color',
+    description: (isZh) => isZh
+      ? '用于反引号包裹的文字，如 <code class="inline-code-accent">`npm test`</code>。'
+      : 'For text enclosed in backticks, such as <code class="inline-code-accent">`npm test`</code>.',
   },
   linkColor: {
     property: '--chat-link-color', defaultColor: (style) => style.getPropertyValue('--text-primary').trim(),
@@ -30,9 +33,23 @@ const COLOR_SETTINGS = {
     zh: '标注线颜色', en: 'Annotation line color',
   },
 };
-const FONT_SCALE_STEPS = [-2, -1, 0, 1, 2];
-const FONT_SCALE_LABELS = { '-2': ['最小', 'Smallest'], '-1': ['较小', 'Small'], '0': ['中', 'Medium'], '1': ['较大', 'Large'], '2': ['最大', 'Largest'] };
-const FONT_SCALE_BASE_PX = 15;
+const FONT_MIN = 12;
+const FONT_MAX = 20;
+const FONT_BASE = 16;
+
+function clampFont(px) {
+  return Math.max(FONT_MIN, Math.min(FONT_MAX, Math.round(px)));
+}
+
+function readFontPx(data) {
+  if (Number.isFinite(data.chatFontPx)) return clampFont(data.chatFontPx);
+  // 兼容旧版的相对档位和更早的 15px 基准字号。
+  const step = Number(data.chatFontScale);
+  if (Number.isInteger(step) && Math.abs(step) <= 2) return FONT_BASE + step * 2;
+  const legacy = Number(data.chatFontSize);
+  return Number.isInteger(legacy) && legacy >= 13 && legacy <= 18
+    ? clampFont(FONT_BASE + (legacy - 15) * 2) : FONT_BASE;
+}
 
 let activeTab = 'appearance';
 
@@ -43,11 +60,7 @@ function readAppearance() {
   } catch {
     data = {};
   }
-  const fontScale = Number(data.chatFontScale);
-  const legacyFont = Number(data.chatFontSize);
-  const config = {
-    chatFontScale: FONT_SCALE_STEPS.includes(fontScale) ? fontScale : ([13, 14, 15, 16, 17, 18].includes(legacyFont) ? Math.max(-2, Math.min(2, legacyFont - FONT_SCALE_BASE_PX)) : 0),
-  };
+  const config = { chatFontPx: readFontPx(data) };
   for (const key of Object.keys(COLOR_SETTINGS)) {
     config[key] = typeof data[key] === 'string' && /^#[0-9a-f]{6}$/i.test(data[key]) ? data[key] : null;
   }
@@ -72,7 +85,7 @@ function syncColorInputs(config) {
 
 function applyAppearance(appearance = readAppearance()) {
   const root = document.documentElement;
-  const scale = 1 + appearance.chatFontScale * 0.1;
+  const scale = appearance.chatFontPx / FONT_BASE;
   root.style.setProperty('--chat-font-scale', String(scale));
   for (const [key, { property }] of Object.entries(COLOR_SETTINGS)) {
     if (appearance[key]) root.style.setProperty(property, appearance[key]);
@@ -84,10 +97,14 @@ window.addEventListener('claw:theme-changed', () => syncColorInputs(readAppearan
 
 function renderColorRow(key, setting, isZh) {
   const label = escapeHtml(isZh ? setting.zh : setting.en);
+  const description = setting.description?.(isZh);
   return `<div class="general-setting-row">
-    <label class="general-setting-label" for="general-${key}">${label}</label>
+    <div>
+      <label class="general-setting-label" for="general-${key}">${label}</label>
+      ${description ? `<div class="general-setting-description" id="general-${key}-hint">${description}</div>` : ''}
+    </div>
     <div class="general-color-controls">
-      <input id="general-${key}" name="${key}" class="general-color-input" type="color" data-action="generalSettings.color" data-event="input">
+      <input id="general-${key}" name="${key}" class="general-color-input" type="color"${description ? ` aria-describedby="general-${key}-hint"` : ''} data-action="generalSettings.color" data-event="input">
       <button type="button" class="settings-btn settings-btn-secondary general-color-reset" data-action="generalSettings.resetColor" data-event="click" data-key="${key}" aria-label="${isZh ? `恢复默认${label}` : `Reset ${label} to default`}">${isZh ? '恢复默认' : 'Reset'}</button>
     </div>
   </div>`;
@@ -96,21 +113,28 @@ function renderColorRow(key, setting, isZh) {
 function renderAppearance(container) {
   const isZh = getCurrentLanguage() === 'zh';
   const config = readAppearance();
-  const fontOptions = FONT_SCALE_STEPS.map((step) =>
-    `<option value="${step}"${config.chatFontScale === step ? ' selected' : ''}>${FONT_SCALE_LABELS[String(step)][isZh ? 0 : 1]}</option>`).join('');
   container.innerHTML = [
     '<div class="settings-section">',
     `<div class="settings-section-title">${isZh ? '主题' : 'Theme'}</div>`,
     '<div class="general-setting-row">',
+    '<div>',
     `<label class="general-setting-label" for="general-theme">${isZh ? '颜色模式' : 'Color mode'}</label>`,
+    `<div class="general-setting-description">${isZh ? '深浅模式共用自定义颜色。' : 'Custom colors apply to both light and dark modes.'}</div>`,
+    '</div>',
     `<select id="general-theme" class="settings-input" data-claw-select data-action="generalSettings.theme" data-event="change"><option value="dark"${getCurrentTheme() === 'dark' ? ' selected' : ''}>${isZh ? '深色' : 'Dark'}</option><option value="light"${getCurrentTheme() === 'light' ? ' selected' : ''}>${isZh ? '浅色' : 'Light'}</option></select>`,
     '</div>',
     '</div>',
     '<div class="settings-section">',
     `<div class="settings-section-title">${isZh ? '聊天' : 'Chat'}</div>`,
-    '<div class="general-setting-row">',
-    `<label class="general-setting-label" for="general-font-size">${isZh ? '聊天字号' : 'Chat font size'}</label>`,
-    `<select id="general-font-size" class="settings-input" data-claw-select data-action="generalSettings.fontSize" data-event="change">${fontOptions}</select>`,
+    '<div class="general-setting-row general-font-row">',
+    '<div>',
+    `<label class="general-setting-label" for="general-font-px">${isZh ? '聊天字号' : 'Chat font size'}</label>`,
+    `<div class="general-setting-description" id="general-font-limits">${FONT_MIN}–${FONT_MAX} px</div>`,
+    '</div>',
+    '<div class="general-font-px">',
+    `<input id="general-font-px" class="settings-input" type="number" inputmode="numeric" min="${FONT_MIN}" max="${FONT_MAX}" step="1" value="${config.chatFontPx}" aria-describedby="general-font-limits" data-action="generalSettings.fontPx" data-event="input focusout keydown">`,
+    '<span aria-hidden="true">px</span>',
+    '</div>',
     '</div>',
     ...Object.entries(COLOR_SETTINGS).map(([key, setting]) => renderColorRow(key, setting, isZh)),
     '</div>',
@@ -150,8 +174,7 @@ function render() {
     content.innerHTML = '<div id="general-proxy-container"></div>';
     openProxySettings();
   }
-  // 外观页两个下拉接入 claw-select 自绘增强（与模型设置等工作区设置页同款）；
-  // 其余页签由嵌入模块自行增强，enhanceAll 只接管 data-claw-select 且幂等
+  // 其余页签由嵌入模块自行增强，enhanceAll 只接管 data-claw-select 且幂等。
   enhanceAll(host);
 }
 
@@ -194,7 +217,19 @@ window.ClawFW.actions.registerMany({
     render();
   },
   'generalSettings.theme': (el) => applyTheme(el.value),
-  'generalSettings.fontSize': (el) => saveAppearance({ chatFontScale: Number(el.value) }),
+  'generalSettings.fontPx': (el, event) => {
+    if (event.type === 'keydown') {
+      if (event.key === 'Enter' && !event.isComposing) el.blur();
+      return;
+    }
+    const px = el.valueAsNumber;
+    // 输入首位、删除和暂时越界时保留草稿，失焦时再归一化。
+    if (event.type === 'input' && (!Number.isFinite(px) || !el.validity.valid)) return;
+    const previous = readAppearance().chatFontPx;
+    const next = Number.isFinite(px) ? clampFont(px) : previous;
+    if (event.type === 'focusout') el.value = next;
+    if (next !== previous) saveAppearance({ chatFontPx: next });
+  },
   'generalSettings.color': (el) => saveAppearance({ [el.name]: el.value }),
   'generalSettings.resetColor': (el) => syncColorInputs(saveAppearance({ [el.dataset.key]: null })),
 });

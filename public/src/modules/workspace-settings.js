@@ -130,7 +130,7 @@ async function loadWorkspaceSettingsPanel() {
       '<div style="font-size:12px;color:var(--text-secondary);">' + escapeHtml(agent.description || agent.id) + '</div>',
       '</div>',
       '<select class="settings-input" data-claw-select style="min-width:140px;" data-action="wsSettings.visibilityChange" data-event="change" data-agent-id="' + escapeHtml(agent.id) + '">',
-      '<option value="auto"' + (policy === 'auto' ? ' selected' : '') + '>' + (isZh ? '自动（有会话运行时显示）' : 'Auto (visible while running)') + '</option>',
+      '<option value="auto"' + (policy === 'auto' ? ' selected' : '') + '>' + (isZh ? '仅运行时显示' : 'While running') + '</option>',
       '<option value="always"' + (policy === 'always' ? ' selected' : '') + '>' + (isZh ? '始终显示' : 'Always visible') + '</option>',
       '</select>',
       '</div>',
