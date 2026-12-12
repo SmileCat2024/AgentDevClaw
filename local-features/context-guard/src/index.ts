@@ -223,8 +223,8 @@ export class ContextGuardFeatureInner implements AgentFeature {
   private readonly sessionId: string;
   private readonly serverOrigin: string;
   private trip: ContextGuardTrip | null = null;
-  /** 过界已挂起、待 StepFinish（本轮已发出的工具结果落地后）触发的打断 */
-  private pendingTripInterrupt = false;
+  /** 过界已挂起、待 StepFinish（本轮已发出的工具结果落地后）触发的打断；值是打断原因 */
+  private pendingTripInterrupt: string | null = null;
   /** 触发后拦截机器唤醒；interrupt 态由人工输入解除（= 批准继续），rotate 态由接力换代终结。 */
   private holdMachineWakeups = false;
   /**
@@ -444,7 +444,7 @@ export class ContextGuardFeatureInner implements AgentFeature {
     const agent = ctx?.agent;
     if (!agent) return;
     if (!this._agent) this._agent = agent;
-    this.pendingTripInterrupt = false;
+    this.pendingTripInterrupt = null;
     this.syncThresholdFromLiveMeta(agent);
     if (this.mode === 'off') return;
     installChatObserver(agent, (usage) => this.observeUsage(usage, agent));
@@ -490,12 +490,12 @@ export class ContextGuardFeatureInner implements AgentFeature {
     });
     // 排队消息立即退回；打断延后到 StepFinish，避免把本轮已发出的工具调用
     // 中途 abort 成无结果调用。mode 不变：它只属于用户选择（badge 恒显示）。
-    // rotate 态在此申报接续原因：仲裁器这次调用即撤销本轮继续权，原因以首次申报
-    // 为准（StepFinish 的 interrupt 只是幂等补报），漏申报会让通知出口把接续当成
-    // 普通取消。interrupt 态不申报，理由见 tripAtStepFinish。
-    this.callArbiter?.interruptActive?.(this.trip.reason,
-      this.mode === 'rotate' ? { cause: CONTEXT_ROTATION_INTERRUPT_CAUSE } : undefined);
-    this.pendingTripInterrupt = true;
+    // 这里不能调仲裁器的 interruptActive：它会立刻撤销本轮继续权并中止在途
+    // 执行段（ADR-0066），本步已发出的工具调用就不会执行。被退回的消息带上
+    // 接续原因，观察者才能把接续清扫和普通取消区分开（ADR-0063）。
+    const cause = this.mode === 'rotate' ? CONTEXT_ROTATION_INTERRUPT_CAUSE : undefined;
+    this.callArbiter?.clearQueued?.(this.trip.reason, cause ? { cause } : undefined);
+    this.pendingTripInterrupt = this.trip.reason;
     // rotate 态：本轮完全结束（CallFinish）后上报接续事件，服务端 thread-rotation
     // 执行线程接力（coder 的 ContextRotationTriggerFeature 同构时机）。
     if (this.mode === 'rotate') {
@@ -524,14 +524,20 @@ export class ContextGuardFeatureInner implements AgentFeature {
   }
 
   async tripAtStepFinish(_ctx: any): Promise<Decision> {
-    if (!this.pendingTripInterrupt) return Decision.Continue;
-    this.pendingTripInterrupt = false;
+    const reason = this.pendingTripInterrupt;
+    if (!reason) return Decision.Continue;
+    this.pendingTripInterrupt = null;
     this.logger?.info?.('Context guard: interrupting the call after tool results landed');
+    // rotate 态的打断是接续移交的一部分：申报原因供观察者区分「用户手动打断」
+    // 与「接续打断」（interrupt 态是等待人工的暂停，不申报。轮次终态对用户
+    // 而言确实停在那里，「已取消」反馈是诚实的）。
+    const cause = this.mode === 'rotate' ? CONTEXT_ROTATION_INTERRUPT_CAUSE : undefined;
+    // 仲裁器在场时经它撤销本轮继续权，排队消息的清扫与 interrupted 通知随这次
+    // 调用发出。随后的 agent.interrupt 对已撤销的轮不做任何事，留给没有仲裁器
+    // 的装配打断本轮。
+    this.callArbiter?.interruptActive?.(reason, cause ? { cause } : undefined);
     if (typeof this._agent?.interrupt === 'function') {
-      // rotate 态的打断是接续移交的一部分：申报原因供观察者区分「用户手动
-      // 打断」与「接续打断」（interrupt 态是等待人工的暂停，不申报——轮次
-      // 终态对用户而言确实停在那里，「已取消」反馈是诚实的）。
-      this._agent.interrupt(this.mode === 'rotate' ? CONTEXT_ROTATION_INTERRUPT_CAUSE : undefined);
+      this._agent.interrupt(cause);
     }
     return Decision.Continue;
   }
@@ -701,8 +707,8 @@ export class ContextRotationTriggerFeature implements AgentFeature {
   private readonly onTrip: ContextRotationTriggerConfig['onTrip'];
   private triggered = false;
 
-  /** 过界已挂起、待 StepFinish（本轮已发出的工具结果落地后）触发的打断 */
-  private pendingTripInterrupt = false;
+  /** 过界已挂起、待 StepFinish（本轮已发出的工具结果落地后）触发的打断；值是打断原因 */
+  private pendingTripInterrupt: string | null = null;
   /** 待 CallFinish（本轮完全结束）上报的过界事实；null 表示无需上报 */
   private pendingReport: { crossing: ThresholdCrossing; reason: string } | null = null;
   private logger?: FeatureInitContext['logger'];
@@ -780,10 +786,12 @@ export class ContextRotationTriggerFeature implements AgentFeature {
       sessionId: this.sessionId || null,
     });
     // 排队消息立即退回；打断延后到 StepFinish（工具结果落地后），上报延后到
-    // CallFinish（本轮完全结束）——服务端接力退役 runtime 时的 flush 读到的
-    // 是完整上下文快照。
-    this.callArbiter?.interruptActive?.(reason, { cause: CONTEXT_ROTATION_INTERRUPT_CAUSE });
-    this.pendingTripInterrupt = true;
+    // CallFinish（本轮完全结束），此时服务端接力退役 runtime 触发的 flush 读到
+    // 的是完整上下文快照。
+    // 这里不能调仲裁器的 interruptActive：它会立刻撤销本轮继续权并中止在途
+    // 执行段（ADR-0066），本步已发出的工具调用就不会执行。
+    this.callArbiter?.clearQueued?.(reason, { cause: CONTEXT_ROTATION_INTERRUPT_CAUSE });
+    this.pendingTripInterrupt = reason;
     this.pendingReport = { crossing, reason };
     return true;
   }
@@ -793,15 +801,20 @@ export class ContextRotationTriggerFeature implements AgentFeature {
    * 此刻本轮 step 已发出的工具调用均已执行完毕、结果已写入上下文。
    */
   async tripAtStepFinish(_ctx: any): Promise<Decision> {
-    if (!this.pendingTripInterrupt) return Decision.Continue;
-    this.pendingTripInterrupt = false;
+    const reason = this.pendingTripInterrupt;
+    if (!reason) return Decision.Continue;
+    this.pendingTripInterrupt = null;
     this.logger?.info?.('Context rotation trigger: interrupting the call after tool results landed', {
       agentId: this.agentId || null,
       sessionId: this.sessionId || null,
     });
+    // 触发器本身就是「该会话的上下文管理方式是自动接力」的装配表达，打断恒
+    // 申报接续原因（观察者据此区分用户手动打断）。
+    // 仲裁器在场时经它撤销本轮继续权，排队消息的清扫与 interrupted 通知随这次
+    // 调用发出。随后的 agent.interrupt 对已撤销的轮不做任何事，留给没有仲裁器
+    // 的装配打断本轮。
+    this.callArbiter?.interruptActive?.(reason, { cause: CONTEXT_ROTATION_INTERRUPT_CAUSE });
     if (typeof this._agent?.interrupt === 'function') {
-      // 触发器本身就是「该会话的上下文管理方式是自动接力」的装配表达，
-      // 打断恒申报接续原因（观察者据此区分用户手动打断）。
       this._agent.interrupt(CONTEXT_ROTATION_INTERRUPT_CAUSE);
     }
     return Decision.Continue;

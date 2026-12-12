@@ -5,9 +5,10 @@
 // 现场的「工况」，不是被测逻辑。
 //
 // 生产的自动接续顺序（local-features/context-guard）：
-//   1. 观察到用量越线：立刻 interruptActive(reason, { cause: 'context_rotation' })
+//   1. 观察到用量越线：立刻 clearQueued(reason, { cause: 'context_rotation' })
 //      —— 同步清空排队中的轮次；
-//   2. 步骤边界 agent.interrupt('context_rotation')；
+//   2. 步骤边界 interruptActive(reason, { cause: 'context_rotation' })：本步已发出
+//      的工具调用执行完之后才撤销本轮继续权；
 //   3. 本轮完全结束后通知宿主换会话：停旧会话（先要检查点）→ 起新会话 →
 //      提交换头。
 import assert from 'node:assert/strict';
@@ -152,15 +153,16 @@ async function createRig(t) {
       while (runtime.effects.length > 0) await Promise.all(runtime.effects.splice(0));
     },
 
-    /** 上下文到阈值：守卫在第 1、2 步做的事。 */
+    /** 上下文到阈值：守卫第 1、2 步的净效果一次做完（清队列 + 撤销本轮继续权）。 */
     trip(runtime = current) {
       runtime.tripped = true;
       runtime.arbiter.interruptActive(TRIP_REASON, { cause: 'context_rotation' });
       runtime.agent.interrupt('context_rotation');
     },
     /**
-     * 生产里越线的实际时刻：守卫在模型回复到达之后、从回复的用量里观察到越线。
-     * 让接下来的一轮在「回复刚到、下一步还没开始」时越线，然后带着回复照常走下去。
+     * 生产里越线的实际时刻：守卫在模型回复到达之后、从回复的用量里观察到越线，
+     * 到步骤边界（这条回复的工具调用执行完）才撤销本轮继续权。这里的回复不带
+     * 工具调用，所以越线时刻直接完成交接，然后带着回复照常走下去。
      */
     tripOnNextReply(runtime = current, content = '普通轮次的回复') {
       runtime.script.push(() => {
