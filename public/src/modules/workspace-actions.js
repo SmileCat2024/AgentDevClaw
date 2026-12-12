@@ -138,6 +138,7 @@ import { applyWorkspaceBundle, launchAssemblyInstance } from './assembly-actions
 import { maybeWarnAssemblySessionDrift } from './fw-config-panel.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { requestSwitch, switchAgent } from './runtime-switch-host.js';
+import { beginConversationCreation } from './conversation-creation.js';
 import { beginChatLoadingSession, clearChatLoadingSession } from './chat-loading-host.js';
 import { clearAgentRuntimeCache, saveCurrentRuntimeToCache } from './runtime-view-cache-host.js';
 import { handlePrebuiltAgentClick, openPrebuiltWorkspaceSession } from './workspace-entry-host.js';
@@ -1117,7 +1118,17 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           ? getWorkspaceSessionById(activeAgent, sessionAction.sessionId)
           : null;
         const sourceSession = sourceSessionId ? getWorkspaceSessionById(activeAgent, sourceSessionId) : null;
-        sidebarOperation = beginSidebarOperation({
+        // Assembly launch opens a workbench, not a chat (ADR-0014).
+        const assembly = activeAgent.id === 'agent-creator' && action.type === 'create_session' && action.formId === 'assembly-form';
+        const creating = sessionAction.type !== 'open_session' && !assembly;
+        const origin = creating && sessionAction.sessionId ? getWorkspaceSessionById(activeAgent, sessionAction.sessionId) : null;
+        const creation = creating ? beginConversationCreation({
+          agentId: activeAgent.id, kind: 'create', sourceSessionId: sessionAction.sessionId || '',
+          projectId: origin?.projectId || sessionAction.projectId || '',
+          openDirectory: origin?.openDirectory || sessionAction.openDirectory || '',
+          title: action.agentName || action.featureName || '',
+        }) : null;
+        sidebarOperation = creation || beginSidebarOperation({
           type: sessionAction.type === 'open_session' ? 'activate' : 'create',
           kind: sessionAction.type === 'open_session' ? 'open' : 'create',
           phase: 'committing',
@@ -1144,6 +1155,23 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           saveCurrentRuntimeToCache(departingRuntimeId, getRuntimeContextKey(departingRuntimeId, activeAgent));
         }
         const result = await openPrebuiltWorkspaceSession(activeAgent.id, sessionAction);
+        if (creation) {
+          // The editor may open on the receipt, independently of sidebar handover.
+          void creation.commit(result, ({ sessionId, threadId }) => {
+            registerSessionActivateTarget(result);
+            window.refreshThreads?.(true).catch(() => {});
+            if (result.session) window.applyOptimisticWorkspaceSession(activeAgent.id, result.session);
+            window.updatePendingSessionNavigation(sessionId, 'starting-runtime');
+            if (!currentRuntimeAgentId) {
+              if (selectEditableConversation({ agentId: activeAgent.id, sessionId, threadId })) {
+                window.applySessionViewPatch({ identity: { agentId: activeAgent.id, sessionId }, connected: false });
+              }
+              setLastRenderedWorkspaceHtml('');
+              window.renderCurrentMainView();
+            }
+          });
+          return;
+        }
         applySessionMutationDelta(activeAgent.id, result);
         if (_navGuard !== _navigationGuardEpoch) {
           finishSidebarOperation(sidebarOperation.operationId, 'settled');
@@ -1193,10 +1221,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           setLastRenderedWorkspaceHtml('');
           window.renderCurrentMainView();
         }
-        const isAssemblyLaunch =
-          activeAgent?.id === 'agent-creator'
-          && action.type === 'create_session'
-          && String(action.formId || '') === 'assembly-form';
+        const isAssemblyLaunch = assembly;
         const nextAgent = result?.agent ? (window.upsertConnectedAgent(result.agent) || result.agent) : null;
         // 用户主动打开/创建会话：立即冻结 viewer 绑定。同 runtime 的会话
         // 切换不经过 switchAgent；若不在此绑定，乐观更新与服务器确认之间

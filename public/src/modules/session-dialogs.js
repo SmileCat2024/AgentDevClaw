@@ -35,12 +35,10 @@ import { ClawToast } from './toast-notify.js';
 import {
   beginSidebarOperation,
   getSidebarOperation,
-  updateSidebarOperation,
   finishSidebarOperation,
-  createSidebarOperationId,
   applySessionMutationDelta,
-  waitForSidebarTargetRuntime,
 } from './sidebar-operations.js';
+import { beginConversationCreation, postBranch } from './conversation-creation.js';
 import { markSessionArchivedForMutation, reconcileArchivedSourceRuntime } from './session-mutation.js';
 import { getWorkspaceSessionById } from './session-ui.js';
 import { getPathLeaf } from './project-data.js';
@@ -48,7 +46,6 @@ import { closeCompactMenu } from './context-menu.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { requestSwitch } from './runtime-switch-host.js';
 import { beginChatLoadingSession, clearChatLoadingSession } from './chat-loading-host.js';
-import { getRuntimeId } from './identity.js';
 import { fmtPct } from './format-utils.js';
 
 /* ── Branch dialog state ── */
@@ -101,6 +98,8 @@ export async function openBranchDialog(agentId, sessionId, archiveAfter = false)
     const res = await fetch('/protoclaw/session_trim_preview?agentId=' + encodeURIComponent(agentId) + '&sessionId=' + encodeURIComponent(sessionId));
     if (!res.ok) throw new Error(await res.text().catch(() => 'failed'));
     const data = await res.json();
+    if (branchDialogState.agentId !== agentId || branchDialogState.sessionId !== sessionId) return;
+    if (data.openDirectory || data.projectId) branchDialogState.owner = { openDirectory: data.openDirectory, projectId: data.projectId };
     branchDialogState.snapshotRevision = data.snapshotRevision;
     branchDialogState.rounds = data.rounds || [];
     branchDialogState.preamblePercent = typeof data.preamblePercent === 'number' ? data.preamblePercent : 0;
@@ -196,7 +195,7 @@ function updateBranchFooterInfo() {
 branchRoundList.addEventListener('click', handleBranchRoundClick);
 
 async function submitBranch() {
-  const { agentId, sessionId, rounds, selectedIdx, archiveAfter, snapshotRevision } = branchDialogState;
+  const { agentId, sessionId, rounds, selectedIdx, archiveAfter, snapshotRevision, owner } = branchDialogState;
   if (!agentId || !sessionId || selectedIdx < 0 || !rounds.length) return;
   window.bumpNavigationGuard();
   const _navGuard = _navigationGuardEpoch;
@@ -204,180 +203,67 @@ async function submitBranch() {
   const cutMsgIndexEnd = rounds[selectedIdx].msgIndexEnd;
 
   closeBranchDialog();
-  window.markSessionLoading(agentId, sessionId);  const _oldRuntimeId = currentRuntimeAgentId;
-  let archiveRollback = null;
-  let branchSessionCommitted = false;
-  if (archiveAfter) {
-    archiveRollback = markSessionArchivedForMutation(agentId, sessionId, 'branch');
-  }
-  const sourceAgent = allAgents.find((item) => item.id === agentId) || null;
-  const sourceSession = getWorkspaceSessionById(sourceAgent, sessionId);
-  const branchOperation = archiveRollback?.operationId
-    ? getSidebarOperation(archiveRollback.operationId)
-    : beginSidebarOperation({
-        type: 'create',
-        kind: 'branch',
-        phase: 'generating',
-        agentId,
-        sourceSessionId: sessionId,
-        sourceRuntimeId: _oldRuntimeId || '',
-        projectId: sourceSession?.projectId || '',
-        projectDir: sourceSession?.openDirectory || '',
-        projectName: getPathLeaf(sourceSession?.openDirectory || ''),
-        title: sourceSession?.title || '',
-      });
-
+  window.markSessionLoading(agentId, sessionId);
   try {
-    // R2-02（ADR-0011）：远程命名空间 sessionId → 请求身份收敛为宿主级命名
-    // 空间 id，服务端命名空间分支转发远程（新会话文件、checkpoint 提取全部
-    // 发生在远程端）；本地身份原样。远程写强制幂等键（本地忽略）。
-    const isRemoteSession = typeof window.isRemoteNamespaceAgentId === 'function' && window.isRemoteNamespaceAgentId(sessionId);
-    const requestAgentId = isRemoteSession
-      ? (window.RemoteConnections?.getHostNamespaceIdForSession?.(sessionId, agentId) || agentId)
-      : agentId;
-    const res = await fetch('/protoclaw/sessions/branch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-idempotency-key': newIdempotencyKey() },
-      body: JSON.stringify({
-        agentId: requestAgentId,
-        sourceSessionId: sessionId,
-        cutMsgIndexEnd,
-        snapshotRevision,
-        archiveOriginal: archiveAfter,
-        responseMode: 'delta',
-        operationId: branchOperation?.operationId || createSidebarOperationId('branch'),
-      }),
-    });
-    if (!res.ok) throw new Error(await res.text().catch(() => 'failed'));
-    let result = await res.json();
-    if (isRemoteSession) {
-      // 远程响应中的裸新会话 id 数据层命名空间化（ADR-0012）。
-      result = window.RemoteConnections?.namespaceMutationResult?.(sessionId, result) || result;
+    await createBranch({ agentId, sessionId, cutMsgIndexEnd, snapshotRevision, archiveAfter, epoch: _navGuard, owner });
+  } catch (error) {
+    window.alert((getCurrentLanguage() === 'zh' ? '分支失败：' : 'Branch failed: ') + (error?.message || error));
+    if (_navGuard === _navigationGuardEpoch) {
+      window.clearSessionLoading(agentId);
+      clearChatLoadingSession();
     }
-    applySessionMutationDelta(agentId, result);
-    const archiveSucceeded = !archiveAfter || result?.archive?.succeeded === true;
-    if (!archiveSucceeded && archiveRollback) {
-      archiveRollback();
-      archiveRollback = null;
-    }
-    // 归档已提交：源 runtime 处置与新会话导航解耦，立即发起（内部含侧栏条目
-    // 的乐观退场）。停靠在导航之后会让老条目等新会话页面完全加载完才开始关闭。
-    if (archiveAfter && archiveSucceeded && !isRemoteSession) {
-      reconcileArchivedSourceRuntime(agentId, sessionId, _oldRuntimeId);
-    }
+  }
+}
 
-    const targetSessionId = String(result?.newSessionId || '').trim();
-    branchSessionCommitted = Boolean(targetSessionId);
-    updateSidebarOperation(branchOperation?.operationId, {
-      phase: 'target-starting',
-      targetSessionId,
-      title: result?.branchTitle || branchOperation?.title || '',
-      serverRevision: result?.revision ?? null,
-    });
-    // 远程目标：响应中的 agent 是远程端 runtime 形态（裸 id），不进入本地
-    // allAgents——切换走目录轮询（R2-01 activate 同链路）。
-    const readyAgent = (isRemoteSession ? null : result?.agent) || null;
-    const connectedTarget = readyAgent ? (window.upsertConnectedAgent(readyAgent) || readyAgent) : null;
-    const nextRuntimeId = connectedTarget ? (getRuntimeId(connectedTarget) || null) : null;
-    // 服务端早响应（runtimeStart: 'async'）：本地分支的 runtime 在服务端后台
-    // 启动，响应不含 agent。侧栏 operation 占位持续呈现"启动中"，就绪后由
-    // 本任务接管导航——与 replacement 流程同一条 waitForRuntimeReady 管道。
-    const backgroundRuntimeWait = (!readyAgent && !isRemoteSession && targetSessionId)
-      ? waitForSidebarTargetRuntime(branchOperation?.operationId, agentId, targetSessionId, result, 300)
-      : null;
-    if (archiveAfter && archiveSucceeded) {
-      // 归档与分支已共同提交；操作收尾只等 runtime 就绪接管导航，不因无关的
-      // 源会话清理保持开启。
-      if (!backgroundRuntimeWait) finishSidebarOperation(branchOperation?.operationId, 'settled');
-    } else if (nextRuntimeId) {
-      updateSidebarOperation(branchOperation?.operationId, { phase: 'target-ready', targetRuntimeId: nextRuntimeId });
-    } else if (backgroundRuntimeWait) {
-      // 保留 target-starting 占位，导航在 runtime 就绪后接管（下方 async 分支）。
-    } else {
-      finishSidebarOperation(branchOperation?.operationId, 'settled');
-    }
-    if (_navGuard !== _navigationGuardEpoch) {
-      if (!archiveAfter && nextRuntimeId) finishSidebarOperation(branchOperation?.operationId, 'settled');
-      archiveRollback = null;
-      return;
-    }
-    if (isRemoteSession) {
-      // 远程分支（ADR-0011/0012）：新会话与 runtime 都在远程端，等待远程
-      // 目录投影带出新 runtime 后按命名空间引用切换（与 R2-01 activate 同
-      // 链路）；请求失败由 sessionDelta/operation 契约呈现，不伪装成功。
-      const runtimeRef = typeof window.RemoteConnections?.waitForRuntimeForSession === 'function'
-        ? await window.RemoteConnections.waitForRuntimeForSession(targetSessionId, 50)
-        : null;
-      if (runtimeRef && _navGuard === _navigationGuardEpoch) {
-        window.setPreferredUnitMode('chat', allAgents.find((agent) => agent.id === agentId) || window.getCurrentAgentRecord());
-        beginChatLoadingSession();
-        await requestSwitch(runtimeRef, 'branch');
-        if (!archiveAfter) finishSidebarOperation(branchOperation?.operationId, 'settled');
-      } else {
-        setLastRenderedWorkspaceHtml('');
-        window.renderCurrentMainView();
-      }
-    } else if (nextRuntimeId) {
-      window.setPreferredUnitMode('chat', allAgents.find((agent) => agent.id === agentId) || window.getCurrentAgentRecord());
+async function createBranch({ agentId, sessionId, cutMsgIndexEnd, snapshotRevision, archiveAfter = false, epoch, owner }) {
+  const oldRuntimeId = currentRuntimeAgentId;
+  const remote = window.isRemoteNamespaceAgentId?.(sessionId);
+  const source = owner || getWorkspaceSessionById(allAgents.find(item => item.id === agentId), sessionId);
+  const rollback = archiveAfter ? markSessionArchivedForMutation(agentId, sessionId, 'branch') : null;
+  const operation = rollback?.operationId ? getSidebarOperation(rollback.operationId) : null;
+  const options = { kind: 'branch', agentId, sourceSessionId: sessionId, projectId: source?.projectId || '',
+    openDirectory: source?.openDirectory || '', title: source?.title || '', operation, epoch };
+  const creation = remote ? null : beginConversationCreation(options);
+  const { operationId } = creation || operation || beginSidebarOperation({ ...options, type: 'create', phase: 'generating',
+    sourceRuntimeId: oldRuntimeId, projectDir: options.openDirectory, projectName: getPathLeaf(options.openDirectory) });
+  let result;
+  try {
+    result = await postBranch({ agentId: remote ? window.RemoteConnections?.getHostNamespaceIdForSession?.(sessionId, agentId) || agentId : agentId,
+      sourceSessionId: sessionId, cutMsgIndexEnd, snapshotRevision, archiveOriginal: archiveAfter, operationId });
+    if (!result?.newSessionId) throw new Error('Missing branch session id');
+  } catch (error) {
+    if (rollback) rollback();
+    else finishSidebarOperation(operationId, 'failed', { errorCode: 'branch_failed' });
+    throw error;
+  }
+  if (archiveAfter && result.archive?.succeeded !== true) {
+    rollback?.({ keepTarget: !remote });
+    window.alert((getCurrentLanguage() === 'zh' ? '新分支已创建，但原会话归档失败：' : 'The branch was created, but the original could not be archived: ') + (result.archive?.error || 'unknown error'));
+  } else if (archiveAfter && !remote) {
+    reconcileArchivedSourceRuntime(agentId, sessionId, oldRuntimeId);
+  }
+  if (creation) {
+    void creation.commit(result);
+    return result;
+  }
+  // Remote targets are catalog references; never upsert a bare remote id.
+  try {
+    result = window.RemoteConnections?.namespaceMutationResult?.(sessionId, result) || result;
+    applySessionMutationDelta(agentId, result);
+    if (epoch !== _navigationGuardEpoch) return;
+    const ref = await window.RemoteConnections?.waitForRuntimeForSession?.(result.newSessionId, 50);
+    if (epoch !== _navigationGuardEpoch) return;
+    if (ref) {
+      window.setPreferredUnitMode('chat', allAgents.find(agent => agent.id === agentId) || window.getCurrentAgentRecord());
       beginChatLoadingSession();
-      await requestSwitch(nextRuntimeId, 'branch');
-      if (!archiveAfter) finishSidebarOperation(branchOperation?.operationId, 'settled');
-    } else if (backgroundRuntimeWait) {
-      // 本地分支 + runtime 后台启动中：等待就绪（轻量 runtime_status 轮询，
-      // attempts=300 × 200ms 覆盖最慢的共享进程恢复场景），期间对话框已关闭、
-      // 占位常驻，用户可继续其他操作。就绪即接管导航；超时/停止降级呈现。
-      const navigationEpoch = _navigationGuardEpoch;
-      backgroundRuntimeWait.then((targetAgent) => {
-        if (navigationEpoch !== _navigationGuardEpoch) {
-          // 用户已在等待期间发起其他导航：不降级也不抢焦点，runtime 叶子
-          // 由侧栏轮询自然带出，操作静默收尾。
-          finishSidebarOperation(branchOperation?.operationId, 'settled');
-          return;
-        }
-        if (!targetAgent) {
-          updateSidebarOperation(branchOperation?.operationId, { phase: 'degraded', errorCode: 'target_runtime_stopped' });
-          return;
-        }
-        const runtimeTarget = window.upsertConnectedAgent(targetAgent) || targetAgent;
-        const runtimeId = getRuntimeId(runtimeTarget) || '';
-        if (!runtimeId) {
-          updateSidebarOperation(branchOperation?.operationId, { phase: 'degraded', errorCode: 'target_runtime_stopped' });
-          return;
-        }
-        updateSidebarOperation(branchOperation?.operationId, { phase: 'target-ready', targetRuntimeId: runtimeId });
-        window.setPreferredUnitMode('chat', allAgents.find((agent) => agent.id === agentId) || window.getCurrentAgentRecord());
-        beginChatLoadingSession();
-        return requestSwitch(runtimeId, 'branch').then(() => {
-          finishSidebarOperation(branchOperation?.operationId, 'settled');
-        });
-      }).catch(() => {
-        updateSidebarOperation(branchOperation?.operationId, { phase: 'degraded', errorCode: 'target_runtime_stopped' });
-      });
+      await requestSwitch(ref, 'branch');
     } else {
       setLastRenderedWorkspaceHtml('');
       window.renderCurrentMainView();
     }
-    if (archiveAfter && !archiveSucceeded) {
-      window.alert((getCurrentLanguage() === 'zh' ? '新分支已创建，但原会话归档失败：' : 'The branch was created, but the original could not be archived: ') + (result?.archive?.error || 'unknown error'));
-    }
-    loadAgents().catch(e => console.warn(e));
-    archiveRollback = null;
-  } catch (error) {
-    console.error('Failed to branch session:', error);
-    if (!branchSessionCommitted) {
-      if (archiveRollback) {
-        archiveRollback();
-        archiveRollback = null;
-      } else if (branchOperation?.operationId) {
-        finishSidebarOperation(branchOperation.operationId, 'failed', { errorCode: 'branch_failed' });
-      }
-      window.alert((getCurrentLanguage() === 'zh' ? '分支失败：' : 'Branch failed: ') + (error?.message || error));
-    } else {
-      finishSidebarOperation(branchOperation?.operationId, 'settled');
-      archiveRollback = null;
-    }
-    window.clearSessionLoading(agentId);
-    clearChatLoadingSession();
+  } finally {
+    finishSidebarOperation(operationId, 'settled');
+    void loadAgents().catch(error => console.warn(error));
   }
 }
 
@@ -483,6 +369,7 @@ export async function phOpenRenameDialog(agentId, sessionId) {
 window.ClawFW.actions.registerMany({
   'sessionDialogs.closeBranch': () => closeBranchDialog(),
   'sessionDialogs.submitBranch': () => submitBranch(),
+  'sessionDialogs.branchFromArchive': options => createBranch(options),
   'sessionDialogs.closeRename': () => _closeRenameDialog(),
 });
 

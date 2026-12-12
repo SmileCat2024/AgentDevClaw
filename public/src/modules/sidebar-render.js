@@ -231,7 +231,8 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
     const operationPending = entry.pendingOperation === true;
     const deleting = entry.deleting === true;
     const operationDegraded = entry.sidebarOperation?.phase === 'degraded';
-    const targetStartDegraded = operationDegraded && entry.sidebarOperation?.errorCode === 'target_runtime_stopped';
+    const targetStartDegraded = operationDegraded && (entry.sidebarOperation?.type === 'create'
+      || entry.sidebarOperation?.errorCode === 'target_runtime_stopped');
     // 挂起优先于"刚刚完成"：挂起是持续等待态，不是终态收尾
     const justFinished = !calling && !suspended && !disconnected && !restarting && callActivity._recentlyFinishedRuntimes.has(entry.runtimeId);
     // 线程宿主会话（coder）的 replacement 是线程内上下文接力（archive-close
@@ -759,6 +760,8 @@ export function getAgentListRenderSignature() {
       return {
         id: window.normalizeAgentIdentity(agent?.id),
         runtimeId: rid,
+        creationOperationId: agent?.creation_operation_id,
+        creationStarting: agent?.creation_starting,
         source: agent?.source || '',
         parentId: window.normalizeAgentIdentity(window.getParentAgentId(agent)),
         connected: agent?.connected !== false,

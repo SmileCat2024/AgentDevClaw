@@ -157,6 +157,7 @@ export function buildSyntheticRuntimeEntry(prebuiltAgent) {
     metaLabel: prebuiltAgent.active_workspace_session_title || '常驻运行时',
     status: prebuiltAgent.connected === false ? 'disconnected' : 'connected',
     source: 'managed-runtime',
+    creationOperationId: prebuiltAgent.creation_operation_id,
     contextMenuEnabled: true,
     openDirectory: String(prebuiltAgent.active_workspace_session_dir || '').trim(),
     projectId: String(prebuiltAgent.active_workspace_session_project_id || '').trim(),
@@ -186,6 +187,7 @@ function buildChildRuntimeEntry(runtimeAgent) {
     metaLabel: runtimeAgent.active_workspace_session_title || runtimeAgent.name || '显式运行时',
     status: runtimeAgent.connected === false ? 'disconnected' : 'connected',
     source: runtimeAgent.source || 'external',
+    creationOperationId: runtimeAgent.creation_operation_id,
     contextMenuEnabled: true,
     createdAt: runtimeAgent.created_at || null,
     replacementMutation: mutation,
@@ -215,6 +217,9 @@ function getSidebarOperationPendingName(operation) {
 function getSidebarOperationFailureName(operation) {
   // A degraded target operation is reached only after the session mutation has
   // committed. Its failure describes the runtime startup, never session creation.
+  if (operation?.errorCode === 'target_runtime_timeout') {
+    return getCurrentLanguage() === 'zh' ? '会话已创建，尚未确认启动' : 'Session created, startup not confirmed';
+  }
   if (operation?.kind === 'branch') {
     return getCurrentLanguage() === 'zh' ? '分支会话启动失败' : 'Branch session failed to start';
   }
@@ -378,6 +383,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
   }
   // Live target sessions replace their operation placeholders in place.
   const childCoveredSessionIds = new Set();
+  const childCreationIds = new Set();
   const expectedSidebarEntryId = String(prebuiltAgent?.id || '').trim();
   const childAgents = agents.filter((agent) => {
     if (agent.source === 'prebuilt') return false;
@@ -397,14 +403,19 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     const runtimeId = String(agent.runtime_session_id || agent.runtimeSessionId || agent.id || '').trim();
     if (runtimeId) childRuntimeIds.add(runtimeId);
   });
-  const runtimeEntries = childAgents.map(buildChildRuntimeEntry);
-  const syntheticEntry = buildSyntheticRuntimeEntry(prebuiltAgent);
+  // Do not replace an operation with a clickable Viewer row before restore.
+  // Once readiness publishes the child and settles the operation, the same
+  // runtime is usable even if its previous list snapshot was still starting.
+  const awaitingRestore = agent => agent.creation_starting && operations.some(op =>
+    op.operationId === agent.creation_operation_id);
+  const runtimeEntries = childAgents.filter(agent => !awaitingRestore(agent)).map(buildChildRuntimeEntry);
+  const syntheticEntry = !awaitingRestore(prebuiltAgent) && buildSyntheticRuntimeEntry(prebuiltAgent);
   if (syntheticEntry && !childRuntimeIds.has(syntheticEntry.runtimeId)) runtimeEntries.push(syntheticEntry);
   runtimeEntries.forEach((childEntry) => {
     if (!childEntry) return;
     const runtimeId = String(childEntry.runtimeId || '').trim();
     const coveredSessionId = String(childEntry.sessionId || '').trim();
-    if (coveredSessionId) childCoveredSessionIds.add(coveredSessionId);
+    // Only a row actually accepted below can take over a creation.
     if (isThreadHostApp && childEntry && coveredSessionId) {
       let thread = threadBySessionId.get(coveredSessionId);
       if (!thread) {
@@ -448,6 +459,10 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       }
     }
     addEntry(childEntry);
+    if (entries.at(-1) === childEntry) {
+      if (coveredSessionId) childCoveredSessionIds.add(coveredSessionId);
+      if (childEntry.creationOperationId) childCreationIds.add(childEntry.creationOperationId);
+    }
   });
   if (isThreadHostApp) {
     // 以线程为锚（而非页面内存缓存）：缓存只提供条目形状记忆（createdAt /
@@ -466,6 +481,8 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       const replacementPending = typeof window.findSidebarOperation === 'function'
         && Boolean(window.findSidebarOperation((operation) => operation?.agentId === hostAgentId
           && operation?.type === 'create'
+          // Independent creations have their own row, not a thread handoff.
+          && ['trim', 'summary'].includes(operation.kind)
           && operation?.phase !== 'settled'
           && ((cached?.entry && operation?.sourceSessionId === cached.entry.sessionId)
             || operation?.targetSessionId === thread.headSessionId)));
@@ -537,6 +554,10 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       ));
     if (isThreadSuccession) continue;
 
+    // Before the HTTP receipt, only the operation id is known. After it,
+    // the session id also covers a later restart with a different runtime.
+    if (childCreationIds.has(operation.operationId)
+      || (operation.targetSessionId && childCoveredSessionIds.has(operation.targetSessionId))) continue;
     if (operation.phase === 'degraded' && (!sourceEntry || operation.type !== 'replacement')) {
       addEntry({
         id: `operation:${operation.operationId}`,
@@ -559,11 +580,6 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
 
     const pendingPhase = ['requested', 'committing', 'generating', 'target-starting'].includes(operation.phase);
     if (!pendingPhase) continue;
-    // In-place handover: a live child runtime already presenting the target
-    // session replaces the placeholder. Without this check the echo frame
-    // renders both entries; with an early settle it renders neither.
-    const coveredTargetSessionId = String(operation.targetSessionId || '').trim();
-    if (coveredTargetSessionId && childCoveredSessionIds.has(coveredTargetSessionId)) continue;
     const isReplacement = operation.type === 'replacement';
     const pendingName = getSidebarOperationPendingName(operation);
     addEntry({

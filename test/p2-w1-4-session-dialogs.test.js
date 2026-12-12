@@ -251,8 +251,16 @@ function installHostFactories() {
   });
   window.createRuntimeSwitchHost = () => ({
     state: {},
-    switchAgent: async (runtimeId) => { hostCalls.switched.push(runtimeId); },
-    setTimeout: (callback) => setTimeout(callback, 0),
+    switchAgent: async (runtimeId, options) => {
+      hostCalls.switched.push(runtimeId);
+      calls.switchOptions = options;
+      calls.loadingAtSwitch = orchestration._chatLoadingSession;
+      orchestration.setNavigationGuardEpoch(orchestration._navigationGuardEpoch + 1);
+      return { switched: true };
+    },
+    // requestSwitch defers once. Drain deterministically before flush(), not
+    // by racing a real 0ms timer against setImmediate on Windows.
+    setTimeout: callback => queueMicrotask(callback),
   });
   window.createCompactResumeHost = () => ({
     isRemote: () => false, remote: () => null,
@@ -476,6 +484,38 @@ test('thread-hosted sessions clamp the archive intent and render the branch prev
   assert.equal(elements.get('branch-footer-info').textContent, '共 2 轮，点击选择分支点');
 });
 
+for (const leave of [true, false]) test(`archive branch: delayed registration, leave before receipt=${leave}`, async () => {
+  const ready = Promise.withResolvers();
+  const receipt = Promise.withResolvers();
+  const requests = [];
+  const published = [];
+  reset({ waitForTargetRuntimeSession: () => ready.promise, upsertConnectedAgent: agent => published.push(agent.id) });
+  globalThis.fetch = async (url, options) => {
+    if (url === '/protoclaw/sessions/branch') {
+      requests.push(JSON.parse(options.body));
+      return receipt.promise;
+    }
+    assert.ok(!String(url).includes('/activate'));
+    return { ok: true, json: async () => ({ agents: [] }) };
+  };
+  const pending = window.ClawFW.actions.invoke('sessionDialogs.branchFromArchive', {
+    agentId: 'programming-helper', sessionId: 'archive', epoch: 3, cutMsgIndexEnd: 2, owner: { openDirectory: 'D:/work' },
+  });
+  if (leave) orchestration.setNavigationGuardEpoch(4);
+  receipt.resolve({ ok: true, json: async () => ({ newSessionId: 'new', threadId: 'wt-new', runtimeStart: 'async' }) });
+  await pending;
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].sourceSessionId, 'archive');
+  assert.equal(requests[0].cutMsgIndexEnd, 2);
+  assert.equal(sidebarPhases.at(-1).phase, 'target-starting');
+  ready.resolve({ id: 'rt-new', source: 'child', active_workspace_session_id: 'new', parent_id: 'programming-helper' });
+  await flush();
+  assert.deepEqual(published, ['rt-new']);
+  assert.deepEqual(hostCalls.switched, leave ? [] : ['rt-new']);
+  if (!leave) assert.equal(calls.switchOptions.threadId, 'wt-new');
+  assert.ok(sidebarPhases.some(event => event.operationId === requests[0].operationId && event.phase === 'settled'));
+});
+
 test('submitting a branch posts one idempotent delta request and switches to the new runtime', async () => {
   reset();
   globalThis.fetch = previewFetch;
@@ -521,7 +561,7 @@ test('submitting a branch posts one idempotent delta request and switches to the
   assert.equal(calls.markSessionLoading, 1);
   assert.deepEqual(hostCalls.switched, ['rt-9'], '真实运行时切换请求指向新 runtime');
   assert.deepEqual(calls.preferredModes, ['chat']);
-  assert.equal(orchestration._chatLoadingSession, true, '切换前挂载 chat 加载态');
+  assert.equal(calls.loadingAtSwitch, true, '切换前挂载 chat 加载态');
   // 真实 sidebar-operations：分支操作以 settled 收尾
   assert.ok(
     sidebarPhases.some((event) => event.operationId === body.operationId && event.phase === 'settled'),

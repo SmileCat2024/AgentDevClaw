@@ -138,6 +138,14 @@ fallback 链、远程命名空间解析集中一处；ctx-menu 三动作共享�
 consistency / sidebar-operations / frontend-core-helpers），行为不变的
 阶段以"日志序列不变"为验收基线。
 
+## Phase 3 实施边界：本地创建对话
+
+直接新建、分支弹窗、历史存档「从这段继续」共用 [conversation-creation.js](../../public/src/modules/conversation-creation.js)。存档入口只决定截断点，不再二次 activate。打开已有对话、接续、装配工作台和远程目录不属于这次收编。
+
+- 创建占位使用本次目标目录或项目；分支继承来源会话。运行实例列表先到时以 `creation_operation_id` 匹配，回执后以目标会话身份交接。线程接续占位不代替独立创建。禁止按名称、同目录或宿主上次选中项猜测。
+- 分支允许先响应。精确会话已持有 `start` 操作而实例尚未登记时，`runtime_status` 为 `starting`，不合成就绪。Viewer 可能在会话恢复前就登记实例；此时列表标记 `creation_starting`，发起页仍显示不可点击的占位。启动失败与创建失败分开呈现。
+- 导航失效只撤销自动进入。左栏仍须先发布目标实例，再结束占位并使在途旧快照失效。任何一帧都不能让同一个创建占两行或空一行。约束和验证范围见 [TLC 模型索引](../../specs/tla/README.md)及[性质测试](../../test/conversation-creation-properties.test.js)。
+
 ## Considered Options
 
 - **维持现状 + 每次事故修补**：过去半年的模式。每个 bug 修完都要在 25+

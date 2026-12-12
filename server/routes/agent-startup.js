@@ -405,6 +405,7 @@ export function createAgentStartupFns(deps) {
             viewerAgentId: null,
             selectedSessionId: resolvedSessionId || null,
             ready: false,
+            creationOperationId: runtimeOptions?.creationOperationId,
             sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE || null,
             processGroupKey,
           };
@@ -646,6 +647,7 @@ export function createAgentStartupFns(deps) {
       viewerAgentId: null,
       selectedSessionId: resolvedSessionId || null,
       ready: false,
+      creationOperationId: runtimeOptions?.creationOperationId,
       sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE || null,
       processGroupKey: processGroupKey || null,
     };

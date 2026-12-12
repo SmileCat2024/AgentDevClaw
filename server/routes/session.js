@@ -712,6 +712,8 @@ app.get('/protoclaw/session_record', async (req, res, next) => {
       threadTitle: cleanSessionText(owningThread?.title),
       sessionType: sessionType || null,
       archived: sessionRecord?.archived === true,
+      projectId: cleanSessionText(sessionRecord?.projectId),
+      openDirectory: cleanSessionText(sessionRecord?.openDirectory),
       title: cleanSessionText(sessionRecord?.title) || '',
       goal: parsed.goal || null,
       timestamps: selectedIndexes.map((index) => allTimestamps[index]),
@@ -828,6 +830,7 @@ app.get('/protoclaw/session_trim_preview', async (req, res, next) => {
     const raw = await fs.readFile(sessionPath, 'utf8');
     const parsed = decodeSessionSnapshotRaw(raw);
     const messages = Array.isArray(parsed?.runtime?.context?.messages) ? parsed.runtime.context.messages : [];
+    const source = readRuntimeSessionRecord(agentId, sessionId);
     const rounds = buildSessionTrimPreview(messages);
     const messagePreviews = buildSessionTrimMessagePreview(messages);
     const preambleCharCount = estimatePreambleCharCount(messages);
@@ -836,6 +839,8 @@ app.get('/protoclaw/session_trim_preview', async (req, res, next) => {
     res.json({
       sessionId,
       sessionTitle: parsed.title || '',
+      projectId: cleanSessionText(source?.projectId),
+      openDirectory: cleanSessionText(source?.openDirectory),
       snapshotRevision: sessionSnapshotRevision(raw),
       contextLength: null,
       preamblePercent: totalCharCount > 0 ? preambleCharCount / totalCharCount : 0,
@@ -1047,7 +1052,7 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
 
     // 线程宿主（coder）：分支即新线程（不在原线程内分叉）。新会话成为
     // 一条独立线程的 root 与初始 head；非宿主工作空间 no-op，失败不阻断。
-    await getThreadIntegration().onSessionCreated(agentId, branchRecord);
+    const branchThread = await getThreadIntegration().onSessionCreated(agentId, branchRecord);
 
     // 服务端归档原会话（如果请求要求）。归档只动索引与记录，必须在响应前
     // 完成——响应契约包含 archive 结果。
@@ -1077,7 +1082,7 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
     const agent = await requirePrebuiltAgentForRuntime(agentId);
     void (async () => {
       try {
-        await startManagedAgent(agent, newSessionId);
+        await startManagedAgent(agent, newSessionId, { creationOperationId: trace.operationId });
         trace.mark('target_runtime_started');
         const connected = await waitForManagedRuntimeReady(agent.id, 10000, newSessionId);
         trace.mark(connected ? 'target_runtime_ready' : 'target_runtime_timeout');
@@ -1098,6 +1103,7 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
       totalMessages: rawMessages.length,
       agent: null,
       runtimeStart: 'async',
+      threadId: branchThread?.threadId || null,
       sessionDelta: {
         revision: finalRevision,
         activeSessionId: newSessionId,
@@ -1397,7 +1403,10 @@ setupTokenRefreshRoute(app, express);
     let status;
     let createdThread = null;
     try {
-      status = await startManagedAgent(agent, session.id, sessionRuntimeMode ? { runtimeMode: sessionRuntimeMode } : {});
+      status = await startManagedAgent(agent, session.id, {
+        creationOperationId: trace.operationId,
+        ...(sessionRuntimeMode ? { runtimeMode: sessionRuntimeMode } : {}),
+      });
       trace.mark('target_runtime_started');
       // 假成功修复：等待 runtime 记录落定再响应。冷 spawn 曾在此立即返回，
       // 后续启动失败表现为无错误信号的死会话；共享 join 路径本就同步等待

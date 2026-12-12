@@ -112,7 +112,7 @@ describe('archive-and-replace contract', () => {
   it('continues active-session mutations into the exact replacement runtime', () => {
     assert.match(sessionMutation, /async function navigateToSessionMutationTarget/);
     assert.match(sessionMutation, /waitForTargetRuntimeSession\(agentId, targetSessionId, 50/);
-    assert.match(sessionMutation, /await requestSwitch\(targetRuntimeId, 'session-mutation-target'\)/);
+    assert.match(sessionMutation, /await requestSwitch\(targetRuntimeId, 'session-mutation-target', options\)/);
     assert.match(workspaceActions, /void navigateToSessionMutationTarget\(activeAgent\.id/);
   });
 

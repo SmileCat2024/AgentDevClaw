@@ -1,5 +1,5 @@
 import {
-  managedAgents,
+  managedAgents, getManagedRuntimeKey,
   buildStatus,
   isManagedRuntimeRunning,
   listAgentRuntimes,
@@ -548,6 +548,19 @@ export function createConnectedAgentsQuery(deps) {
     // hosted ownership at publication so a close/restart during those reads
     // cannot publish a retired instance. Viewer-only external agents are intact.
     const currentRuntimes = new Set(managedAgents.values());
+    // A list read can beat the create/branch HTTP receipt. Correlate by the
+    // exact host/session, including Viewer-first and synthetic primary rows.
+    for (const agent of connectedAgents) {
+      const owner = agent.source === 'prebuilt' ? agent.id : agent.parent_id;
+      const session = agent.active_workspace_session_id;
+      if (!owner || !session || !agent.runtime_session_id) continue;
+      const runtime = managedAgents.get(getManagedRuntimeKey(owner, session));
+      if (!runtime?.creationOperationId || (runtime.viewerAgentId && runtime.viewerAgentId !== agent.runtime_session_id)) continue;
+      agent.creation_operation_id = runtime.creationOperationId;
+      // Viewer registration precedes restore. Do not offer an interactive
+      // replacement to the initiating page until that session is usable.
+      agent.creation_starting = !runtime.ready || !runtime.viewerAgentId || !agent.connected;
+    }
     return connectedAgents.filter((agent) => {
       const runtime = managedRuntimeByViewerId.get(String(agent.runtime_session_id || agent.id || ''));
       if (!runtime || (isManagedRuntimeRunning(runtime) && currentRuntimes.has(runtime))) return true;

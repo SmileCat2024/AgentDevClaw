@@ -82,6 +82,7 @@ function reset() {
   i18n.setCurrentLanguage('zh');
   created = [];
   Object.assign(window, {
+    bumpNavigationGuard() {},
     runWorkspaceAction: (raw) => { calls.runAction += 1; calls.workspaceActions.push(raw); },
   });
 }
@@ -145,17 +146,20 @@ test('continue from an archive branches to the end of that generation and opens 
   phase = 'branch';
 
   const button = { disabled: false };
+  const branches = [];
+  window.ClawFW.actions.registerMany({ 'sessionDialogs.branchFromArchive': async options => {
+    branches.push(options);
+    return { newSessionId: 'sess-new' };
+  } });
   await window.PhThreadHistory.continueFrom('sess-old', button);
-
-  const branch = requests.find((entry) => entry.url === '/protoclaw/sessions/branch');
-  assert.deepEqual(JSON.parse(branch.options.body), {
-    agentId: 'programming-helper',
-    sourceSessionId: 'sess-old',
-    cutMsgIndexEnd: 2,
-  });
+  assert.equal(requests.length, 1, 'panel reads the generation once; branch submission belongs to the shared action');
+  assert.equal(branches.length, 1);
+  assert.equal(branches[0].agentId, 'programming-helper');
+  assert.equal(branches[0].sessionId, 'sess-old');
+  assert.equal(branches[0].cutMsgIndexEnd, 2);
   assert.equal(button.disabled, true);
   assert.equal(calls.toasts.at(-1).status, 'success');
-  assert.deepEqual(JSON.parse(calls.workspaceActions.at(-1)), { type: 'open_session', sessionId: 'sess-new' });
+  assert.equal(calls.runAction, 0, 'the branch must not be activated a second time');
   assert.equal(created.length, 1, '分支发起后面板关闭');
 });
 

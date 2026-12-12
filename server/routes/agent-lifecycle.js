@@ -28,7 +28,7 @@ import { resolveRuntimeControlTarget } from '../shared/operation-target.js';
 import { bareId, resolveForwardHostTarget, forwardProtoclawRoute, readForwardTargetError } from '../shared/remote-forward.js';
 import { buildLocalFailureResponse, readOperationMetadata } from '../shared/operation-contract.js';
 import { convergeThreadBoardOnDeliberateStop } from '../thread-control/deliberate-stop-convergence.js';
-import { assertSessionNotStarting } from '../shared/session-operation.js';
+import { assertSessionNotStarting, getSessionOperation } from '../shared/session-operation.js';
 import { blocksPortalRuntimeStart } from './im-config.js';
 
 // ADR-0011：远程写幂等闸。远程目标 + 无 idempotencyKey → 400 且请求不过隧道；
@@ -508,7 +508,11 @@ export function createAgentLifecycleModule(ctx) {
         const meta = state.ready ? await readWorkspaceSessionMeta(agentId, sessionId) : null;
         const current = getRuntime();
         state = describeRuntimeReadiness(current, current === state.runtime ? state.viewerAgent : null);
-        const { runtime, viewerAgent, viewerConnected, ready, lifecycle } = state;
+        const { runtime, viewerAgent, viewerConnected, ready } = state;
+        // start holds the exact session lease through preparation before the
+        // runtime record exists. Never synthesize readiness or mask an exit.
+        const lifecycle = !runtime && getSessionOperation(agentId, sessionId) === 'start'
+          ? 'starting' : state.lifecycle;
         const status = buildStatus(agentId, sessionId);
         res.json({
           operationId: String(req.query.operationId || '').trim() || null,

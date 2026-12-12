@@ -90,6 +90,15 @@ for (const agentId of ['programming-helper', 'coder', 'memo', 'custom-thread-hos
       return ctx.entries;
     };
     try {
+      old.creationOperationId = 'branch:original';
+      old.ready = false;
+      const registered = (await query.getConnectedAgents()).find(agent => agent.id === 'r-old');
+      assert.equal(registered.creation_operation_id, 'branch:original');
+      assert.equal(registered.creation_starting, true);
+      old.ready = true;
+      const ready = (await query.getConnectedAgents()).find(agent => agent.id === 'r-old');
+      assert.equal(ready.creation_operation_id, 'branch:original');
+      assert.equal(ready.creation_starting, false);
       await frame('old');
       thread = { ...thread, status: 'rotating', handoffStartedAt: 1 };
       await frame('old', true); // old head still present

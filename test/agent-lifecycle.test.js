@@ -1244,6 +1244,27 @@ describe('agent-lifecycle', () => {
       assert.equal(response.agent.connected, false);
     });
 
+    it('runtime_status distinguishes admitted startup from an absent runtime, scoped to the exact session', async () => {
+      const { withSessionOperation } = await import('../server/shared/session-operation.js');
+      let handler;
+      createAgentLifecycleModule(createMockCtx()).setupRoutes({
+        get(path, fn) { if (path === '/protoclaw/runtime_status') handler = fn; }, post() {}, put() {}, delete() {},
+      }, { json: () => (req, res, next) => next() });
+      const agentId = 'programming-helper';
+      const probe = async sessionId => {
+        let result;
+        await handler({ query: { agentId, sessionId } }, { json(data) { result = data; } }, assert.fail);
+        assert.equal(result.ready, false);
+        assert.equal(result.agent, null);
+        return result.lifecycle;
+      };
+      await withSessionOperation(agentId, 'new', 'start', async () => {
+        assert.equal(await probe('other'), 'missing');
+        assert.equal(await probe('new'), 'starting');
+      });
+      assert.equal(await probe('new'), 'missing', 'a failed start must not leave a phantom lease');
+    });
+
     it('runtime_status does not scan session metadata while the Viewer runtime is still absent', async () => {
       const runtime = injectRuntime('programming-helper', 'session-starting', createMockChild());
       runtime.viewerAgentId = 'viewer-not-connected';

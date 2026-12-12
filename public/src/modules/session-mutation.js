@@ -44,6 +44,7 @@ import { clearAgentRuntimeCache } from './runtime-view-cache-host.js';
 import { getWorkspaceSessions } from './session-ui.js';
 import {
   beginSidebarOperation,
+  updateSidebarOperation,
   findSidebarOperation,
   finishSidebarOperation,
   createSidebarOperationId,
@@ -173,8 +174,11 @@ function markSessionArchivedForMutation(agentId, sessionId, kind = 'summary') {
   setLastRenderedWorkspaceHtml('');
   window.renderCurrentMainView();
 
-  const rollback = () => {
-    clearSessionReplacementMutation(agentId, sessionId);
+  const rollback = ({ keepTarget = false } = {}) => {
+    // A branch can commit even if archiving the original fails. Its row and
+    // startup remain owned by the same operation until the child takes over.
+    if (keepTarget) updateSidebarOperation(mutation.operationId, { type: 'create' });
+    else clearSessionReplacementMutation(agentId, sessionId);
     const latestAgent = allAgents.find((item) => item.id === agentId) || null;
     if (!latestAgent) return;
     const latestSessions = getWorkspaceSessions(latestAgent);

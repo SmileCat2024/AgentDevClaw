@@ -717,7 +717,7 @@ function withDialogsCase({ requests = [] } = {}, fn) {
           };
         }
         if (path === '/protoclaw/runtime_status') {
-          return { ok: false, status: 404, json: async () => ({ ok: false }) };
+          return { ok: true, status: 200, json: async () => ({ ready: false, lifecycle: 'stopped' }) };
         }
         if (path === '/api/agents') {
           // Viewer 存活快照：本用例世界没有运行中的 runtime。
@@ -749,6 +749,7 @@ function withDialogsCase({ requests = [] } = {}, fn) {
     // 远程目录 accessor（已迁 ESM，P4 T3）：真实 import 后才存在
     // window.RemoteConnections；catalog 身份来自 mock 的 remote_catalog 响应。
     const rc = await c.load(REMOTE_CONNECTIONS);
+    await c.load('public/src/modules/navigation-core.js');
     const dialogs = await c.load(SESSION_DIALOGS);
     return fn({ c, rc, dialogs, dom, sidebarPhases, requests, consoleLines });
   });
