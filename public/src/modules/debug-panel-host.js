@@ -581,9 +581,9 @@ function pluginPanelContext(panelId, { skipOverlay = false } = {}) {
     return mergePanelOverlay(minimal, panelId);
   }
   const agentId = window.getCurrentHostAgentRecord?.()?.id || window.focusedAgentId;
-  const view = window.getCurrentSessionViewIdentity?.();
   const runtimeId = window.currentRuntimeAgentId;
-  const sessionId = runtimeId && view?.agentId === agentId ? view.sessionId : '';
+  // 执行绑定断开不代表离开对话，设置请求不能在此期间降到工作空间作用域。
+  const sessionId = currentConversationScope()?.sessionId || '';
   const query = new URLSearchParams({ agentId: agentId || '', digest: spec.digest });
   if (sessionId) query.set('sessionId', sessionId);
   const ready = !!agentId && (!runtimeId || !!sessionId) && !window.RemoteConnections?.getEntryHostAgentId?.(runtimeId);
@@ -597,7 +597,8 @@ function pluginPanelContext(panelId, { skipOverlay = false } = {}) {
   };
   const context = {
     panelId,
-    settingsKey: JSON.stringify([spec.packageName, runtimeId, query.toString(), ready]),
+    // 已解析的本地设置只按实际请求地址隔离；运行时解绑、重连不会改变设置。
+    settingsKey: JSON.stringify([spec.packageName, ready && sessionId ? null : runtimeId, query.toString(), ready]),
     async getPluginSettings() {
       const url = `/protoclaw/plugin_settings?packageName=${encodeURIComponent(spec.packageName)}`;
       const response = await window.fetch(bind(url));
@@ -1253,8 +1254,7 @@ let pendingPanelRequestVersion = 0;
 function presentPanelTransition({ userAction = false, anchor = null, arrived = false } = {}) {
   const next = activeFeaturePanel;
   const previous = lastPresented;
-  // 到达页面而投影值未变（两个页面开着同一个面板）：容器保持展开，正文要按
-  // 新页面的实例重算——呈现一次，但不发 onClose/onOpen（不是开关，是换内容）。
+  // 切页或同线程换代而投影未变：容器保持展开，重算实例及其上下文，不发开关事件。
   if (next === previous) {
     if (arrived && next) renderFeaturePanel();
     return;

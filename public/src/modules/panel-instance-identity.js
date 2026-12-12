@@ -5,7 +5,7 @@
  * 本模块是那个唯一的计算点：读面板声明里的归属级别（binding），结合「当前
  * 工作空间 / 当前对话」的只读事实，产出稳定的实例身份。
  *
- * 只读边界：本模块只读（线程索引 + window 上的当前视图事实），不 import
+ * 只读边界：本模块只读（对话访问 + 线程索引 + window 上的当前视图事实），不 import
  * debug-panel-host / files-scenes / claw-host——后三者是面板机制的实施方，
  * 反向依赖会构成 import 环。线程索引经 window 桥晚绑定读取（thread-store
  * 已把 getThreadForSession defineKey 成 window 访问器，读到的是同一份模块
@@ -17,6 +17,8 @@
  * 没线程的退化为按会话算；分支是另一条线程（另一个范围），接续不换线程
  * （不换范围）。取不到当前工作空间或当前会话时没有对话级范围（返回 null）。
  */
+
+import { readConversationVisit } from './conversation-visit.js';
 
 // ── 声明解析 ──────────────────────────────────────────────────────
 
@@ -84,12 +86,17 @@ export function currentWorkspaceScope() {
  * （没有当前对话就没有对话级范围）。
  */
 export function currentConversationScope() {
-  const agentId = window.getCurrentHostAgentRecord?.()?.id || window.focusedAgentId || '';
+  const agentId = currentWorkspaceScope()?.agentId;
   const view = window.getCurrentSessionViewIdentity?.();
-  const sessionId = window.currentRuntimeAgentId && view?.agentId === agentId ? String(view.sessionId || '') : '';
-  if (!agentId || !sessionId) return null;
-  // 线程索引经 window 桥读取（thread-store 的会话索引：sessionId → thread summary）
-  const threadId = window.getThreadForSession?.(agentId, sessionId)?.threadId || '';
+  if (!agentId || view?.agentId !== agentId || !view.sessionId) return null;
+  const sessionId = String(view.sessionId);
+  // ADR-0064：访问决定页面归属，已提交的正文决定会话地址。换代时运行时可空，
+  // 且新正文可能先于线程索引到达。未迁移的页面仍要求有运行时，不能拿残留视图当对话。
+  const visit = readConversationVisit();
+  if (visit) {
+    if (visit.agentId !== agentId || (visit.kind === 'session' && visit.sessionId !== sessionId)) return null;
+  } else if (!window.currentRuntimeAgentId) return null;
+  const threadId = visit?.threadId || window.getThreadForSession?.(agentId, sessionId)?.threadId || '';
   return { level: 'conversation', agentId, threadId, sessionId };
 }
 

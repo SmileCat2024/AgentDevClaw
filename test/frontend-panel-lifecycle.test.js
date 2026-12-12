@@ -634,6 +634,93 @@ test('接续换代：同线程换会话不重挂，onContextUpdate 拿到新 ide
   });
 });
 
+test('接续期间右栏跟随对话访问：运行时退役不关闭，新正文先于线程索引到达时原地更新文件现场', async () => {
+  await withPanelHost(async ({ c, mod, render, panel, instanceLayer }) => {
+    const visit = await c.load('public/src/modules/conversation-visit.js');
+    const scenes = await c.load('public/src/modules/files-scenes.js');
+    const agentId = 'programming-helper';
+    const threadId = 'thread-cont';
+    const identity = { agentId, sessionId: 'session-a' };
+    visit.selectEditableConversation({ ...identity, threadId });
+    c.window.applySessionViewPatch({ identity });
+    c.window.ClawThreads.sessionIndex[`${agentId}::session-a`] = { threadId };
+    const events = [];
+    c.window.ClawPanels.register('files', {
+      when: { surfaces: ['chat'] }, title: () => '文件',
+      binding: { level: 'conversation', pin: true }, scenes: scenes.filesSceneCapability,
+      mountBody(host, context) { events.push(['mount', context.identity]); },
+      onContextUpdate(host, context) { events.push(['update', context.identity]); },
+      unmountBody() { events.push(['unmount']); },
+      onClose() { events.push(['close']); },
+    });
+    render();
+    mod.toggleFeaturePanel('files');
+    const node = instanceLayer.children[0];
+    c.window.currentRuntimeAgentId = '';
+    render();
+    assert.equal(panel.classList.contains('open'), true);
+    mod.renderFeaturePanel(); // 独立的面板刷新也不能切换为临时实例
+    assert.deepEqual(events, [['mount', identity]]);
+
+    const successor = { agentId, sessionId: 'session-b' };
+    c.window.applySessionViewPatch({ identity: successor });
+    render();
+    assert.deepEqual(events, [['mount', identity], ['update', successor]]);
+    c.window.currentRuntimeAgentId = 'runtime-b';
+    c.window.ClawThreads.sessionIndex[`${agentId}::session-b`] = { threadId };
+    render();
+    mod.renderFeaturePanel();
+    assert.equal(instanceLayer.children[0], node);
+    assert.deepEqual(events, [['mount', identity], ['update', successor]]);
+
+    // 固定当前页签；第二次接续时线程列表还停在上一代。
+    c.window.ClawThreads.byId[threadId] = { threadId, headSessionId: successor.sessionId };
+    await scenes.pinCurrentScene();
+    c.window.currentRuntimeAgentId = '';
+    const third = { agentId, sessionId: 'session-c' };
+    c.window.applySessionViewPatch({ identity: third });
+    render();
+    assert.deepEqual(events.at(-1), ['update', third]);
+    assert.equal(instanceLayer.children[0], node);
+    visit.closeConversationVisit();
+    c.window.currentRuntimeAgentId = '';
+    render({ surface: 'workspace' });
+    assert.equal(panel.classList.contains('open'), false);
+  });
+});
+
+test('有设置绑定的插件在运行时退役后仍按当前对话请求设置，不重挂到工作空间', async () => {
+  await withPanelHost(async ({ c, mod, render }) => {
+    const visit = await c.load('public/src/modules/conversation-visit.js');
+    const agentId = 'programming-helper';
+    const sessionId = 'session-current';
+    visit.selectEditableConversation({ agentId, sessionId, threadId: 't1' });
+    c.window.location = new URL('http://localhost/');
+    const url = '/plugins/probe/index.js';
+    const scopes = [];
+    c.window.ClawHost.panels.declare('probe', {
+      title: 'Probe', when: { agentIds: [agentId] }, pluginSettings: { packageName: 'probe', digest: 'abc' },
+    }, { pluginId: 'probe', url });
+    await c.window.ClawHost.activatePlugin('probe', {
+      id: 'probe', mount() {}, unmount() {},
+      panels: { probe: { mountBody(host, context) {
+        const request = new URL(context.pluginRequestUrl('/protoclaw/plugin_settings'), c.window.location.href);
+        scopes.push(request.searchParams.get('sessionId'));
+      } } },
+    }, url);
+    render();
+    mod.toggleFeaturePanel('probe');
+    c.window.currentRuntimeAgentId = '';
+    render();
+    mod.renderFeaturePanel();
+    assert.deepEqual(scopes, [sessionId]);
+    c.window.applySessionViewPatch({ identity: { agentId, sessionId: 'session-next' } });
+    render();
+    assert.deepEqual(scopes, [sessionId, 'session-next'], '新会话仍按自身地址重新绑定插件设置');
+    visit.closeConversationVisit();
+  });
+});
+
 test('线程索引晚到：不重挂，面板拿到的实例键不变', async () => {
   await withPanelHost(async ({ c, mod, instanceLayer }) => {
     const mounts = [];

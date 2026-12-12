@@ -342,6 +342,8 @@ export function syncPanelToView(context, options = {}) {
   const page = lastContext ? resolvePage(lastContext.agentId, lastContext.surface) : null;
   const previousKey = current ? current.key : null;
   const arrived = (page ? page.key : null) !== previousKey;
+  // 同线程换代不算离开页面（种子与开关偏好不变），但面板的数据地址要随正文更新。
+  const contentChanged = arrived || page?.sessionId !== current?.sessionId;
   current = page;
 
   if (!page) {
@@ -374,10 +376,8 @@ export function syncPanelToView(context, options = {}) {
     : null;
   const changed = writeProjection(next);
   emitMirror();
-  // 到达的页面打开同一个面板时投影值不变，但正文属于新页面（实例按归属范围
-  // 换装）——仍要呈现一次，由呈现方替换内容（ADR-0067 不变量 5：容器保持
-  // 展开，只替换内容）。
-  if (changed || (arrived && next)) presentTransition({ ...options, arrived: arrived && next === previous });
+  // 面板不变时，跨页换实例、同页换代更新上下文；两者都不触发开关生命周期。
+  if (changed || (contentChanged && next)) presentTransition({ ...options, arrived: contentChanged && next === previous });
   return { active: activeFeaturePanel, previous, changed, userAction: options.userAction === true };
 }
 

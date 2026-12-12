@@ -4,7 +4,7 @@
 > 每次遇到渲染层的新问题或提炼出新结论时，请更新对应章节，或在文末追加新章节。
 > 保持每个条目简短、有代码示例、有判断依据，便于后续 agent 直接复用。
 >
-> 最后更新：2026-12-11（左栏线程接续状态灯见 §12h）
+> 最后更新：2026-12-12（右栏接续连续性见 §12b，左栏接续状态灯见 §12h）
 
 
 ---
@@ -1083,6 +1083,8 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - 同 ID 重复注册直接抛错（防止静默覆盖）；`render` 非函数抛错。
 
 **rail 可见性**：`renderCurrentMainView` 每次渲染时用 `getAvailable({ agentId, surface })` 计算可用面板集合，控制按钮显隐，并把页面身份与可用集合交给唯一对账入口 `syncPanelToView`（`modules/panel-layout-state.js`）。屏幕上打开的面板是「当前页面的记录 ∩ 当前可用」的只读投影，页面身份变化后的第一次渲染就带上目标页面的右栏状态（同步计算，不依赖网络；两个页面都开着面板时容器保持展开、只替换内容）。主视图不直接清空 `activeFeaturePanel`——面板在目标页面不可用时由对账收起，旧上下文内容不得残留。打开状态按页面记忆、宽度全局共享的归属与不变量见 [ADR-0067](../adr/0067-panel-open-state-per-page-and-shared-width.md)。
+
+**接续不是切页**（[ADR-0064](../adr/0064-chat-host-conversation-lifetime.md) / ADR-0067）：本地编程小助手的可编辑对话由 `readConversationVisit()` 持有访问身份。`currentConversationScope()` 从访问取线程号，从已提交的正文取会话号；旧运行时退役不退回工作空间键，新正文先于线程索引到达也不退回会话键。`syncPanelToView` 在页面键不变、会话号变化时仍呈现一次，更新面板上下文而不触发开关。文件面板的当前页签和固定的当前线程都按已显示的会话请求文件；其他固定线程仍按各自的 head。绑定插件设置的面板按实际设置请求地址隔离，新会话需重新绑定。回归：`test/frontend-panel-lifecycle.test.js`；`node test/p2-production-boot-browser-check.mjs --chat-continuity` 在阻塞线程列表时逐帧检查右栏和文件预览。
 
 **自定义面板（rail-customize）**：可自定义清单 = 已注册且 rail 上有按钮的面板（注册顺序 = 默认顺序）。没有 rail 按钮的程序化面板（如 preflight，从其他面板跳转打开）不进清单。用户偏好存 `localStorage`（用户级全局），加载时容忍旧配置：未知 ID 剔除、缺失面板按默认顺序追加、legacy ID 经 `LEGACY_ID_MAP` 映射。**用户隐藏偏好与面板适用性是两层独立过滤**：适用性决定"是否提供"，偏好决定"是否呈现"，隐藏始终全局生效。
 

@@ -34,6 +34,7 @@ export function createChatContinuityResponses({ scrollCase } = {}) {
     connected: true, status: 'running', parent_id: null, ui: homeMetadata.ui };
   fixture.respond = ({ req, url, send, workspace, viewer }) => {
     const host = { ...workspace, kind: metadata.kind, ui: metadata.ui, threadHost: true,
+      sidebar_threads: fixture.retired ? [] : [thread(false)],
       runtime_session_id: null, active_workspace_session_id: null, connected: false, status: 'stopped' };
     const entry = { id: oldRuntime, source: 'child', parent_id: agentId, runtime_session_id: oldRuntime,
       input_accepted: true, connected: true, status: 'running', active_workspace_session_id: oldSession,
@@ -85,6 +86,10 @@ export function createChatContinuityResponses({ scrollCase } = {}) {
         delivery.resolve(JSON.parse(body));
         void acknowledge.promise.then(() => send({ ok: true, deliveryAttempt: { delivered: 0 } }));
       });
+    } else if (pathname === '/protoclaw/workspace-files/list' && req.method === 'POST') {
+      send({ ok: true, entries: [{ name: 'probe.txt', path: 'probe.txt', kind: 'file', supported: true }] });
+    } else if (pathname === '/protoclaw/workspace-files/read' && req.method === 'POST') {
+      send({ path: 'probe.txt', kind: 'text', content: 'Continuous file preview' });
     } else if (pathname === '/protoclaw/commands') {
       send({ ok: true, commands: [{ ref: 'skill.grill-me', name: 'grill-me', kind: 'prompt' }] });
     } else if (pathname === '/protoclaw/usage/summary') {
@@ -170,10 +175,17 @@ export async function checkChatHostContinuity(browser, url, fixture) {
     { agentId, oldSession, threadId });
     await page.locator(`[data-agent-id="${oldRuntime}"]`).click();
     await shown(oldText).waitFor({ state: 'visible' });
+    await page.locator('.rail-button[data-panel="files"]').click();
+    const filesPanel = page.locator('#feature-panel.open.body-ready');
+    await filesPanel.getByRole('button', { name: 'probe.txt', exact: true }).click();
+    const preview = filesPanel.getByText('Continuous file preview', { exact: true });
+    await preview.waitFor();
     await textarea.fill('continuous draft');
     await textarea.evaluate(el => el.setSelectionRange(0, 10, 'forward'));
-    await page.evaluate(() => {
+    await preview.evaluate(previewNode => {
       const el = document.getElementById('input-persistent');
+      const panel = document.getElementById('feature-panel');
+      const files = document.querySelector('#feature-panel-instance-layer > :not(.is-stashed)');
       const ancestors = new Set();
       for (let node = el; node; node = node.parentElement) ancestors.add(node);
       const state = window.__editorProbe = { errors: [], events: [], expectFocus: true, sample: () => ({
@@ -197,6 +209,10 @@ export async function checkChatHostContinuity(browser, url, fixture) {
           state.errors.push('editor missing, hidden or replaced at paint');
         }
         if (!document.querySelector('#chat-container .message-row')) state.errors.push('empty chat at paint');
+        if (!panel.matches('.open.body-ready') || !files.isConnected || files.matches('.is-stashed')
+            || !previewNode.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+          state.errors.push(`files panel interrupted at paint: ${panel.className}, connected=${files.isConnected}`);
+        }
         requestAnimationFrame(frame);
       }
       requestAnimationFrame(frame);
@@ -235,8 +251,12 @@ export async function checkChatHostContinuity(browser, url, fixture) {
     const retry = page.waitForRequest(request => new URL(request.url()).searchParams.get('sessionId') === nextSession);
     await lifecycleRefresh();
     await retry;
+    const newDirectory = page.waitForRequest(request => new URL(request.url()).pathname === '/protoclaw/workspace-files/list'
+      && request.postDataJSON().sessionId === nextSession);
     fixture.candidate.resolve();
     await shown(nextText).waitFor({ state: 'visible' });
+    await newDirectory;
+    assert.equal(await preview.isVisible(), true, 'the original preview stays open while file requests switch to the new session');
     assert.equal(await shown(oldText).count(), 0);
     assert.equal(await page.evaluate(() => window.readCurrentSessionViewState().identity.sessionId), nextSession);
     await checkEditing(composing);

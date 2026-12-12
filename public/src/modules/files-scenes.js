@@ -24,6 +24,7 @@
  */
 import { escapeHtml } from './markdown-utils.js';
 import { activeFeaturePanel } from './render-entry-state.js';
+import { readConversationVisit } from './conversation-visit.js';
 import {
   renderFeaturePanel,
   toggleFeaturePanel,
@@ -31,7 +32,7 @@ import {
   releaseSceneInstance,
 } from './debug-panel-host.js';
 import { getThreadById, getThreadForSession, refreshThreads, ClawThreads } from './thread-store.js';
-import { instanceKeyOf } from './panel-instance-identity.js';
+import { currentConversationScope, currentWorkspaceScope, instanceKeyOf } from './panel-instance-identity.js';
 import {
   notifyRegistryChanged,
   setLazyRecordKeys,
@@ -53,16 +54,7 @@ let selectedSceneKey = ''; // '' = 当前页签（跟随当前对话）
 // ── 身份与标签 ────────────────────────────────────────────────────
 
 function currentIdentity() {
-  const agentId = window.getCurrentHostAgentRecord?.()?.id || window.focusedAgentId || '';
-  const view = window.getCurrentSessionViewIdentity?.();
-  const sessionId = window.currentRuntimeAgentId && view?.agentId === agentId ? String(view.sessionId || '') : '';
-  return { agentId, sessionId };
-}
-
-function threadIdOf(identity) {
-  return (identity.agentId && identity.sessionId
-    ? getThreadForSession(identity.agentId, identity.sessionId)?.threadId
-    : '') || '';
+  return currentConversationScope() || { agentId: currentWorkspaceScope()?.agentId || '', sessionId: '', threadId: '' };
 }
 
 function sessionLabel(identity) {
@@ -85,13 +77,21 @@ function effectiveSelectedKey() {
   if (selectedSceneKey) return selectedSceneKey;
   const identity = currentIdentity();
   if (!identity.agentId || !identity.sessionId) return '';
-  const key = sceneKey(identity.agentId, threadIdOf(identity), identity.sessionId);
+  const key = sceneKey(identity.agentId, identity.threadId, identity.sessionId);
   return pinnedScenes.has(key) ? key : '';
 }
 
 /** 现场的文件请求目标：线程 head session（接续换代后自动指向新一代）。 */
 function headSessionIdOf(scene) {
-  return (scene.threadId && getThreadById(scene.threadId)?.headSessionId) || scene.sessionId;
+  if (!scene.threadId) return scene.sessionId;
+  // 固定的是正在访问的线程时，和当前页签一起切换到已提交的正文，
+  // 不受线程列表先到或迟到影响。只读历史没有可编辑访问，不参与此判断。
+  const visit = readConversationVisit();
+  if (visit?.agentId === scene.agentId && visit.threadId === scene.threadId) {
+    const current = currentConversationScope();
+    if (current) return current.sessionId;
+  }
+  return getThreadById(scene.threadId)?.headSessionId || scene.sessionId;
 }
 
 /** 固定现场登记给宿主的归属范围：线程号以固定时为准，sessionId 用当前 head。 */
@@ -129,7 +129,7 @@ export async function pinCurrentScene() {
   pruneDeletedThreadScenes(); // 固定前先对齐线程事实：已删线程的页签此刻收掉
   const identity = currentIdentity();
   if (!identity.agentId || !identity.sessionId) return;
-  const threadId = threadIdOf(identity);
+  const threadId = identity.threadId;
   const key = sceneKey(identity.agentId, threadId, identity.sessionId);
   if (!pinnedScenes.has(key)) {
     pinnedScenes.set(key, {
@@ -354,7 +354,8 @@ function overlayContext() {
   const selectedKey = effectiveSelectedKey();
   const scene = selectedKey ? pinnedScenes.get(selectedKey) : null;
   if (!scene) {
-    return { identity: currentIdentity(), pinned: false };
+    const { agentId, sessionId } = currentIdentity();
+    return { identity: { agentId, sessionId }, pinned: false };
   }
   return {
     identity: { agentId: scene.agentId, sessionId: headSessionIdOf(scene) },
@@ -369,7 +370,7 @@ function renderStrip(stripEl) {
   tryRestorePinnedScenes(identity.agentId); // 同空间已恢复后 no-op；换空间触发解除记账并补恢复
   const selectedKey = effectiveSelectedKey();
   const showCurrent = !!identity.sessionId
-    && !pinnedScenes.has(sceneKey(identity.agentId, threadIdOf(identity), identity.sessionId));
+    && !pinnedScenes.has(sceneKey(identity.agentId, identity.threadId, identity.sessionId));
   stripEl.innerHTML = [...pinnedScenes.values()].map((scene) => {
     const active = scene.key === selectedKey;
     return `<div class="feature-panel-scene${active ? ' is-active' : ''}" role="presentation">`
