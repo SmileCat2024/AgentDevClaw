@@ -49,6 +49,7 @@
  * 生产实现，只把网络对端换成本地 mock。
  *
  * 用法：node test/p2-production-boot-browser-check.mjs
+ * 追加 --appearance 单跑通用设置外观页与对话链接配色。
  * 可单跑 ADR-0064 的聊天连续性探针：追加 --chat-continuity（含页面刷新后恢复
  * 对话、随后 Runtime 消失的场景）。
  * 退出码 0 = 当前模式全部通过。
@@ -1036,11 +1037,68 @@ async function runDeferredRailClickProbe(browser, port) {
   }
 }
 
+async function checkAppearance(page) {
+  await page.evaluate(() => window.openGeneralSettings('appearance'));
+  const panel = page.locator('#general-settings-content');
+  const normal = panel.locator('input[name="linkColor"]');
+  const hover = panel.locator('input[name="linkHoverColor"]');
+  const triggers = panel.locator('.claw-select-trigger');
+  for (const width of [1280, 720, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    const boxes = await triggers.evaluateAll(els => els.map(el => {
+      const { left, right, width } = el.getBoundingClientRect();
+      return { left, right, width, rowRight: el.closest('.general-setting-row').getBoundingClientRect().right };
+    }));
+    assert.equal(boxes.length, 2);
+    assert.deepEqual(boxes[0], boxes[1]);
+    assert.ok(boxes[0].width <= 340 && Math.abs(boxes[0].right - boxes[0].rowRight) < 1, JSON.stringify(boxes));
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), `overflow at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await triggers.last().click();
+  await page.locator('.claw-select-panel.visible .claw-select-item').last().click();
+  assert.equal(await normal.inputValue(), '#ededed');
+  assert.equal(await hover.inputValue(), '#58a6ff');
+  await normal.fill('#abcdef');
+  await hover.fill('#fedcba');
+  await page.reload();
+  await page.evaluate(() => {
+    const row = document.createElement('div');
+    row.className = 'message-row assistant';
+    row.style.cssText = 'position:fixed;top:80px;left:80px;z-index:10000';
+    row.innerHTML = `<div class="markdown-body">${window.renderMarkdown('[Link](https://example.com)')}</div>`;
+    document.body.appendChild(row);
+  });
+  const link = page.getByRole('link', { name: 'Link', exact: true });
+  const colors = () => link.evaluate(el => [getComputedStyle(el).color, getComputedStyle(el, '::after').backgroundColor]);
+  await page.mouse.move(0, 0);
+  assert.deepEqual(await colors(), ['rgb(171, 205, 239)', 'rgb(171, 205, 239)']);
+  await link.hover();
+  assert.deepEqual(await colors(), ['rgb(254, 220, 186)', 'rgb(254, 220, 186)']);
+  await page.evaluate(() => window.openGeneralSettings('appearance'));
+  await panel.locator('[data-key="linkColor"]').click();
+  assert.equal(await normal.inputValue(), '#ededed');
+  assert.equal(await hover.inputValue(), '#fedcba');
+  await triggers.first().click();
+  await page.locator('.claw-select-panel.visible .claw-select-item').last().click();
+  assert.equal(await normal.inputValue(), '#121212');
+  assert.equal(await hover.inputValue(), '#fedcba');
+  await panel.locator('[data-key="linkHoverColor"]').click();
+  assert.equal(await hover.inputValue(), '#0969da');
+  assert.equal(await panel.locator('#general-font-size').inputValue(), '2');
+  await page.evaluate(() => window.closeGeneralSettings());
+  await page.mouse.move(0, 0);
+  assert.deepEqual(await colors(), ['rgb(18, 18, 18)', 'rgb(18, 18, 18)']);
+  await link.hover();
+  assert.deepEqual(await colors(), ['rgb(9, 105, 218)', 'rgb(9, 105, 218)']);
+}
+
 async function run() {
   const chatOnly = process.argv.includes('--chat-continuity');
   const stopOnly = process.argv.includes('--manual-stop-reload');
   let chatResponses = chatOnly || stopOnly ? createChatContinuityResponses() : null;
-  if (chatOnly || stopOnly) resetGate([]);
+  const appearanceOnly = process.argv.includes('--appearance');
+  if (chatOnly || stopOnly || appearanceOnly) resetGate([]);
   const server = createMockServer(args => chatResponses?.respond(args));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
@@ -1052,6 +1110,16 @@ async function run() {
     browser = await chromium.launch({
       executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     });
+    if (appearanceOnly) {
+      const { page, failures } = await openPage(browser, port);
+      await page.waitForLoadState('load');
+      await checkAppearance(page);
+      assert.deepEqual(failures.pageErrors, []);
+      assert.deepEqual(failures.consoleErrors, []);
+      assert.deepEqual(unhandled, []);
+      console.log('Appearance browser check: PASS');
+      return;
+    }
     if (stopOnly) {
       await checkManualStopReload(browser, `http://127.0.0.1:${port}`);
       assert.deepEqual(unhandled, [], `Unexpected browser requests: ${unhandled.join(' | ')}`);

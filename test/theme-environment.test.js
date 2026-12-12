@@ -64,6 +64,7 @@ async function withEnvironment({ language = 'zh', theme = 'dark', run }) {
       // localStorage 持久值——localStorage 必须在 classic 相就位，模块求值期才读得到。
       sandbox.localStorage = { items: new Map(), setItem(k, v) { this.items.set(k, v); }, getItem(k) { return this.items.get(k) ?? null; } };
       sandbox.localStorage.setItem('agentdev-theme', theme);
+      sandbox.dispatchEvent = (event) => calls.push([event.type, event.detail.theme]);
       sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', language);
       sandbox.renderAgentList = () => calls.push('renderAgentList');
       sandbox.renderFeaturePanel = () => calls.push('renderFeaturePanel');
@@ -79,9 +80,10 @@ async function withEnvironment({ language = 'zh', theme = 'dark', run }) {
 
 test('applyTheme 写 body[data-theme] / localStorage 并切换两份样式表', async () => {
   await withEnvironment({
-    run: async ({ mod, doc }) => {
+    run: async ({ mod, doc, calls }) => {
       mod.setCurrentTheme('dark');
       mod.applyTheme('light');
+      assert.deepEqual(calls, [['claw:theme-changed', 'light']]);
       assert.equal(doc.body.dataset.theme, 'light');
       assert.equal(mod.getCurrentTheme(), 'light', '域状态与 DOM 同步更新');
       assert.equal(

@@ -963,14 +963,14 @@ body[data-theme="light"] .md-frontmatter {
   -moz-osx-font-smoothing: grayscale;
 }
 .message-row .markdown-body a[href] {
-  color: var(--text-primary);
+  color: var(--chat-link-color, var(--text-primary));
   text-decoration: underline dotted color-mix(in srgb, currentColor 65%, transparent);
   text-decoration-thickness: 1px;
   text-decoration-skip-ink: none;
   text-underline-offset: 0.2em;
 }
 .message-row .markdown-body a[href]:is(:hover, :focus-visible) {
-  color: var(--code-accent);
+  color: var(--chat-link-hover-color, var(--code-accent));
   text-decoration-color: currentColor;
 }
 .message-row .markdown-body a[href] code.inline-code-accent {
@@ -7428,7 +7428,12 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .general-setting-row:last-child { border-bottom: 0; }
 .general-setting-label { color: var(--text-primary); font-size: 14px; font-weight: 500; }
 .general-setting-description { margin-top: 4px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
-.general-setting-row .settings-input { width: auto; min-width: 112px; }
+/* 增强后由 .claw-select 占位，内层原生 select 已隐藏。 */
+.general-setting-row > :is(.settings-input, .claw-select) {
+  flex: none;
+  width: clamp(180px, 45%, 340px);
+  max-width: 100%;
+}
 .general-color-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .general-color-input { width: 44px; height: 34px; padding: 3px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--panel-bg); cursor: pointer; }
 .general-color-reset { min-height: 32px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
@@ -7438,6 +7443,11 @@ body[data-theme="light"] .user-choice-card:focus-within {
   .general-settings-nav { flex: 0 0 auto; flex-direction: row; overflow-x: auto; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--border-color); }
   .general-settings-tab { width: auto; flex: 0 0 auto; white-space: nowrap; }
   .general-settings-content { padding: 16px; }
+}
+@media (max-width: 380px) {
+  .general-settings-content { padding-inline: 8px; }
+  .general-setting-row { gap: 8px; }
+  .general-setting-row > :is(.settings-input, .claw-select) { width: 152px; }
 }
 .settings-connection-card { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--border-color); border-radius: 12px; background: linear-gradient(145deg, var(--panel-bg), color-mix(in srgb, var(--panel-bg) 82%, var(--accent-text))); padding: 18px 20px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
 .settings-connection-card * { box-sizing: border-box; }

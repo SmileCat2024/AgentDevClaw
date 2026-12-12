@@ -12,36 +12,46 @@ const TABS = [
   { id: 'proxy', zh: '网络代理', en: 'Network proxy' },
 ];
 const APPEARANCE_KEY = 'agentdev-appearance';
-const DEFAULT_APPEARANCE = {
-  chatFontScale: 0,
-  inlineCodeColor: null,
-  annotationColor: null,
+const COLOR_SETTINGS = {
+  inlineCodeColor: {
+    property: '--inline-code-accent', defaultColor: () => getCurrentTheme() === 'light' ? '#69648d' : '#a6a8e7',
+    zh: '行内代码颜色', en: 'Inline code color',
+  },
+  linkColor: {
+    property: '--chat-link-color', defaultColor: (style) => style.getPropertyValue('--text-primary').trim(),
+    zh: '链接颜色', en: 'Link color',
+  },
+  linkHoverColor: {
+    property: '--chat-link-hover-color', defaultColor: (style) => style.getPropertyValue('--code-accent').trim(),
+    zh: '链接悬停颜色', en: 'Link hover color',
+  },
+  annotationColor: {
+    property: '--annotation-underline-color', defaultColor: (style) => style.getPropertyValue('--warning-color').trim(),
+    zh: '标注线颜色', en: 'Annotation line color',
+  },
 };
 const FONT_SCALE_STEPS = [-2, -1, 0, 1, 2];
 const FONT_SCALE_LABELS = { '-2': ['最小', 'Smallest'], '-1': ['较小', 'Small'], '0': ['中', 'Medium'], '1': ['较大', 'Large'], '2': ['最大', 'Largest'] };
 const FONT_SCALE_BASE_PX = 15;
-const DEFAULT_INLINE_CODE_COLOR = '#a6a8e7';
-const DEFAULT_ANNOTATION_COLOR = '#ffc107';
 
-function defaultInlineCodeColor() {
-  return getCurrentTheme() === 'light' ? '#69648d' : DEFAULT_INLINE_CODE_COLOR;
-}
 let activeTab = 'appearance';
 
 function readAppearance() {
+  let data;
   try {
-    const saved = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}');
-    const data = saved && typeof saved === 'object' ? saved : {};
-    const fontScale = Number(data.chatFontScale);
-    const legacyFont = Number(data.chatFontSize);
-    return {
-      chatFontScale: FONT_SCALE_STEPS.includes(fontScale) ? fontScale : ([13, 14, 15, 16, 17, 18].includes(legacyFont) ? Math.max(-2, Math.min(2, legacyFont - FONT_SCALE_BASE_PX)) : DEFAULT_APPEARANCE.chatFontScale),
-      inlineCodeColor: /^#[0-9a-f]{6}$/i.test(data.inlineCodeColor || '') ? data.inlineCodeColor : null,
-      annotationColor: /^#[0-9a-f]{6}$/i.test(data.annotationColor || '') ? data.annotationColor : null,
-    };
+    data = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || '{}') ?? {};
   } catch {
-    return { ...DEFAULT_APPEARANCE };
+    data = {};
   }
+  const fontScale = Number(data.chatFontScale);
+  const legacyFont = Number(data.chatFontSize);
+  const config = {
+    chatFontScale: FONT_SCALE_STEPS.includes(fontScale) ? fontScale : ([13, 14, 15, 16, 17, 18].includes(legacyFont) ? Math.max(-2, Math.min(2, legacyFont - FONT_SCALE_BASE_PX)) : 0),
+  };
+  for (const key of Object.keys(COLOR_SETTINGS)) {
+    config[key] = typeof data[key] === 'string' && /^#[0-9a-f]{6}$/i.test(data[key]) ? data[key] : null;
+  }
+  return config;
 }
 
 function saveAppearance(patch) {
@@ -51,22 +61,37 @@ function saveAppearance(patch) {
   return next;
 }
 
-function resetColor(key) {
-  saveAppearance({ [key]: null });
-  render();
+function syncColorInputs(config) {
+  const inputs = document.querySelectorAll('#general-settings-content .general-color-input');
+  if (!inputs.length) return;
+  const style = getComputedStyle(document.body);
+  for (const input of inputs) {
+    input.value = config[input.name] || COLOR_SETTINGS[input.name].defaultColor(style);
+  }
 }
 
 function applyAppearance(appearance = readAppearance()) {
   const root = document.documentElement;
   const scale = 1 + appearance.chatFontScale * 0.1;
   root.style.setProperty('--chat-font-scale', String(scale));
-  if (appearance.inlineCodeColor) root.style.setProperty('--inline-code-accent', appearance.inlineCodeColor);
-  else root.style.removeProperty('--inline-code-accent');
-  if (appearance.annotationColor) root.style.setProperty('--annotation-underline-color', appearance.annotationColor);
-  else root.style.removeProperty('--annotation-underline-color');
+  for (const [key, { property }] of Object.entries(COLOR_SETTINGS)) {
+    if (appearance[key]) root.style.setProperty(property, appearance[key]);
+    else root.style.removeProperty(property);
+  }
 }
 
-window.addEventListener('claw:theme-changed', () => applyAppearance());
+window.addEventListener('claw:theme-changed', () => syncColorInputs(readAppearance()));
+
+function renderColorRow(key, setting, isZh) {
+  const label = escapeHtml(isZh ? setting.zh : setting.en);
+  return `<div class="general-setting-row">
+    <label class="general-setting-label" for="general-${key}">${label}</label>
+    <div class="general-color-controls">
+      <input id="general-${key}" name="${key}" class="general-color-input" type="color" data-action="generalSettings.color" data-event="input">
+      <button type="button" class="settings-btn settings-btn-secondary general-color-reset" data-action="generalSettings.resetColor" data-event="click" data-key="${key}" aria-label="${isZh ? `恢复默认${label}` : `Reset ${label} to default`}">${isZh ? '恢复默认' : 'Reset'}</button>
+    </div>
+  </div>`;
+}
 
 function renderAppearance(container) {
   const isZh = getCurrentLanguage() === 'zh';
@@ -77,32 +102,20 @@ function renderAppearance(container) {
     '<div class="settings-section">',
     `<div class="settings-section-title">${isZh ? '主题' : 'Theme'}</div>`,
     '<div class="general-setting-row">',
-    `<div><div class="general-setting-label">${isZh ? '颜色模式' : 'Color mode'}</div><div class="general-setting-description">${isZh ? '切换白天与黑夜模式' : 'Switch between light and dark mode'}</div></div>`,
-    `<select class="settings-input" data-claw-select data-action="generalSettings.theme" aria-label="${isZh ? '颜色模式' : 'Color mode'}"><option value="dark"${getCurrentTheme() === 'dark' ? ' selected' : ''}>${isZh ? '黑夜' : 'Dark'}</option><option value="light"${getCurrentTheme() === 'light' ? ' selected' : ''}>${isZh ? '白天' : 'Light'}</option></select>`,
+    `<label class="general-setting-label" for="general-theme">${isZh ? '颜色模式' : 'Color mode'}</label>`,
+    `<select id="general-theme" class="settings-input" data-claw-select data-action="generalSettings.theme" data-event="change"><option value="dark"${getCurrentTheme() === 'dark' ? ' selected' : ''}>${isZh ? '深色' : 'Dark'}</option><option value="light"${getCurrentTheme() === 'light' ? ' selected' : ''}>${isZh ? '浅色' : 'Light'}</option></select>`,
     '</div>',
     '</div>',
     '<div class="settings-section">',
     `<div class="settings-section-title">${isZh ? '聊天' : 'Chat'}</div>`,
     '<div class="general-setting-row">',
-    `<div><div class="general-setting-label">${isZh ? '聊天区字体大小' : 'Chat font size'}</div><div class="general-setting-description">${isZh ? '以“中”为默认，可按档位缩小或放大所有聊天内容' : 'Medium is the default; scale all chat content by steps'}</div></div>`,
-    `<select class="settings-input" data-claw-select data-action="generalSettings.fontSize" aria-label="${isZh ? '聊天区字体大小' : 'Chat font size'}">${fontOptions}</select>`,
+    `<label class="general-setting-label" for="general-font-size">${isZh ? '聊天字号' : 'Chat font size'}</label>`,
+    `<select id="general-font-size" class="settings-input" data-claw-select data-action="generalSettings.fontSize" data-event="change">${fontOptions}</select>`,
     '</div>',
-    '<div class="general-setting-row">',
-    `<div><div class="general-setting-label">${isZh ? '行内代码颜色' : 'Inline code color'}</div><div class="general-setting-description">${isZh ? '用于反引号包裹的代码文本' : 'Color for text wrapped in backticks'}</div></div>`,
-    '<div class="general-color-controls">',
-    `<input class="general-color-input" type="color" value="${escapeHtml(config.inlineCodeColor || defaultInlineCodeColor())}" data-action="generalSettings.inlineCodeColor" aria-label="${isZh ? '行内代码颜色' : 'Inline code color'}">`,
-    `<button type="button" class="settings-btn settings-btn-secondary general-color-reset" data-action="generalSettings.resetInlineCodeColor">${isZh ? '恢复默认' : 'Reset to default'}</button>`,
-    '</div>',
-    '</div>',
-    '<div class="general-setting-row">',
-    `<div><div class="general-setting-label">${isZh ? '对话标注线颜色' : 'Annotation line color'}</div><div class="general-setting-description">${isZh ? '标注文本下方的强调线颜色' : 'Color of the underline below annotated text'}</div></div>`,
-    '<div class="general-color-controls">',
-    `<input class="general-color-input" type="color" value="${escapeHtml(config.annotationColor || DEFAULT_ANNOTATION_COLOR)}" data-action="generalSettings.annotationColor" aria-label="${isZh ? '对话标注线颜色' : 'Annotation line color'}">`,
-    `<button type="button" class="settings-btn settings-btn-secondary general-color-reset" data-action="generalSettings.resetAnnotationColor">${isZh ? '恢复默认' : 'Reset to default'}</button>`,
-    '</div>',
-    '</div>',
+    ...Object.entries(COLOR_SETTINGS).map(([key, setting]) => renderColorRow(key, setting, isZh)),
     '</div>',
   ].join('');
+  syncColorInputs(config);
 }
 
 function render() {
@@ -112,7 +125,7 @@ function render() {
   host.innerHTML = [
     '<div class="feature-detail-overlay">',
     '<section class="feature-detail-window general-settings-window" role="dialog" aria-modal="true" aria-label="' + (isZh ? '通用设置' : 'General settings') + '">',
-    '<div class="feature-detail-head"><div><div class="feature-detail-title">' + (isZh ? '通用设置' : 'General settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理应用外观与全局设置' : 'Appearance and application-wide settings') + '</div></div>',
+    '<div class="feature-detail-head"><div class="feature-detail-title">' + (isZh ? '通用设置' : 'General settings') + '</div>',
     '<button class="feature-detail-close" type="button" data-action="generalSettings.close" aria-label="' + (isZh ? '关闭' : 'Close') + '"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 6-12 12M6 6l12 12"/></svg></button></div>',
     '<div class="general-settings-layout">',
     '<nav class="general-settings-nav" aria-label="' + (isZh ? '设置分类' : 'Settings categories') + '">',
@@ -137,7 +150,6 @@ function render() {
     content.innerHTML = '<div id="general-proxy-container"></div>';
     openProxySettings();
   }
-  if (activeTab === 'appearance') applyAppearance();
   // 外观页两个下拉接入 claw-select 自绘增强（与模型设置等工作区设置页同款）；
   // 其余页签由嵌入模块自行增强，enhanceAll 只接管 data-claw-select 且幂等
   enhanceAll(host);
@@ -181,15 +193,10 @@ window.ClawFW.actions.registerMany({
     activeTab = el.dataset.tab;
     render();
   },
-  'generalSettings.theme': (el) => {
-    applyTheme(el.value);
-    applyAppearance();
-  },
+  'generalSettings.theme': (el) => applyTheme(el.value),
   'generalSettings.fontSize': (el) => saveAppearance({ chatFontScale: Number(el.value) }),
-  'generalSettings.inlineCodeColor': (el) => saveAppearance({ inlineCodeColor: el.value }),
-  'generalSettings.annotationColor': (el) => saveAppearance({ annotationColor: el.value }),
-  'generalSettings.resetInlineCodeColor': () => resetColor('inlineCodeColor'),
-  'generalSettings.resetAnnotationColor': () => resetColor('annotationColor'),
+  'generalSettings.color': (el) => saveAppearance({ [el.name]: el.value }),
+  'generalSettings.resetColor': (el) => syncColorInputs(saveAppearance({ [el.dataset.key]: null })),
 });
 
 applyAppearance();
