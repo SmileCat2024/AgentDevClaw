@@ -18,6 +18,8 @@
 import { workshopFeature } from './workshop-feature.js';
 
 import { BasicAgent, TemplateComposer, UserInputFeature, OutputGuardFeature, SkillFeature } from '@agentdevjs/core';
+import { ImageReaderFeature } from '@agentdevjs/image-reader-feature';
+import { USER_DATA_ROOT } from '../../../server/shared/constants.js';
 import { ShellFeature } from '@agentdevjs/shell-feature';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -93,9 +95,11 @@ export default class CreativeWorkshopAgent extends BasicAgent {
 export const staticFeatureManifest = [
   { name: 'workshop-engines', create: ({ runtimeIdentity }) => workshopFeature(runtimeIdentity) },
   {
-    // 技能载具：invoke_skill + skills 上下文注入，默认扫描
-    // workspaceDir/.agentdev/skills。工坊的专业创作知识（各能力的编排方式）
-    // 后续以技能形态挂进来，不走另一套注入通道。
+    name: 'image-reader',
+    create: ({ workspaceDir }) => new ImageReaderFeature({ workspaceDir, storageDir: join(USER_DATA_ROOT, 'images') }),
+  },
+  {
+    // 合并工坊 Feature 携带的技能与用户目录内的技能。
     name: 'skill',
     create: () => new SkillFeature(),
   },

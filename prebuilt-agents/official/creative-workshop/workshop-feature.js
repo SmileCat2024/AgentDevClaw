@@ -53,5 +53,5 @@ export function workshopFeature({ serverOrigin, sessionId }, token = process.env
       },
     };
   }
-  return { name: 'workshop-engines', getTools: () => [...photo.map(row => tool('photo', row)), ...video.map(row => tool('remotion', row))] };
+  return { name: 'workshop-engines', source: import.meta.url, getTools: () => [...photo.map(row => tool('photo', row)), ...video.map(row => tool('remotion', row))] };
 }

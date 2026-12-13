@@ -292,6 +292,13 @@ describe('creative-workshop: 默认 Agent 装配与真实执行', () => {
     );
   });
 
+  test('空创作目录也能发现图片、视频技能和抽帧读图工具', async () => {
+    const { agent } = await newAgent('s-cw-skills');
+    const names = (await agent.collectFeatureSkills()).map(s => s.name);
+    for (const name of ['workshop-photo', 'workshop-video']) assert.ok(names.includes(name), name);
+    assert.ok(agent.getFeature('image-reader').getTools().some(tool => tool.name === 'read_image'));
+  });
+
   test('顶栏三态与会话控制共用交互守卫，策略随会话恢复', async () => {
     const { agent } = await newAgent('s-cw-guard');
     const guard = agent.getFeature('context-guard');
