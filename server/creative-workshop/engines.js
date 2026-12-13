@@ -1,22 +1,24 @@
 import { realpath, stat, writeFile, mkdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { PREBUILT_WORKSPACES_ROOT } from '../shared/constants.js';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { photoInstaller } from './photo-install.js';
 import { authenticateInternalToken } from '../auth.js';
-import { videoTask } from './remotion.js';
-import { createPhotoDesk } from './photo.js';
+import { REMOTION_VERSION, videoTask } from './remotion.js';
+import { createRemotionBrowser } from './remotion-browser.js';
+import { createPhotoDesk, desktopProgram } from './photo.js';
 
 import { setupPreviews } from './preview.js';
 import { workshopSettings } from './settings.js';
 
-export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) {
+export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, photos = createPhotoDesk(runs, {}) }) {
   const settings = workshopSettings();
-  const installer = photoInstaller(runs, join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'engines'), {
+  // Programs and shared resources the workshop owns, independent of temp folders.
+  const engines = join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'engines');
+  const installer = photoInstaller(runs, engines, {
     env: { SystemRoot: process.env.SystemRoot, get CLAW_PHOTOCRAFT_CLI() { return settings.get().effective.cli; }, LOCALAPPDATA: process.env.LOCALAPPDATA, ProgramFiles: process.env.ProgramFiles },
   });
-  const photos = createPhotoDesk(runs, {});
+  const browsers = createRemotionBrowser(runs, engines, { version: REMOTION_VERSION });
   const documents = () => photos?.list() ?? [];
   const prefix = '/protoclaw/creative_workshop';
   const previews = setupPreviews(app,express,{prefix,runs,settings,documents});
@@ -92,7 +94,7 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
       }
       const cwd = await realpath(session.openDirectory);
       if (req.body.engine === 'remotion') {
-        const result = await videoTask(runs, sessionId, cwd, op, input, settings.environment());
+        const result = await videoTask(runs, sessionId, cwd, op, input, settings.environment(), { browsers, cache: join(engines, 'npm-cache') });
         if (op === 'preview' || (['still','render'].includes(op) && (!input.composition || input.composition === 'Main'))) {
           previews.publish(sessionId,{name:input.project,root:result.root});
         }
@@ -100,13 +102,18 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
       }
       if (req.body.engine !== 'photo') throw new Error('Unknown engine');
       let connection;
-      if (['new','open','desktop','desktop_status'].includes(op)) {
+      if (['new','open','desktop','desktop_status','view','handoff'].includes(op)) {
         const {port: rawPort, tokenFile} = settings.get().effective;
         const port = Number(rawPort);
         const program = await installer.discover();
         if (!program) throw new Error('请在工坊目录菜单选择「准备 PhotoCraft」或配置引擎路径');
         const bridge = Number.isInteger(port) && port > 0 && port <= 65535 && tokenFile ? { port, tokenFile } : null;
-        connection = { file: program.file, bridge };
+        // Without a desktop connection of the user's own, the workshop opens its own
+        // PhotoCraft window, for a folder the user already granted to the engine.
+        const granted = await authorized(cwd);
+        connection = { file: program.file, bridge,
+          desktop: bridge || !granted ? null : { program: desktopProgram(program.file), tokenFile: join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'desktop', 'control.token') },
+          reason: bridge || granted ? undefined : '桌面协作需要该目录的 PhotoCraft 授权：请在创意工坊目录菜单授权，或配置桌面控制端口与凭证文件路径' };
       }
       if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('请在创意工坊目录菜单授权 PhotoCraft 读写此目录：' + cwd);
       const result = await photos.execute(sessionId, cwd, op, input, connection);

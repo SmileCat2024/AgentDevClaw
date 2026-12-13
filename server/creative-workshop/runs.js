@@ -23,7 +23,10 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
     entry.stop();
     return { ...entry.info };
   }
-  function start({ kind, sessionId, cwd, file, args = [], onLine, onReady, verify, env = {}, cancellable = true }) {
+  // `before` is a prerequisite the caller owns (e.g. a shared download): the
+  // task is registered and cancellable at once, but the engine starts only once
+  // it resolves. `args` may then be a function of the resolved value.
+  function start({ kind, sessionId, cwd, file, args = [], before, waiting, onLine, onReady, verify, env = {}, cancellable = true }) {
     if (closing) throw new Error('Workshop shutting down');
     if (!sessionId || !kind || !cwd || !file) throw new Error('Missing workshop launch parameters');
     const info = { id: randomUUID(), kind, sessionId, cancellable, state: 'starting', startedAt: Date.now() };
@@ -43,6 +46,13 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
       if (!ready || cancelled || exiting) throw new Error('Engine not running');
       child.stdin.write(JSON.stringify(message) + '\n');
     }
+    function launch(value) {
+      if (cancelled || exiting) return;
+      info.state = 'running';
+      try { send({ file, args: typeof args === 'function' ? args(value) : args }); }
+      catch (e) { error = e.message; return stop(); }
+      onReady?.();
+    }
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     lines.on('line', line => {
       if (exiting) return;
@@ -50,9 +60,9 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
         if (line !== 'ready') return;
         ready = true;
         if (cancelled) return owner.stop();
-        info.state = 'running';
-        send({ file, args });
-        onReady?.();
+        if (!before) return launch();
+        if (waiting) info.progress = waiting;
+        before.then(launch, e => { if (!cancelled) { error = e?.message || String(e); stop(); } });
         return;
       }
       if (!cancelled) {

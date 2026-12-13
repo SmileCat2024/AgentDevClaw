@@ -49,7 +49,12 @@ export function photoInstaller(runs, root, { env = process.env, download = fetch
     const stage = await mkdtemp(join(root,'.install-'));
     try {
       const archive = join(stage,'release.zip');
-      const response = await download(url,{ signal: AbortSignal.timeout(300000) });
+      // Observed on a network where GitHub is not always reachable: the request
+      // itself fails after a connect timeout. That is not a verdict on the
+      // archive, so the person is told what to do instead of "fetch failed".
+      let response;
+      try { response = await download(url,{ signal: AbortSignal.timeout(300000) }); }
+      catch (e) { throw new Error(`PhotoCraft 下载失败（${e.cause?.code || e.name}）：无法连接 GitHub。请检查网络后重试，或在「工坊共享引擎设置」里填写 PhotoCraft 命令行程序的路径`, { cause: e }); }
       if (!response.ok) throw new Error(`PhotoCraft download HTTP ${response.status}`);
       let count = 0;
       await pipeline(response.body, async function* (stream) {

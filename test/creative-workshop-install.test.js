@@ -30,3 +30,15 @@ test('发现不下载；并行准备只下载一次，截断包不能进入解�
   for (const r of results) assert.match(r.reason.message,/verification failed/);
   assert.deepEqual(await readdir(root),[]);
 });
+
+test('GitHub 连不上：说明是网络并给出两条出路，不留半成品，再点一次会重新下载', {skip:process.platform !== 'win32' || process.arch !== 'x64'}, async t => {
+  const root = await fixture(t);
+  let downloads = 0;
+  const offline = () => { downloads++; throw Object.assign(new Error('fetch failed'), { cause: Object.assign(new Error('connect timeout'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }); };
+  const manager = photoInstaller(null,root,{ env:{}, download: offline });
+  await assert.rejects(manager.prepare(), { message:/下载失败（UND_ERR_CONNECT_TIMEOUT）：无法连接 GitHub.*检查网络后重试.*PhotoCraft 命令行程序/ });
+  assert.deepEqual(await readdir(root),[]);
+  assert.equal(await manager.discover(), null);
+  await assert.rejects(manager.prepare(), /无法连接 GitHub/);
+  assert.equal(downloads,2);
+});
