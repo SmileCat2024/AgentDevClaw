@@ -9,6 +9,10 @@
 dialog.cw-dialog:not([open]) { display:none; }
 dialog.cw-dialog[open] { margin:auto; width:min(540px,94vw); max-height:90dvh; overflow:auto; color:var(--text-primary); }
 .cw-dialog::backdrop { background:rgba(10,15,25,.36); }
+.cw-works { max-height:50dvh; overflow:auto; margin:12px 0; }
+.cw-works button { display:flex; align-items:center; justify-content:space-between; padding:10px; width:100%; gap:12px; color:inherit; font:inherit; background:transparent; border:0; border-radius:8px; cursor:pointer; overflow-wrap:anywhere; text-align:left; }
+.cw-works button:hover { background:var(--hover-bg); }
+.cw-works small { flex:none; max-width:45%; }
 .cw-dialog form, .cw-dialog label { display:grid; gap:12px; min-width:0; }
 .cw-dialog label { gap:4px; font-size:13px; }
 .cw-dialog header, .cw-dialog footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }

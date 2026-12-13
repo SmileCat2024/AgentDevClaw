@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, rename, writeFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import express from 'express';
+
+test('作品跟随磁盘改名、移动和项目默认目录，不接受任意路径',async t=>{
+  const root = await mkdtemp(join(tmpdir(),'cw-works-'));
+  process.env.AGENTDEV_DATA_DIR = root;
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const { setupWorkshopWorks } = await import('../server/creative-workshop/works.js');
+  const {createCreativeWorkshopProject,setCreativeWorkshopProjectDirectory} = await import('../server/routes/creative-workshop-projects.js');
+  const base = join(root,'base'), other = join(root,'other');
+  for (const dir of [base,other,join(base,'素材')]) await mkdir(dir);
+  await writeFile(join(base,'外来.png'),'external');
+  await writeFile(join(base,'.partial-demo.mp4'),'partial');
+  const app = express();
+  setupWorkshopWorks(app,async()=>({forms:{'startup-form':{work_dir:base}}}));
+  const server = app.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const list = async (path='',project='') => (await fetch(`http://127.0.0.1:${server.address().port}/protoclaw/creative_workshop/works?${new URLSearchParams({path,project})}`)).json();
+  const names = async (...args)=>(await list(...args)).items.map(i=>i.name);
+  assert.deepEqual(await names(),['素材','外来.png']);
+  await rename(join(base,'外来.png'),join(base,'素材','已改名.png'));
+  assert.deepEqual(await names(),['素材']);
+  assert.deepEqual(await names('素材'),['已改名.png']);
+  const {id} = await createCreativeWorkshopProject({name:'海报'});
+  assert.deepEqual(await names('',id),['素材']);
+  await setCreativeWorkshopProjectDirectory(id,other);
+  assert.deepEqual(await names('',id),[]);
+  for (const path of ['../other','..\\other',other]) assert.equal((await list(path)).ok,false);
+  assert.equal((await list('','unknown')).ok,false);
+});

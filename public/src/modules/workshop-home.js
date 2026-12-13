@@ -81,6 +81,11 @@ async function run(el) {
       return;
     }
     let path = directory(agent);
+    if (op === 'works') {
+      const {showWorks} = await import('./workshop-works.js');
+      if (current() && root.isConnected) showWorks(target, request, text);
+      return;
+    }
     if (op === 'settings') {
       const [{showWorkshopSettings}, state] = await Promise.all([import('./workshop-settings.js'),request('settings')]);
       if (current() && root.isConnected) showWorkshopSettings(state,text);
@@ -191,7 +196,7 @@ export function renderWorkshopHome(agent, sessions, { escapeHtml: esc, getSessio
     ${trigger('projects', `<span>${esc(name)}</span>`, 'class="cw-project"')}
     ${menu('projects', options + '<hr>' + button('add', text('＋ 新建项目', '+ New project')))}
     ${trigger('directory', folder + `<span>${esc(dir || text('选择创作目录', 'Choose directory'))}</span>`, `class="cw-dir" title="${esc(dir)}"`)}
-    ${menu('directory', button('set', selected ? text('更改项目默认目录', 'Change project default') : text('更改工坊默认目录', 'Change workspace default')) +
+    ${menu('directory', (dir ? button('works', text('查看作品', 'Browse works')) : '') + button('set', selected ? text('更改项目默认目录', 'Change project default') : text('更改工坊默认目录', 'Change workspace default')) +
       (project()?.defaultDirectory ? button('clear', text('恢复使用工坊默认目录', 'Use workspace default')) : '') +
       button('settings', text('工坊共享引擎设置', 'Shared engine settings')) +
       button('prepare', text('准备 PhotoCraft', 'Set up PhotoCraft')) +
