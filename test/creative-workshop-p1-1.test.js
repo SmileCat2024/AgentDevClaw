@@ -134,28 +134,17 @@ describe('creative-workshop: 工作空间声明与可发现', () => {
     assert.equal(isThreadHostSession('memo'), false, '注册是替换式集合，不残留其他 APP');
   });
 
-  test('首页在会话列表与对话之间可切换，新建入口走目录选择表单', () => {
+  test('首页在会话列表与对话之间可切换，工坊列表直接承载新建入口而不展示表单', () => {
     const metadata = readMetadata();
     assert.equal(metadata.ui.entry, 'sessions');
     assert.deepEqual(metadata.ui.tabs.map((tab) => tab.id), ['sessions', 'chat']);
     const blocks = metadata.ui.home.blocks;
     assert.ok(blocks.some((block) => block.type === 'session-list' && block.visibility === 'tab:sessions'));
 
-    // 新建对话必须先选目录：入口指向表单，表单带 directory-picker 字段。
-    const hero = blocks.find((block) => block.type === 'hero');
-    assert.ok(hero, '首页需要新建对话入口');
-    for (const action of hero.actions.map((item) => item.action)) {
-      assert.equal(action.type, 'show_block');
-      assert.equal(action.target, 'startup-form');
-    }
-    const startup = blocks.find((block) => block.id === 'startup-form');
-    assert.ok(startup, '必须声明目录选择表单');
-    assert.equal(startup.type, 'form');
-    assert.equal(startup.submitAction.type, 'create_session');
-    const picker = startup.fields.find((field) => field.name === 'work_dir');
-    assert.equal(picker?.type, 'directory-picker', '复用宿主现成的目录选择控件');
-
-    // 声明的目录字段与表单字段同源，服务端据此读用户选择。
+    assert.deepEqual(blocks.map(b => b.type), ['session-list']);
+    assert.equal(blocks[0].sessionList.mode, 'creative-workshop');
+    assert.equal(blocks[0].headerAction, undefined);
+    // 不再显示表单，但保留原有默认目录的持久化位置。
     assert.deepEqual(metadata.sessionDirectory, {
       formId: 'startup-form',
       field: 'work_dir',

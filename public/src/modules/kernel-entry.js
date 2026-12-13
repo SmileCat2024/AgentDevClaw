@@ -196,8 +196,6 @@ import './tool-progress.js';
 // 唯一桥键 runWorkspaceAction 继续服务 classic 消费方（app-main / app-ui /
 // thread-store / 悬置域）；thread-store 自身仍是 classic 刷新引擎，不在此入口。
 import './workspace-actions.js';
-import './workshop-project-options.js';
-import './workspace-form-providers.js';
 import './slash-menu.js';
 import './slash-commands.js';
 

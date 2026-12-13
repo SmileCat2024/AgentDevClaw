@@ -365,6 +365,7 @@ const AGENT_ICONS = {
   'programming-helper': 'programming-helper.svg',
   'coder': 'programming-helper.svg',
   'memo': 'memo.svg',
+  'creative-workshop': 'creative-workshop.svg',
 };
 
 export function getAgentIconHtml(agentId) {

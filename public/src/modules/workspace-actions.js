@@ -113,12 +113,6 @@ import {
 } from './project-data.js';
 import { getWorkspaceSessionById, getWorkspaceSessions } from './session-ui.js';
 import {
-  decorateWorkspaceSubmitAction,
-  getWorkspaceFormProviderState,
-  notifyWorkspaceFormEntered,
-  notifyWorkspaceSessionCreated,
-} from './workspace-form-providers.js';
-import {
   applySessionMutationDelta,
   applySidebarMutationDeltaWithDiagnostics,
   beginSidebarOperation,
@@ -293,17 +287,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
   }
 
   const activeAgent = window.getCurrentAgentRecord();
-  if (action.type === 'create_session' && action.formId === 'startup-form') {
-    const providerState = activeAgent?.id === 'creative-workshop'
-      ? getWorkspaceFormProviderState('creative-workshop-projects') : null;
-    if (activeAgent?.id === 'creative-workshop' && providerState?.status !== 'ready') {
-      window.alert(getCurrentLanguage() === 'zh'
-        ? '项目列表加载失败，请重试后再创建对话。'
-        : 'Project list failed to load. Retry before creating the conversation.');
-      return;
-    }
-    action = decorateWorkspaceSubmitAction(activeAgent, action);
-  }
   action = await resolveStudioSessionDirectory(activeAgent, action);
   if (!action) return;
   if (typeof window.saveCurrentWorkspaceSurfaceScroll === 'function') {
@@ -434,7 +417,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
 
   if (action.type === 'prime_workspace_form') {
     const formId = String(action.formId || '');
-    notifyWorkspaceFormEntered(activeAgent, formId);
     const values = action.values && typeof action.values === 'object' ? action.values : {};
     if (activeAgent?.id) {
       const draft = getWorkspaceFormDraft(activeAgent);
@@ -1123,7 +1105,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
             openDirectory: action.openDirectory,
             // 项目目标的新对话显式携带稳定 projectId（045）；目录目标为空
             projectId: String(action.projectId || '').trim() || undefined,
-            // 工坊项目归属只来自其新建表单的临时选择；直属时不带该字段。
             workshopProjectId: String(action.workshopProjectId || '').trim() || undefined,
             // 入口选择的运行模式（长按菜单）：standard / container；缺省不携带
             runtimeMode: action.runtimeMode,
@@ -1175,10 +1156,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           saveCurrentRuntimeToCache(departingRuntimeId, getRuntimeContextKey(departingRuntimeId, activeAgent));
         }
         const result = await openPrebuiltWorkspaceSession(activeAgent.id, sessionAction);
-        if (creating && action.type === 'create_session' && action.formId === 'startup-form'
-          && activeAgent.id === 'creative-workshop') {
-          notifyWorkspaceSessionCreated(activeAgent, sessionAction);
-        }
         if (creation) {
           // The editor may open on the receipt, independently of sidebar handover.
           void creation.commit(result, ({ sessionId, threadId }) => {
@@ -1459,7 +1436,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
   } else if (action.type === 'show_workspace_tab' && action.tab) {
     window.setPreferredUnitMode(String(action.tab), activeAgent);
   } else if (action.type === 'show_block' && action.target) {
-    notifyWorkspaceFormEntered(activeAgent, String(action.target));
     window.setPreferredUnitMode(`block:${action.target}`, activeAgent);
   }
   window.renderCurrentMainView();

@@ -75,13 +75,6 @@ import {
   closeRepositoryPackageDetails,
 } from './debug-overview.js';
 import { localizeWorkspaceValue } from './format-utils.js';
-import { saveWorkshopProject, workshopDirectory } from './workshop-project-options.js';
-import {
-  getWorkspaceFormProviderState,
-  getWorkspaceFormProviderSelection,
-  setWorkspaceFormProviderSelection,
-  refreshWorkspaceFormProvider,
-} from './workspace-form-providers.js';
 
 // ═══════════════════════════════════════════════════════════════
 // 通用 Workspace Blocks
@@ -225,35 +218,25 @@ function renderWorkspaceField(agent, field, draft, formId) {
 
   if (field.type === 'select') {
     const options = Array.isArray(field.options) ? field.options : [];
-    const providerKey = String(field.optionsProvider || '').trim();
-    const providerState = providerKey ? getWorkspaceFormProviderState(providerKey) : null;
-    const dynamicOptions = Array.isArray(providerState?.options) ? providerState.options : [];
-    const selectedValue = providerKey ? getWorkspaceFormProviderSelection(providerKey, agent?.id) : value;
-    const optionsHtml = [...options, ...dynamicOptions].map((option) => {
+    const optionsHtml = options.map((option) => {
       const optionValue = typeof option === 'string' ? option : String(option?.value ?? '');
       const optionLabel = typeof option === 'string' ? option : localizeWorkspaceValue(option?.label, optionValue);
-      const selected = String(selectedValue) === optionValue ? ' selected' : '';
+      const selected = String(value) === optionValue ? ' selected' : '';
       return '<option value="' + escapeHtml(optionValue) + '"' + selected + '>' + escapeHtml(optionLabel) + '</option>';
     }).join('');
     return [
       '<label class="workspace-form-field">',
       '<span class="workspace-form-label">' + escapedLabel + '</span>',
-      '<select class="workspace-form-select" data-action="wsBlocks.formDraft" data-event="change" data-form-id="' + escapeHtml(formId) + '" data-field-name="' + escapedName + '"' + (providerKey ? ' data-form-provider="' + escapeHtml(providerKey) + '"' : '') + '>',
+      '<select class="workspace-form-select" data-action="wsBlocks.formDraft" data-event="change" data-form-id="' + escapeHtml(formId) + '" data-field-name="' + escapedName + '">',
       optionsHtml,
       '</select>',
-      (providerState?.status === 'idle' || providerState?.status === 'loading') ? '<div class="workspace-form-note">' + escapeHtml(getCurrentLanguage() === 'zh' ? '正在加载项目…' : 'Loading projects…') + '</div>' : '',
-      providerState?.status === 'failed' ? '<div class="workspace-form-note" role="alert">' + escapeHtml(getCurrentLanguage() === 'zh' ? '项目加载失败：' : 'Failed to load projects: ') + escapeHtml(providerState.error || '') + ' <button class="workspace-action" type="button" data-action="wsBlocks.retryFormOptions" data-provider-key="' + escapeHtml(providerKey) + '">' + escapeHtml(getCurrentLanguage() === 'zh' ? '重试' : 'Retry') + '</button></div>' : '',
       '</label>',
     ].join('');
   }
 
   if (field.type === 'directory-picker') {
     if (!field.modeField) {
-      const workshop = agent.id === 'creative-workshop' && formId === 'startup-form' ? workshopDirectory(agent) : null;
-      const displayedValue = workshop ? workshop.directory : String(value || '');
-      const hint = !workshop ? window.t('workspace_pick_directory_hint') : workshop.firstChoice
-        ? (getCurrentLanguage() === 'zh' ? '首次选择将作为工坊默认目录。' : 'Your first choice becomes the workspace default.')
-        : (getCurrentLanguage() === 'zh' ? '另选目录只影响本次对话。' : 'Choosing another directory affects only this conversation.');
+      const displayedValue = String(value || '');
       return [
         '<label class="workspace-form-field">',
         '<span class="workspace-form-label">' + escapedLabel + '</span>',
@@ -261,7 +244,7 @@ function renderWorkspaceField(agent, field, draft, formId) {
         '<input class="workspace-form-input" type="text" value="' + escapeHtml(displayedValue || window.t('workspace_directory_not_selected')) + '" readonly data-workspace-form-display="' + escapeHtml(formId + ':' + escapedName) + '">',
         '<button class="workspace-action" type="button" data-action="wsBlocks.chooseDirectory" data-form-id="' + escapeHtml(formId) + '" data-field-name="' + escapedName + '">' + escapeHtml(window.t('workspace_pick_directory')) + '</button>',
         '</div>',
-        '<div class="workspace-form-note">' + escapeHtml(hint) + '</div>',
+        '<div class="workspace-form-note">' + escapeHtml(window.t('workspace_pick_directory_hint')) + '</div>',
         '</label>',
       ].join('');
     }
@@ -301,38 +284,6 @@ function renderWorkspaceField(agent, field, draft, formId) {
   ].join('');
 }
 
-function renderWorkshopProjectActions(agent) {
-  const zh = getCurrentLanguage() === 'zh';
-  const key = 'creative-workshop-projects';
-  const state = getWorkspaceFormProviderState(key);
-  if (state?.status !== 'ready') return '';
-  const project = state.options.find(item => item.value === getWorkspaceFormProviderSelection(key, agent.id));
-  const { directory } = workshopDirectory(agent);
-  const button = (op, label) => `<button type="button" class="workspace-action" data-action="wsBlocks.workshopProject" data-op="${op}">${label}</button>`;
-  return '<div class="workspace-actions">' + button('create', zh ? '新建项目' : 'New project') +
-    (project && directory && directory !== project.directory ? button('set', zh ? '设为项目默认目录' : 'Set as project default') : '') +
-    (project?.directory ? button('clear', zh ? '清除项目默认目录' : 'Clear project default') : '') + '</div>';
-}
-
-async function changeWorkshopProject(el) {
-  const agent = window.getCurrentAgentRecord();
-  if (agent?.id !== 'creative-workshop') return;
-  const op = el.dataset.op;
-  const value = op === 'create' ? window.prompt(getCurrentLanguage() === 'zh' ? '项目名称' : 'Project name')?.trim()
-    : op === 'set' ? workshopDirectory(agent).directory : null;
-  if (!value && op !== 'clear') return;
-  const form = el.closest('.workspace-form');
-  const controls = [...form.querySelectorAll('button:enabled, select:enabled')];
-  controls.forEach(control => { control.disabled = true; });
-  try {
-    await saveWorkshopProject(op, value);
-  } catch (error) {
-    window.alert(error.message);
-  } finally {
-    controls.forEach(control => { control.disabled = false; });
-  }
-}
-
 function renderWorkspaceForm(agent, block) {
   const title = localizeWorkspaceValue(block.title, window.t('workspace_tab_form'));
   const desc = localizeWorkspaceValue(block.description, '');
@@ -342,7 +293,6 @@ function renderWorkspaceForm(agent, block) {
     return '<section class="workspace-section"><div class="workspace-section-title">' + escapeHtml(window.t('workspace_form_empty')) + '</div></section>';
   }
 
-  const workshop = agent.id === 'creative-workshop' && formId === 'startup-form';
   const draft = getWorkspaceFormDraft(agent)[formId] || {};
   const submitAction = escapeHtml(JSON.stringify(block.submitAction || { type: 'show_chat' }));
   const backAction = block.backAction ? renderActionButton(block.backAction) : '';
@@ -354,19 +304,16 @@ function renderWorkspaceForm(agent, block) {
     '<div class="workspace-section-desc">' + escapeHtml(desc) + '</div>',
     '</div>',
     '</div>',
-    workshop ? '<div class="workspace-form" data-controlled-form>' : '<div class="workspace-form">',
+    '<div class="workspace-form">',
     fields.map((field) => renderWorkspaceField(agent, field, draft, formId)).join(''),
-    workshop ? renderWorkshopProjectActions(agent) : '',
     '<div class="workspace-form-actions' + (backAction ? ' spread' : '') + '">',
     backAction ? '<div>' + backAction + '</div>' : '',
     '<div class="workspace-actions">',
-    '<button class="workspace-action" type="button" data-workspace-form-id="' + escapeHtml(formId) + '" data-workspace-submit-action="' + submitAction + '" data-action="wsBlocks.saveForm"' +
-      (workshop && (getWorkspaceFormProviderState('creative-workshop-projects')?.status !== 'ready' || !workshopDirectory(agent).directory) ? ' disabled' : '') + '>' +
-      escapeHtml(workshop ? (getCurrentLanguage() === 'zh' ? '创建对话' : 'Create conversation') : window.t('workspace_form_save')) + '</button>',
-    workshop ? '' : '<button class="workspace-action" type="button" data-workspace-form-id="' + escapeHtml(formId) + '" data-action="wsBlocks.resetForm">' + escapeHtml(window.t('workspace_form_reset')) + '</button>',
+    '<button class="workspace-action" type="button" data-workspace-form-id="' + escapeHtml(formId) + '" data-workspace-submit-action="' + submitAction + '" data-action="wsBlocks.saveForm">' + escapeHtml(window.t('workspace_form_save')) + '</button>',
+    '<button class="workspace-action" type="button" data-workspace-form-id="' + escapeHtml(formId) + '" data-action="wsBlocks.resetForm">' + escapeHtml(window.t('workspace_form_reset')) + '</button>',
     '</div>',
     '</div>',
-    workshop ? '' : '<div class="workspace-form-note">' + escapeHtml(window.t('workspace_form_saved')) + '</div>',
+    '<div class="workspace-form-note">' + escapeHtml(window.t('workspace_form_saved')) + '</div>',
     '</div>',
     '</section>',
   ].join('');
@@ -968,19 +915,9 @@ function renderAssemblyWorkbenchBlock(agent, block) {
 window.ClawFW.actions.registerMany({
   'wsBlocks.workspaceAction': (el) => window.runWorkspaceAction(el.dataset.workspaceAction, el),
   'wsBlocks.openIMChannelConfig': () => window.openIMChannelConfig(),
-  'wsBlocks.formDraft': (el) => {
-    if (el.dataset.formProvider) {
-      setWorkspaceFormProviderSelection(el.dataset.formProvider, window.getCurrentAgentRecord()?.id, el.value);
-      window.renderCurrentMainView();
-      return;
-    }
-    updateWorkspaceFormDraft(el.dataset.formId, el.dataset.fieldName, el.value);
-  },
-  'wsBlocks.workshopProject': changeWorkshopProject,
-  'wsBlocks.retryFormOptions': (el) => refreshWorkspaceFormProvider(el.dataset.providerKey),
+  'wsBlocks.formDraft': (el) => updateWorkspaceFormDraft(el.dataset.formId, el.dataset.fieldName, el.value),
   'wsBlocks.chooseDirectory': (el) => chooseWorkspaceDirectory(el.dataset.formId, el.dataset.fieldName),
   'wsBlocks.saveForm': (el) => saveWorkspaceForm(el.dataset.workspaceFormId, el.dataset.workspaceSubmitAction),
-
   'wsBlocks.resetForm': (el) => resetWorkspaceForm(el.dataset.workspaceFormId),
   'wsBlocks.repoDetails': (el) => openRepositoryPackageDetails(el.dataset.packageId),
   'wsBlocks.toggleSelection': (el) => toggleWorkspaceSelection(el.dataset.selectionFormId, el.dataset.selectionField, el.dataset.selectionToken),
