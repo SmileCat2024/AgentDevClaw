@@ -47,8 +47,29 @@ if (process.argv[2] === 'submit') {
   const pkg = JSON.parse(await readFile(pkgFile));
   pkg.dependencies.three = '0.187.0';
   await writeFile(pkgFile,JSON.stringify(pkg));
+  // Reuse a verified smoke project's resolution to exercise rendering offline.
+  if (process.env.CW_TEST_LOCKFILE) {
+    const lock = JSON.parse(await readFile(process.env.CW_TEST_LOCKFILE, 'utf8'));
+    assert.deepEqual(lock.packages[''].dependencies, pkg.dependencies);
+    await writeFile(join(root,'package-lock.json'),JSON.stringify(lock));
+  }
   const scene = join(root,'src/Root.tsx');
-  await writeFile(scene,`import {Color} from 'three';\n`+(await readFile(scene,'utf8')).replace("'#182135'","new Color(0x182135).getStyle()"));
+  // Project a real 3D box to SVG. No GPU, wall clock or mutable scene across frames.
+  await writeFile(scene, `import {BoxGeometry, EdgesGeometry, PerspectiveCamera, Vector3} from 'three';
+const camera = new PerspectiveCamera(45, 1, 0.1, 100);
+camera.position.z = 5;
+camera.updateMatrixWorld();
+const vertices = new EdgesGeometry(new BoxGeometry(2,2,2)).getAttribute('position');
+function Cube({frame}) {
+  const path = Array.from({length:vertices.count}, (_,i) => {
+    const v = new Vector3().fromBufferAttribute(vertices,i)
+      .applyAxisAngle(new Vector3(0,1,0),frame * Math.PI / 75)
+      .applyAxisAngle(new Vector3(1,0,0),0.4).project(camera);
+    return (i % 2 ? 'L' : 'M') + v.x + ' ' + (-v.y);
+  }).join(' ');
+  return <svg width="420" height="420" viewBox="-1 -1 2 2"><path d={path} stroke="#ffab48" strokeWidth="0.02" fill="none"/></svg>;
+}
+` + (await readFile(scene,'utf8')).replace('<div style=', '<Cube frame={frame}/><div style='));
   console.log(await wait((await op('install')).id));
   console.log(await wait((await op('still',{frame:40})).id));
   const caller = spawn(process.execPath,[process.argv[1],'submit',origin],{stdio:['ignore','pipe','inherit']});

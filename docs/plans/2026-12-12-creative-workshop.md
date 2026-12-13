@@ -1,6 +1,8 @@
 # 创意工坊：从引擎验证到连续创作的实施计划
 
-日期：2026-12-12，更新于 2026-12-13。状态：P0 可脚本化的引擎与原型验证已完成，进入 P1。见 [P0 报告](../investigations/2026-12-13-creative-workshop-p0-verification.md) §8.2；原型通过不等于产品验收。PC5 真人交接、RM5 官方 Studio、扩展工程改稿后播放拖动、面板与真实对话联测仍须补验。
+日期：2026-12-12，更新于 2026-12-13。状态：P1 对话主流程已接入，P2 引擎接入与复验中。见 [P0 报告](../investigations/2026-12-13-creative-workshop-p0-verification.md) §8.2；原型通过不等于产品验收。PC5 真人交接、RM5 带素材和音轨的完整交付、扩展工程改稿后播放拖动、面板与真实对话联测仍须补验。
+
+**P2 复验（Windows，Remotion 4.0.549）**：基础工程用空 npm 缓存安装并获准下载浏览器后抽帧成功。基础与 Three.js 线框立方体工程各自复制源码、素材目录、清单与锁文件，在独立 Node 24.24.0 下用已下载的包离线安装；官方 Studio 显示标题改动，关闭 Studio 后指定测试浏览器分别导出 150 帧，解码第 40 帧核对标题和画面。此项不等同于无缓存桌面安装包验收。公网安装曾遇连接重置；[并发与定向取消测试](../../test/creative-workshop-render.mjs)可用 `CW_TEST_LOCKFILE` 指定相同依赖的锁文件，配合测试缓存复验。[独立交付脚本](../../test/creative-workshop-delivery.mjs)接受工坊生成的测试工程目录，用全新缓存执行安装、抽帧和渲染。
 
 产品边界以 [ADR-0070](../adr/0070-creative-workshop-workspace.md) 为准，运行与协作以 [ADR-0071](../adr/0071-creative-workshop-engines.md) 为准。计划负责说明先验证什么、在哪里实施、拿什么证据判断可交付。
 

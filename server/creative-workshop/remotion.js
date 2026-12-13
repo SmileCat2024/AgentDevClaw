@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile, realpath, open, link, unlink, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
 import { PROJECT_ROOT } from '../shared/constants.js';
 
 const dependencies = { remotion: '4.0.549', '@remotion/cli': '4.0.549', '@remotion/player': '4.0.549', react: '19.3.1', 'react-dom': '19.3.1' };
@@ -57,10 +58,13 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}) {
   if (await realpath(root) !== root) throw new Error('Choose the actual project directory');
   const pkg = JSON.parse(await readFile(join(root,'package.json'),'utf8'));
   for (const [key,value] of Object.entries(dependencies)) if (pkg.dependencies?.[key] !== value) throw new Error(`Expected ${key}@${value}`);
-  const spec = { file: process.execPath, cwd: root, sessionId, kind: `remotion-${op}`, onLine: line => line.trim() || undefined };
+  const spec = { file: process.execPath, cwd: root, sessionId, kind: `remotion-${op}`, onLine: line => {
+    const message = stripVTControlCharacters(line).trim();
+    return message.includes('.partial-') ? undefined : message || undefined;
+  } };
   if (op === 'install') {
     const cache = process.env.CLAW_REMOTION_NPM_CACHE;
-    const task = runs.start({ ...spec, args:[await npmPath(),'install','--ignore-scripts','--no-audit','--no-fund', ...(cache ? ['--cache', resolve(cache), '--prefer-offline'] : ['--prefer-online'])], verify: () => realpath(join(root,'package-lock.json')) });
+    const task = runs.start({ ...spec, args:[await npmPath(),'install','--ignore-scripts','--no-audit','--no-fund','--maxsockets=4', ...(cache ? ['--cache', resolve(cache), '--prefer-offline'] : ['--prefer-online'])], verify: () => realpath(join(root,'package-lock.json')) });
     return { id: task.id, root };
   }
   if (!Number.isSafeInteger(frame) || frame < 0 || typeof composition !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(composition)) throw new Error('Invalid frame or composition');
