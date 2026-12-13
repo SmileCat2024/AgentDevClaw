@@ -38,8 +38,8 @@
 - [0037 Runtime 执行环境统一](0037-runtime-execution-environment-unification.md) — 平台-runtime 分离，本地/容器/远程同一架构，执行后端 seam（Proposed，主体已实施、收口中）
 - [0065 对话运行状态与停止语义](0065-runtime-status-and-interrupt-semantics.md) — 执行端持有状态、版本化同步（已实施）；托管会话手动停止绑定整轮、统一裁决取消
 - [0066 轮次继续权的撤销与 Feature 生命周期契约](0066-turn-authority-revocation-lifecycle.md) — 一轮一个继续权、单向撤销；接手 / 收口两个整轮级生命周期位置；归属声明、工具终止声明与钩子预算三条配套契约（Proposed）
-- [0070 创意工坊工作空间](0070-creative-workshop-workspace.md) — 会话主导，组织归属与工作目录分开，引擎连接全工坊共享，项目可覆盖默认工作目录，产物以磁盘为准（Proposed）
-- [0071 创意工坊的引擎接入与协作](0071-creative-workshop-engines.md) — PhotoCraft 无头编辑与桌面交接、Remotion 工程预览与独立导出、同一对话跨工具创作与可编辑交付（Proposed）
+- [0070 创意工坊工作空间](0070-creative-workshop-workspace.md) — 会话主导，组织归属与工作目录分开，引擎连接全工坊共享，项目可覆盖默认工作目录，产物以磁盘为准（Accepted）
+- [0071 创意工坊的引擎接入与协作](0071-creative-workshop-engines.md) — PhotoCraft 无头编辑与桌面交接、Remotion 工程预览与独立导出、同一对话跨工具创作与可编辑交付（Accepted）
 
 ## Feature 体系与装配
 

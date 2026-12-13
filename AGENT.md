@@ -33,6 +33,7 @@
 - **Agent Studio**（`agent-studio`）★ — 上游制造端：对话中开发 Feature、装配 Agent，经 Test Runtime 验证闭环
 - **IM 渠道**（`qqbot`）★ — 多渠道消息门户代理与路由（QQ / 微信 / 企业微信 / 飞书等）
 - **Memo 智能备忘录**（`memo`，壳）— 备忘录 APP：首页内容门户 + 唯一活动线程承接连续对话，新建对话即换代归档（ADR-0024）
+- **创意工坊**（`creative-workshop`）★ — 用 Agent 做创作的落脚点：PhotoCraft 做图、Remotion 做片，多对话工作空间；引擎由 Claw 服务托管和持有，人与 Agent 共用一份引擎设置（[ADR-0070](docs/adr/0070-creative-workshop-workspace.md)、[ADR-0071](docs/adr/0071-creative-workshop-engines.md)）
 
 预制 agent 完整清单以 `prebuilt-agents/official/*/metadata.json` 为准；已下线工作空间（隐藏但按 ID 可寻址）清单以 `HIDDEN_PREBUILT_AGENT_IDS` 为准，代码保留但不再积极迭代，涉及这些区域时以"读懂现有代码、不引入新复杂度"为原则。
 
@@ -158,6 +159,17 @@ dev agent 注入技能：`agent-studio-workflow`（权威工作流）+ `agentdev
 - 线程宿主判定声明化：APP metadata 声明 `threadHost: true`，宿主启动按发现结果注册进 [host-agents.js](server/thread-control/host-agents.js) 派生集合（公共代码不按 APP ID 硬编码）；测试用 `registerThreadHostAgents` 构造场景
 - 工作空间形态由 metadata `kind: "workspace"` 声明驱动：前端 `isWorkspaceHostUnit` 读 kind，点开进首页、不经 start_agent 拉起 runtime（纯 UI 壳由 `launchMode: "ui-only"` 另行表达）。新工作空间只需正确声明 kind；未声明的 prebuilt 条目走普通 agent 路径
 - 线程宿主会话的通用裁剪：slash /trim /summary 与精简页「归档原会话」勾选按线程事实隐藏/钳制（`window.isThreadHostAgentId`，coder 同口径——Session 归档在线程下只给链中旧快照打不可见标志）；非线程会话（agent-studio）与远程透传契约不变
+
+### 创意工坊（creative-workshop）★
+
+入口 `prebuilt-agents/official/creative-workshop/`。用 Agent 做创作的落脚点，不是创作工具。产品边界见 [ADR-0070](docs/adr/0070-creative-workshop-workspace.md)，引擎接入与协作见 [ADR-0071](docs/adr/0071-creative-workshop-engines.md)；已建成的链路结构（能力托管、共享设置、Agent 的各条链路、PhotoCraft 的连接形态、界面对应关系）见[链路说明](docs/reference/creative-workshop-link-map.md)。
+
+- **分工**：对话里的 Agent 只向 Claw 服务的工坊接口发请求（[server/creative-workshop/](server/creative-workshop/)），引擎进程由 Claw 服务启动和持有，对话退出后已受理的渲染照常进行。外部引擎的代码不进仓库。
+- **托管**：PhotoCraft 程序、Remotion 渲染浏览器、npm 缓存放数据目录 `workspaces/creative-workshop/engines/`；设置里填了的优先，否则用托管的。
+- **设置**：全工坊一份引擎共享设置，人和 Agent 读写同一份，带版本号、可撤销；Agent 不能改下载许可、不能撤销。项目只覆盖默认创作目录。
+- **授权**：目录授权、安装程序、允许下载渲染浏览器，都只能由人在界面确认。
+- **产物**：落在创作目录的磁盘上；工坊不建产物存储，也不建对话与产物的关联数据。
+- **界面**：首页按项目组织对话，目录菜单里有授权、准备程序、设置、查看作品、运行记录；右栏「创作预览」显示 PhotoCraft 画面、Remotion 播放器、任务列表和成片播放。
 
 ## Plain Agent 与 claw CLI
 
