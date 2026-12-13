@@ -29,6 +29,7 @@
 ## 查设计决策
 
 - [ADR 索引](adr/README.md) — 架构决策记录：分组索引、领域定位与状态（编号递增；改动相关领域前先读对应篇，各篇正文为唯一权威）
+- [创意工坊工作空间](adr/0070-creative-workshop-workspace.md) · [引擎接入与协作](adr/0071-creative-workshop-engines.md)（Proposed）— PhotoCraft 做图、Remotion 做片；[实施与验证计划](plans/2026-12-12-creative-workshop.md)
 - [Claw 系统诊断](adr/0069-claw-system-diagnostics.md)（Proposed）— 实时资源与启动回看、Feature 与面板归因、本机有界留证
 - [对话运行状态与停止语义](adr/0065-runtime-status-and-interrupt-semantics.md)（Accepted）— 状态条以执行端快照为准（已实施）；托管会话手动停止绑定整轮、统一裁决取消
 - [轮次继续权的撤销与生命周期契约](adr/0066-turn-authority-revocation-lifecycle.md)（Proposed）— 一轮一个继续权与接手 / 收口两个整轮级生命周期位置；撤销沿归属传播，工具终止声明与钩子预算为配套契约
