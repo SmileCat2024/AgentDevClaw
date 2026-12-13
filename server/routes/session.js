@@ -1013,6 +1013,11 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
       ...(cleanSessionText(sourceRecord?.projectId)
         ? { projectId: cleanSessionText(sourceRecord.projectId) }
         : {}),
+      // 工坊项目归属（ADR-0070 Q20）：分支是同一段创作的另一条线，归属随来源；
+      // 直属来源不写该键——与 PH projectId 的条件写入同约定，不落空串。
+      ...(cleanSessionText(sourceRecord?.workshopProjectId)
+        ? { workshopProjectId: cleanSessionText(sourceRecord.workshopProjectId) }
+        : {}),
       sessionType: sourceRecord?.sessionType || 'main',
       workspaceAgentId: sourceRecord?.workspaceAgentId || 'main',
       // 分支是独立对话：只继承运行模式与 Studio 绑定，不继承来源会话的接续关系或交接包。
@@ -1393,6 +1398,10 @@ setupTokenRefreshRoute(app, express);
       projectName: req.body.projectName,
       openDirectory: req.body.openDirectory,
       projectId: req.body.projectId,
+      // 工坊项目归属（ADR-0070 Q20）：原样透传，接受面与校验（仅
+      // creative-workshop、必须为字符串、ID 需在项目表里存在）由
+      // createPrebuiltSession 统一决定——路由不复制一套归属规则。
+      workshopProjectId: req.body.workshopProjectId,
       studioFeatureIds: req.body.studioFeatureIds,
       targetDir: req.body.targetDir,
       ...(sessionRuntimeMode ? { runtimeMode: sessionRuntimeMode } : {}),

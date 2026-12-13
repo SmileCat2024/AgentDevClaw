@@ -85,7 +85,12 @@ export const AGENT_RUNTIME_ENVS_ROOT = path.join(USER_DATA_ROOT, 'runtime-envs')
 export const USER_AGENT_REGISTRY_PATH = path.join(USER_DATA_ROOT, 'agent-registry.json');
 export const FEATURE_MANIFEST_NAME = 'agentdev-feature.json';
 export const THREADS_ROOT = path.join(USER_DATA_ROOT, 'threads');
-export const WORKSPACE_SESSION_AGENT_IDS = new Set(['feature-creator', 'agent-creator', 'agent-studio', 'programming-helper', 'flow-workspace', 'coder']);
+// 会话以「工作空间目录」为运行位置的 APP 集合：决定 spawn cwd、会话 openDirectory
+// 解析与 workspace state 读取（isWorkspaceSessionAgent）。创意工坊（ADR-0070）
+// 属于这一类——会话必须在自己的创作目录里读文件、跑 Shell，而不是落到宿主桌面
+// 或仓库根。注意这不等于 PH 风格：PH_STYLE_WORKSPACE_AGENT_IDS 才决定「项目绑定
+// 目录」的语义，两集合不得合并。
+export const WORKSPACE_SESSION_AGENT_IDS = new Set(['feature-creator', 'agent-creator', 'agent-studio', 'programming-helper', 'flow-workspace', 'coder', 'creative-workshop']);
 // PH 风格工作区（项目列表 / 会话列表首页 / 空表单会话）：programming-helper 与 coder（线程版编程助手）
 export const PH_STYLE_WORKSPACE_AGENT_IDS = new Set(['programming-helper']);
 // Hidden workspaces remain discoverable by their stable ID for historical sessions and explicit routes.

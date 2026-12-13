@@ -27,7 +27,12 @@ import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { resolveNewSessionAgent } from '../shared/workspace-agents.js';
 import { supportsSessionRuntimeMode } from '../shared/coder-runtime-policy.js';
 import { getPhProject, getPhSessionGateInfo, resolvePhProjectDirectory } from './ph-projects.js';
+import { getCreativeWorkshopProject } from './creative-workshop-projects.js';
 import { getSessionProjectId } from '../shared/session-project.js';
+import {
+  readSessionDirectoryPolicy,
+  resolveDeclaredSessionDirectory,
+} from '../shared/workspace-session-directory.js';
 
 import {
   META_VERSION,
@@ -450,6 +455,42 @@ async function createPrebuiltSession(agentId, options = {}) {
     );
   }
   const nextProjectId = requestedProjectId || inheritedProjectId;
+  // ── 工坊项目归属（ADR-0070 Q20 / P1.2b）───────────────────────────────
+  // 创意工坊项目与 PH 项目是两套互不读认的组织层：工坊项目只命名、不绑定
+  // 目录，因此它不参与下面的目录解析（Q21 的目录优先级保持不变），也不写进
+  // session 的 projectId 字段（那是 PH 语义）。显式 workshopProjectId 仅工坊
+  // 接受；未指定即直属工作空间（记录不带该字段）。
+  // 派生会话继承来源归属，显式传入与来源不一致时拒绝——与 workspaceAgentId /
+  // projectId 的同构规则：当前页面选择不能改写来源归属。
+  // 非字符串归属一律拒绝，不走 cleanSessionText（它把任何非字符串都读成 ''，
+  // 等于把「传错了参数」静默降级成直属会话——归属是用户显式表达，读错不能猜）。
+  const rawWorkshopProjectId = options.workshopProjectId;
+  if (rawWorkshopProjectId !== undefined && rawWorkshopProjectId !== null
+    && typeof rawWorkshopProjectId !== 'string') {
+    throw Object.assign(new Error('workshopProjectId must be a string'), { statusCode: 400 });
+  }
+  const requestedWorkshopProjectId = cleanSessionText(rawWorkshopProjectId);
+  if (requestedWorkshopProjectId && normalizedAgentId !== 'creative-workshop') {
+    throw Object.assign(
+      new Error(`workshopProjectId is only supported for creative-workshop sessions: ${normalizedAgentId}`),
+      { statusCode: 400 },
+    );
+  }
+  const inheritedWorkshopProjectId = cleanSessionText(sourceSession?.workshopProjectId);
+  if (requestedWorkshopProjectId && sourceSession
+    && requestedWorkshopProjectId !== inheritedWorkshopProjectId) {
+    throw Object.assign(
+      new Error('A derived session must retain its source workshop project'),
+      { statusCode: 400 },
+    );
+  }
+  const nextWorkshopProjectId = requestedWorkshopProjectId || inheritedWorkshopProjectId;
+  // 显式归属必须能在工坊项目表里解析（非法 ID 400 / 未知 404 / 表损坏 500，
+  // 语义由 getCreativeWorkshopProject 决定）；派生继承的值创建时已验证过，
+  // 不在每次派生时重查。
+  if (requestedWorkshopProjectId) {
+    await getCreativeWorkshopProject(nextWorkshopProjectId);
+  }
   // 项目会话的运行/记录目录来自项目表当前记录；显式项目身份无效或未知直接
   // 报错（400/404/500 由 getPhProject 语义决定），不退回目录路径。
   const requestedDirectory = cleanSessionText(options.openDirectory);
@@ -487,11 +528,57 @@ async function createPrebuiltSession(agentId, options = {}) {
     || cleanSessionText(sourceForm.env_dir)
     || cleanSessionText(assemblyForm.env_dir)
     || (requestedFormId === 'assembly-form' && nextAgentName ? getAssemblyWorkspaceDir(nextAgentName) : '');
+  // 工作空间会话目录（metadata `sessionDirectory`）：用户在选择表单里选定的
+  // 目录就是本工作空间新对话的默认工作目录。优先级与既有语义一致——显式目录
+  // 与来源会话继承在前（恢复 / 接续 / 分支不迁移目录），两者都没有时才取值。
+  // 声明 required 而取不到值时直接拒绝：不静默落到仓库根、用户数据区或桌面
+  // （ADR-0070 Q21：首次由用户选择创作目录）。
+  const sessionDirectoryPolicy = readSessionDirectoryPolicy(workspace);
+  const declaredSessionDirectory = resolveDeclaredSessionDirectory(currentState, sessionDirectoryPolicy);
+  // assembly-form 是装配类工作空间（agent-creator / flow-workspace）的定位表单，
+  // 其目录来自装配环境。声明 sessionDirectory 的工作空间不参与这条分支：否则
+  // 派生请求带上 formId:assembly-form 就能绕过「目录随来源记录」——请求体不必
+  // 传 openDirectory，来源目录也会被 forms.assembly-form.env_dir 顶掉。未声明该
+  // 字段的工作空间行为不变。
+  const usesAssemblyDirectory = requestedFormId === 'assembly-form' && !sessionDirectoryPolicy;
   const nextOpenDirectory = phDirectory ?? await normalizePathCasing(
-    requestedFormId === 'assembly-form' ? nextAssemblyEnvDir
+    usesAssemblyDirectory ? nextAssemblyEnvDir
       : requestedDirectory || cleanSessionText(sourceSession?.openDirectory)
-        || (normalizedAgentId === 'agent-studio' ? '' : cleanSessionText(currentState?.openDirectory)),
+        || declaredSessionDirectory
+        || (normalizedAgentId === 'agent-studio' || sessionDirectoryPolicy ? '' : cleanSessionText(currentState?.openDirectory)),
   );
+  if (sessionDirectoryPolicy) {
+    // 派生会话的目录只能来自来源记录（ADR-0070 Q21：已有对话恢复原目录）。
+    // 上方的优先级链本身把 sourceSession 放在工作空间默认值之前，但仍允许
+    // 调用方显式传入的目录盖过它——那等于让「当前页面的选择」改写同一段对话
+    // 的实际工作目录。与 PH 目录会话的既有规则同构：不一致直接拒绝，不静默
+    // 换目录、也不把新目录记成这条对话的历史。
+    if (sourceSession && requestedDirectory
+      && path.relative(requestedDirectory, sourceSession.openDirectory || '') !== '') {
+      throw Object.assign(new Error('A derived session must retain its source directory'), { statusCode: 400 });
+    }
+    if (!nextOpenDirectory) {
+      if (sessionDirectoryPolicy.required) {
+        throw Object.assign(
+          new Error(`${cleanSessionText(workspace?.name) || normalizedAgentId} 需要先选择工作目录。`),
+          { statusCode: 400 },
+        );
+      }
+    } else {
+      if (!path.isAbsolute(nextOpenDirectory)) {
+        throw Object.assign(new Error('工作目录必须是绝对路径。'), { statusCode: 400 });
+      }
+      // 目录失效必须显式失败（ADR-0070 WS1）：静默换目录会让用户在别的
+      // 位置得到一份看起来正常、实则空白的作品目录。
+      const directoryStat = await fs.stat(nextOpenDirectory).catch(() => null);
+      if (!directoryStat?.isDirectory()) {
+        throw Object.assign(
+          new Error(`工作目录不存在或不是文件夹：${nextOpenDirectory}`),
+          { statusCode: 400 },
+        );
+      }
+    }
+  }
   if (normalizedAgentId === 'agent-studio') {
     if (!nextOpenDirectory || !path.isAbsolute(nextOpenDirectory)) {
       throw new Error('Agent Studio 需要先选择项目目录。');
@@ -584,6 +671,9 @@ async function createPrebuiltSession(agentId, options = {}) {
     // PH 项目归属（ticket 042）：仅项目会话落盘该字段，目录会话不带非空
     // projectId（旧记录无此字段 = 目录会话，读取时归一为 ''）。
     ...(nextProjectId ? { projectId: nextProjectId } : {}),
+    // 工坊项目归属（ADR-0070 Q20）：直属工作空间的对话不带该字段，与
+    // projectId 同一约定——归属缺席即直属，不给历史记录补空串。
+    ...(nextWorkshopProjectId ? { workshopProjectId: nextWorkshopProjectId } : {}),
     sessionType,
     workspaceAgentId,
     metadata: {

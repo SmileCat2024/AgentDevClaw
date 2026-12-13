@@ -492,6 +492,11 @@ export function buildLightPrebuiltSessionRecord(agentId, record) {
     // 侧栏读模型的字段来源，字段形状需与旧版兼容；前端（044/045）以
     // projectId 非空判定项目会话，'' 与缺席同义。
     ...(cleanSessionText(record?.projectId) ? { projectId: cleanSessionText(record.projectId) } : {}),
+    // 工坊项目归属（ADR-0070 Q20）：与 PH projectId 同一约定——直属对话完全
+    // 不带 key，非空 = 归某个工坊项目。轻记录是创建响应与侧栏读模型的字段
+    // 来源，故必须与索引落盘形状一致。
+    ...(cleanSessionText(record?.workshopProjectId)
+      ? { workshopProjectId: cleanSessionText(record.workshopProjectId) } : {}),
     status: cleanSessionText(record?.status),
     archived: record?.archived === true,
     todo: record?.todo === true,

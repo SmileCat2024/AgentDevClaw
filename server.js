@@ -202,6 +202,7 @@ import {
   setupPhProjectRoutes,
   resolvePhProjectDirectory,
 } from './server/routes/ph-projects.js';
+import { setupCreativeWorkshopProjectRoutes } from './server/routes/creative-workshop-projects.js';
 import { setupGuideRoutes } from './server/routes/guide.js';
 import { setupSpeechStreamProxy } from './server/routes/speech-stream.js';
 import { setupWorkspaceCreatorRoutes } from './server/routes/workspace-creators.js';
@@ -790,6 +791,10 @@ setupPhProjectRoutes(app, express, {
   // 解析 integration 实例，规避装配期初始化时序；方法为闭包实现，无 this 依赖。
   findThreadBySession: (agentId, sessionId) => getThreadIntegration().findThreadBySession(agentId, sessionId),
 });
+
+// 创意工坊项目（ADR-0070 Q20 / P1.2a）：独立存储的命名归属，只需创建 / 列表
+// / 按稳定 ID 查询。与上方 PH 项目表分属两套，不共用 agentId 守卫。
+setupCreativeWorkshopProjectRoutes(app, express);
 
 setupProjectDocsetRoutes(app, express);
 

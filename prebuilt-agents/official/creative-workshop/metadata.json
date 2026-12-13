@@ -1,0 +1,141 @@
+{
+  "id": "creative-workshop",
+  "kind": "workspace",
+  "sessionBundle": true,
+  "threadHost": true,
+  "titlePolicy": "app",
+  "sessionOps": true,
+  "name": "创意工坊",
+  "description": "用 Agent 做创作的落脚点：多对话协作，普通文件与命令行可用，作品落在磁盘上",
+  "version": "0.1.0",
+  "category": "creation",
+  "enabled": true,
+  "visibility": "persistent",
+  "sidebarSessions": "visible",
+  "sessionDirectory": {
+    "formId": "startup-form",
+    "field": "work_dir",
+    "required": true
+  },
+  "agents": [
+    {
+      "id": "main",
+      "displayName": {
+        "zh": "创意工坊助手",
+        "en": "Creative Workshop Assistant"
+      }
+    }
+  ],
+  "defaultAgentId": "main",
+  "features": [],
+  "ui": {
+    "entry": "sessions",
+    "tabs": [
+      {
+        "id": "sessions",
+        "label": {
+          "zh": "对话",
+          "en": "Conversations"
+        }
+      },
+      {
+        "id": "chat",
+        "label": {
+          "zh": "对话详情",
+          "en": "Conversation"
+        }
+      }
+    ],
+    "home": {
+      "blocks": [
+        {
+          "id": "creative-workshop-hero",
+          "type": "hero",
+          "variant": "bar",
+          "kicker": {
+            "zh": "创作",
+            "en": "Creation"
+          },
+          "title": {
+            "zh": "创意工坊",
+            "en": "Creative Workshop"
+          },
+          "body": {
+            "zh": "在同一段对话里做图、做片，用普通文件和命令行处理素材，随时回来接着做。",
+            "en": "Make images and videos in one conversation, handle assets with ordinary files and the shell, and come back to continue anytime."
+          },
+          "actions": [
+            {
+              "label": {
+                "zh": "新建对话",
+                "en": "New Conversation"
+              },
+              "action": {
+                "type": "show_block",
+                "target": "startup-form"
+              }
+            }
+          ]
+        },
+        {
+          "id": "creative-workshop-sessions",
+          "type": "session-list",
+          "visibility": "tab:sessions",
+          "title": {
+            "zh": "创作对话",
+            "en": "Creation Conversations"
+          },
+          "description": {
+            "zh": "继续之前的创作，或开始一段新的创作对话。",
+            "en": "Continue a prior creation session, or start a new one."
+          },
+          "headerAction": {
+            "label": {
+              "zh": "新建对话",
+              "en": "New Conversation"
+            },
+            "action": {
+              "type": "show_block",
+              "target": "startup-form"
+            }
+          }
+        },
+        {
+          "id": "startup-form",
+          "type": "form",
+          "visibility": "focus",
+          "title": {
+            "zh": "选择创作目录",
+            "en": "Choose Working Directory"
+          },
+          "description": {
+            "zh": "第一次创作先选一个目录：作品、素材和临时文件都放在这里，之后可以随时回来接着做。",
+            "en": "Pick a directory for this creation work: artworks, assets and temporary files live there, and you can come back to it anytime."
+          },
+          "backAction": {
+            "label": {
+              "zh": "返回",
+              "en": "Back"
+            },
+            "action": {
+              "type": "show_home"
+            }
+          },
+          "submitAction": {
+            "type": "create_session"
+          },
+          "fields": [
+            {
+              "name": "work_dir",
+              "label": {
+                "zh": "创作目录",
+                "en": "Working Directory"
+              },
+              "type": "directory-picker"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
