@@ -59,6 +59,16 @@ export async function saveWorkshopProject(change, value) {
   }
 }
 
+// 冷启动直接进入历史列表时，表单可能从未打开。只加载一次，失败不在轮询中重试。
+export function workshopSessionLabel(session, zh) {
+  if (!session.workshopProjectId) return zh ? '直属工坊' : 'Workspace';
+  if (state.status === 'idle') void provider.refresh();
+  const name = state.options.find(item => item.value === session.workshopProjectId)?.label;
+  if (name) return (zh ? '项目：' : 'Project: ') + name;
+  if (state.status === 'loading') return zh ? '正在加载项目…' : 'Loading project…';
+  return (zh ? '项目名称不可用：' : 'Project name unavailable: ') + session.workshopProjectId;
+}
+
 function projectOption(item) {
   return { value: String(item.id), label: String(item.name), directory: item.defaultDirectory || '' };
 }

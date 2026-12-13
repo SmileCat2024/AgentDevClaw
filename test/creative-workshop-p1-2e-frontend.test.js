@@ -60,6 +60,30 @@ test('项目列表请求异步完成后更新选项；旧响应不覆盖较新�
   });
 });
 
+test('冷启动历史列表按项目 ID 显示归属，目录相同不合并，项目缺失不冒充直属', async () => {
+  const done = deferred();
+  let loads = 0;
+  await withP2EsmCase({ globals: {
+    getCurrentAgentRecord: () => ({ id: metadata.id }), renderCurrentMainView: done.resolve,
+    fetch: async () => {
+      loads++;
+      return { ok: true, json: async () => ({ projects: [{ id: 'a', name: '海报' }, { id: 'b', name: '动画' }] }) };
+    },
+  } }, async c => {
+    const { workshopSessionLabel } = await c.load('public/src/modules/workshop-project-options.js');
+    const label = workshopProjectId => workshopSessionLabel({ workshopProjectId, openDirectory: '/same' }, true);
+    assert.equal(label(), '直属工坊');
+    assert.equal(loads, 0);
+    label('a');
+    label('b');
+    await done.promise;
+    assert.equal(label('a'), '项目：海报');
+    assert.equal(label('b'), '项目：动画');
+    assert.match(label('missing'), /missing/);
+    assert.equal(loads, 1);
+  });
+});
+
 test('工坊默认、项目覆盖和单次另选目录分离；成功创建后清空本次选择', async () => {
   const agent = { id: metadata.id, workspace_state: { forms: { 'startup-form': { work_dir: '/base' } } } };
   await withP2EsmCase({ globals: {

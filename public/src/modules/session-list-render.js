@@ -36,6 +36,7 @@
  */
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
+import { workshopSessionLabel } from './workshop-project-options.js';
 import { getHostSelectedSessionId } from './identity.js';
 import { escapeHtml } from './markdown-utils.js';
 import { formatWorkspaceDate, getSessionShortTime, getSessionRecencyClass, getTimeGroupLabel } from './time-format-host.js';
@@ -1224,7 +1225,9 @@ function _renderGenericSessionList(agent, block, ctx) {
         renderSessionArchivedBadge(session),
         renderSessionTitleAiButton(session),
         '</div>',
-        '<div class="workspace-history-meta">' + escapeHtml(formatWorkspaceDate(session.updatedAt)) + '</div>',
+        '<div class="workspace-history-meta">',
+        agent.id === 'creative-workshop' ? escapeHtml(workshopSessionLabel(session, getCurrentLanguage() === 'zh')) + ' · ' : '',
+        escapeHtml(formatWorkspaceDate(session.updatedAt)) + '</div>',
         session.preview ? '<div class="workspace-history-preview">' + escapeHtml(session.preview) + '</div>' : '',
         renderSessionTokenBar(session, agent),
         '</div>',
