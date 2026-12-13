@@ -81,6 +81,18 @@ async function run(el) {
       return;
     }
     let path = directory(agent);
+    if (op === 'prepare') {
+      const { program, version, supported } = await request('photo_program');
+      if (!current() || !root.isConnected) return;
+      if (program) return window.alert(`${text('已找到 PhotoCraft', 'Found PhotoCraft')} ${program.version || ''}\n${program.file}`);
+      if (!supported) throw new Error(text('请配置 CLAW_PHOTOCRAFT_CLI，自动准备仅支持 Windows x64。', 'Set CLAW_PHOTOCRAFT_CLI. Automatic setup requires Windows x64.'));
+      if (!window.confirm(text(`从 GitHub 下载 PhotoCraft ${version} 官方便携版（约 216 MB）并校验？仅安装在工坊内，不授予创作目录权限。`, `Download and verify PhotoCraft ${version} from GitHub (216 MB)? This does not grant folder access.`))) return;
+      const response = await fetch('/protoclaw/creative_workshop/photo_prepare', { method: 'POST', headers: { 'X-Workshop-Consent': `install-${version}` } });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.ok) throw new Error(result?.error || `HTTP ${response.status}`);
+      if (current()) window.alert(`${text('程序已准备好', 'Program installed')}\n${result.program.file}`);
+      return;
+    }
     if (op === 'grant') return await authorize(path);
     if (op === 'tasks') {
       const [{ documents }, { runs }] = await Promise.all([request('documents'), request('runs')]);
@@ -176,6 +188,7 @@ export function renderWorkshopHome(agent, sessions, { escapeHtml: esc, getSessio
     ${trigger('directory', folder + `<span>${esc(dir || text('选择创作目录', 'Choose directory'))}</span>`, `class="cw-dir" title="${esc(dir)}"`)}
     ${menu('directory', button('set', selected ? text('更改项目默认目录', 'Change project default') : text('更改工坊默认目录', 'Change workspace default')) +
       (project()?.defaultDirectory ? button('clear', text('恢复使用工坊默认目录', 'Use workspace default')) : '') +
+      button('prepare', text('准备 PhotoCraft', 'Set up PhotoCraft')) +
       (dir ? button('grant', text('授权 PhotoCraft 读写此目录', 'Grant PhotoCraft access')) : '') +
       button('tasks', text('运行记录与未保存稿件', 'Runs and unsaved drafts')))}
     </div><div class="cw-split">

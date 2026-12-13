@@ -3,17 +3,28 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { PREBUILT_WORKSPACES_ROOT } from '../shared/constants.js';
 import { isAbsolute, resolve } from 'node:path';
+import { photoInstaller } from './photo-install.js';
 import { authenticateInternalToken } from '../auth.js';
 import { videoTask } from './remotion.js';
 import { createPhotoDesk } from './photo.js';
 
 export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) {
-  const file = process.env.CLAW_PHOTOCRAFT_CLI;
+  const installer = photoInstaller(runs, join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'engines'));
   const port = Number(process.env.CLAW_PHOTOCRAFT_PORT);
   const tokenFile = process.env.CLAW_PHOTOCRAFT_TOKEN_FILE;
   const bridge = Number.isInteger(port) && port > 0 && port <= 65535 && tokenFile ? { port, tokenFile } : null;
-  const photos = createPhotoDesk(runs, { file, bridge });
+  let photos;
+  const documents = () => photos?.list() ?? [];
   const prefix = '/protoclaw/creative_workshop';
+  app.get(`${prefix}/photo_program`, async (_req, res) => {
+    try { res.json({ ok: true, program: await installer.discover(), version: installer.version, supported: installer.supported }); }
+    catch (e) { res.status(409).json({ ok: false, error: e.message }); }
+  });
+  app.post(`${prefix}/photo_prepare`, express.json(), async (req, res) => {
+    if (authenticateInternalToken(req) || req.get('X-Workshop-Consent') !== `install-${installer.version}`) return res.sendStatus(403);
+    try { res.json({ ok: true, program: await installer.prepare() }); }
+    catch (e) { res.status(409).json({ ok: false, error: e.message }); }
+  });
   const grants = join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'photo-grants');
   const grant = root => join(grants, createHash('sha256').update(root).digest('hex'));
   async function authorized(root) {
@@ -22,7 +33,7 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
   }
   const closed = new Set();
   async function release(sessionId) {
-    const doc = photos.list().find(item => item.sessionId === sessionId);
+    const doc = documents().find(item => item.sessionId === sessionId);
     if (!doc || doc.dirty) return;
     try { await photos.execute(sessionId, null, 'close'); }
     catch (error) { console.warn('[creative-workshop] release:', error.message); }
@@ -33,11 +44,11 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
     if (active.has(sessionId)) closed.add(sessionId);
     else void release(sessionId);
   });
-  app.get(`${prefix}/documents`, (_req, res) => res.json({ ok: true, documents: photos.list() }));
+  app.get(`${prefix}/documents`, (_req, res) => res.json({ ok: true, documents: documents() }));
   app.post(`${prefix}/recover`, express.json(), async (req, res) => {
     const { sessionId, name } = req.body || {};
     try {
-      if (active.has(sessionId) || !photos.list().some(d => d.sessionId === sessionId && d.dirty)) throw new Error('No pending draft or editor busy');
+      if (active.has(sessionId) || !documents().some(d => d.sessionId === sessionId && d.dirty)) throw new Error('No pending draft or editor busy');
       const result = await photos.execute(sessionId, null, 'save_as', { name });
       await release(sessionId);
       res.json({ ok: true, result });
@@ -70,7 +81,11 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
         return res.json({ ok: true, result });
       }
       if (req.body.engine !== 'photo') throw new Error('Unknown engine');
-      if (!file || !isAbsolute(file)) throw new Error('请设置 CLAW_PHOTOCRAFT_CLI 指向兼容版本的 photocraft-cli');
+      if (!photos) {
+        const program = await installer.discover();
+        if (!program) throw new Error('请在工坊目录菜单选择「准备 PhotoCraft」或设置 CLAW_PHOTOCRAFT_CLI');
+        photos ??= createPhotoDesk(runs, { file: program.file, bridge });
+      }
       if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('请在创意工坊目录菜单授权 PhotoCraft 读写此目录：' + cwd);
       const result = await photos.execute(sessionId, cwd, op, input);
       res.json({ ok: true, result });
