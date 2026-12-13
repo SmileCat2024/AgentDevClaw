@@ -189,6 +189,8 @@ Studio 落盘布局与运行记录：目录环境清单 `agent-studio.json` + `.
 
 **Feature-Panel 实时通信**（[ADR-0018](docs/adr/0018-feature-panel-communication-transport.md)）：运行时 Feature 声明通道（四元组 agentId/sessionId/featureId/channelId）→ 事件镜像到 server 内存 store → 面板经专用 SSE 订阅渲染；反向定向请求（list/status/kill 类）走 `/protoclaw/feature-comms/request` → runtime IPC → `onHostRequest`。首个接入：后台任务面板（`feature-wrappers` 的 `PanelShellFeature`——继承 ShellFeature、通道 featureId=`shell`——+ `modules/bg-panel.js`）。
 
+**对话图片附件**（[入库与寻址契约](docs/protocols/image-attachments.md)）：进对话的图片先经框架 `persistImageSnapshot` 固化进宿主图片库（内容哈希命名、字节相同不重写），再以库内路径作为 `path`；界面只按文件名经 `/protoclaw/images/<文件名>` 取回，库外的文件显示为「图片不可用」占位。上传路由、`read_image`、MCP 图片与工具产图共用这一份实现；工具不要直接引用工作目录或临时目录里的图片。
+
 ## 会话连续性三层模型
 
 Claw 不自带连续性引擎，全部消费 `@agentdevjs/core`。权威设计与决策记录：[ADR-0002](docs/adr/0002-session-continuity-as-transformation.md)。

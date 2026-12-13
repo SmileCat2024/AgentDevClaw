@@ -1950,6 +1950,8 @@ async function copyChatText(text, btn) {
 // 图片资源按宿主机落盘寻址（ADR-0006/0011）：本地会话的附件取自本机
 // IMAGES_DIR，远程会话的附件在连接对端主机的同名存储里，经 /r/<connId>
 // 资产路由由本机代理转发取回。url 与 path 都是上传宿主机上的引用。
+// 附件必须已落在受管目录：这里只按文件名寻址，目录外的文件取不到
+// （契约见 docs/protocols/image-attachments.md）。
 function imageUrlFromImage(img) {
   if (img.url || img.path) {
     let path = img.url
@@ -1974,11 +1976,31 @@ function renderUserImages(images) {
   let thumbs = images.map(function(img) {
     let url = imageUrlFromImage(img);
     if (!url) return '';
+    // img 自身声明 data-event="error"：加载失败在 img 处派发并终止，不会落到
+    // 外层的放大动作上（见 replaceUnavailableImage）。
     return '<div class="message-img-thumb" data-action="chat.openImageZoom" data-zoom-src="' + escapeHtml(url) + '">' +
-      '<img src="' + url + '" alt="' + escapeHtml(img.source || '') + '" loading="lazy" decoding="async">' +
+      '<img src="' + url + '" alt="' + escapeHtml(img.source || '') + '" data-action="chat.imageFailed" data-event="error" loading="lazy" decoding="async">' +
       '</div>';
   }).join('');
   return '<div class="message-images">' + thumbs + '</div>';
+}
+
+/**
+ * 缩略图加载失败 → 显式占位。破图图标只是浏览器默认表现，用户分不清是地址
+ * 错了还是仍在加载；放大预览对一个取不回的地址也没有意义，所以整块缩略图
+ * （含外层的放大动作）一起换成不可点开的占位。
+ */
+function replaceUnavailableImage(img) {
+  const thumb = img.closest?.('.message-img-thumb');
+  if (!thumb) return;
+  const zh = getCurrentLanguage() === 'zh';
+  const placeholder = document.createElement('div');
+  placeholder.className = 'message-img-unavailable';
+  placeholder.textContent = zh ? '图片不可用' : 'Image unavailable';
+  // 悬停可见的排查线索：附件来源与请求地址
+  placeholder.title = (zh ? '图片未能加载' : 'The image failed to load')
+    + '\n' + (img.getAttribute('alt') || '') + '\n' + (img.getAttribute('src') || '');
+  thumb.replaceWith(placeholder);
 }
 
 /**
@@ -2232,7 +2254,11 @@ window.ClawFW.actions.registerMany({
   },
   // 图片缩放（openImageZoom 经桥键服务 claw-host 的 env 转调与各插件面板）
   'chat.openImageZoom': (el) => openImageZoom(el.dataset.zoomSrc),
+  // 缩略图加载失败占位。error 不冒泡，须经 capture 委托；img 自身声明
+  // data-event="error"，分发在 img 处终止，不会落到外层的放大动作上。
+  'chat.imageFailed': (el) => replaceUnavailableImage(el),
 });
+window.ClawFW.actions.bindEventType('error', { capture: true });
 
 // 跨模块 API 走 window.ClawFW 命名空间（app-core 全局状态纪律；persistent-input 的
 // 直投回显与 app-main 的对账都经此命名空间取用，属既有协议，不是桥键）。

@@ -33,6 +33,9 @@ import { mountStaticFeatureManifest } from '../../../server/shared/static-assemb
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const SYSTEM_PROMPT_PATH = join(__dirname, '.agentdev', 'prompts', 'system.md');
+// 图片库（宿主受管目录）：read_image 的快照与工坊工具产出的图片都落在这里，
+// 界面按文件名经 /protoclaw/images/ 取回（docs/protocols/image-attachments.md）。
+const IMAGE_STORAGE_DIR = join(USER_DATA_ROOT, 'images');
 
 /**
  * 创意工坊助手
@@ -93,10 +96,14 @@ export default class CreativeWorkshopAgent extends BasicAgent {
  * 配置编织（ctx = { workspaceDir, runtimeIdentity, merged, config }）。
  */
 export const staticFeatureManifest = [
-  { name: 'workshop-engines', create: ({ runtimeIdentity }) => workshopFeature(runtimeIdentity) },
+  {
+    // 工具产出的预览图入图片库后再引用；read_image 的快照写进同一个库。
+    name: 'workshop-engines',
+    create: ({ runtimeIdentity }) => workshopFeature({ ...runtimeIdentity, imagesDir: IMAGE_STORAGE_DIR }),
+  },
   {
     name: 'image-reader',
-    create: ({ workspaceDir }) => new ImageReaderFeature({ workspaceDir, storageDir: join(USER_DATA_ROOT, 'images') }),
+    create: ({ workspaceDir }) => new ImageReaderFeature({ workspaceDir, storageDir: IMAGE_STORAGE_DIR }),
   },
   {
     // 合并工坊 Feature 携带的技能与用户目录内的技能。

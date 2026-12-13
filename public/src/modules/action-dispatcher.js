@@ -17,6 +17,9 @@
  * 监听器已先执行，stopPropagation 在此层无意义，故只做 preventDefault。
  * 需要阻止中间层监听的场景继续用内联或专属监听器，不强行收编。
  *
+ * 不冒泡的事件（error 等）须经 bindEventType(type, { capture: true }) 绑定，
+ * 且只派发给显式声明了 data-event 含该类型的元素（见 dispatch 内注释）。
+ *
  * 接入：window.ClawFW.actions.register / registerMany / bindEventType。
  */
 window.ClawFW = window.ClawFW || {};
@@ -25,6 +28,8 @@ window.ClawFW = window.ClawFW || {};
   const handlers = new Map();     // name -> fn（全事件类型共用一个名字空间）
   const owners = new Map();       // name -> owner（插件归属，卸载时按其精确摘除）
   const boundTypes = new Set();   // 已在 document 绑定监听的事件类型
+  // 只派发给显式声明了 data-event 的元素的事件类型（理由见 dispatch 内注释）。
+  const DECLARED_ONLY_EVENTS = new Set(['focusout', 'error']);
 
   function parseArgs(el) {
     const raw = el.getAttribute('data-args');
@@ -59,10 +64,12 @@ window.ClawFW = window.ClawFW || {};
       if (name) {
         const declared = node.getAttribute('data-event');
         if (declared && !declared.trim().split(/\s+/).includes(event.type)) return false;
-        // focusout 是失焦补充时机（blur 不冒泡的委托替代），只服务显式声明
-        // 了 data-event 含 focusout 的元素。未声明的元素响应它会复现「渲染
-        // 替换 DOM → 焦点元素失焦 → 委托重入渲染」的循环（历史事故）。
-        if (event.type === 'focusout' && !declared) return false;
+        // focusout / error 是不冒泡事件的委托替代（error 即图片等资源加载失败），
+        // 只服务显式声明了 data-event 含该类型的元素。未声明的元素若响应它们，
+        // 事件会被派给祖先链上的任意动作：focusout 曾复现「渲染替换 DOM →
+        // 焦点元素失焦 → 委托重入渲染」的循环（历史事故）；error 则会让加载
+        // 失败的缩略图触发外层的放大预览。
+        if (!declared && DECLARED_ONLY_EVENTS.has(event.type)) return false;
         if (event.type === 'keydown' && node.hasAttribute('data-key-activate')) {
           // 仅元素自身聚焦时激活：内部可聚焦子元素（如行内 button）的按键
           // 不得触发菜单项动作，preventDefault 也不得吞掉其原生 Space click。
@@ -131,6 +138,8 @@ window.ClawFW = window.ClawFW || {};
   // 由 data-event 声明触发，分发器必须为它们绑定委托（否则永不派发）。
   // focusout 会冒泡（blur 不会），作为失焦提交的委托载体；上面的守卫确保
   // 它只服务显式声明了 focusout 的元素，未声明元素不响应。
+  // error（资源加载失败）不进默认绑定：由使用方按 capture 绑定（如
+  // chat-renderer 的缩略图占位），受同一条守卫约束。
   bindEventType('click');
   bindEventType('change');
   bindEventType('input');

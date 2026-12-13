@@ -1,7 +1,4 @@
-import { withImages } from '@agentdevjs/core';
-import { mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { persistImageSnapshot, withImages } from '@agentdevjs/core';
 
 const string = { type: 'string' }, integer = { type: 'integer', minimum: 0 };
 const name = { type: 'string', description: '创作目录内的文件名（含扩展名）' };
@@ -33,7 +30,10 @@ const video = [
   ['cancel','按任务 ID 请求停止本对话的单项任务，随后核对状态。',{ id:string }],
 ];
 
-export function workshopFeature({ serverOrigin, sessionId }, token = process.env.PROTOCLAW_INTERNAL_TOKEN) {
+// imagesDir：宿主的图片库目录。photo_preview 产出的预览图先入这里再引用，界面才
+// 取得到（docs/protocols/image-attachments.md）；装配时缺失直接报错，不留到调用预览时才暴露。
+export function workshopFeature({ serverOrigin, sessionId, imagesDir }, token = process.env.PROTOCLAW_INTERNAL_TOKEN) {
+  if (!imagesDir) throw new Error('workshopFeature 缺少 imagesDir（图片库目录）');
   function tool(prefix, [op, description, properties = {}, required = Object.keys(properties)]) {
     return { name: prefix + '_' + op, description, parameters: { type: 'object', properties, required, additionalProperties: false },
       async execute(input = {}) {
@@ -47,9 +47,11 @@ export function workshopFeature({ serverOrigin, sessionId }, token = process.env
           if (!response.ok || !ok) return { error: error || `HTTP ${response.status}` };
           if (prefix !== 'photo' || op !== 'preview') return result;
           if (!['image/png', 'image/jpeg'].includes(result.mime)) throw new Error('预览格式不支持');
-          const path = join(await mkdtemp(join(tmpdir(), 'cw-preview-')), result.mime === 'image/png' ? 'preview.png' : 'preview.jpg');
-          await writeFile(path, Buffer.from(result.data, 'base64'));
-          return withImages(result.source, [{ path, mediaType: result.mime, source: 'PhotoCraft' }]);
+          // 预览图先入图片库再引用：消息里的 path 必须落在受管目录，模型读盘与界面
+          // 显示才取得到同一张图。引用临时文件则界面取不到，临时目录清理后历史
+          // 轮次也会丢图（docs/protocols/image-attachments.md）。
+          const snapshot = persistImageSnapshot({ storageDir: imagesDir, data: Buffer.from(result.data, 'base64'), mediaType: result.mime });
+          return withImages(result.source, [{ path: snapshot.path, mediaType: result.mime, source: 'PhotoCraft' }]);
         } catch (e) { return { error: `${e.message}；请核实状态，不自动重试写入。` }; }
       },
     };

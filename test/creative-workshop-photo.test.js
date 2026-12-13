@@ -38,7 +38,8 @@ test('PhotoCraft CLI: feature → HTTP → isolated headless editor → recover 
   const serverOrigin = `http://127.0.0.1:${server.address().port}`;
   const url = serverOrigin + '/protoclaw/creative_workshop/';
   const sessionId = 'photo-test';
-  const tools = workshopFeature({ serverOrigin, sessionId }).getTools();
+  const imagesDir = await mkdtemp(join(tmpdir(), 'cw-images-'));
+  const tools = workshopFeature({ serverOrigin, sessionId, imagesDir }).getTools();
   const call = (op, args) => tools.find(x => x.name === 'photo_' + op).execute(args);
   const input = { name: 'test.pcraft', width: 640, height: 360 };
   assert.match((await call('new',input)).error, /授权/);
@@ -48,7 +49,9 @@ test('PhotoCraft CLI: feature → HTTP → isolated headless editor → recover 
   assert.equal(created.name, input.name, JSON.stringify(created));
   const edit = () => call('edit',{ id:'layer.new.layer', params:{name:'example'} });
   assert.equal((await edit()).saved,true);
-  assert.ok((await call('preview')).__withImages);
+  const preview=await call('preview');
+  assert.ok(preview.__withImages);
+  assert.ok(preview.images[0].path.startsWith(imagesDir),JSON.stringify(preview.images));
   await writeFile(join(cwd,input.name),'external');
   assert.match((await edit()).error,/File changed/);
   exit('creative-workshop',sessionId);

@@ -6384,6 +6384,21 @@ body[data-theme="light"] .user-input-card:focus-within {
   height: 100%;
   object-fit: cover;
 }
+/* 缩略图加载失败后的占位：取代破图图标，明确说明取不回这张图；不可点开。 */
+.message-img-unavailable {
+  width: 120px;
+  height: 120px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 1px dashed var(--border-color);
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+  cursor: not-allowed;
+}
 
 /* ── Image zoom lightbox ────────────────────────────────────────────── */
 

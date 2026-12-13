@@ -35,7 +35,7 @@ test('user → Agent A → Agent B → user undo across sessions',async t=>{
   const serverOrigin=`http://127.0.0.1:${server.address().port}`;
   const url=serverOrigin+'/protoclaw/creative_workshop/settings';
   const user=async body=>(await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Workshop-Consent':'settings'},body:JSON.stringify(body)})).json();
-  const agent=(sessionId,op,input)=>workshopFeature({serverOrigin,sessionId}).getTools().find(t=>t.name==='workshop_'+op).execute(input);
+  const agent=(sessionId,op,input)=>workshopFeature({serverOrigin,sessionId,imagesDir:join(cwd,'images')}).getTools().find(t=>t.name==='workshop_'+op).execute(input);
   const initial=await (await fetch(url)).json();
   const first=await user({revision:initial.revision,patch:{cache:cwd}});
   assert.equal((await agent('a','settings')).effective?.cache,cwd);
