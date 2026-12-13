@@ -292,6 +292,25 @@ describe('creative-workshop: 默认 Agent 装配与真实执行', () => {
     );
   });
 
+  test('顶栏三态与会话控制共用交互守卫，策略随会话恢复', async () => {
+    const { agent } = await newAgent('s-cw-guard');
+    const guard = agent.getFeature('context-guard');
+    assert.ok(guard);
+    assert.ok(!agent.getFeature('context-rotation-trigger'));
+    assert.equal(guard.getStatus().allowRotation, true);
+    assert.equal(guard.getStatus().mode, 'rotate');
+    for (const mode of ['off', 'interrupt', 'rotate']) {
+      const result = await guard.onHostRequest('set', { mode, strategy: 'trim', attachSummary: true });
+      assert.equal(result.ok, true);
+      assert.equal(result.status.mode, mode);
+    }
+    const { agent: restored } = await newAgent('s-cw-guard');
+    const next = restored.getFeature('context-guard');
+    await next.restoreState(guard.captureState());
+    assert.equal(next.getStatus().strategy, 'trim');
+    assert.equal(next.getStatus().attachSummary, true);
+  });
+
   test('真实工具在临时目录里完成写入 → 读取 → shell 执行', async () => {
     const { agent, workspaceDir } = await newAgent('s-cw-smoke');
     const fileFeature = agent.features.get('opencode-basic');

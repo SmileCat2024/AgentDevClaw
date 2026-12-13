@@ -7,7 +7,15 @@ import { ContextGuardFeature, ContextRotationTriggerFeature } from '../local-fea
 // 过界那一步已经发出的工具调用要先执行完，本轮才被打断（ADR-0040）。
 // 真实 Agent（ReAct 循环）、真实 CallArbiter、真实守卫 feature，只替换模型回复：
 // 第 2 步的回复带工具调用，且它的用量第一次过线（阈值 1000 × 80% = 800）。
+import { staticFeatureManifest } from '../prebuilt-agents/official/creative-workshop/agent.js';
+const workshop = { agentId: 'creative-workshop', sessionId: 'cw-crossing', serverOrigin: 'http://claw.test' };
 const cases = [
+  {
+    label: 'Creative workshop interactive guard', cause: 'context_rotation', reported: 'workshop',
+    make: () => staticFeatureManifest.find(f => f.name === 'context-guard').create({
+      runtimeIdentity: workshop, config: { contextGuard: { contextLength: 1000, compressRatio: 80 } },
+    }),
+  },
   {
     label: 'ContextGuardFeature in rotate mode',
     cause: 'context_rotation',
@@ -87,7 +95,13 @@ for (const { label, cause, reported, make } of cases) {
       assert.equal(modelCalls, 2, 'no model call after the crossing step');
 
       await new Promise((resolve) => setImmediate(resolve));
-      if (reported === 'http') {
+      if (reported === 'workshop') {
+        assert.equal(posted.length, 1);
+        assert.equal(posted[0].agentId, workshop.agentId);
+        assert.equal(posted[0].sessionId, workshop.sessionId);
+        assert.equal(posted[0].strategy, 'adaptive');
+        assert.equal(posted[0].contextGuard.inputTokens, 900);
+      } else if (reported === 'http') {
         assert.equal(posted.length, 1, 'the rotation is reported once');
         assert.equal(posted[0].contextGuard.inputTokens, 900);
       } else if (reported === 'callback') {

@@ -11,8 +11,7 @@
  *   `threadHost: true` 声明接线，agent 本身不感知。
  * - 标题由本应用持有（ADR-0041）：metadata `titlePolicy: 'app'` +
  *   AutoTitlePolicyFeature，壳层旧触发已硬屏蔽，漏装配就没有自动标题。
- * - 上下文过界自动接力：与 coder 同构的 ContextRotationTriggerFeature；
- *   接力编排在服务端 thread-rotation，不在本文件。
+ * - 上下文守卫与编程小助手共用三态控制（ADR-0040），服务端负责线程接力。
  *
  * 专业工具经工坊服务调用，引擎生命周期不绑定本 Agent。
  */
@@ -23,7 +22,7 @@ import { ShellFeature } from '@agentdevjs/shell-feature';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { ContinuityAwareOpencodeBasic } from '../../../local-features/dist/feature-wrappers/src/index.js';
-import { ContextRotationTriggerFeature } from '../../../local-features/dist/context-guard/src/index.js';
+import { ContextGuardFeature } from '../../../local-features/dist/context-guard/src/index.js';
 import { ModelSelectionFeature } from '../../../local-features/dist/model-selection/src/index.js';
 import { TimeAwarenessFeature } from '../../../local-features/dist/time-awareness/src/index.js';
 import { AutoTitlePolicyFeature } from '../../../local-features/dist/auto-title-policy/src/index.js';
@@ -133,15 +132,13 @@ export const staticFeatureManifest = [
     create: ({ runtimeIdentity }) => new ModelSelectionFeature(runtimeIdentity),
   },
   {
-    // 上下文过界 → 自动线程接力：过界时打断并上报，由服务端 thread-rotation
-    // 执行 trim + 摘要接力（与 coder 同构，装配即确定、零配置）。
-    name: 'context-rotation-trigger',
-    create: ({ runtimeIdentity, config }) => new ContextRotationTriggerFeature({
+    // 顶栏三态与会话控制面板均消费同一个交互守卫，不再叠加无人值守触发器。
+    name: 'context-guard',
+    create: ({ runtimeIdentity, config }) => new ContextGuardFeature({
       ...(config.contextGuard && typeof config.contextGuard === 'object'
         ? config.contextGuard : {}),
-      agentId: runtimeIdentity.agentId,
-      sessionId: runtimeIdentity.sessionId,
-      serverOrigin: runtimeIdentity.serverOrigin,
+      ...runtimeIdentity,
+      allowRotation: true,
     }),
   },
   {
