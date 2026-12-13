@@ -952,22 +952,129 @@ describe('reference ledger (rotation continuity)', () => {
     }
   });
 
-  it('restoreState re-arms ledger injection for the new generation', async () => {
+  /** 注入结果里的账本 reminder（不含本条消息的专属引用 reminder）。 */
+  function ledgerReminders(injected: Array<{ content: string }>): string[] {
+    return injected.map((item) => item.content).filter((content) => content.startsWith('[会话引用账本]'));
+  }
+
+  /**
+   * 造一个"本代已注入过一次账本"的会话，返回经 JSON 往返的落盘快照
+   * （模拟 saveSession → 新 runtime loadSession 的持久化形态）。
+   */
+  async function sessionWithLedgerInjected() {
+    const feature = new SessionReferenceFeature({ serverOrigin: 'http://server.test' });
+    feature.recordLedger({ agentId: 'a', sessionId: 's-1', title: '历史引用', sessionType: 'main' }, 'agent-read');
+    assert.equal((feature.captureState() as any).ledgerInjected, false, '未注入前快照标志为 false');
+    const injected: Array<{ content: string }> = [];
+    await feature.injectSessionReferences(makeCallStartContext(undefined, injected));
+    assert.equal(ledgerReminders(injected).length, 1, '前置：本代第一次 CallStart 注入一份账本');
+    return JSON.parse(JSON.stringify(feature.captureState()));
+  }
+
+  /** 把快照恢复进新实例并跑两次 CallStart，返回期间注入的账本 reminder。 */
+  async function ledgerAfterRestore(snapshot: unknown, origin?: unknown): Promise<string[]> {
+    const revived = new SessionReferenceFeature({ serverOrigin: 'http://server.test' });
+    await revived.restoreState(snapshot, origin === undefined ? undefined : { origin } as any);
+    const injected: Array<{ content: string }> = [];
+    await revived.injectSessionReferences(makeCallStartContext(undefined, injected));
+    await revived.injectSessionReferences(makeCallStartContext(undefined, injected));
+    return ledgerReminders(injected);
+  }
+
+  it('快照持久化"本代已注入"标志，并随账本条目一起落盘', async () => {
+    okFetch();
+    try {
+      const snapshot = await sessionWithLedgerInjected();
+      assert.equal(snapshot.ledgerInjected, true);
+      assert.equal(snapshot.references.length, 1, '账本条目照常随快照转移');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('接续导入（continuity-import）：新代注入一次，之后直到再次接续都不注入', async () => {
+    okFetch();
+    try {
+      const snapshot = await sessionWithLedgerInjected();
+      const reminders = await ledgerAfterRestore(
+        snapshot,
+        { kind: 'continuity-import', sourceSessionId: 's-prev' },
+      );
+      assert.equal(reminders.length, 1, '新代注入恰好一次（第二次 CallStart 不再注入）');
+      assert.match(reminders[0], /s-1/);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('分支导入（branch-import）：新对话起点注入一次', async () => {
+    okFetch();
+    try {
+      const snapshot = await sessionWithLedgerInjected();
+      const reminders = await ledgerAfterRestore(
+        snapshot,
+        { kind: 'branch-import', sourceSessionId: 's-src' },
+      );
+      assert.equal(reminders.length, 1, '分支的第一代注入恰好一次');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('重开会话（session-revive）：同代不重复注入，首次 call 前的恢复重放也不复位', async () => {
+    okFetch();
+    try {
+      const snapshot = await sessionWithLedgerInjected();
+      const reopened = new SessionReferenceFeature({ serverOrigin: 'http://server.test' });
+      await reopened.restoreState(snapshot, { origin: { kind: 'session-revive' } });
+      // declareContinuity 包装在首次 call 的 onInitiate 里重放已恢复状态。
+      await (reopened as any).onInitiate({});
+      const injected: Array<{ content: string }> = [];
+      await reopened.injectSessionReferences(makeCallStartContext(undefined, injected));
+      assert.equal(injected.length, 0, '上一份账本 reminder 还在恢复出来的上下文里');
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('热重载（hot-reload）与未带来源的恢复：保持已注入', async () => {
+    okFetch();
+    try {
+      const snapshot = await sessionWithLedgerInjected();
+      assert.deepEqual(await ledgerAfterRestore(snapshot, { kind: 'hot-reload' }), []);
+      assert.deepEqual(await ledgerAfterRestore(snapshot, undefined), []);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('回滚（rollback）：恢复检查点时刻的值', async () => {
     okFetch();
     try {
       const feature = new SessionReferenceFeature({ serverOrigin: 'http://server.test' });
       feature.recordLedger({ agentId: 'a', sessionId: 's-1', title: '', sessionType: 'main' }, 'agent-read');
-      const injected: Array<{ content: string }> = [];
+      const beforeInjection = JSON.parse(JSON.stringify(feature.captureState()));
+      await feature.injectSessionReferences(makeCallStartContext(undefined, []));
+      const afterInjection = JSON.parse(JSON.stringify(feature.captureState()));
 
-      // 本代已注入过一次账本。
-      await feature.injectSessionReferences(makeCallStartContext(undefined, injected));
-      assert.equal(injected.length, 1);
+      // 回到注入之后的检查点：那份 reminder 随上下文一起恢复，不再注入。
+      assert.deepEqual(await ledgerAfterRestore(afterInjection, { kind: 'rollback' }), []);
 
-      // 接续换代：restoreState 恢复账本并复位注入标志 → 新代第一次 CallStart 重新注入。
-      await feature.restoreState(feature.captureState());
-      await feature.injectSessionReferences(makeCallStartContext(undefined, injected));
-      assert.equal(injected.length, 2, '换代后账本重新注入');
-      assert.match(injected[1].content, /s-1/);
+      // 回到注入之前的检查点：上下文里没有账本 reminder，下一次 CallStart 注入。
+      assert.equal((await ledgerAfterRestore(beforeInjection, { kind: 'rollback' })).length, 1);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('旧快照（无 ledgerInjected 字段）按未注入处理：升级后补注入一次', async () => {
+    okFetch();
+    try {
+      const snapshot = await sessionWithLedgerInjected();
+      const legacy = { ...snapshot };
+      delete legacy.ledgerInjected;
+      const reminders = await ledgerAfterRestore(legacy, { kind: 'session-revive' });
+      assert.equal(reminders.length, 1, '多注入一次好过账本丢失，且仅此一次');
     } finally {
       globalThis.fetch = realFetch;
     }
