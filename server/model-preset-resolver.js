@@ -261,17 +261,42 @@ export function resolveModelPresetConfig(presetName, overrides, options = {}) {
 
 /**
  * Read agent metadata.json and user config to resolve the model preset for a given role.
+ *
+ * 解析链（三级回退收敛在此，与 prebuilt 启动链同源）：
+ *   1. 该角色的预设（用户配置 agent-configs/<id>.json 覆盖 metadata.json）
+ *   2. default 角色的预设
+ *   3. Claw 默认模型（default.json，见 resolveGlobalDefaultLLM）
+ * 第 3 级原先只有启动链具备：工作空间没配预设时，对话模型（default 角色）解析
+ * 得出，摘要 / 标题 / 接力用的 system 角色却为空——同一个工作空间「能对话、不能
+ * 接续」。回退收敛在此，调用方不必再各自 `|| resolveGlobalDefaultLLM()`。
+ *
  * @param {string} agentDir - Absolute path to the agent directory
  * @param {'default'|'system'} role
  * @param {{ configPath?: string, userConfigPath?: string, resolveAccessToken?: (providerName: string, clientId?: string) => string | null }} [options]
  *   Test seam — production callers omit. Threaded through to resolveModelPresetLLM;
- *   userConfigPath overrides the per-agent user config location.
+ *   userConfigPath overrides the per-agent user config location. configPath 同时
+ *   作为第 3 级回退的 presets.json 测试缝；default.json 没有测试缝。
  * @returns {{ llm: import('@agentdevjs/llm').LLMClient, modelName: string, presetName: string, providerName: string, provider: string, protocol: string, apiSurface?: string, baseUrl: string, presetRole: string } | null}
+ *   三级都解析不出模型时为 null。
  */
 export function resolveAgentModelLLM(agentDir, role = 'default', options = {}) {
   const selection = readAgentModelSelection(agentDir, role, options);
-  const resolved = createResolvedLLM(resolveAgentPresetTarget(selection, options));
+  const resolved = resolveWorkspaceOrDefaultModel(
+    resolveAgentPresetTarget(selection, options),
+    createResolvedLLM,
+    globalDefaultSeam(options),
+  );
   return resolved ? { ...resolved, presetRole: role } : null;
+}
+
+/**
+ * 全局默认链的测试缝与 agent 级不同名：agent 级 options.configPath 覆盖的是
+ * presets.json，在全局默认链里对应 presetsPath（它的 configPath 指 default.json，
+ * 没有测试缝，始终读数据目录）。
+ */
+function globalDefaultSeam(options) {
+  const { configPath, ...rest } = options;
+  return { ...rest, presetsPath: configPath };
 }
 
 function readAgentModelSelection(agentDir, role, options) {
@@ -342,7 +367,8 @@ function readAccessToken(providerName) {
   return readTokensSync(providerName)?.access_token ?? null;
 }
 
-function resolveStartupModel(workspaceTarget, consume, options) {
+/** 工作空间预设优先，缺失时回退 Claw 默认模型（启动链与按角色解析共用同一回退）。 */
+function resolveWorkspaceOrDefaultModel(workspaceTarget, consume, options) {
   return consume(workspaceTarget) || consume(resolveGlobalDefaultTarget(undefined, options));
 }
 
@@ -350,7 +376,7 @@ function resolveStartupModel(workspaceTarget, consume, options) {
 export function resolveStartupModelConfig(agentDir, { agentId } = {}) {
   const options = { agentId, resolveAccessToken: readAccessToken };
   const selection = readAgentModelSelection(agentDir, 'default', options);
-  return resolveStartupModel(resolveAgentPresetTarget(selection, options), (target) => target, options);
+  return resolveWorkspaceOrDefaultModel(resolveAgentPresetTarget(selection, options), (target) => target, options);
 }
 
 /** Prebuilt startup: refresh the selected workspace preset before taking the LLM snapshot. */
@@ -368,7 +394,7 @@ export async function resolveStartupModelLLM(agentDir, { agentId } = {}) {
       console.warn('[ModelPreset] Startup OAuth refresh skipped:', error.message);
     }
   }
-  return resolveStartupModel(target, createResolvedLLM, {});
+  return resolveWorkspaceOrDefaultModel(target, createResolvedLLM, {});
 }
 
 /**

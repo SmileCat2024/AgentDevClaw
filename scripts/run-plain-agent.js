@@ -36,7 +36,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, join, resolve } from 'path';
 import { mkdirSync, existsSync, readFileSync } from 'fs';
 import { FileSessionStore, HandoffSeedFeature } from '@agentdevjs/core';
-import { resolveAgentModelLLM, resolveGlobalDefaultLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
+import { resolveAgentModelLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
 import { tuneMirrorLLM } from '../server/shared/llm-tuning.js';
 import { normalizeAgentMetadata } from '../server/feature-runtime/schemas.js';
 import { scanFeatureCatalog } from '../server/feature-runtime/catalog.js';
@@ -49,7 +49,7 @@ import { SUMMARY_TUNE_MAX_TOKENS, SUMMARY_TUNED_IDLE_MS } from '../server/contex
 import { executePlainCallWithRotation, newPlainSessionId } from './plain-agent-rotation.js';
 import { mountPlainAgentBase } from './plain-agent-base.js';
 import { attachSessionEventOutput, emitFatalSessionError } from './headless-session-renderer.js';
-import { resolveUserDataDir, MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, AGENT_USER_CONFIG_PATH } from '../server/shared/constants.js';
+import { resolveUserDataDir, AGENT_USER_CONFIG_PATH } from '../server/shared/constants.js';
 import { upsertSessionIndexAt } from '../server/shared/session-access.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -273,12 +273,12 @@ async function main() {
   // 1. 解析模型（metadata.json 的 modelPresets，可被 用户数据目录 agent-configs/<id>.json 覆盖；
   //    与摘要轮共用同一解析链——见下方 resolveMainModel）
   const modelPresetRole = cleanValue(process.env.PROTOCLAW_MODEL_PRESET_ROLE) || 'default';
+  // 无 preset 兜底链（与 prebuilt agent 同源，在 resolver 内）：角色预设 → default
+  // 预设 → 用户数据目录 default.json 的 defaultModel（内联完整配置），无 preset 的
+  // plain agent 借此完成构造。
   const resolveMainModel = () => resolveAgentModelLLM(agentDir, modelPresetRole, {
     userConfigPath: AGENT_USER_CONFIG_PATH(definition.id),
-  })
-    // 无 preset 兜底链（与 prebuilt agent 同源）：用户数据目录 default.json 的
-    // defaultModel（内联完整配置），无 preset 的 plain agent 借此完成构造。
-    || resolveGlobalDefaultLLM(undefined, { configPath: MODEL_CONFIG_PATH, presetsPath: MODEL_PRESETS_PATH });
+  });
   const resolved = resolveMainModel();
   if (!resolved) {
     console.error(`[PlainAgent] 未解析到模型 preset，且无全局默认模型兜底。请配置 ${definition.metadataPath} 的 modelPresets.default，`);
@@ -288,9 +288,9 @@ async function main() {
   console.error(`[PlainAgent] model preset => ${resolved.modelName}`);
 
   // 摘要轮 LLM：与 server 摘要链同角色语义（resolveSummaryLLM 固定
-  // role='system'，缺省在 resolver 内回退 default preset），共享同一
-  // userConfigPath 与调优约定；无 preset 的 plain agent 落回主链兜底
-  // （全局默认模型），保证过界接力与主链路同生共死。工厂形态逐轮调用：
+  // role='system'，缺省在 resolver 内回退 default preset 与全局默认模型），共享同一
+  // userConfigPath 与调优约定。Claw 默认模型也缺席时落回主链兜底（主角色预设），
+  // 保证过界接力与主链路同生共死。工厂形态逐轮调用：
   // 每次接力新实例，OAuth 凭证不冻结在启动时刻。
   const summaryLLMFactory = () => {
     const resolved = resolveAgentModelLLM(agentDir, 'system', {

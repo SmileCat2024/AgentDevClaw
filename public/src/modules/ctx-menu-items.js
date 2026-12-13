@@ -127,8 +127,9 @@ function resolveSidebarSessionsPolicy(ns) {
 
 // 工作空间「设置直达」事实族（ADR-0050 宿主操作面的设置入口事实族）：
 // 每个 APP 一组设置快捷项（label + 落点），落点两类：
-//   - phTab：ph-settings 分类页。模型配置 / 插件及配置 / Coder设置页当前
-//     只服务编程小助手域（coder 槽位由其代管行承载）；
+//   - phTab：ph-settings 分类页。模型配置页按 agentId 读写该工作空间自己的
+//     模型预设（agent-configs/<id>.json），任何对话型工作空间可用；插件及
+//     配置 / Coder设置页只服务编程小助手域（coder 槽位由其代管行承载）；
 //   - appSettings：APP 自有设置面板，经 window.ClawFW.appSettingsPanels
 //     注册表查表调用（可拔插约束：不按 APP ID 分支）。
 // 新 APP 接入时在此登记，族成员多到需要声明化时再收敛成 wire 事实
@@ -138,6 +139,9 @@ const WORKSPACE_SETTINGS_SHORTCUTS = {
     { phTab: 'model', label: { zh: '模型设置', en: 'Model Settings' } },
     { phTab: 'feature', label: { zh: '插件及配置', en: 'Plugins & Config' } },
     { phTab: 'coder', label: { zh: 'Coder设置', en: 'Coder Settings' } },
+  ],
+  'creative-workshop': [
+    { phTab: 'model', label: { zh: '模型设置', en: 'Model Settings' } },
   ],
   'memo': [
     { appSettings: 'memo', label: { zh: '设置', en: 'Settings' } },

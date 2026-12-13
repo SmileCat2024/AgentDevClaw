@@ -171,6 +171,10 @@ const bubble = icon('M21 15a4 4 0 0 1-4 4H9l-6 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 
 const button = (op, label, attrs = '') => `<button type="button" data-action="workshop.run" data-op="${op}" ${attrs}>${label}</button>`;
 const menu = (id, content) => `<div class="cw-menu" id="cw-${id}" popover>${content}</div>`;
 const trigger = (id, label, attrs = '') => `<button type="button" data-action="workshop.menu" aria-controls="cw-${id}" ${attrs}>${label}${down}</button>`;
+// 模型设置不是工坊操作，是宿主通用入口（与侧栏工作空间菜单「模型设置」同一动作，
+// 落工作空间设置的模型配置页，按 agentId 读写本工作空间的模型预设）：不走
+// workshop.run，直接挂既有 action；popovertarget 让点击后菜单自行收起。
+const modelSettings = () => `<button type="button" popovertarget="cw-directory" data-action="sessions.openModelSettings">${text('模型设置', 'Model settings')}</button>`;
 const normalize = path => String(path || '').replaceAll('\\', '/').replace(/\/$/, '');
 
 export function renderWorkshopHome(agent, sessions, { escapeHtml: esc, getSessionShortTime: time, renderSessionArchivedBadge }) {
@@ -198,6 +202,7 @@ export function renderWorkshopHome(agent, sessions, { escapeHtml: esc, getSessio
     ${trigger('directory', folder + `<span>${esc(dir || text('选择创作目录', 'Choose directory'))}</span>`, `class="cw-dir" title="${esc(dir)}"`)}
     ${menu('directory', (dir ? button('works', text('查看作品', 'Browse works')) : '') + button('set', selected ? text('更改项目默认目录', 'Change project default') : text('更改工坊默认目录', 'Change workspace default')) +
       (project()?.defaultDirectory ? button('clear', text('恢复使用工坊默认目录', 'Use workspace default')) : '') +
+      modelSettings() +
       button('settings', text('工坊共享引擎设置', 'Shared engine settings')) +
       button('prepare', text('准备 PhotoCraft', 'Set up PhotoCraft')) +
       (dir ? button('grant', text('授权 PhotoCraft 读写此目录', 'Grant PhotoCraft access')) : '') +

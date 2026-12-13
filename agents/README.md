@@ -74,7 +74,7 @@ claw run my-agent --goal "..." --debug
 | `AGENTDEV_VIEWER_PORT` | ViewerWorker 端口（默认 2026） |
 | `PROTOCLAW_HEADLESS=1` | 纯 headless，跳过 viewer 连接（等效 `--headless`） |
 | `PROTOCLAW_AGENT_CWD` | agent 工作目录（默认当前目录；`--cwd` 优先） |
-| `PROTOCLAW_MODEL_PRESET_ROLE` | 模型角色（默认 `default`；摘要轮固定 `system`，缺省回退 default preset） |
+| `PROTOCLAW_MODEL_PRESET_ROLE` | 模型角色（默认 `default`；摘要轮固定 `system`，缺省依次回退 default preset 与全局默认模型） |
 
 ### 监视模式 vs 无头模式
 

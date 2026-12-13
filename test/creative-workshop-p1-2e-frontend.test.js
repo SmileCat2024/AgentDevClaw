@@ -35,7 +35,9 @@ async function homeCase(check) {
       escapeHtml: String, getSessionShortTime: () => '', renderSessionArchivedBadge: () => '',
     });
     const run = (op, id = '') => actions['workshop.run']({ dataset: { op, id }, closest: () => root });
-    await check({ render, run, state, sent, root, saved });
+    // 与 workshop-home 同一 case 内的模块实例（case 内模块缓存）：经 owner 的 setter 切语言
+    const i18n = await c.load('public/src/modules/i18n-environment-state.js');
+    await check({ render, run, state, sent, root, saved, setLanguage: i18n.setCurrentLanguage });
     assert.deepEqual(errors, []);
   });
 }
@@ -80,4 +82,20 @@ test('加载失败时不能创建，显式重试恢复；取消选目录或离�
   root.isConnected = false;
   await pending;
   assert.deepEqual(sent, []);
+}));
+
+// 模型设置不是工坊操作，是宿主通用入口：按钮必须挂在侧栏工作空间菜单「模型设置」
+// 所用的同一动作上（sessions.openModelSettings → 工作空间设置的模型配置页，按
+// 当前工作空间身份读写模型预设），且位于目录菜单内、点击后菜单自行收起。
+// 动作本身落到哪一页由 frontend-ctx-menu-items 的 open-settings 分发用例覆盖。
+test('目录菜单提供模型设置入口：挂宿主通用动作，点击后收起菜单', () => homeCase(async ({ render, setLanguage }) => {
+  // 首帧渲染触发项目加载（菜单随首页一并渲染），结清后再取目录菜单
+  render();
+  await settle();
+  const directoryMenu = () => /<div class="cw-menu" id="cw-directory"[^>]*>([\s\S]*?)<\/div>/.exec(render())?.[1] || '';
+  const entry = '<button type="button" popovertarget="cw-directory" data-action="sessions\\.openModelSettings">';
+  assert.match(directoryMenu(), new RegExp(entry + 'Model settings</button>'));
+  // 与首页其余文案一样取渲染时的语言，不在模块装载时冻结
+  await setLanguage('zh');
+  assert.match(directoryMenu(), new RegExp(entry + '模型设置</button>'));
 }));

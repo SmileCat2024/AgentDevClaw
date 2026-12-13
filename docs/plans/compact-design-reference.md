@@ -230,8 +230,12 @@ claw compact <exploration-id>
 resolveAgentModelLLM(agentDir, role)
   → 读 metadata.json 的 modelPresets[role]（fallback 到 modelPresets.default）
   → 拿 preset name 去 config/presets.json 查 provider + model + apiKey
-  → 返回 { llm, modelName } 或 null
+  → 工作空间没有可用预设时，回退 Claw 默认模型（用户数据 default.json 的
+    defaultModel，见 resolveGlobalDefaultLLM）——与 prebuilt 启动链同一回退
+  → 返回 { llm, modelName } 或 null（仅当 Claw 默认模型也不可用）
 ```
+
+第三级回退原先只有启动链具备：工作空间没配预设时对话模型（`default` 角色）解析得出，摘要 / 接力用的 `system` 角色却为 null。回退收敛在 `resolveAgentModelLLM` 内部，调用方不必再各自 `|| resolveGlobalDefaultLLM()`。
 
 `modelPresets` 支持三个角色：
 
@@ -314,7 +318,7 @@ bin/claw.mjs: cmdCompact()
 | 配置来源 | 全部读同一份 `metadata.json → config/presets.json` |
 | 配置可变性 | `metadata.json` 可被前端 UI 和 API 修改，属于用户配置 |
 | 互相干扰 | 无。每个子进程启动时独立解析，运行期间不共享 LLM 实例 |
-| 回退风险 | 如果 `resolveAgentModelLLM` 返回 null，Agent 构造函数会使用框架默认 LLM（通常不符合预期） |
+| 回退风险 | 如果 `resolveAgentModelLLM` 返回 null，Agent 构造函数会使用框架默认 LLM（通常不符合预期）。工作空间未配置预设已不落入此列（解析链末端回退 Claw 默认模型），null 只出现在 Claw 默认模型也不可用时 |
 
 #### 设计约束
 

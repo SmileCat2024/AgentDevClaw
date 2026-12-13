@@ -44,8 +44,9 @@ const { getContinuityToolPolicy } = await import('../server/context-continuity/f
 const { getPrebuiltSessionFilePath } = await import('../server/shared/session-access.js');
 
 const AGENT_ID = 'coder';
-// 无 metadata.json 的假 agent 目录（绝对路径绕过 projectRoot 拼接）：
-// resolveAgentModelLLM 在此确定性返回 null → 升级档真实解析失败注入。
+// 无 metadata.json 的假 agent 目录（绝对路径绕过 projectRoot 拼接），且隔离数据
+// 根内没有 default.json：resolveAgentModelLLM 的三级回退（角色预设 → default
+// 预设 → Claw 默认模型）在此确定性全部落空 → 升级档真实解析失败注入。
 const FAKE_AGENT_DIR = path.join(tmpRoot, 'fake-agent-dir');
 
 // ── fixture：模拟 coder 真实工单上下文 ──────────────────────────────

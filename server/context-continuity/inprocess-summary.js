@@ -86,7 +86,7 @@ export function resolveSummaryLLM({
   const modelPresetRole = 'system';
   const resolvedModel = resolveAgentModelLLM(agentDir, modelPresetRole);
   if (!resolvedModel) {
-    throw new Error(`No model preset resolved for in-process summary (agentDir=${agentRelativeDir}, role=${modelPresetRole}) — configure model presets for this agent`);
+    throw new Error(`No model preset resolved for in-process summary (agentDir=${agentRelativeDir}, role=${modelPresetRole}) — configure model presets for this agent or the Claw default model`);
   }
   console.log(`[inprocess_summary] using model preset role=${modelPresetRole} model=${resolvedModel.modelName} agent=${agentId} session=${sessionId}`);
   tuneMirrorLLM(resolvedModel.llm, SUMMARY_MAX_TOKENS, {

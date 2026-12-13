@@ -22,7 +22,7 @@ import { dirname, join, resolve } from 'path';
 import os from 'os';
 import { mkdirSync, existsSync, readFileSync } from 'fs';
 import { FileSessionStore, HandoffSeedFeature } from '@agentdevjs/core';
-import { resolveAgentModelLLM, resolveGlobalDefaultLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
+import { resolveAgentModelLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
 import { attachSessionEventOutput, emitFatalSessionError } from './headless-session-renderer.js';
 import { WORKSPACE_SESSION_AGENT_IDS, resolveUserDataDir } from '../server/shared/constants.js';
 import { registerSessionBundleAgentsFromScan, resolveSessionStoreDir } from '../server/shared/session-storage.js';
@@ -216,7 +216,8 @@ async function main() {
   const AgentClass = resolveWorkspaceAgentClass(agentModule, declaration.id);
 
   const modelPresetRole = cleanValue(process.env.PROTOCLAW_MODEL_PRESET_ROLE) || 'sub';
-  const resolved = resolveAgentModelLLM(agentPath, modelPresetRole) || resolveGlobalDefaultLLM();
+  // 角色预设 → default 预设 → Claw 默认模型，回退在 resolveAgentModelLLM 内。
+  const resolved = resolveAgentModelLLM(agentPath, modelPresetRole);
   const agent = new AgentClass({
     name: workspaceAgentDisplayName(declaration),
     projectRoot: PROTOCLAW_ROOT,

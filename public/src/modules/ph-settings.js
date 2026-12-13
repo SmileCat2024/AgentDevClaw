@@ -9,6 +9,7 @@ import { enhanceAll } from './claw-select.js';
 import { ClawToast } from './toast-notify.js';
 import { getThinkingEffortOptions } from './input-model-switcher.js';
 import { getFeatureCreatorProjects } from './project-data.js';
+import { localizeWorkspaceValue } from './format-utils.js';
 import {
   phCloseSettings,
   phModelSlotChanged,
@@ -95,6 +96,19 @@ function ensurePhSettingsHost() {
 
 // ── Model config content ──────────────────────────────────────
 
+/**
+ * default 角色的行名 = 工作空间声明的默认 Agent（metadata.agents /
+ * defaultAgentId），未声明时退回工作空间名——与欢迎页同一命名口径
+ * （workspace-agents getWelcomeName）。模型配置页按 agentId 服务任何对话型
+ * 工作空间，行名不能写死编程小助手。
+ */
+function _phDefaultAgentName(agent) {
+  const declared = Array.isArray(agent?.agents)
+    ? agent.agents.find((entry) => entry?.id === (agent.defaultAgentId || 'main'))
+    : null;
+  return declared ? localizeWorkspaceValue(declared.displayName) : String(agent?.name || '');
+}
+
 function _renderModelConfigContent(agent, presets) {
   const isZh = getCurrentLanguage() === 'zh';
   const current = agent.modelPresets || {};
@@ -103,7 +117,7 @@ function _renderModelConfigContent(agent, presets) {
   const showCoderRow = getPhSettingsAgentId() === 'programming-helper';
   const coderCurrent = (window.ClawFW && window.ClawFW._coderModelPresets) || {};
   const roles = [
-    { key: 'default', label: isZh ? '编程小助手' : 'Programming Helper', desc: isZh ? '对话和编码任务' : 'Chat & coding tasks' },
+    { key: 'default', label: _phDefaultAgentName(agent) || (isZh ? '主 Agent' : 'Main agent'), desc: isZh ? '对话与任务执行' : 'Chat and task execution' },
     ...(showCoderRow ? [{
       key: 'coder',
       label: 'Coder',
@@ -1016,6 +1030,10 @@ export function renderPhSettingsOverlay(agent, presets, { initialTab } = {}) {
   if (_phSettingsTab === 'notification' && getPhSettingsAgentId() !== 'programming-helper') {
     _phSettingsTab = 'model';
   }
+  // 运行环境页（进程模式 / 容器运行设置）只属于编程小助手域；他域记忆值回退模型配置页
+  if (_phSettingsTab === 'runtime' && getPhSettingsAgentId() !== 'programming-helper') {
+    _phSettingsTab = 'model';
+  }
   // 容器运行设置分页仅编程小助手域可见；他域记忆值回退本地运行设置
   if (_phSettingsTab === 'runtime' && _phRuntimeSubTab === 'container' && getPhSettingsAgentId() !== 'programming-helper') {
     _phRuntimeSubTab = 'local';
@@ -1035,7 +1053,9 @@ export function renderPhSettingsOverlay(agent, presets, { initialTab } = {}) {
       { key: 'coder', label: isZh ? 'Coder设置' : 'Coder Settings', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 4l-4 16"/></svg>' },
     ] : []),
     { key: 'model', label: isZh ? '模型配置' : 'Model Config', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>' },
-    { key: 'runtime', label: isZh ? '运行环境' : 'Runtime Environment', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>' },
+    ...(getPhSettingsAgentId() === 'programming-helper' ? [
+      { key: 'runtime', label: isZh ? '运行环境' : 'Runtime Environment', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>' },
+    ] : []),
     ...(getPhSettingsAgentId() === 'programming-helper' ? [{
       key: 'notification',
       label: isZh ? '通知' : 'Notifications',

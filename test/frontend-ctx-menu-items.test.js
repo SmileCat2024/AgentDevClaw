@@ -1263,6 +1263,17 @@ describe('ctx-menu-items: workspace role menu composition', () => {
       { label: '隐藏对话条目', action: 'claw:toggle-sidebar-sessions' },
     ]);
   });
+
+  it('settings shortcuts family: creative-workshop offers the model tab, nothing PH-only', () => {
+    // 真实声明形态：metadata.json 声明 sidebarSessions: visible（未声明策略）。
+    // 模型设置走与编程小助手同一个 ph-tab 落点；插件 / Coder / 通知不登记。
+    const { ctx } = loadCtxMenuItems({ allAgents: [TEST_AGENT, { id: 'creative-workshop', sidebarSessions: 'visible' }] });
+    deepLoose(ctx.run(`getCtxMenuItems('workspace', 'creative-workshop', 'prebuilt', 'creative-workshop')`), [
+      { label: '模型设置', action: 'claw:open-settings:model' },
+      { type: 'separator' },
+      { label: '隐藏对话条目', action: 'claw:toggle-sidebar-sessions' },
+    ]);
+  });
 });
 
 describe('ctx-menu-items: dispatch open-settings (workspace settings shortcuts)', () => {
@@ -1303,6 +1314,62 @@ describe('ctx-menu-items: dispatch open-settings (workspace settings shortcuts)'
       '模型配置页必须是当前激活页');
     // 面板身份 = 编程小助手（logicalAgentId）：coder 预置代管行才会拉取
     assert.equal(activeCase.fetchCalls.filter((call) => String(call.url).includes('agent_model_presets')).length, 1);
+  });
+
+  it('creative-workshop: model tab under its own identity, PH-only pages stay out, saves address its own presets file', async () => {
+    // 镜像两份 metadata.json 的声明形态：defaultAgentId 都是 main；编程小助手的
+    // displayName 是字符串，创意工坊是 zh/en 对象。
+    const PH_DECLARED = {
+      ...TEST_AGENT, name: '智能编码空间', defaultAgentId: 'main',
+      agents: [{ id: 'main', displayName: '编程小助手' }],
+    };
+    const WORKSHOP = {
+      id: 'creative-workshop', name: '创意工坊', source: 'prebuilt', kind: 'workspace',
+      defaultAgentId: 'main',
+      agents: [{ id: 'main', displayName: { zh: '创意工坊助手', en: 'Creative Workshop Assistant' } }],
+    };
+    const { ctx, doc } = loadCtxMenuItems({ allAgents: [PH_DECLARED, WORKSHOP] });
+    const openModelTab = async (ns) => {
+      ctx.run(`dispatchCtxAction('claw:open-settings:model', { role: 'workspace', ns: '${ns}', id: '${ns}', variant: 'prebuilt' })`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return String(doc.elements.get('ph-settings-host').innerHTML);
+    };
+    const activeTab = (html) => /ph-settings-tab active" data-action="phSettings\.switchTab" data-tab="([a-z-]+)"/.exec(html)?.[1] || null;
+    const tabKeys = (html) => [...html.matchAll(/data-tab="([a-z-]+)"/g)].map((match) => match[1]);
+
+    // 对照组：编程小助手的模型配置页——default 行名取自它声明的默认 Agent，
+    // 运行环境页属于它的域（行为不变）
+    ctx.focusedAgentId = 'programming-helper';
+    const phHtml = await openModelTab('programming-helper');
+    assert.equal(activeTab(phHtml), 'model');
+    assert.match(phHtml, /编程小助手/, 'default 行名 = 编程小助手声明的默认 Agent');
+    assert.ok(tabKeys(phHtml).includes('runtime'), '编程小助手域保留运行环境页');
+
+    const requestsBefore = activeCase.fetchCalls.length;
+    const workshopHtml = await openModelTab('creative-workshop');
+    assert.deepEqual(activeCase.switchCalls, ['creative-workshop'], '切换事务以被右键的工作空间为目标');
+    assert.equal(activeTab(workshopHtml), 'model', '落模型配置页');
+    assert.match(workshopHtml, /创意工坊助手/, 'default 行名 = 创意工坊声明的默认 Agent，不是编程小助手');
+    assert.deepEqual(tabKeys(workshopHtml), ['model'], '运行环境 / 插件 / Coder / 通知页签都只属于编程小助手域');
+    assert.doesNotMatch(workshopHtml, /编程小助手|不支持共享进程模式/);
+    // 面板身份是创意工坊：不替编程小助手拉 coder 预置
+    assert.deepEqual(
+      activeCase.fetchCalls.slice(requestsBefore).filter((call) => String(call.url).includes('agent_model_presets')),
+      []);
+
+    // 记忆值防御：其他域即便被切到运行环境页，也落回模型配置页
+    ctx.run(`window.ClawFW.actions.invoke('phSettings.switchTab', { dataset: { tab: 'runtime' } })`);
+    const afterSwitchHtml = String(doc.elements.get('ph-settings-host').innerHTML);
+    assert.equal(activeTab(afterSwitchHtml), 'model');
+    assert.deepEqual(tabKeys(afterSwitchHtml), ['model']);
+
+    // 保存按工作空间身份寻址：写的是 agent-configs/creative-workshop.json，
+    // 不碰编程小助手的预设文件
+    ctx.run(`window.ClawFW.actions.invoke('phSettings.autoSaveModel', {})`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const presetPuts = activeCase.fetchCalls.slice(requestsBefore).filter((call) => call.method === 'PUT'
+      && String(call.url).includes('/protoclaw/agent_model_presets'));
+    assert.deepEqual(presetPuts.map((call) => JSON.parse(call.body).agentId), ['creative-workshop']);
   });
 
   it('app panel entry (memo): switch first, then dispatch the generic open_app_settings action', async () => {
