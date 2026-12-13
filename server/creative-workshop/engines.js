@@ -8,6 +8,7 @@ import { authenticateInternalToken } from '../auth.js';
 import { videoTask } from './remotion.js';
 import { createPhotoDesk } from './photo.js';
 
+import { setupPreviews } from './preview.js';
 import { workshopSettings } from './settings.js';
 
 export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) {
@@ -18,6 +19,7 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
   const photos = createPhotoDesk(runs, {});
   const documents = () => photos?.list() ?? [];
   const prefix = '/protoclaw/creative_workshop';
+  const previews = setupPreviews(app,express,{prefix,runs,settings,documents});
   app.get(`${prefix}/settings`, (_req,res) => res.json({ok:true, ...settings.get()}));
   app.post(`${prefix}/settings`, express.json(), async (req,res) => {
     if (authenticateInternalToken(req) || req.get('X-Workshop-Consent') !== 'settings') return res.sendStatus(403);
@@ -91,6 +93,9 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
       const cwd = await realpath(session.openDirectory);
       if (req.body.engine === 'remotion') {
         const result = await videoTask(runs, sessionId, cwd, op, input, settings.environment());
+        if (op === 'preview' || (['still','render'].includes(op) && (!input.composition || input.composition === 'Main'))) {
+          previews.publish(sessionId,{name:input.project,root:result.root});
+        }
         return res.json({ ok: true, result });
       }
       if (req.body.engine !== 'photo') throw new Error('Unknown engine');
@@ -105,6 +110,18 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
       }
       if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('请在创意工坊目录菜单授权 PhotoCraft 读写此目录：' + cwd);
       const result = await photos.execute(sessionId, cwd, op, input, connection);
+      if (['preview','edit','place','new','open'].includes(op)) {
+        const doc = documents().find(d=>d.sessionId===sessionId);
+        if (doc && (!doc.desktop || op === 'preview')) {
+          try {
+            const image = op === 'preview' ? result : await photos.execute(sessionId,cwd,'preview');
+            previews.publish(sessionId,{name:doc.name,image});
+          } catch (e) {
+            result.previewError = e.message;
+            previews.publish(sessionId,{name:doc.name,previewError:e.message});
+          }
+        }
+      }
       res.json({ ok: true, result });
     } catch (e) { res.status(409).json({ ok: false, error: e.message }); }
     finally {

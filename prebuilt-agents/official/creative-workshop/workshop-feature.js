@@ -26,6 +26,7 @@ const project = { type:'string', description:'创作目录内一级工程文件�
 const video = [
   ['create','新建标准工程。编辑 src/Root.tsx 的 Video 和 composition，素材放 public，随后安装依赖。',{ project }],
   ['install','用户同意下载后，用工坊 Node 安装工程声明的依赖，返回任务 ID。扩展依赖只加在本工程。',{ project }],
+  ['preview','改稿后将工程的 Main 合成送到右侧预览。src/Root.tsx 需导出静态 composition；面板打开时才构建，不代表画面已通过检查。',{ project }],
   ['still','提交指定帧 PNG，默认 Main 第 0 帧。完成后用 read_image 检查实际文件。',{ project, composition:string, frame:integer },['project']],
   ['render','提交独立 MP4 渲染，默认 Main。返回任务 ID，不代表已完成。',{ project, composition:string },['project']],
   ['status','查询本对话视频任务，只有 completed 的 output 才是已核实的输出。'],

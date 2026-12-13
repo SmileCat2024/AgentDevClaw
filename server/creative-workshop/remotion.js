@@ -52,7 +52,7 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}, env = proc
     if (!tasks.some(r => r.id === id)) throw new Error('Unknown render task');
     return runs.cancel(id);
   }
-  if (!['create','install','still','render'].includes(op) || typeof project !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,99}$/u.test(project) || project.endsWith(' ')) throw new Error('Use a single project folder name');
+  if (!['create','install','still','render','preview'].includes(op) || typeof project !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,99}$/u.test(project) || project.endsWith(' ')) throw new Error('Use a single project folder name');
   const root = join(cwd, project);
   if (op === 'create') { await scaffold(root); return { root, next:'remotion_install' }; }
   if (await realpath(root) !== root) throw new Error('Choose the actual project directory');
@@ -74,6 +74,7 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}, env = proc
     const installed = JSON.parse(await readFile(join(root,'node_modules',key,'package.json'),'utf8'));
     if (installed.version !== dependencies[key]) throw new Error(`Dependency mismatch: ${key}. Check package-lock.json.`);
   }
+  if (op === 'preview') return {root,state:'selected'};
   const still = op === 'still';
   const ext = still ? '.png' : '.mp4';
   const dir = join(root,'out');

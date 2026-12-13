@@ -15,4 +15,6 @@ description: 用 Remotion 编排视频、动画、字幕与声音，维护可移
 
 ## 检查和交付
 
+每轮完成改稿后用 remotion_preview({"project":"intro"}) 将当前工程交给右栏。预览读取 src/Root.tsx 的静态 composition 导出（含 defaultProps），不支持 calculateMetadata；提交预览不等于检查成功，仍需实际抽帧。
+
 remotion_still 指定 project 和 frame，检查场景中段、转场前后及末帧（总帧数减一）。等对应 ID completed 后 read_image 读取 output；全黑的首帧不代表整片失败。remotion_render 提交后告知任务 ID；submitted、stopping 都不是完成。用 remotion_status 核实输出，取消只对目标 ID 调 remotion_cancel。失败时先定位依赖、浏览器或源码问题，不重复提交。交付 MP4 和含 src、public、package.json、package-lock.json、README.md 的工程，说明 npm ci、npm run studio、npm run render。没有检查音轨或实际播放时如实说明。
