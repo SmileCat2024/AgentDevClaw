@@ -84,6 +84,8 @@ REQUIRE_RETIRED_RUNTIME_FENCE=1 AGENTDEV_VIEWER_HTTP_BIND=127.0.0.1 node --test 
 
 已有自动保存屏障测试确认保存失败/超时/进程退出异常不得读取旧快照继续变换，恢复入口测试确认失败接力可重做及不可唤醒时如实失败。尚未新增真实进程强杀、归档/删除并发和迟到工具输出回放；模型中的一次主机崩溃也不能代表多文件损坏或无限重启。
 
+本节待裁决的“退役完成与 head 提交之间是否允许旧执行”有一个候选设计：[SuccessionTransaction.tla](SuccessionTransaction.tla)。它把退役拆成“撤销旧一代执行权”（并入提交事务）与“关闭进程”（成功之后、允许失败），准备阶段改为冻结并保存确认而不关闭，失败中止则复原。运行 `node specs/tla/check-succession-transaction.mjs`：12 个场景全部符合声明，其中不撤销执行权就提交的对照仍然命中 `NoConsumeAfterCommit`，与上面两个反例一致。该设计未实施、未裁决；约束对照、数据核查与裁决事项见[2026-12-13 收敛记录](../../docs/investigations/2026-12-13-transactional-thread-succession.md)。
+
 ## 四、去重历史与上下文变换后的迟到重投
 
 `DedupContinuity.tla` 分开 Viewer 窗口、Context 身份、Inbox delivered 不自动重投和 generation 变化。四个有限场景均匹配声明：丢回执 + 超窗 + 同 generation 重新提交可再次进入执行；保留身份、正常 Inbox 重试、换 generation 拒绝旧身份三个模型对照成立。
@@ -150,4 +152,4 @@ node specs/tla/check-unresolved-lifecycle.mjs
 
 本轮新增五个模型共 28 个场景，均已实际运行且匹配声明（包括指定安全/活性反例，不表示生产性质全部通过）。最终全部观察回放和相关现有回归合计 57 通过、0 失败；严格探针另行保留目标断言失败。ESLint 最终 0 错误、0 警告，`git diff --check` 通过；未运行全量 npm test。
 
-统一回放命令（含相关现有回归）见各节；全部实现变更均限于 `specs/tla/` 的模型、驱动、回放和说明，未改变生产行为、未提交或推送。原有模型及本次模型日志均在忽略目录 `artifacts/`，保留实际模型副本、配置、TLC 日志和提交版本供复核。
+统一回放命令（含相关现有回归）见各节；本次变更限于 `specs/tla/` 的模型、驱动、回放和说明，未改变生产行为；对应的流程改造待裁决，尚未实施。原有模型及本次模型日志均在忽略目录 `artifacts/`，保留实际模型副本、配置、TLC 日志和提交版本供复核。

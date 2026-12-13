@@ -329,3 +329,4 @@ node --test test/coder-monitor-matrix-contract.test.js test/coder-monitor-routes
 2. 发现行为与矩阵格不符：先判实现 bug 还是矩阵过时——F2 清单内的差异按实现 bug 处理（框架锁定），清单外先对齐语义再动代码。
 3. 严禁删除 F2 锁定格的测试；重构状态机（如再迁移 state-kernel）必须保持差分测试等价。
 4. 本文记录的行号是语义锚点（找代码用的路标），不是契约；契约是行为描述本身。
+5. 接续失败后的运行时处置（何时关闭旧 runtime、未提交的后继如何处置）有一组拟议改造，尚未实施、尚未裁决，见[2026-12-13 收敛记录](../investigations/2026-12-13-transactional-thread-succession.md)。其中任何一项落地前，按第 1 条先在本文建格。作废指令同步宿主输入账本不依赖这组改造，已按 M4-VOID-LEDGER 落地。
