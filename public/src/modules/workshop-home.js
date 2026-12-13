@@ -81,6 +81,11 @@ async function run(el) {
       return;
     }
     let path = directory(agent);
+    if (op === 'settings') {
+      const [{showWorkshopSettings}, state] = await Promise.all([import('./workshop-settings.js'),request('settings')]);
+      if (current() && root.isConnected) showWorkshopSettings(state,text);
+      return;
+    }
     if (op === 'prepare') {
       const { program, version, supported } = await request('photo_program');
       if (!current() || !root.isConnected) return;
@@ -188,6 +193,7 @@ export function renderWorkshopHome(agent, sessions, { escapeHtml: esc, getSessio
     ${trigger('directory', folder + `<span>${esc(dir || text('选择创作目录', 'Choose directory'))}</span>`, `class="cw-dir" title="${esc(dir)}"`)}
     ${menu('directory', button('set', selected ? text('更改项目默认目录', 'Change project default') : text('更改工坊默认目录', 'Change workspace default')) +
       (project()?.defaultDirectory ? button('clear', text('恢复使用工坊默认目录', 'Use workspace default')) : '') +
+      button('settings', text('工坊共享引擎设置', 'Shared engine settings')) +
       button('prepare', text('准备 PhotoCraft', 'Set up PhotoCraft')) +
       (dir ? button('grant', text('授权 PhotoCraft 读写此目录', 'Grant PhotoCraft access')) : '') +
       button('tasks', text('运行记录与未保存稿件', 'Runs and unsaved drafts')))}

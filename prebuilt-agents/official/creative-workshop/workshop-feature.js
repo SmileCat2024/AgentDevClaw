@@ -53,5 +53,11 @@ export function workshopFeature({ serverOrigin, sessionId }, token = process.env
       },
     };
   }
-  return { name: 'workshop-engines', source: import.meta.url, getTools: () => [...photo.map(row => tool('photo', row)), ...video.map(row => tool('remotion', row))] };
+  return { name: 'workshop-engines', source: import.meta.url, getTools: () => [
+    ...photo.map(row => tool('photo', row)), ...video.map(row => tool('remotion', row)),
+    tool('workshop',['settings','读取全工坊共享设置。values 是已保存覆盖，effective 含环境默认值，不代表已连接。']),
+    tool('workshop',['configure','用 workshop_settings 返回的 revision 局部更新所有项目共享的引擎设置。路径填绝对路径，端口填字符串，tokenFile 只填凭证文件路径，空串恢复继承。告知用户具体变更；只对新连接和任务生效。',{
+      revision:string, patch:{type:'object',properties:{cli:string,port:string,tokenFile:string,browser:string,cache:string},additionalProperties:false},
+    }]),
+  ] };
 }

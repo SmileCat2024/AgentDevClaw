@@ -6,6 +6,14 @@
 .cw-home button:focus-visible { outline: 2px solid var(--accent-text); }
 .cw-bar, .cw-heading, .cw-split { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .cw-context { min-width: 0; }
+dialog.cw-dialog:not([open]) { display:none; }
+dialog.cw-dialog[open] { margin:auto; width:min(540px,94vw); max-height:90dvh; overflow:auto; color:var(--text-primary); }
+.cw-dialog::backdrop { background:rgba(10,15,25,.36); }
+.cw-dialog form, .cw-dialog label { display:grid; gap:12px; min-width:0; }
+.cw-dialog label { gap:4px; font-size:13px; }
+.cw-dialog header, .cw-dialog footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.cw-dialog small { color:var(--text-secondary); line-height:1.6; overflow-wrap:anywhere; }
+.cw-dialog input, .cw-dialog select { min-width:0; padding:8px; font:inherit; color:inherit; border:1px solid var(--border-color,#8993a466); background:var(--hover-bg); border-radius:8px; }
 .cw-context button { max-width: 100%; margin-left: -10px; }
 .cw-home .cw-context .cw-project { font-size: 26px; font-weight: 650; }
 .cw-home .cw-context .cw-dir { color: var(--text-secondary); font-size: 13px; }

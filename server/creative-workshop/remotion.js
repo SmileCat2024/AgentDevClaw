@@ -44,7 +44,7 @@ async function publish(stage, output, still) {
   return output;
 }
 
-export async function videoTask(runs, sessionId, cwd, op, input = {}) {
+export async function videoTask(runs, sessionId, cwd, op, input = {}, env = process.env) {
   const { project, id, frame = 0, composition = 'Main' } = input;
   if (op === 'status' || op === 'cancel') {
     const tasks = runs.list().filter(r => r.sessionId === sessionId && r.kind.startsWith('remotion-'));
@@ -63,7 +63,7 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}) {
     return message.includes('.partial-') ? undefined : message || undefined;
   } };
   if (op === 'install') {
-    const cache = process.env.CLAW_REMOTION_NPM_CACHE;
+    const cache = env.CLAW_REMOTION_NPM_CACHE;
     const task = runs.start({ ...spec, args:[await npmPath(),'install','--ignore-scripts','--no-audit','--no-fund','--maxsockets=4', ...(cache ? ['--cache', resolve(cache), '--prefer-offline'] : ['--prefer-online'])], verify: () => realpath(join(root,'package-lock.json')) });
     return { id: task.id, root };
   }
@@ -84,9 +84,9 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}) {
   const stage = join(dir,`.partial-${key}${ext}`);
   const args = [cli,op,'src/index.ts',composition,stage,'--concurrency=2'];
   if (still) args.push(`--frame=${frame}`);
-  const browser = process.env.CLAW_REMOTION_BROWSER;
+  const browser = env.CLAW_REMOTION_BROWSER;
   if (browser) args.push(`--browser-executable=${await realpath(resolve(browser))}`);
-  else if (process.env.CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD !== '1') throw new Error('请设置 CLAW_REMOTION_BROWSER，或明确允许下载浏览器 CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD=1');
+  else if (env.CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD !== '1') throw new Error('请设置 CLAW_REMOTION_BROWSER，或明确允许下载浏览器 CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD=1');
   const task = runs.start({ ...spec, args, verify: () => publish(stage,output,still) });
   task.done.then(r => { if (r.released) return unlink(stage).catch(() => {}); });
   return { id:task.id, root, output, state:'submitted' };

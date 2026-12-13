@@ -8,14 +8,22 @@ import { authenticateInternalToken } from '../auth.js';
 import { videoTask } from './remotion.js';
 import { createPhotoDesk } from './photo.js';
 
+import { workshopSettings } from './settings.js';
+
 export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) {
-  const installer = photoInstaller(runs, join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'engines'));
-  const port = Number(process.env.CLAW_PHOTOCRAFT_PORT);
-  const tokenFile = process.env.CLAW_PHOTOCRAFT_TOKEN_FILE;
-  const bridge = Number.isInteger(port) && port > 0 && port <= 65535 && tokenFile ? { port, tokenFile } : null;
-  let photos;
+  const settings = workshopSettings();
+  const installer = photoInstaller(runs, join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'engines'), {
+    env: { SystemRoot: process.env.SystemRoot, get CLAW_PHOTOCRAFT_CLI() { return settings.get().effective.cli; }, LOCALAPPDATA: process.env.LOCALAPPDATA, ProgramFiles: process.env.ProgramFiles },
+  });
+  const photos = createPhotoDesk(runs, {});
   const documents = () => photos?.list() ?? [];
   const prefix = '/protoclaw/creative_workshop';
+  app.get(`${prefix}/settings`, (_req,res) => res.json({ok:true, ...settings.get()}));
+  app.post(`${prefix}/settings`, express.json(), async (req,res) => {
+    if (authenticateInternalToken(req) || req.get('X-Workshop-Consent') !== 'settings') return res.sendStatus(403);
+    try { res.json({ok:true, ...await settings.update(req.body,'user')}); }
+    catch (e) { res.status(409).json({ok:false,error:e.message}); }
+  });
   app.get(`${prefix}/photo_program`, async (_req, res) => {
     try { res.json({ ok: true, program: await installer.discover(), version: installer.version, supported: installer.supported }); }
     catch (e) { res.status(409).json({ ok: false, error: e.message }); }
@@ -75,19 +83,28 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
     try {
       const session = await lookup('creative-workshop', sessionId);
       if (!session?.openDirectory || session.archived) throw new Error('No active workshop directory');
+      if (req.body.engine === 'workshop') {
+        if (op === 'settings') return res.json({ok:true,result:settings.get()});
+        if (op !== 'configure' || input?.undo || Object.hasOwn(input?.patch || {}, 'download')) throw new Error('请在工坊设置中管理下载许可或撤销');
+        return res.json({ok:true,result:await settings.update(input,'agent')});
+      }
       const cwd = await realpath(session.openDirectory);
       if (req.body.engine === 'remotion') {
-        const result = await videoTask(runs, sessionId, cwd, op, input);
+        const result = await videoTask(runs, sessionId, cwd, op, input, settings.environment());
         return res.json({ ok: true, result });
       }
       if (req.body.engine !== 'photo') throw new Error('Unknown engine');
-      if (!photos) {
+      let connection;
+      if (['new','open','desktop','desktop_status'].includes(op)) {
+        const {port: rawPort, tokenFile} = settings.get().effective;
+        const port = Number(rawPort);
         const program = await installer.discover();
-        if (!program) throw new Error('请在工坊目录菜单选择「准备 PhotoCraft」或设置 CLAW_PHOTOCRAFT_CLI');
-        photos ??= createPhotoDesk(runs, { file: program.file, bridge });
+        if (!program) throw new Error('请在工坊目录菜单选择「准备 PhotoCraft」或配置引擎路径');
+        const bridge = Number.isInteger(port) && port > 0 && port <= 65535 && tokenFile ? { port, tokenFile } : null;
+        connection = { file: program.file, bridge };
       }
       if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('请在创意工坊目录菜单授权 PhotoCraft 读写此目录：' + cwd);
-      const result = await photos.execute(sessionId, cwd, op, input);
+      const result = await photos.execute(sessionId, cwd, op, input, connection);
       res.json({ ok: true, result });
     } catch (e) { res.status(409).json({ ok: false, error: e.message }); }
     finally {

@@ -20,7 +20,7 @@ function filename(name, suffix) {
   return name;
 }
 
-export function createPhotoDesk(runs, { file, bridge, connect = connectPhoto }) {
+export function createPhotoDesk(runs, { file: defaultFile, bridge: defaultBridge, connect = connectPhoto }) {
   const docs = new Map(), busy = new Set(), publishing = new Set();
   let desktopOwner;
   async function save(d, alternate) {
@@ -43,7 +43,8 @@ export function createPhotoDesk(runs, { file, bridge, connect = connectPhoto }) 
     } catch (e) { d.error = e.message; throw e; }
     finally { publishing.delete(key); await unlink(temp).catch(() => {}); }
   }
-  async function execute(sessionId, cwd, op, input = {}) {
+  async function execute(sessionId, cwd, op, input = {}, connection = {}) {
+    const { file = defaultFile, bridge = defaultBridge } = connection;
     if (busy.has(sessionId)) throw new Error('PhotoCraft busy');
     busy.add(sessionId);
     try {
@@ -68,7 +69,7 @@ export function createPhotoDesk(runs, { file, bridge, connect = connectPhoto }) 
           if (docs.get(sessionId)?.pc === pc) docs.delete(sessionId);
           if (desktop && desktopOwner === sessionId) desktopOwner = null;
         });
-        d = { cwd: root, pc, desktop, hash: null };
+        d = { cwd: root, pc, desktop, file, hash: null };
         try {
           if (desktop) {
             const s = pc.status.session;
@@ -101,7 +102,7 @@ export function createPhotoDesk(runs, { file, bridge, connect = connectPhoto }) 
         if (d.desktop || d.dirty) throw new Error('Use a saved headless document');
         const path = join(d.cwd, d.name);
         if (await fingerprint(path) !== d.hash) throw new Error('File changed; verify before opening');
-        await openDesktop(file, path);
+        await openDesktop(d.file, path);
         if (op === 'view') return { path, editing: 'headless' };
       }
       if (op === 'close' || op === 'handoff') {
