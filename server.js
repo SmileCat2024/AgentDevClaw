@@ -202,6 +202,7 @@ import {
   setupPhProjectRoutes,
   resolvePhProjectDirectory,
 } from './server/routes/ph-projects.js';
+import { setupWorkshopRuns } from './server/creative-workshop/runs.js';
 import { setupCreativeWorkshopProjectRoutes } from './server/routes/creative-workshop-projects.js';
 import { setupGuideRoutes } from './server/routes/guide.js';
 import { setupSpeechStreamProxy } from './server/routes/speech-stream.js';
@@ -795,6 +796,7 @@ setupPhProjectRoutes(app, express, {
 // 创意工坊项目（ADR-0070 Q20 / P1.2a）：独立存储的命名归属，只需创建 / 列表
 // / 按稳定 ID 查询。与上方 PH 项目表分属两套，不共用 agentId 守卫。
 setupCreativeWorkshopProjectRoutes(app, express);
+const workshopRuns = setupWorkshopRuns(app, express);
 
 setupProjectDocsetRoutes(app, express);
 
@@ -1777,6 +1779,7 @@ async function shutdown(exitCode = 0) {
       await memorySampler.stop();
       connectionHealth.stop();
       await Promise.all([
+        workshopRuns.shutdown().catch(error => console.error('[creative-workshop]', error)),
         tunnelManager.stopAll(),
         getGatewayManager().dispose(),
       ]);
