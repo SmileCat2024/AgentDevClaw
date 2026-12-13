@@ -21,14 +21,16 @@ for (const item of ['src','public','README.md','package.json','package-lock.json
 }
 const scene = join(cwd,'src/Root.tsx');
 const original = await readFile(scene,'utf8');
-assert.match(original, />Creative Workshop<\/div>/);
-await writeFile(scene, original.replace('>Creative Workshop</div>', '>Studio Revision 2</div>'));
+assert.match(original, />(Creative Workshop|Final cut)<\/div>/);
+await writeFile(scene, original.replace(/>(Creative Workshop|Final cut)<\/div>/, '>Studio Revision 2</div>'));
 const lock = JSON.parse(await readFile(join(cwd, 'package-lock.json')));
 for (const p of Object.values(lock.packages)) {
   assert.ok(!p.link);
   if (p.resolved) assert.equal(new URL(p.resolved).origin, 'https://registry.npmjs.org');
 }
-const npm = join(bin, windows ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+const bundled = join(bin,'npm/bin/npm-cli.js');
+const npm = windows && await stat(bundled).then(s=>s.isFile(),e=>{if(e.code!=='ENOENT') throw e; return false;})
+  ? bundled : join(bin, windows ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 for (const args of [['ci','--no-audit','--no-fund','--ignore-scripts'], ['run','still'], ['run','render']]) {
   const proc = spawn(process.execPath,[npm,...args],{env,cwd,stdio:'inherit'});
   assert.equal((await once(proc,'close'))[0],0,args.join(' '));

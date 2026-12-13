@@ -1,6 +1,12 @@
 # 创意工坊：从引擎验证到连续创作的实施计划
 
-日期：2026-12-12，更新于 2026-12-13。状态：P1 对话主流程已接入，P2 引擎接入与复验中。见 [P0 报告](../investigations/2026-12-13-creative-workshop-p0-verification.md) §8.2；原型通过不等于产品验收。PC5 真人交接、RM5 带素材和音轨的完整交付、扩展工程改稿后播放拖动、面板与真实对话联测仍须补验。
+日期：2026-12-12，更新于 2026-12-13。状态：P1 对话主流程、P2 引擎和 P3 右栏已接入，P4 尚未整体验收。见 [P0 报告](../investigations/2026-12-13-creative-workshop-p0-verification.md) §8.2；原型通过不等于产品验收。
+
+### 2026-12-13 接入复验
+
+- WS1、WS2：`7d99a3b9`、`ccc0172a`。共享设置跨对话读写、撤销，目录外来作品改名后刷新可见。见 `test/creative-workshop-{settings,works}.test.js`。
+- P3、WS4 部分：`b7e31b2c`。隔离实例 Chromium 中通过正式工具调用 PhotoCraft 置入与导出 PNG；同一会话 `remotion_preview` 读取 `public/` 中的该图片和 WAV，三维线框随播放变化、音轨时间前进，改稿后重新请求预览可见新标题，切换对话旧播放器消失。`test/creative-workshop-preview.test.js` 覆盖过期构建、跨会话隔离和素材边界。面板限静态 Main 合成、16 MiB 构建文件与 32 MiB 白名单素材；改源码后要重新请求预览或刷新。尚未验证真实视觉模型辨认、拖动与重开。
+- RM5 补验：用 [交付脚本](../../test/creative-workshop-delivery.mjs) 在两个空缓存目录分别运行系统 Node、桌面发布树 Node 24.19.0/npm 11.17.0。三维工程含 PhotoCraft PNG、KaTeX Main WOFF2 与 330 Hz WAV，按锁文件重新安装、改标题、抽帧与渲染；两份 MP4 SHA-256 一致（`7a2276938d8644d8d01eeb9ad053da4af11a6f6961fb6c8cb1fcc2792e664c93`）。解码 150 帧 H.264 和 AAC，2 秒画面含图片、线框和新标题。桌面 Node 在系统临时目录 mkdtemp 报 EPERM，改用仓库忽略的 `.agentdev/temp` 后通过；仅验证此运行时，不代表完整安装版通过。PC5 真人交接、完整桌面安装环境、E2E1 仍需实测。
 
 **P2 复验（Windows，Remotion 4.0.549）**：基础工程用空 npm 缓存安装并获准下载浏览器后抽帧成功。基础与 Three.js 线框立方体工程各自复制源码、素材目录、清单与锁文件，在独立 Node 24.24.0 下用已下载的包离线安装；官方 Studio 显示标题改动，关闭 Studio 后指定测试浏览器分别导出 150 帧，解码第 40 帧核对标题和画面。此项不等同于无缓存桌面安装包验收。公网安装曾遇连接重置；[并发与定向取消测试](../../test/creative-workshop-render.mjs)可用 `CW_TEST_LOCKFILE` 指定相同依赖的锁文件，配合测试缓存复验。[独立交付脚本](../../test/creative-workshop-delivery.mjs)接受工坊生成的测试工程目录，用全新缓存执行安装、抽帧和渲染。
 
