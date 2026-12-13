@@ -22,6 +22,16 @@ const photo = [
   ['close', '释放当前引擎或断开桥接，不关闭用户窗口。'],
 ];
 
+const project = { type:'string', description:'创作目录内一级工程文件夹名' };
+const video = [
+  ['create','新建标准工程。编辑 src/Root.tsx 的 Video 和 composition，素材放 public，随后安装依赖。',{ project }],
+  ['install','用户同意下载后，用工坊 Node 安装工程声明的依赖，返回任务 ID。扩展依赖只加在本工程。',{ project }],
+  ['still','提交指定帧 PNG，默认 Main 第 0 帧。完成后用 read_image 检查实际文件。',{ project, composition:string, frame:integer },['project']],
+  ['render','提交独立 MP4 渲染，默认 Main。返回任务 ID，不代表已完成。',{ project, composition:string },['project']],
+  ['status','查询本对话视频任务，只有 completed 的 output 才是已核实的输出。'],
+  ['cancel','按任务 ID 请求停止本对话的单项任务，随后核对状态。',{ id:string }],
+];
+
 export function workshopFeature({ serverOrigin, sessionId }, token = process.env.PROTOCLAW_INTERNAL_TOKEN) {
   function tool(prefix, [op, description, properties = {}, required = Object.keys(properties)]) {
     return { name: prefix + '_' + op, description, parameters: { type: 'object', properties, required, additionalProperties: false },
@@ -43,5 +53,5 @@ export function workshopFeature({ serverOrigin, sessionId }, token = process.env
       },
     };
   }
-  return { name: 'workshop-engines', getTools: () => photo.map(row => tool('photo', row)) };
+  return { name: 'workshop-engines', getTools: () => [...photo.map(row => tool('photo', row)), ...video.map(row => tool('remotion', row))] };
 }

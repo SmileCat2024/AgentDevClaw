@@ -1,0 +1,89 @@
+import { mkdir, readFile, writeFile, realpath, open, link, unlink, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { PROJECT_ROOT } from '../shared/constants.js';
+
+const dependencies = { remotion: '4.0.549', '@remotion/cli': '4.0.549', '@remotion/player': '4.0.549', react: '19.3.1', 'react-dom': '19.3.1' };
+async function scaffold(root) {
+  await mkdir(root); // Never merge a template into an existing directory.
+  await mkdir(join(root, 'src'));
+  await mkdir(join(root, 'public'));
+  const scripts = { studio: 'remotion studio src/index.ts', still: 'remotion still src/index.ts Main out/frame.png', render: 'remotion render src/index.ts Main out/video.mp4' };
+  await writeFile(join(root,'package.json'), JSON.stringify({ name:'workshop-video', private:true, scripts, dependencies }, null, 2));
+  await writeFile(join(root,'src/index.ts'), "import {registerRoot} from 'remotion';\nimport {Root} from './Root';\nregisterRoot(Root);\n");
+  await writeFile(join(root,'src/Root.tsx'), `import React from 'react';
+import {AbsoluteFill, Composition, useCurrentFrame} from 'remotion';
+export function Video() {
+  const frame = useCurrentFrame();
+  return <AbsoluteFill style={{background:'#182135',color:'white',justifyContent:'center',alignItems:'center',fontSize:60}}>
+    <div style={{opacity:Math.min(1,frame/30)}}>Creative Workshop</div>
+  </AbsoluteFill>;
+}
+export const composition = {id:'Main', component:Video, width:1280, height:720, fps:30, durationInFrames:150};
+export const Root = () => <Composition {...composition}/>;
+`);
+  await writeFile(join(root,'README.md'), '# Remotion\n\nNode.js 24 + npm 11. Run `npm ci` (first setup without a lockfile: `npm install`), then `npm run studio`, `npm run still` or `npm run render`. First render may download a browser. Include package-lock.json, src and public when sharing.\n');
+}
+
+async function npmPath() {
+  for (const file of [join(PROJECT_ROOT,'runtime/npm/bin/npm-cli.js'),join(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js'),join(dirname(process.execPath),'../lib/node_modules/npm/bin/npm-cli.js')]) {
+    if (await stat(file).then(s => s.isFile(), () => false)) return file;
+  }
+  throw new Error('找不到随附 npm，请在工程中执行 npm install');
+}
+
+async function publish(stage, output, still) {
+  const fd = await open(stage, 'r');
+  try {
+    const header = Buffer.alloc(12);
+    await fd.read(header);
+    if ((await fd.stat()).size < 32 || (still ? header.readUInt32BE() !== 0x89504e47 : header.toString('ascii',4,8) !== 'ftyp')) throw new Error('Invalid render output');
+  } finally { await fd.close(); }
+  await link(stage, output); // atomic, no replacing another render
+  return output;
+}
+
+export async function videoTask(runs, sessionId, cwd, op, input = {}) {
+  const { project, id, frame = 0, composition = 'Main' } = input;
+  if (op === 'status' || op === 'cancel') {
+    const tasks = runs.list().filter(r => r.sessionId === sessionId && r.kind.startsWith('remotion-'));
+    if (op === 'status') return tasks;
+    if (!tasks.some(r => r.id === id)) throw new Error('Unknown render task');
+    return runs.cancel(id);
+  }
+  if (!['create','install','still','render'].includes(op) || typeof project !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,99}$/u.test(project) || project.endsWith(' ')) throw new Error('Use a single project folder name');
+  const root = join(cwd, project);
+  if (op === 'create') { await scaffold(root); return { root, next:'remotion_install' }; }
+  if (await realpath(root) !== root) throw new Error('Choose the actual project directory');
+  const pkg = JSON.parse(await readFile(join(root,'package.json'),'utf8'));
+  for (const [key,value] of Object.entries(dependencies)) if (pkg.dependencies?.[key] !== value) throw new Error(`Expected ${key}@${value}`);
+  const spec = { file: process.execPath, cwd: root, sessionId, kind: `remotion-${op}`, onLine: line => line.trim() || undefined };
+  if (op === 'install') {
+    const cache = process.env.CLAW_REMOTION_NPM_CACHE;
+    const task = runs.start({ ...spec, args:[await npmPath(),'install','--ignore-scripts','--no-audit','--no-fund', ...(cache ? ['--cache', resolve(cache), '--prefer-offline'] : ['--prefer-online'])], verify: () => realpath(join(root,'package-lock.json')) });
+    return { id: task.id, root };
+  }
+  if (!Number.isSafeInteger(frame) || frame < 0 || typeof composition !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(composition)) throw new Error('Invalid frame or composition');
+  const cli = join(root,'node_modules/@remotion/cli/remotion-cli.js');
+  await stat(cli);
+  for (const key of Object.keys(dependencies)) {
+    const installed = JSON.parse(await readFile(join(root,'node_modules',key,'package.json'),'utf8'));
+    if (installed.version !== dependencies[key]) throw new Error(`Dependency mismatch: ${key}. Check package-lock.json.`);
+  }
+  const still = op === 'still';
+  const ext = still ? '.png' : '.mp4';
+  const dir = join(root,'out');
+  await mkdir(dir,{recursive:true});
+  if (await realpath(dir) !== dir) throw new Error('Invalid output directory');
+  const key = randomUUID();
+  const output = join(dir,`${composition}-${key}${ext}`);
+  const stage = join(dir,`.partial-${key}${ext}`);
+  const args = [cli,op,'src/index.ts',composition,stage,'--concurrency=2'];
+  if (still) args.push(`--frame=${frame}`);
+  const browser = process.env.CLAW_REMOTION_BROWSER;
+  if (browser) args.push(`--browser-executable=${await realpath(resolve(browser))}`);
+  else if (process.env.CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD !== '1') throw new Error('请设置 CLAW_REMOTION_BROWSER，或明确允许下载浏览器 CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD=1');
+  const task = runs.start({ ...spec, args, verify: () => publish(stage,output,still) });
+  task.done.then(r => { if (r.released) return unlink(stage).catch(() => {}); });
+  return { id:task.id, root, output, state:'submitted' };
+}

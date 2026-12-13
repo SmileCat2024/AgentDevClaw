@@ -88,8 +88,21 @@ async function run(el) {
         const name = window.prompt(`${d.name} · ${d.error || text('未保存','Unsaved')}\n${text('另存并释放编辑器（取消保留）','Save as and release (cancel to keep)')}`, `recover-${Date.now()}.pcraft`);
         if (name) await request('recover', { sessionId: d.sessionId, name });
       }
-      const summary = runs.slice(-12).map(r => `${r.kind} · ${r.state} ${r.error || r.output || r.progress || ''}`).join('\n');
-      window.alert(summary || text('暂无运行记录', 'No runs yet'));
+      const running = runs.filter(r => !r.finishedAt);
+      const stoppable = running.filter(r => r.cancellable && ['starting','running'].includes(r.state));
+      const summary = [...running, ...runs.filter(r => r.finishedAt).slice(-8).reverse()].map(r => {
+        const index = stoppable.indexOf(r);
+        return `${index < 0 ? '' : `${index + 1}. `}${r.kind} · ${r.state} · ${r.id.slice(0,8)}\n${r.error || r.output || r.progress || ''}`;
+      }).join('\n');
+      if (!stoppable.length) window.alert(summary || text('暂无运行记录', 'No runs yet'));
+      else {
+        const choice = window.prompt(summary + '\n' + text('要停止任务请输入对应序号，取消仅关闭。','Enter a task number to stop, or cancel to close.'));
+        const task = stoppable[Number(choice) - 1];
+        if (task && window.confirm(`${text('停止此任务？','Stop this task?')} ${task.kind} · ${task.id}`)) {
+          const { run } = await request('runs/cancel', { id: task.id });
+          window.alert(`${run.kind} · ${run.state}`);
+        }
+      }
       return;
     }
     if (op === 'clear') path = null;

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { PREBUILT_WORKSPACES_ROOT } from '../shared/constants.js';
 import { isAbsolute, resolve } from 'node:path';
 import { authenticateInternalToken } from '../auth.js';
+import { videoTask } from './remotion.js';
 import { createPhotoDesk } from './photo.js';
 
 export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) {
@@ -64,6 +65,11 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle }) 
       const session = await lookup('creative-workshop', sessionId);
       if (!session?.openDirectory || session.archived) throw new Error('No active workshop directory');
       const cwd = await realpath(session.openDirectory);
+      if (req.body.engine === 'remotion') {
+        const result = await videoTask(runs, sessionId, cwd, op, input);
+        return res.json({ ok: true, result });
+      }
+      if (req.body.engine !== 'photo') throw new Error('Unknown engine');
       if (!file || !isAbsolute(file)) throw new Error('请设置 CLAW_PHOTOCRAFT_CLI 指向兼容版本的 photocraft-cli');
       if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('请在创意工坊目录菜单授权 PhotoCraft 读写此目录：' + cwd);
       const result = await photos.execute(sessionId, cwd, op, input);
