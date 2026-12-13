@@ -14,10 +14,9 @@
  * - 上下文过界自动接力：与 coder 同构的 ContextRotationTriggerFeature；
  *   接力编排在服务端 thread-rotation，不在本文件。
  *
- * 刻意不做（超出 P1.1）：专业能力 Feature（PhotoCraft / Remotion）、工坊项目
- * 归属、创作目录默认值与授权、目录浏览、运行管理。这些属于 P1.2–P1.4 与 P2，
- * 需要独立的数据模型与验收，不在这里预埋空壳接口。
+ * 专业工具经工坊服务调用，引擎生命周期不绑定本 Agent。
  */
+import { workshopFeature } from './workshop-feature.js';
 
 import { BasicAgent, TemplateComposer, UserInputFeature, OutputGuardFeature, SkillFeature } from '@agentdevjs/core';
 import { ShellFeature } from '@agentdevjs/shell-feature';
@@ -93,6 +92,7 @@ export default class CreativeWorkshopAgent extends BasicAgent {
  * 配置编织（ctx = { workspaceDir, runtimeIdentity, merged, config }）。
  */
 export const staticFeatureManifest = [
+  { name: 'workshop-engines', create: ({ runtimeIdentity }) => workshopFeature(runtimeIdentity) },
   {
     // 技能载具：invoke_skill + skills 上下文注入，默认扫描
     // workspaceDir/.agentdev/skills。工坊的专业创作知识（各能力的编排方式）

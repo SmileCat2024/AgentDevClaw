@@ -202,6 +202,7 @@ import {
   setupPhProjectRoutes,
   resolvePhProjectDirectory,
 } from './server/routes/ph-projects.js';
+import { setupWorkshopEngines } from './server/creative-workshop/engines.js';
 import { setupWorkshopRuns } from './server/creative-workshop/runs.js';
 import { setupCreativeWorkshopProjectRoutes } from './server/routes/creative-workshop-projects.js';
 import { setupGuideRoutes } from './server/routes/guide.js';
@@ -797,6 +798,7 @@ setupPhProjectRoutes(app, express, {
 // / 按稳定 ID 查询。与上方 PH 项目表分属两套，不共用 agentId 守卫。
 setupCreativeWorkshopProjectRoutes(app, express);
 const workshopRuns = setupWorkshopRuns(app, express);
+setupWorkshopEngines(app, express, { runs: workshopRuns, lookup: findPrebuiltSessionRecordShared, lifecycle: agentLifecycle });
 
 setupProjectDocsetRoutes(app, express);
 

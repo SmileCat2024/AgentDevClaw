@@ -23,6 +23,14 @@ function select(id) {
   try { localStorage.setItem(KEY, id); } catch { /* memory only */ }
 }
 
+async function authorize(path) {
+  if (!window.confirm(text(`允许 PhotoCraft 无头引擎持续读取和写入此目录及其子目录？\n${path}\n取消不影响普通对话。`, `Allow PhotoCraft to read and write this directory and its contents?\n${path}`))) return;
+  const r = await fetch('/protoclaw/creative_workshop/photo_authorize', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workshop-Consent': 'photo-read-write' }, body: JSON.stringify({ path }),
+  });
+  if (!r.ok) throw new Error((await r.json()).error || `HTTP ${r.status}`);
+}
+
 async function request(endpoint, body) {
   const response = await fetch('/protoclaw/creative_workshop/' + endpoint, body ? {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -73,11 +81,24 @@ async function run(el) {
       return;
     }
     let path = directory(agent);
+    if (op === 'grant') return await authorize(path);
+    if (op === 'tasks') {
+      const [{ documents }, { runs }] = await Promise.all([request('documents'), request('runs')]);
+      for (const d of documents.filter(x => x.dirty)) {
+        const name = window.prompt(`${d.name} · ${d.error || text('未保存','Unsaved')}\n${text('另存并释放编辑器（取消保留）','Save as and release (cancel to keep)')}`, `recover-${Date.now()}.pcraft`);
+        if (name) await request('recover', { sessionId: d.sessionId, name });
+      }
+      const summary = runs.slice(-12).map(r => `${r.kind} · ${r.state} ${r.error || r.output || r.progress || ''}`).join('\n');
+      window.alert(summary || text('暂无运行记录', 'No runs yet'));
+      return;
+    }
     if (op === 'clear') path = null;
     else if (op !== 'create' || !path) {
       const pick = await invoke('select_directory');
       if (pick?.cancelled || !pick?.path || !root.isConnected || !current()) return;
       path = pick.path;
+      if (typeof window.confirm === 'function') await authorize(path);
+      if (!current() || !root.isConnected) return;
     }
     if (op === 'set' || op === 'clear') {
       if (!target) await saveBase(agent, path);
@@ -141,7 +162,9 @@ export function renderWorkshopHome(agent, sessions, { escapeHtml: esc, getSessio
     ${menu('projects', options + '<hr>' + button('add', text('＋ 新建项目', '+ New project')))}
     ${trigger('directory', folder + `<span>${esc(dir || text('选择创作目录', 'Choose directory'))}</span>`, `class="cw-dir" title="${esc(dir)}"`)}
     ${menu('directory', button('set', selected ? text('更改项目默认目录', 'Change project default') : text('更改工坊默认目录', 'Change workspace default')) +
-      (project()?.defaultDirectory ? button('clear', text('恢复使用工坊默认目录', 'Use workspace default')) : ''))}
+      (project()?.defaultDirectory ? button('clear', text('恢复使用工坊默认目录', 'Use workspace default')) : '') +
+      (dir ? button('grant', text('授权 PhotoCraft 读写此目录', 'Grant PhotoCraft access')) : '') +
+      button('tasks', text('运行记录与未保存稿件', 'Runs and unsaved drafts')))}
     </div><div class="cw-split">
       ${button('create', icon('M5 12h14M12 5v14') + text('新建对话', 'New chat'), 'class="settings-btn settings-btn-primary"')}
       ${trigger('more', '', `class="settings-btn settings-btn-primary" aria-label="${text('更多新建方式', 'More creation options')}"`)}

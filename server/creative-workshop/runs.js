@@ -19,14 +19,14 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
   function list() { return [...entries.values()].map(e => ({ ...e.info })); }
   function cancel(id) {
     const entry = entries.get(id);
-    if (!entry) return null;
+    if (!entry || entry.info.cancellable === false) return null;
     entry.stop();
     return { ...entry.info };
   }
-  function start({ kind, sessionId, cwd, file, args = [], onLine, verify, env = {} }) {
+  function start({ kind, sessionId, cwd, file, args = [], onLine, onReady, verify, env = {}, cancellable = true }) {
     if (closing) throw new Error('Workshop shutting down');
     if (!sessionId || !kind || !cwd || !file) throw new Error('Missing workshop launch parameters');
-    const info = { id: randomUUID(), kind, sessionId, state: 'starting', startedAt: Date.now() };
+    const info = { id: randomUUID(), kind, sessionId, cancellable, state: 'starting', startedAt: Date.now() };
     let owner, ready = false, exiting = false, cancelled = false, error, tail = '';
     const child = spawn('', { workdir: cwd, getProcessTracker: () => handle => { owner = handle; },
       buildInvocation: () => ({ execPath: process.execPath, args: [gate], env: { ...environment(), ...env } }) });
@@ -52,6 +52,7 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
         if (cancelled) return owner.stop();
         info.state = 'running';
         send({ file, args });
+        onReady?.();
         return;
       }
       if (!cancelled) {
@@ -90,7 +91,7 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
       });
     });
     entries.set(info.id, { info, done, stop });
-    return { id: info.id, done, send };
+    return { id: info.id, done, send, stop };
   }
   async function shutdown() {
     closing = true;
