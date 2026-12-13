@@ -1033,6 +1033,11 @@ const coderJobHeadGate = {
 };
 threadIntegration.setCoderJobHandoff(coderJobHeadGate, ownsDurableCoderExecution);
 
+// 投递后对账：框架在投递循环里作废 / 取消的指令，终态要落到宿主输入账本。
+// 账本按入箱顺序放行领取，一条记录已终态、账本仍待处理的指令会占住队头，
+// 其后所有输入都领取不到（界面表现为「已送达、运行时收不到」）。
+threadIntegration.setCommandReconciler(threadId => threadLifecycle.reconcileSettledCommands(threadId));
+
 setupThreadRoutes(app, express, {
   control: threadControl,
   lifecycle: threadLifecycle,

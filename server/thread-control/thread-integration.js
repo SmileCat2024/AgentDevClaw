@@ -269,6 +269,10 @@ export function createThreadIntegration({
   // 存储 IO，单例创建顺序不影响装配；未装配 / 返回 null / 抛错都不影响
   // 换头（augmentEvidenceWithRetiredSnapshot 内收敛）。
   let retiredSessionSnapshotLoader = null;
+  // 投递后对账（组合根装配 lifecycle.reconcileSettledCommands）：框架投递
+  // 循环作废 / 取消的指令要把终态同步到宿主输入账本。与上面两个 setter
+  // 同模式晚绑定——lifecycle 晚于本单例创建，本模块不依赖它。
+  let commandReconciler = null;
   let jobHandoff = coderJobHandoff;
   let ownsDurableExecution = () => false;
 
@@ -327,7 +331,9 @@ export function createThreadIntegration({
 
   // R6：投递统一经 delivery-consumer（退避 / 滞留水位告警 / FIFO 顺序），
   // 三个触发点（apply 后 / runtime ready / gateway append 后）共享同一消费面
-  const deliveryConsumer = createDeliveryConsumer(core);
+  const deliveryConsumer = createDeliveryConsumer(core, {
+    afterDeliver: threadId => commandReconciler?.(threadId),
+  });
 
   // ADR-0047 阶段 2b：退役棒指令消费判定与 head 推进合并为框架原子事务
   // commitSessionSuccession（分类语义同源、单文件原子写 + unresolved 一等
@@ -357,6 +363,15 @@ export function createThreadIntegration({
      */
     setRetiredSessionSnapshotLoader(fn) {
       retiredSessionSnapshotLoader = typeof fn === 'function' ? fn : null;
+    },
+
+    /**
+     * 装配投递后对账（组合根 server.js）：签名 (threadId) => Promise。
+     * 每次 consumer 投递之后调用，把线程记录里已裁决终态的指令同步到
+     * 宿主输入账本；未装配时投递行为不变。
+     */
+    setCommandReconciler(fn) {
+      commandReconciler = typeof fn === 'function' ? fn : null;
     },
 
     setCoderJobHandoff(adapter, ownsExecution) {

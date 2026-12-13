@@ -18,6 +18,8 @@
 
 指令 kind 补充轴（`user_message` / `system_continuation` / …）：`system_continuation` 由接续编排播种（R3），对投递门禁无特赦——挡板期间同样 pending。
 
+宿主输入账本行（补充轴，接入账本的线程）：`pending` / `consumed` / `cancelled`，权威载体 `server/manual-stop-ledger.js` 的 `stop_inputs`。它与 A4 是两本账：框架 `reconcileCommandJournal` 只做「账本 → 线程记录」（账本已取消则记录取消；已投递但需要重新提供则回到 pending），反方向「记录已终态 → 账本」由宿主对账完成（E4 投递后、E6 取消归档与启动，见 M4-VOID-LEDGER）。账本按入箱顺序放行领取：队首需要提供而未提供给当前代 runtime 时返回 `not-offered`，其后所有输入都领取不到。
+
 ## 2. 事件轴
 
 | 事件 | 入口 | 说明 |
@@ -87,6 +89,7 @@
 | M4-K20-head | 循环中 head 换代 | `head_changed` 停（剩余 pending 交下个触发点，不盲投旧棒） | 框架（K20 语义） |
 | M4-K20-cancel | 循环中指令被 cancel | 跳过该条，不覆写终态 | 框架 831；Claw lifecycle「cancels pending appended concurrently」 |
 | **M4-R3-VOID** | **R3 唤醒指令（幂等键 `succession:<tid>:<from>`）待投且 head 仍 == 播种 from** | 作废：`succession_precondition_violated`（FAILED 不可重试）——措辞前提「上下文已精简接续」在 head 未推进时为假，不得宣读给从未精简的旧 head（wt-58471cd9 事故链）；普通 pending 指令照常投。FAILED 不占幂等键，重试接续（同 from 再 begin）重新播种 | 框架 workthread-core「voids the seeded succession instruction」；Claw succession「after READY-gate failure」 |
+| **M4-VOID-LEDGER** | **指令已被裁决终态（作废 FAILED / 取消），账本行仍 pending** | 投递后对账按指令 ID 取消该账本行（记录原因与时间），队列里其余输入不动。不做这一步时该行占住队首，其后已提供给 runtime 的输入全部 `not-offered`，界面记为已送达而运行时收不到（2026-12-13 创意工坊卡死）。对账在 consumer 投递后、显式 deliver 端点、取消归档与服务启动时执行；账本已有消费证据的取消项以证据为准回写 `delivered` | Claw `thread-ledger-settled-reconcile`；`thread-archive-cancellation` M6-RECOVER |
 
 ### 3.5 E5 append
 
@@ -101,7 +104,7 @@
 
 归档在 WorkThread 写锁内先记下归档意图，入口开始拒收。对接入宿主输入账本的线程，SQLite 在同一笔事务中封存新输入和新轮次的准入，并取消尚未确认消费的 Inbox 指令。领取或投递不等于消费；确认和归档谁先提交，谁决定指令去留。已开始的轮次仍可收尾。归档不是手动停止：其他来源的邮箱输入不会被这次取消，未结清工单结果与待核对事项也不被清除。
 
-线程记录随后投影账本判定，同时置 `hold`、清交接挡板并记录归档事件。尚未入账的旧 `pending` 一并取消；旧 `delivered` 没有可靠消费证据时保留，不倒推是否执行。运行时停止按既有清理协议执行。宿主启动或取消归档前补完未完成的归档；取消归档先恢复线程与看板，再去掉归档标记、解除账本封存。启动时只按明确的旧取消记录修复已经取消归档的线程，不按时间猜测该取消哪些输入。
+线程记录随后投影账本判定，同时置 `hold`、清交接挡板并记录归档事件。尚未入账的旧 `pending` 一并取消；旧 `delivered` 没有可靠消费证据时保留，不倒推是否执行。运行时停止按既有清理协议执行。宿主启动或取消归档前补完未完成的归档；取消归档先恢复线程与看板，再去掉归档标记、解除账本封存。启动时只按线程记录里明确的终态（取消、作废）修复账本里仍待处理的指令，不按时间猜测该取消哪些输入。
 
 | 格 | 前置 | 预期 | 覆盖 |
 |---|---|---|---|
@@ -109,7 +112,7 @@
 | **M6-R-F** | **rotating, 挡板存在** | seal 内：挡板清 + status→open + `handoff_aborted` 事件（stage=archived）；pending 照常取消 | Claw lifecycle（converge in one write） |
 | **M6-RF-F** | **rotation_failed, 挡板存在** | 挡板清 + **status 保持 rotation_failed**（与 M4-RF-S 懒清理同语义）；事件照落 | Claw `thread-state-matrix` G3 |
 | M6-IF | 已投递或已领取的指令 | 已确认消费的不取消；已领取未确认的取消并拒绝迟到确认；其他来源的直接邮箱输入保留 | `thread-archive-cancellation` |
-| M6-RECOVER | 归档落盘中断，或旧线程记录与账本不一致 | 重启补完同一笔归档；已取消归档的线程只按指令 ID 对账，不影响后来受理的指令 | `thread-archive-cancellation` |
+| M6-RECOVER | 归档落盘中断，或旧线程记录与账本不一致 | 重启补完同一笔归档；账本里仍待处理、线程记录已终态（取消或作废）的指令按 ID 对账取消，不影响后来受理的指令 | `thread-archive-cancellation`；`thread-ledger-settled-reconcile` |
 | M6-C | closed | ✗ `thread_closed`（Claw 层拒绝归档终态） | lifecycle 75 |
 | M6-PARTIAL | runtime 停止失败 | cleanup `partial` + failures 落账（不回滚归档） | Claw lifecycle「partial cleanup」 |
 | M6-UNARCH | unarchive | setHold(false) 恢复可调度；cancelled 指令**不复活**；不自动拉 runtime | Claw lifecycle「unarchive restores」 |
@@ -261,6 +264,7 @@
 | Claw | `test/thread-dispatch-recovery.test.js` | M8D-RUNTIME-OUT 全套 |
 | Claw | `test/t007-thread-restart-recovery.test.js` | M8D-RESTART 读回链 |
 | Claw | `test/thread-archive-cancellation.test.js` | M6 与执行轮打断 |
+| Claw | `test/thread-ledger-settled-reconcile.test.js` | M4-VOID-LEDGER、M6-RECOVER 的账本行对账（作废 / 取消的指令不占队首） |
 | Claw | `test/coder-rotation-e2e.test.js` | 策略三档端到端（guard 入口→handoff→提交） |
 
 ### 性质测试：操作过程与恢复边界

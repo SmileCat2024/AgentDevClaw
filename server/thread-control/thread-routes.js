@@ -934,7 +934,17 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
       await _assertNotClosed(req.params.threadId);
       const coderDelivery = await deliverCoderCommands?.(req.params.threadId);
       if (coderDelivery) return res.json({ ok: true, ...coderDelivery });
-      let result = await core.deliverPendingCommands(req.params.threadId);
+      // 显式投递绕过 delivery-consumer，投递后对账在这里补上（同一职责）：
+      // 作废 / 取消的指令要落到宿主输入账本，否则会占住按序领取的队头。
+      // 对账失败不改变投递结果，由下一次投递或启动对账重试。
+      const deliver = async () => {
+        const outcome = await core.deliverPendingCommands(req.params.threadId);
+        await lifecycleService.reconcileSettledCommands?.(req.params.threadId).catch(error => {
+          console.error(`[thread-routes] ledger reconcile failed on thread ${req.params.threadId}:`, error?.message || error);
+        });
+        return outcome;
+      };
+      let result = await deliver();
       // 与 send 同源的恢复闸：裸投递撞上 runtime_not_accepting（head runtime
       // 不在）时先唤起再重投一次，deliver 从"只会重复报错的手动动作"变成
       // 与 send 一致的恢复路径。唤起失败时保留首次结果并附 runtimeWake 事实。
@@ -949,7 +959,7 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
             message: String(error?.message || error),
           }));
           if (wake?.ok) {
-            result = await core.deliverPendingCommands(req.params.threadId);
+            result = await deliver();
           } else {
             runtimeWake = { ok: false, code: wake?.code || 'runtime_wake_failed', message: wake?.message || 'head runtime not available' };
           }

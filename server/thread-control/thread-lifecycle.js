@@ -82,15 +82,39 @@ export function createThreadLifecycleService({
     finally { if (transitions.get(id) === next) transitions.delete(id); }
   }
 
-  function reconcileCancelled(draft) {
+  // 框架与账本各记一本账：框架的 reconcileCommandJournal 只做「账本 → 线程
+  // 记录」，反方向（记录裁决 → 账本）只有这里。终态含取消与作废（failed，
+  // 如接续失败后前提不成立的恢复指令）：账本按入箱顺序放行领取，一条记录
+  // 已终态、账本仍 pending 且从未提供的指令会永久占住队头。已确认消费的
+  // 取消项以消费证据为准回写 delivered。
+  function isSettled(command) {
+    return command.status === 'cancelled' || command.status === 'failed';
+  }
+
+  function reconcileSettled(draft) {
     if (!commandJournal) return;
-    const cancelled = (draft.commands || []).filter(command => command.status === 'cancelled');
-    const consumed = new Set(commandJournal.reconcileCancelled(draft.threadId, cancelled));
-    for (const command of cancelled) {
-      if (!consumed.has(command.commandId)) continue;
+    const settled = (draft.commands || []).filter(isSettled);
+    const consumed = new Set(commandJournal.reconcileSettled(draft.threadId, settled));
+    for (const command of settled) {
+      if (command.status !== 'cancelled' || !consumed.has(command.commandId)) continue;
       command.status = 'delivered';
       command.lastReason = null;
     }
+  }
+
+  // 投递后对账入口：框架在投递循环里作废指令后，把终态落到账本。多数调用
+  // 账本行早已是终态，只有需要回写记录（消费证据）时才写线程记录。
+  async function reconcileSettledCommands(threadId) {
+    if (!commandJournal) return false;
+    const id = cleanId(threadId);
+    if (!id) return false;
+    const thread = await core.getThread(id);
+    const settled = (thread?.commands || []).filter(isSettled);
+    if (settled.length === 0) return false;
+    const consumed = new Set(commandJournal.reconcileSettled(id, settled));
+    if (!settled.some(command => command.status === 'cancelled' && consumed.has(command.commandId))) return true;
+    await core.store.update(id, draft => { reconcileSettled(draft); return draft; });
+    return true;
   }
 
   function archiveThread(threadId, { reason = 'user_archive' } = {}) {
@@ -258,7 +282,7 @@ export function createThreadLifecycleService({
     }
     await core.store.update(normalizedThreadId, draft => {
       if (draft.status !== 'closed') {
-        reconcileCancelled(draft);
+        reconcileSettled(draft);
         draft.hold = false;
       }
       return draft;
@@ -292,16 +316,14 @@ export function createThreadLifecycleService({
         await archiveThread(threadId, { reason: entry.cleanup?.reason });
       }
     }
-    // A pre-fix server could already have unarchived the thread. Cancel only
-    // exact IDs still recorded as cancelled there, never the whole queue.
+    // 记录已裁决终态、账本仍 pending 的指令会占住按序领取的队头（旧版本
+    // 只同步 cancelled，漏了作废的 failed；记录落盘与账本写入之间崩溃也会
+    // 留下这种分裂）。按指令 ID 精确对账，不动队里其余输入。
     for (const threadId of pending) {
       if (entries[threadId]) continue;
-      const thread = await core.getThread(threadId);
-      if (thread?.commands?.some(command => command.status === 'cancelled')) {
-        await core.store.update(threadId, draft => { reconcileCancelled(draft); return draft; });
-      }
+      await reconcileSettledCommands(threadId);
     }
   }
 
-  return { findThreadBySession, archiveThread, unarchiveThread, reconcileArchivesOnStartup };
+  return { findThreadBySession, archiveThread, unarchiveThread, reconcileSettledCommands, reconcileArchivesOnStartup };
 }

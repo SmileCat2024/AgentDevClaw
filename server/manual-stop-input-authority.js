@@ -81,8 +81,8 @@ export function createManualStopInputAuthority(ledger) {
     threadsWithPendingCommands() {
       return ledger.listPendingThreadCommandScopes().map(scope => scope.slice('thread:'.length));
     },
-    reconcileCancelled(threadId, commands) {
-      return ledger.reconcileCancelledThreadCommands(threadScope(threadId), commands);
+    reconcileSettled(threadId, commands) {
+      return ledger.reconcileSettledThreadCommands(threadScope(threadId), commands);
     },
   };
 

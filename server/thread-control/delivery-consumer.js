@@ -13,6 +13,10 @@
  *     head 代际只告警一次（head 换代或积压清空后重置）。
  *   - FIFO：同线程指令严格按入箱顺序投出（deliverPendingCommands 的
  *     数组顺序，由测试固定）。
+ *   - 投递后对账（宿主装配，可选）：框架在投递循环里把指令裁决为终态
+ *     （作废 / 取消）只落在同一次写入的线程记录里；宿主输入账本是另一本
+ *     账，按入箱顺序放行领取，一条记录已终态、账本仍待处理的指令会占住
+ *     队头。投递之后由宿主把终态同步过去。
  *
  * 退避与告警去抖都是进程内内存语义：重启丢失只是多投一次 / 多告警
  * 一次，不影响正确性——落盘状态仍以 commands 数组为唯一真相。
@@ -23,12 +27,25 @@ export function createDeliveryConsumer(core, {
   staleWarnMs = 10 * 60 * 1000,
   now = () => Date.now(),
   logger = console,
+  afterDeliver = null,
 } = {}) {
   const backoffUntil = new Map();
   const warnedStale = new Set();
 
   function staleKey(threadId, headSessionId) {
     return `${threadId}:${headSessionId}`;
+  }
+
+  // 对账失败不改变本次投递结果：账本行保持原状，由下一次投递或启动对账
+  // 重试。必须留告警——这种堵塞在界面上是「消息已送达、运行时收不到」，
+  // 没有日志就无从排查。
+  async function reconcileAfterDeliver(threadId) {
+    if (typeof afterDeliver !== 'function') return;
+    try {
+      await afterDeliver(threadId);
+    } catch (error) {
+      logger.warn(`[thread-delivery] ledger reconcile failed on thread ${threadId}: ${String(error?.message || error)}`);
+    }
   }
 
   async function checkStaleWatermark(threadId) {
@@ -76,6 +93,7 @@ export function createDeliveryConsumer(core, {
       backoffUntil.delete(threadId);
     }
 
+    await reconcileAfterDeliver(threadId);
     await checkStaleWatermark(threadId);
     return result;
   }
