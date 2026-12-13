@@ -43,6 +43,8 @@ export async function buildPlayer(runs, sessionId, root) {
 
 export function setupPreviews(app,express,{prefix,runs,settings,documents}) {
   const current = new Map();
+  // Finished films are reached through their task record, never through a path.
+  const films = sessionId => runs.list().filter(r => r.sessionId === sessionId && r.kind === 'remotion-render' && r.state === 'completed' && r.output);
   function publish(id,item) {
     current.delete(id);
     current.set(id,{ ...item, revision:randomUUID() });
@@ -55,8 +57,18 @@ export function setupPreviews(app,express,{prefix,runs,settings,documents}) {
     const recent = new Set(tasks.filter(r=>r.finishedAt).slice(-3));
     res.set('Cache-Control','no-store').json({ok:true,revision:item?.revision,
       work:item && revision !== item.revision ? { name:item.name, image:item.image, error:item.previewError, video:!!item.root } : undefined,
-      runs:tasks.filter(r=>!r.finishedAt || recent.has(r)), change:settings.get().change,
+      runs:tasks.filter(r=>!r.finishedAt || recent.has(r)), film:films(id).at(-1), change:settings.get().change,
       document:documents().find(d=>d.sessionId===id) });
+  });
+  // The film of a conversation, by the id of the render that made it. Range
+  // requests let playback start and seek before the whole file is loaded.
+  app.get(`${prefix}/film`,(req,res)=>{
+    const {sessionId, id} = req.query;
+    // A film belongs to one conversation: its id alone does not fetch it.
+    const record = typeof sessionId === 'string' && typeof id === 'string' ? films(sessionId).find(r => r.id === id) : null;
+    if (!record) return res.sendStatus(404);
+    res.sendFile(record.output,{ headers:{ 'Content-Type':'video/mp4', 'Content-Disposition':'inline', 'Cache-Control':'no-store' } },
+      error => { if (error && !res.headersSent) res.sendStatus(404); });
   });
   const builds = new Map();
   app.post(`${prefix}/player`,express.json(),async(req,res)=>{

@@ -24,13 +24,21 @@ function mountBody(body,ctx) {
   if (!sessionId || !ctx.visible) return;
   const controller = new AbortController();
   const {signal} = controller;
-  let timer, revision = '', refresh = false;
+  let timer, revision = '', refresh = false, listed;
   panels.set(body,{sessionId,dispose(){ controller.abort(); clearTimeout(timer); body.replaceChildren(); }});
   body.innerHTML = `<style>
-    section{padding:16px;color:var(--text-primary);font-size:13px;overflow-wrap:anywhere} header{display:flex;align-items:center;justify-content:space-between;gap:8px}button{background:var(--hover-bg);border:0;border-radius:8px;padding:6px 10px;color:var(--accent-text);cursor:pointer;flex:none}img,iframe{width:100%;border:0;display:block;margin:12px 0}iframe{aspect-ratio:16/9}small,p{color:var(--text-secondary);line-height:1.6}article{padding:12px 0;border-top:1px solid var(--border-color,#8993a444)}article button{float:right}</style>
+    section{padding:16px;color:var(--text-primary);font-size:13px;overflow-wrap:anywhere} header{display:flex;align-items:center;justify-content:space-between;gap:8px}button{background:var(--hover-bg);border:0;border-radius:8px;padding:6px 10px;color:var(--accent-text);cursor:pointer;flex:none}img,iframe,video{width:100%;border:0;display:block;margin:12px 0}iframe{aspect-ratio:16/9}video{max-height:70dvh;border-radius:8px;background:#111}small,p{color:var(--text-secondary);line-height:1.6}article{padding:12px 0;border-top:1px solid var(--border-color,#8993a444)}article button{float:right}</style>
     <section><header><strong></strong><button>${t('刷新','Refresh')}</button></header><div></div><p role="status"></p><small></small><aside></aside></section>`;
   const node = tag=>body.querySelector(tag);
   const media = node('div');
+  // A finished film is fetched by the id of the render that made it; the panel
+  // never puts together a path of its own.
+  const film = id => {
+    const video=document.createElement('video');
+    video.controls=true;
+    video.src=api+'film?'+new URLSearchParams({sessionId,id});
+    return video;
+  };
   node('strong').textContent=t('等待创作','Waiting for work');
   node('button').onclick=()=>{refresh=true;};
   async function call(route, payload) {
@@ -48,17 +56,33 @@ function mountBody(body,ctx) {
       node('small').textContent=change ? `${change.actor} · ${change.undo?t('撤销设置','Reverted'):t('更改设置','Changed')} · ${change.fields.join(', ')}` : '';
       node('p').textContent=state.document?.dirty ? state.document.error || t('有未保存的修改','Unsaved changes') : '';
       const aside=node('aside');
-      aside.replaceChildren();
-      for (const run of runs.slice().reverse()) {
-        const row=document.createElement('article');
-        row.textContent=[run.kind,run.state,run.error || run.output || run.progress].filter(Boolean).join(' · ');
-        if (!run.finishedAt && run.cancellable && run.state==='running') {
-          const stop=document.createElement('button');
-          stop.textContent=t('停止','Stop');
-          stop.onclick=async()=>{try{await call('runs/cancel',{id:run.id});}catch(e){if(!signal.aborted) row.textContent=e.message;}};
-          row.prepend(stop);
+      // The finished film stays reachable after it has left the list of recent tasks.
+      const rows=runs.slice();
+      if (state.film && !rows.some(r=>r.id===state.film.id)) rows.push(state.film);
+      // Redrawn only when what it shows changed: a list replaced every second
+      // swallows a click that lands between two redraws.
+      const shape=JSON.stringify(rows.map(r=>[r.id,r.kind,r.state,r.error || r.progress || r.output,r.finishedAt,r.cancellable]));
+      if (shape!==listed) {
+        listed=shape;
+        aside.replaceChildren();
+        for (const run of rows.slice().reverse()) {
+          const row=document.createElement('article');
+          const file=run.output ? run.output.split(/[\\/]/).pop() : '';
+          row.textContent=[run.kind,run.state,run.error || run.progress || file].filter(Boolean).join(' · ');
+          if (run.kind==='remotion-render' && run.state==='completed' && run.id) {
+            const play=document.createElement('button');
+            play.textContent=t('播放','Play');
+            play.onclick=()=>{ node('strong').textContent=file; media.replaceChildren(film(run.id)); };
+            row.append(play);
+          }
+          if (!run.finishedAt && run.cancellable && run.state==='running') {
+            const stop=document.createElement('button');
+            stop.textContent=t('停止','Stop');
+            stop.onclick=async()=>{try{await call('runs/cancel',{id:run.id});}catch(e){if(!signal.aborted) row.textContent=e.message;}};
+            row.prepend(stop);
+          }
+          aside.append(row);
         }
-        aside.append(row);
       }
       if (work) {
         revision=state.revision;

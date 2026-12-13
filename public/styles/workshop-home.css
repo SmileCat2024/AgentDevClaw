@@ -13,6 +13,12 @@ dialog.cw-dialog[open] { margin:auto; width:min(540px,94vw); max-height:90dvh; o
 .cw-works button { display:flex; align-items:center; justify-content:space-between; padding:10px; width:100%; gap:12px; color:inherit; font:inherit; background:transparent; border:0; border-radius:8px; cursor:pointer; overflow-wrap:anywhere; text-align:left; }
 .cw-works button:hover { background:var(--hover-bg); }
 .cw-works small { flex:none; max-width:45%; }
+.cw-works figure { margin:0; display:grid; gap:10px; }
+.cw-works img, .cw-works video { display:block; max-width:100%; max-height:42dvh; margin:0 auto; border-radius:8px; background:var(--bg-secondary); }
+.cw-works audio { width:100%; }
+.cw-works figcaption { display:flex; align-items:center; justify-content:space-between; gap:12px; min-width:0; overflow-wrap:anywhere; }
+.cw-works figcaption small { text-align:right; }
+.cw-dialog.cw-viewing [data-up], .cw-dialog.cw-viewing [data-refresh], .cw-dialog:not(.cw-viewing) [data-back], .cw-dialog:not(.cw-viewing) [data-copy] { display:none; }
 .cw-dialog form, .cw-dialog label { display:grid; gap:12px; min-width:0; }
 .cw-dialog label { gap:4px; font-size:13px; }
 .cw-dialog header, .cw-dialog footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
