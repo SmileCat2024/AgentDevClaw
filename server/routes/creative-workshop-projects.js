@@ -3,8 +3,8 @@
  *
  * 工坊项目是会话组织的一层：对话可以直接归工作空间，也可以归用户显式创建的
  * 项目。项目只需命名——不绑定目录、不从路径推断归属、不生成默认项目
- * （ADR-0070 Q20）。因此本模块只有创建 / 列表 / 按稳定 ID 查询三个入口，
- * 不预埋改名、归档、删除、绑定目录的空壳（D2：形态未定时不预设机制）。
+ * （ADR-0070 Q20）。可选的 defaultDirectory 只给新会话提供默认值，不改变
+ * 既有会话的执行目录，也不授予引擎读写权限。
  *
  * 存储独立：工坊的项目只属于工坊，落在本工作空间自己的数据区
  * `workspaces/creative-workshop/projects.json`，与编程小助手的 PH 项目表
@@ -56,6 +56,7 @@ function normalizeCreativeWorkshopProjectRecord(raw) {
   const name = cleanSessionText(raw.name);
   if (!isValidCreativeWorkshopProjectId(id)) return null;
   if (!name) return null;
+  if (Object.hasOwn(raw, 'defaultDirectory') && !isAbsoluteDirectoryPath(raw.defaultDirectory)) return null;
   return {
     ...raw,
     id,
@@ -198,12 +199,15 @@ export async function createCreativeWorkshopProject({ name } = {}) {
  * 供后续票据（对话归属工坊项目）解析归属使用。
  */
 export async function getCreativeWorkshopProject(projectId) {
+  return findProject(await listCreativeWorkshopProjects(), projectId);
+}
+
+function findProject(projects, projectId) {
   if (!isValidCreativeWorkshopProjectId(projectId)) {
     const error = new Error(`Invalid projectId: ${projectId}`);
     error.statusCode = 400;
     throw error;
   }
-  const projects = await listCreativeWorkshopProjects();
   const project = projects.find((item) => item.id === projectId) || null;
   if (!project) {
     const error = new Error(`Unknown creative workshop project: ${projectId}`);
@@ -211,6 +215,30 @@ export async function getCreativeWorkshopProject(projectId) {
     throw error;
   }
   return project;
+}
+
+function isAbsoluteDirectoryPath(value) {
+  return typeof value === 'string' && path.isAbsolute(value) && !value.includes('\0');
+}
+
+// null 明确撤销覆盖。遗漏字段、无效路径均不能清掉既有设置。
+export async function setCreativeWorkshopProjectDirectory(projectId, defaultDirectory) {
+  return withStoreWriteLock(async () => {
+    const store = await readCreativeWorkshopProjectStore();
+    const project = findProject(store.projects, projectId);
+    if (defaultDirectory === null) {
+      delete project.defaultDirectory;
+    } else {
+      const directory = cleanSessionText(defaultDirectory);
+      if (!isAbsoluteDirectoryPath(directory) || !(await fs.stat(directory).catch(() => null))?.isDirectory()) {
+        throw Object.assign(new Error('请选择存在且可访问的绝对目录。'), { statusCode: 400 });
+      }
+      project.defaultDirectory = directory;
+    }
+    project.updatedAt = new Date().toISOString();
+    await writeCreativeWorkshopProjectStore(store);
+    return project;
+  });
 }
 
 // ── Routes ───────────────────────────────────────────────────────────────────
@@ -237,6 +265,15 @@ export function setupCreativeWorkshopProjectRoutes(app, express) {
         throw error;
       }
       res.json({ ok: true, project: await getCreativeWorkshopProject(projectId) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/protoclaw/creative_workshop/project_directory', express.json(), async (req, res, next) => {
+    try {
+      const project = await setCreativeWorkshopProjectDirectory(req.body?.projectId, req.body?.defaultDirectory);
+      res.json({ ok: true, project });
     } catch (error) {
       next(error);
     }

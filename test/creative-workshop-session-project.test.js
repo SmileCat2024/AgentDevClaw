@@ -46,6 +46,7 @@ const { readWorkspaceState, writeWorkspaceState } = await import('../server/rout
 const { readSessionIndex, closeAllSessionDbs } = await import('../server/shared/session-access.js');
 const {
   createCreativeWorkshopProject,
+  setCreativeWorkshopProjectDirectory,
   getCreativeWorkshopProject,
   getCreativeWorkshopProjectStorePath,
 } = await import('../server/routes/creative-workshop-projects.js');
@@ -185,6 +186,30 @@ describe('creative-workshop: 归属与工作目录解耦', () => {
       assert.equal(index.sessions.find((s) => s.id === sessionId).openDirectory, sharedDir,
         '同一目录共享磁盘位置，不合并归属');
     }
+  });
+
+  test('项目默认目录只影响新对话，另选不回写，撤销后恢复工坊默认', async () => {
+    const root = makeExternalDir('cw-root-');
+    const selected = makeExternalDir('cw-selected-');
+    const other = makeExternalDir('cw-other-');
+    await writeWorkspaceState(AGENT_ID, { forms: { 'startup-form': { work_dir: root } } });
+    const { id } = await createProject('独立目录');
+    const sibling = await createProject('沿用工坊');
+    const create = (options = {}) => helpers.createPrebuiltSession(AGENT_ID, {
+      returnSummary: false, workshopProjectId: id, ...options,
+    });
+    await setCreativeWorkshopProjectDirectory(id, selected);
+    assert.equal((await create({ openDirectory: other })).openDirectory, other);
+    const original = await create();
+    assert.equal(original.openDirectory, selected);
+    assert.equal((await create({ workshopProjectId: sibling.id })).openDirectory, root);
+    await setCreativeWorkshopProjectDirectory(id, null);
+    assert.equal((await create()).openDirectory, root);
+    assert.equal((await create({ sourceSessionId: original.id })).openDirectory, selected);
+    assert.equal((await readIndexedSessionCold(original.id)).openDirectory, selected);
+    await setCreativeWorkshopProjectDirectory(id, selected);
+    rmSync(selected, { recursive: true });
+    await assert.rejects(create(), { statusCode: 400 });
   });
 
   test('同一项目可在不同目录工作', async () => {

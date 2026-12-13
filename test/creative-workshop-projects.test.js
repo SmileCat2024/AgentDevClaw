@@ -398,7 +398,7 @@ describe('creative-workshop projects: 路由注册', () => {
     return res;
   }
 
-  test('三个端点挂在 /protoclaw/creative_workshop/*，写入口带 json 解析', () => {
+  test('项目读写端点挂在 /protoclaw/creative_workshop/*，写入口带 json 解析', () => {
     const { app, express, routes } = createFakeApp();
     setupCreativeWorkshopProjectRoutes(app, express);
 
@@ -408,11 +408,32 @@ describe('creative-workshop projects: 路由注册', () => {
         'get /protoclaw/creative_workshop/project',
         'get /protoclaw/creative_workshop/projects',
         'post /protoclaw/creative_workshop/project_create',
+        'post /protoclaw/creative_workshop/project_directory',
       ],
     );
-    const create = routes.find((route) => route.method === 'post');
-    assert.equal(create.handlers.length, 2, '创建端点先过 express.json()');
-    assert.deepEqual(create.handlers[0], { jsonParser: true });
+    for (const route of routes.filter((item) => item.method === 'post')) {
+      assert.deepEqual(route.handlers[0], { jsonParser: true });
+    }
+  });
+
+  test('项目目录写入后可读，非法修改保留原值，只有 null 撤销覆盖', async () => {
+    resetStore();
+    const { app, express, routes } = createFakeApp();
+    setupCreativeWorkshopProjectRoutes(app, express);
+    const { id } = await createCreativeWorkshopProject({ name: '测试目录' });
+    const update = handlerOf(routes, 'post', '/protoclaw/creative_workshop/project_directory');
+    const set = async (defaultDirectory) => {
+      const res = createFakeRes();
+      await update({ body: { projectId: id, defaultDirectory } }, res, (error) => { throw error; });
+      return res.body.project;
+    };
+    assert.equal((await set(DATA_ROOT)).defaultDirectory, DATA_ROOT);
+    for (const invalid of [undefined, '', 'relative', STORE_PATH, join(DATA_ROOT, 'missing')]) {
+      await assert.rejects(set(invalid), { statusCode: 400 });
+    }
+    assert.equal((await getCreativeWorkshopProject(id)).defaultDirectory, DATA_ROOT);
+    await set(null);
+    assert.equal((await getCreativeWorkshopProject(id)).defaultDirectory, undefined);
   });
 
   test('创建 → 列表 → 按 ID 查询：HTTP 面与存储面一致', async () => {

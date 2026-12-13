@@ -488,9 +488,8 @@ async function createPrebuiltSession(agentId, options = {}) {
   // 显式归属必须能在工坊项目表里解析（非法 ID 400 / 未知 404 / 表损坏 500，
   // 语义由 getCreativeWorkshopProject 决定）；派生继承的值创建时已验证过，
   // 不在每次派生时重查。
-  if (requestedWorkshopProjectId) {
-    await getCreativeWorkshopProject(nextWorkshopProjectId);
-  }
+  const workshopProject = requestedWorkshopProjectId
+    ? await getCreativeWorkshopProject(nextWorkshopProjectId) : null;
   // 项目会话的运行/记录目录来自项目表当前记录；显式项目身份无效或未知直接
   // 报错（400/404/500 由 getPhProject 语义决定），不退回目录路径。
   const requestedDirectory = cleanSessionText(options.openDirectory);
@@ -544,6 +543,7 @@ async function createPrebuiltSession(agentId, options = {}) {
   const nextOpenDirectory = phDirectory ?? await normalizePathCasing(
     usesAssemblyDirectory ? nextAssemblyEnvDir
       : requestedDirectory || cleanSessionText(sourceSession?.openDirectory)
+        || (!sourceSession && workshopProject?.defaultDirectory)
         || declaredSessionDirectory
         || (normalizedAgentId === 'agent-studio' || sessionDirectoryPolicy ? '' : cleanSessionText(currentState?.openDirectory)),
   );
