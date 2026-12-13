@@ -112,6 +112,36 @@ test('项目未就绪不提交，重新进入时丢弃旧目录选择器的迟�
   });
 });
 
+test('项目只需命名；保存目录失败不丢选择，清除后回到工坊默认', async () => {
+  const agent = { id: metadata.id, workspace_state: { forms: { 'startup-form': { work_dir: '/base' } } } };
+  const writes = [];
+  await withP2EsmCase({ globals: {
+    getCurrentAgentRecord: () => agent, renderCurrentMainView() {},
+    fetch: async (url, init) => {
+      if (!init) return { ok: true, json: async () => ({ projects: [] }) };
+      const body = JSON.parse(init.body);
+      writes.push(body);
+      if (writes.length === 2) return { ok: false, json: async () => ({ error: 'disk full' }) };
+      return { ok: true, json: async () => ({ ok: true, project: { id: 'a', name: '动画', defaultDirectory: body.defaultDirectory } }) };
+    },
+  } }, async c => {
+    const { saveWorkshopProject, workshopDirectory, pickWorkshopDirectory } = await c.load('public/src/modules/workshop-project-options.js');
+    const registry = await c.load('public/src/modules/workspace-form-providers.js');
+    await registry.refreshWorkspaceFormProvider(field.optionsProvider);
+    await saveWorkshopProject('create', '动画');
+    assert.deepEqual(writes[0], { name: '动画' });
+    assert.equal(registry.decorateWorkspaceSubmitAction(agent, form.submitAction).workshopProjectId, 'a');
+    await pickWorkshopDirectory(async () => ({ path: '/chosen' }));
+    await assert.rejects(saveWorkshopProject('set', '/chosen'), /disk full/);
+    assert.equal(workshopDirectory(agent).directory, '/chosen');
+    await saveWorkshopProject('set', '/chosen');
+    assert.deepEqual(writes[2], { projectId: 'a', defaultDirectory: '/chosen' });
+    await saveWorkshopProject('clear', null);
+    assert.deepEqual(writes[3], { projectId: 'a', defaultDirectory: null });
+    assert.equal(workshopDirectory(agent).directory, '/base');
+  });
+});
+
 test('请求层原样传递显式归属，由服务端拒绝跨空间请求；直属省略', async () => {
   const bodies = [];
   const api = createWorkspaceSessionRequest({ fetch: async (_url, options) => {

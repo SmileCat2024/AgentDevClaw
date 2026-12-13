@@ -75,7 +75,7 @@ import {
   closeRepositoryPackageDetails,
 } from './debug-overview.js';
 import { localizeWorkspaceValue } from './format-utils.js';
-import { workshopDirectory } from './workshop-project-options.js';
+import { saveWorkshopProject, workshopDirectory } from './workshop-project-options.js';
 import {
   getWorkspaceFormProviderState,
   getWorkspaceFormProviderSelection,
@@ -301,6 +301,38 @@ function renderWorkspaceField(agent, field, draft, formId) {
   ].join('');
 }
 
+function renderWorkshopProjectActions(agent) {
+  const zh = getCurrentLanguage() === 'zh';
+  const key = 'creative-workshop-projects';
+  const state = getWorkspaceFormProviderState(key);
+  if (state?.status !== 'ready') return '';
+  const project = state.options.find(item => item.value === getWorkspaceFormProviderSelection(key, agent.id));
+  const { directory } = workshopDirectory(agent);
+  const button = (op, label) => `<button type="button" class="workspace-action" data-action="wsBlocks.workshopProject" data-op="${op}">${label}</button>`;
+  return '<div class="workspace-actions">' + button('create', zh ? '新建项目' : 'New project') +
+    (project && directory && directory !== project.directory ? button('set', zh ? '设为项目默认目录' : 'Set as project default') : '') +
+    (project?.directory ? button('clear', zh ? '清除项目默认目录' : 'Clear project default') : '') + '</div>';
+}
+
+async function changeWorkshopProject(el) {
+  const agent = window.getCurrentAgentRecord();
+  if (agent?.id !== 'creative-workshop') return;
+  const op = el.dataset.op;
+  const value = op === 'create' ? window.prompt(getCurrentLanguage() === 'zh' ? '项目名称' : 'Project name')?.trim()
+    : op === 'set' ? workshopDirectory(agent).directory : null;
+  if (!value && op !== 'clear') return;
+  const form = el.closest('.workspace-form');
+  const controls = [...form.querySelectorAll('button:enabled, select:enabled')];
+  controls.forEach(control => { control.disabled = true; });
+  try {
+    await saveWorkshopProject(op, value);
+  } catch (error) {
+    window.alert(error.message);
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+  }
+}
+
 function renderWorkspaceForm(agent, block) {
   const title = localizeWorkspaceValue(block.title, window.t('workspace_tab_form'));
   const desc = localizeWorkspaceValue(block.description, '');
@@ -324,6 +356,7 @@ function renderWorkspaceForm(agent, block) {
     '</div>',
     workshop ? '<div class="workspace-form" data-controlled-form>' : '<div class="workspace-form">',
     fields.map((field) => renderWorkspaceField(agent, field, draft, formId)).join(''),
+    workshop ? renderWorkshopProjectActions(agent) : '',
     '<div class="workspace-form-actions' + (backAction ? ' spread' : '') + '">',
     backAction ? '<div>' + backAction + '</div>' : '',
     '<div class="workspace-actions">',
@@ -943,6 +976,7 @@ window.ClawFW.actions.registerMany({
     }
     updateWorkspaceFormDraft(el.dataset.formId, el.dataset.fieldName, el.value);
   },
+  'wsBlocks.workshopProject': changeWorkshopProject,
   'wsBlocks.retryFormOptions': (el) => refreshWorkspaceFormProvider(el.dataset.providerKey),
   'wsBlocks.chooseDirectory': (el) => chooseWorkspaceDirectory(el.dataset.formId, el.dataset.fieldName),
   'wsBlocks.saveForm': (el) => saveWorkspaceForm(el.dataset.workspaceFormId, el.dataset.workspaceSubmitAction),
