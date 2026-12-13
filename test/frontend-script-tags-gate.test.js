@@ -81,7 +81,10 @@ const MODULE_ENTRIES = [
 // 语法。P2 消费方批次收口在 p2-entry.js（原 69 条 classic 标签删于此）。
 // P4 T5 收尾：p2-entry / p4-entry 已合并进 kernel-entry，本清单清空。
 // 若将来再拆出整批入口文件，在这里登记（门禁会核对「被某个入口 import」且「确实是 ESM」）。
-const MODULE_ENTRY_IMPORTS = [];
+const MODULE_ENTRY_IMPORTS = [
+  './src/modules/workshop-project-options.js',
+  './src/modules/workspace-form-providers.js',
+];
 
 function scriptSources(html) {
   return [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/g)].map((m) => m[1]);

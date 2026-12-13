@@ -1307,7 +1307,8 @@ function isEditingWorkspaceForm() {
   if (!(active instanceof Element)) {
     return false;
   }
-  return Boolean(active.closest('.workspace-form') || active.closest('.project-docset-requirement-form'));
+  // 仅由受控选择项组成的表单可从状态还原；焦点不应阻止联动字段刷新。
+  return Boolean(active.closest('.workspace-form:not([data-controlled-form])') || active.closest('.project-docset-requirement-form'));
 }
 
 /** 快记输入框（app-chat-input block）挂主内容列底部槽位（#app-chat-input-slot，

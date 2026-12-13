@@ -80,6 +80,7 @@ import {
   updateAgentWorkspaceState,
 } from './project-data.js';
 import { invoke } from './transport.js';
+import { pickWorkshopDirectory, workshopDirectory } from './workshop-project-options.js';
 
 // ── 幂等键（ADR-0011）：写类提交统一携带（本地忽略、远程强制）───────────
 function newIdempotencyKey() {
@@ -1001,6 +1002,10 @@ async function chooseWorkspaceDirectory(formId, fieldName) {
   const agent = window.getCurrentAgentRecord();
   if (!agent?.id) return;
   try {
+    if (agent.id === 'creative-workshop' && formId === 'startup-form') {
+      await pickWorkshopDirectory(invoke);
+      return;
+    }
     const useExistingDirectory = agent.id === 'programming-helper';
     const selected = await invoke(useExistingDirectory ? 'select_directory' : 'select_empty_directory');
     if (selected?.cancelled || !selected?.path) {
@@ -1024,6 +1029,22 @@ async function saveWorkspaceForm(formId, rawAction) {
   const agent = window.getCurrentAgentRecord();
   if (!agent?.id) return;
   const draft = getWorkspaceFormDraft(agent);
+  if (agent.id === 'creative-workshop' && formId === 'startup-form' && rawAction) {
+    const { directory, firstChoice } = workshopDirectory(agent);
+    if (!directory) return window.alert(getCurrentLanguage() === 'zh' ? '请先选择创作目录。' : 'Choose a working directory first.');
+    const action = typeof rawAction === 'string' ? JSON.parse(rawAction) : rawAction;
+    if (firstChoice) {
+      const forms = getAgentWorkspaceState(agent).forms || {};
+      try {
+        await persistWorkspaceState(agent, { ...forms, [formId]: { ...forms[formId], work_dir: directory } });
+      } catch (error) {
+        window.alert(error.message);
+        return;
+      }
+      if (window.getCurrentAgentRecord()?.id !== agent.id) return;
+    }
+    return window.runWorkspaceAction({ ...action, openDirectory: directory });
+  }
   let openDirectoryOverride = null;
   if (agent.id === 'feature-creator' && formId === 'startup-form') {
     const startupDraft = normalizeWorkspaceStartupDraft(agent, draft[formId] || {});

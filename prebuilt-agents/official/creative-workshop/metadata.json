@@ -122,9 +122,28 @@
             }
           },
           "submitAction": {
-            "type": "create_session"
+            "type": "create_session",
+            "formId": "startup-form"
           },
           "fields": [
+            {
+              "name": "workshop_project",
+              "label": {
+                "zh": "项目归属",
+                "en": "Project"
+              },
+              "type": "select",
+              "optionsProvider": "creative-workshop-projects",
+              "options": [
+                {
+                  "value": "",
+                  "label": {
+                    "zh": "直属工坊",
+                    "en": "Workspace"
+                  }
+                }
+              ]
+            },
             {
               "name": "work_dir",
               "label": {

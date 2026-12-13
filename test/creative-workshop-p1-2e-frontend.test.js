@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { withP2EsmCase } from './helpers/p2-esm-case.js';
+import { createWorkspaceSessionRequest } from '../public/src/modules/workspace-entry.js';
+
+const metaPath = new URL('../prebuilt-agents/official/creative-workshop/metadata.json', import.meta.url);
+const metadata = JSON.parse(await readFile(metaPath, 'utf8'));
+const form = metadata.ui.home.blocks.find(block => block.id === 'startup-form');
+const field = form.fields.find(item => item.name === 'workshop_project');
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('工坊新建表单声明直属默认值、动态项目字段与双语文案', () => {
+  assert.equal(form.submitAction.type, 'create_session');
+  assert.equal(field.type, 'select');
+  assert.equal(field.optionsProvider, 'creative-workshop-projects');
+  assert.equal(field.options[0].value, '');
+  assert.deepEqual(field.label, { zh: '项目归属', en: 'Project' });
+  assert.deepEqual(field.options[0].label, { zh: '直属工坊', en: 'Workspace' });
+});
+
+test('项目列表请求异步完成后更新选项；旧响应不覆盖较新的工作空间结果', async () => {
+  const first = deferred();
+  const requests = [];
+  const second = deferred();
+  await withP2EsmCase({ globals: {
+    fetch: (url) => {
+      requests.push(url);
+      return requests.length === 1 ? first.promise : second.promise;
+    },
+    console,
+    renderCurrentMainView() {},
+  } }, async (c) => {
+    const module = await c.load('public/src/modules/workshop-project-options.js');
+    const registry = await c.load('public/src/modules/workspace-form-providers.js');
+    const provider = registry.getWorkspaceFormProvider('creative-workshop-projects');
+    assert.ok(provider);
+    const oldRequest = provider.refresh();
+    assert.equal(requests[0], '/protoclaw/creative_workshop/projects');
+    provider.setSelection('creative-workshop', 'cwp_aaaaaaaaaaaa');
+    const nextRequest = provider.refresh();
+    assert.equal(requests.length, 2, '刷新时发起新请求，旧响应不应占用新代次');
+    second.resolve({ ok: true, json: async () => ({ projects: [{ id: 'cwp_aaaaaaaaaaaa', name: 'Newest' }] }) });
+    await nextRequest;
+    first.resolve({ ok: true, json: async () => ({ projects: [{ id: 'cwp_aaaaaaaaaaaa', name: 'Stale' }] }) });
+    await oldRequest;
+    assert.equal(provider.state().options[0].label, 'Newest');
+    assert.equal(provider.getSelection('creative-workshop'), 'cwp_aaaaaaaaaaaa');
+    assert.equal(typeof module, 'object');
+    const agent = { id: metadata.id };
+    const action = registry.decorateWorkspaceSubmitAction(agent, form.submitAction);
+    assert.equal(action.workshopProjectId, 'cwp_aaaaaaaaaaaa');
+    registry.notifyWorkspaceSessionCreated(agent, action);
+    assert.equal(registry.decorateWorkspaceSubmitAction(agent, form.submitAction).workshopProjectId, undefined);
+  });
+});
+
+test('工坊默认、项目覆盖和单次另选目录分离；成功创建后清空本次选择', async () => {
+  const agent = { id: metadata.id, workspace_state: { forms: { 'startup-form': { work_dir: '/base' } } } };
+  await withP2EsmCase({ globals: {
+    getCurrentAgentRecord: () => agent, renderCurrentMainView() {},
+    document: { querySelector: () => null },
+    fetch: async () => ({ ok: true, json: async () => ({ projects: [{ id: 'a', name: 'A', defaultDirectory: '/project' }] }) }),
+  } }, async (c) => {
+    const { workshopDirectory, pickWorkshopDirectory } = await c.load('public/src/modules/workshop-project-options.js');
+    const registry = await c.load('public/src/modules/workspace-form-providers.js');
+    const provider = registry.getWorkspaceFormProvider(field.optionsProvider);
+    await provider.refresh();
+    assert.equal(workshopDirectory(agent).directory, '/base');
+    provider.setSelection(agent.id, 'a');
+    assert.equal(workshopDirectory(agent).directory, '/project');
+    await pickWorkshopDirectory(async command => {
+      assert.equal(command, 'select_directory');
+      return { path: '/once' };
+    });
+    assert.deepEqual(workshopDirectory(agent), { directory: '/once', firstChoice: false });
+    registry.notifyWorkspaceSessionCreated(agent, form.submitAction);
+    assert.equal(workshopDirectory(agent).directory, '/base');
+    assert.equal(workshopDirectory({ id: agent.id }).firstChoice, true);
+  });
+});
+
+test('项目未就绪不提交，重新进入时丢弃旧目录选择器的迟到结果', async () => {
+  const agent = { id: metadata.id, workspace_state: { forms: { 'startup-form': { work_dir: '/base' } } } };
+  const picker = deferred();
+  let ok = false;
+  await withP2EsmCase({ globals: {
+    getCurrentAgentRecord: () => agent, renderCurrentMainView() {},
+    fetch: async () => ({ ok, json: async () => ({ projects: [] }) }),
+  } }, async c => {
+    const { workshopDirectory, pickWorkshopDirectory } = await c.load('public/src/modules/workshop-project-options.js');
+    const registry = await c.load('public/src/modules/workspace-form-providers.js');
+    const provider = registry.getWorkspaceFormProvider(field.optionsProvider);
+    const loading = provider.refresh();
+    assert.equal(workshopDirectory(agent).directory, '');
+    await loading;
+    assert.equal(provider.state().status, 'failed');
+    assert.equal(workshopDirectory(agent).directory, '');
+    ok = true;
+    await provider.refresh();
+    const pending = pickWorkshopDirectory(() => picker.promise);
+    registry.notifyWorkspaceFormEntered(agent, form.id);
+    picker.resolve({ path: '/late' });
+    await pending;
+    await provider.refresh();
+    assert.equal(workshopDirectory(agent).directory, '/base');
+  });
+});
+
+test('请求层原样传递显式归属，由服务端拒绝跨空间请求；直属省略', async () => {
+  const bodies = [];
+  const api = createWorkspaceSessionRequest({ fetch: async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ session: { id: 's' } }) };
+  } });
+  await api.openPrebuiltWorkspaceSession('creative-workshop', { type: 'create_session', workshopProjectId: 'cwp_aaaaaaaaaaaa' });
+  await api.openPrebuiltWorkspaceSession('creative-workshop', { type: 'create_session' });
+  await api.openPrebuiltWorkspaceSession('other-workspace', { type: 'create_session', workshopProjectId: 'cwp_aaaaaaaaaaaa' });
+  assert.equal(bodies[0].workshopProjectId, 'cwp_aaaaaaaaaaaa');
+  assert.equal(Object.hasOwn(bodies[1], 'workshopProjectId'), false);
+  assert.equal(bodies[2].workshopProjectId, 'cwp_aaaaaaaaaaaa');
+});
