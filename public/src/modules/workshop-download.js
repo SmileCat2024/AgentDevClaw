@@ -18,7 +18,7 @@ export function showWorkshopDownload() {
   dialog.className = 'feature-detail-window cw-dialog cw-download';
   dialog.setAttribute('aria-labelledby', 'cw-download-title');
   dialog.innerHTML = `<header class="cw-dl-head"><div><strong id="cw-download-title">${text('下载创作引擎', 'Download engines')}</strong>
-      <small>${text('引擎由工坊下载和保管，每个只下载一次，所有项目共用。没准备的，用到时工坊会自动下载；也可以在这里先准备好。下载后不需要再配置。', 'The workshop downloads and keeps each engine once, for every project. A missing one is downloaded when it is first needed; you can also get it ready here. Nothing to set up afterwards.')}</small></div>
+      <small>${text('引擎由工坊下载和保管，每个只下载一次，所有项目共用。还没准备的，对话里第一次用到时会自动装好；也可以在这里先准备好。装好后不需要再配置。', 'The workshop downloads and keeps each engine once, for every project. A missing one is installed when it is first needed in a conversation; you can also get it ready here. Nothing to set up afterwards.')}</small></div>
       <button type="button" class="feature-detail-close" aria-label="${text('关闭', 'Close')}"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.5"/></svg></button></header>
     <div class="ph-mc-list">
       <div class="ph-mc-row" data-engine="photo"><div class="ph-mc-role"><div class="ph-mc-role-name">PhotoCraft</div><div class="ph-mc-role-desc" data-note></div></div><div class="ph-mc-control" data-side></div></div>

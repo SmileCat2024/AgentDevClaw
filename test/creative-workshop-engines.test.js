@@ -86,23 +86,39 @@ test('Agent 读设置时同时看到两台引擎是否就绪，读的时候不�
   assert.deepEqual((await read()).result.engines, { photo: true, browser: true });
 });
 
-test('工具需要 PhotoCraft 而它缺失：当场准备并记为这个对话的任务；目录未授权时先说授权，不下载', async t => {
-  const prepared = [], executed = [];
+test('工具需要 PhotoCraft 而它缺失：只说明缺什么，不替 Agent 装；Agent 调 workshop_prepare 才装，装完重试即可', async t => {
+  const installed = [], executed = [];
   const program = { file: 'engines/photocraft-cli.exe' };
   const origin = await listen(t, {
-    installer: { discover: async () => prepared.length ? program : null, prepare: async input => { prepared.push(input); return program; } },
+    installer: { discover: async () => installed.length ? program : null, prepare: async () => { installed.push('photo'); return program; } },
     photos: { list: () => [], execute: async (sessionId, cwd, op, input, connection) => { executed.push({ op, file: connection?.file }); return {}; } },
   });
   // The Agent calls with the internal token, as every tool call does.
-  const call = op => fetch(`${origin}/engine`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.PROTOCLAW_INTERNAL_TOKEN}` },
-    body: JSON.stringify({ sessionId: 's2', engine: 'photo', op, input: {} }) }).then(r => r.json());
-  // The grant is the one thing only the person can give: it comes first, nothing is downloaded before it.
-  assert.match((await call('new')).error, /授权/);
-  assert.deepEqual([prepared, executed], [[], []]);
+  const call = (engine, op, input) => fetch(`${origin}/engine`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.PROTOCLAW_INTERNAL_TOKEN}` },
+    body: JSON.stringify({ sessionId: 's2', engine, op, input }) }).then(r => r.json());
+  assert.match((await call('photo', 'new', {})).error, /PhotoCraft 还没装.*workshop_prepare/);
+  assert.deepEqual([installed, executed], [[], []], '一个做图的工具不替 Agent 装任何东西');
   const grant = await fetch(`${origin}/photo_authorize`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workshop-Consent': 'photo-read-write' }, body: JSON.stringify({ path: cwd }) });
   assert.equal(grant.status, 200);
-  const created = await call('new');
-  assert.deepEqual([created.ok, prepared, executed], [true, [{ sessionId: 's2' }], [{ op: 'new', file: program.file }]], '没有人去点下载，工具自己把程序准备好了');
-  await call('view');
-  assert.equal(prepared.length, 1, '只准备一次');
+  assert.equal((await call('photo', 'new', {})).ok, false, '装之前仍然做不了');
+  assert.deepEqual([(await call('workshop', 'prepare', { engine: 'photo' })).result, installed], [program, ['photo']]);
+  const created = await call('photo', 'new', {});
+  assert.deepEqual([created.ok, executed], [true, [{ op: 'new', file: program.file }]], '装完直接重试，不需要任何配置');
+  await call('photo', 'view', {});
+  assert.equal(installed.length, 1, '只装一次');
+});
+
+test('workshop_prepare 装渲染浏览器：用工坊自己的 Remotion 命令行，记在工坊名下；engine 填别的直接说明', async t => {
+  const prepared = [];
+  let ready = false;
+  const origin = await listen(t, {
+    browsers: { discover: async () => ready ? 'engines/chrome.exe' : null, prepare: async input => { prepared.push(input); ready = true; return 'engines/chrome.exe'; } },
+    tools: { ensure: async () => 'engines/remotion-cli.js' },
+  });
+  const call = input => fetch(`${origin}/engine`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.PROTOCLAW_INTERNAL_TOKEN}` },
+    body: JSON.stringify({ sessionId: 's3', engine: 'workshop', op: 'prepare', input }) }).then(r => r.json());
+  assert.deepEqual([await call({ engine: 'other' }), prepared], [{ ok: false, error: 'engine 应填 photo 或 browser' }, []]);
+  assert.deepEqual([(await call({ engine: 'browser' })).result, prepared, (await (await fetch(`${origin}/engines`)).json()).browser],
+    [{ file: 'engines/chrome.exe' }, [{ cli: 'engines/remotion-cli.js', sessionId: 'creative-workshop' }], 'engines/chrome.exe']);
+  assert.deepEqual([(await call({ engine: 'browser' })).result, prepared.length], [{ file: 'engines/chrome.exe' }, 1], '已经有了就不再下载');
 });

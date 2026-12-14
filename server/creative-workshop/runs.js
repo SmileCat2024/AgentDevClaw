@@ -23,10 +23,7 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
     entry.stop();
     return { ...entry.info };
   }
-  // `before` is a prerequisite the caller owns (e.g. a shared download): the
-  // task is registered and cancellable at once, but the engine starts only once
-  // it resolves. `args` may then be a function of the resolved value.
-  function start({ kind, sessionId, cwd, file, args = [], before, waiting, onLine, onReady, verify, env = {}, cancellable = true }) {
+  function start({ kind, sessionId, cwd, file, args = [], onLine, onReady, verify, env = {}, cancellable = true }) {
     if (closing) throw new Error('Workshop shutting down');
     if (!sessionId || !kind || !cwd || !file) throw new Error('Missing workshop launch parameters');
     const info = { id: randomUUID(), kind, sessionId, cancellable, state: 'starting', startedAt: Date.now() };
@@ -46,10 +43,6 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
       if (!ready || cancelled || exiting) throw new Error('Engine not running');
       child.stdin.write(JSON.stringify(message) + '\n');
     }
-    // A prerequisite may settle before the gate is ready — a download that fails
-    // at once. Its outcome is taken from the start, so a fast failure is never an
-    // unhandled rejection; it is applied once the task is ready to launch.
-    const prerequisite = before && before.then(value => ({ ok: true, value }), error => ({ ok: false, error }));
     function launch(value) {
       if (cancelled || exiting) return;
       info.state = 'running';
@@ -64,11 +57,7 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
         if (line !== 'ready') return;
         ready = true;
         if (cancelled) return owner.stop();
-        if (!prerequisite) return launch();
-        if (waiting) info.progress = waiting;
-        prerequisite.then(outcome => { if (!outcome.ok) throw outcome.error; return outcome.value; })
-          .then(launch, e => { if (!cancelled) { error = e?.message || String(e); stop(); } });
-        return;
+        return launch();
       }
       if (!cancelled) {
         try {

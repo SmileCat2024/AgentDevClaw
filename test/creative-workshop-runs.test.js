@@ -32,38 +32,6 @@ test('重复使用进程号不会让旧任务取消新任务；握手前取消�
   assert.throws(() => runs.start(spec));
 });
 
-test('带前置步骤的任务：先登记可取消，前置完成才启动；等待中取消不启动，前置失败带原因', async t => {
-  const sent = [];
-  const runs = createWorkshopRuns({ spawn: (_, opts) => {
-    const child = Object.assign(new EventEmitter(), { pid: 0, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-    child.stdin.on('data', chunk => sent.push(JSON.parse(String(chunk))));
-    opts.getProcessTracker()({ stop() { queueMicrotask(() => child.emit('close', 1)); }, hasExited: () => true });
-    queueMicrotask(() => child.stdout.write('ready\n'));
-    return child;
-  } });
-  t.after(() => runs.shutdown());
-  const tick = () => new Promise(resolve => setImmediate(resolve));
-  const browser = Promise.withResolvers();
-  const waiting = runs.start({ ...spec, before: browser.promise, waiting: '等待渲染浏览器下载', args: path => ['--browser-executable=' + path] });
-  const cancelled = runs.start({ ...spec, before: browser.promise, args: ['never sent'] });
-  await tick();
-  assert.deepEqual(sent, [], '前置未完成时不启动引擎');
-  const [view] = runs.list();
-  assert.ok(view.state === 'starting' && view.progress === '等待渲染浏览器下载', JSON.stringify(view));
-  assert.equal(runs.cancel(cancelled.id).state, 'stopping');
-  browser.resolve('/hosted/chrome.exe');
-  await tick();
-  assert.deepEqual(sent, [{ file: process.execPath, args: ['--browser-executable=/hosted/chrome.exe'] }], '启动参数取前置的结果，被取消的任务不启动');
-  runs.cancel(waiting.id);
-  assert.deepEqual((await Promise.all([waiting.done, cancelled.done])).map(r => r.state), ['cancelled', 'cancelled']);
-  const broken = Promise.withResolvers();
-  const task = runs.start({ ...spec, before: broken.promise, args: ['never sent'] });
-  await tick();
-  broken.reject(new Error('渲染浏览器下载失败'));
-  const result = await task.done;
-  assert.deepEqual([result.state, result.error, sent.length], ['failed', '渲染浏览器下载失败', 1]);
-});
-
 test('真实进程：只停目标，保留另一任务和外部进程，收尾时可查询', { timeout: 9000 }, async t => {
   const runs = createWorkshopRuns();
   const external = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true });

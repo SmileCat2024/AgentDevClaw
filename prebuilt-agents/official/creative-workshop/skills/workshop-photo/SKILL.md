@@ -6,7 +6,7 @@ description: 用 PhotoCraft 制作或修改分层海报、插图和图片，检�
 ## 先认准作品
 
 - 新作以最终输出像素确定画布。例：photo_new({"name":"poster.pcraft","width":1200,"height":800})。已有工程用 photo_open，默认另存工作稿；只有用户明确要改原件才传 inPlace。继续改稿先 photo_inspect，看清文档、活动层和选区，别重建。接续后若没有活动文档，核实最近保存的文件再打开。
-- 缺授权时请用户在所属项目的项目页点目录按钮，选「授权 PhotoCraft 读写此目录」。不要自行写授权记录、改连接或换另一套引擎。PhotoCraft 本身缺了会自动下载，第一次调用多等一两分钟属正常。
+- 缺授权时请用户在所属项目的项目页点目录按钮，选「授权 PhotoCraft 读写此目录」。不要自行写授权记录、改连接或换另一套引擎。PhotoCraft 缺了就调 workshop_prepare（engine 填 photo）装上再重试。装不上时按错误里的提示用命令行从官方发布页下载，解压后用 workshop_configure 填上 photocraft-cli.exe 的路径；或请用户在工坊首页点「下载」。
 
 ## 从构图到改稿
 

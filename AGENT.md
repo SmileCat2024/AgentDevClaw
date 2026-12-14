@@ -167,7 +167,7 @@ dev agent 注入技能：`agent-studio-workflow`（权威工作流）+ `agentdev
 - **分工**：对话里的 Agent 只向 Claw 服务的工坊接口发请求（[server/creative-workshop/](server/creative-workshop/)），引擎进程由 Claw 服务启动和持有，对话退出后已受理的渲染照常进行。外部引擎的代码不进仓库。
 - **托管**：PhotoCraft 程序、Remotion 渲染浏览器、npm 缓存放数据目录 `workspaces/creative-workshop/engines/`；设置里填了的优先，否则用托管的。
 - **设置**：全工坊一份引擎共享设置（五个路径类字段），人和 Agent 读写同一份，带版本号防覆盖。项目只覆盖默认创作目录。
-- **授权**：目录授权只能由人在界面确认。引擎（PhotoCraft 程序、渲染浏览器）缺了时由工坊在第一次用到时自动下载，不需要人确认；首页「下载」窗口是人提前准备和管理的入口（[ADR-0072](docs/adr/0072-creative-workshop-two-level-home.md) D7）。
+- **授权**：目录授权只能由人在界面确认。引擎（PhotoCraft 程序、渲染浏览器）缺了时由 Agent 自己调 `workshop_prepare` 装，不需要人确认，环境也不在工具内部替它下载；首页「下载」窗口是人提前准备和管理的入口（[ADR-0072](docs/adr/0072-creative-workshop-two-level-home.md) D7）。
 - **产物**：落在创作目录的磁盘上；工坊不建产物存储，也不建对话与产物的关联数据。
 - **界面**：两级首页（[ADR-0072](docs/adr/0072-creative-workshop-two-level-home.md)）——工坊首页是项目卡片（含收纳直属对话的「默认」），右上「下载」准备两个引擎、齿轮进工作空间设置窗口（创作引擎 / 模型配置 / 运行记录，改动即保存）；项目页的目录菜单只放目录自己的事（查看作品、更改目录、授权）。右栏「创作预览」显示 PhotoCraft 画面、Remotion 播放器、任务列表和成片播放。
 

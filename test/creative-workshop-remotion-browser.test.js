@@ -74,26 +74,27 @@ async function setup(t, options) {
   return { ...engine, cwd, root, engines, ...host, version: dependencies.remotion, still, settled, downloading };
 }
 
-test('没有可用浏览器：不需要任何人点过允许，并发出片只下载一次到工坊目录，之后所有作品共用；npm 缓存落工坊目录', async t => {
+test('缺渲染浏览器：提交出片只说明缺什么，不下载也不启动；装好后重新提交就能用，之后所有作品共用；npm 缓存落工坊目录', async t => {
   const s = await setup(t);
-  const a = await s.still(), b = await s.still({ frame: 30 });
-  const install = await videoTask(s.runs, 's', s.cwd, 'install', { project: 'demo' }, {}, s);
+  await assert.rejects(s.still(), /渲染浏览器还没装.*workshop_prepare/);
+  assert.deepEqual([s.calls.length, s.runs.list().length, await s.browsers.discover()], [0, 0, null], '提交本身不下载、不启动任何任务');
+  const cli = join(s.root, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
+  const pending = s.browsers.prepare({ cli, sessionId: 'creative-workshop' });
   await s.downloading();
   s.release();
-  assert.deepEqual([(await s.settled(a.id)).state, (await s.settled(b.id)).state, (await s.settled(install.id)).state], ['completed', 'completed', 'completed']);
+  const exe = await pending;
   const [ensure] = s.calls.filter(c => c.op === 'ensure');
-  assert.equal(ensure.cwd, join(s.engines, `remotion-browser-${s.version}`), '下载落在工坊按版本管理的目录，不在某件作品里');
-  const exe = await s.browsers.discover();
-  assert.ok(exe.startsWith(ensure.cwd), exe);
+  assert.deepEqual([ensure.cwd, s.runs.list().map(r => [r.kind, r.state, r.sessionId])],
+    [join(s.engines, `remotion-browser-${s.version}`), [['remotion-browser', 'completed', 'creative-workshop']]], '下载落在工坊目录，记在工坊名下，不进对话的任务列表');
+  const a = await s.still(), b = await s.still({ frame: 30 });
+  const install = await videoTask(s.runs, 's', s.cwd, 'install', { project: 'demo' }, {}, s);
+  assert.deepEqual([(await s.settled(a.id)).state, (await s.settled(b.id)).state, (await s.settled(install.id)).state], ['completed', 'completed', 'completed']);
   const renders = s.calls.filter(c => c.op === 'still');
   assert.deepEqual(renders.map(c => c.args.includes(`--browser-executable=${exe}`)), [true, true]);
   assert.equal((await stat(a.output)).size, 48, '出片文件来自核实过的渲染输出');
-  assert.deepEqual(s.runs.list().filter(r => r.kind === 'remotion-browser').map(r => [r.state, r.sessionId]), [['completed', 's']]);
-  assert.ok((await videoTask(s.runs, 's', s.cwd, 'status')).some(r => r.kind === 'remotion-browser'), '对话自己的任务列表里看得到这次下载');
+  assert.ok(!(await videoTask(s.runs, 's', s.cwd, 'status')).some(r => r.kind === 'remotion-browser'), '对话自己的任务列表里没有这次下载');
   const npm = s.calls.find(c => c.op === 'install').args;
   assert.deepEqual(npm.slice(npm.indexOf('--cache')), ['--cache', s.cache, '--prefer-offline']);
-  const later = await s.still({ frame: 60 });
-  assert.equal((await s.settled(later.id)).state, 'completed');
   assert.equal(s.calls.filter(c => c.op === 'ensure').length, 1, '已有托管浏览器后不再下载');
 });
 
@@ -112,35 +113,18 @@ test('用户自己的设置优先：指定了浏览器和缓存目录就不下�
   assert.equal(await s.browsers.discover(), null);
 });
 
-test('下载失败：出片记为失败并带上原因，不留半成品，作品目录里也没有另一份浏览器', async t => {
+test('下载失败：准备时带回原因，不留半成品，作品目录里也没有另一份浏览器；再提交出片仍是那句「还没装」', async t => {
   const s = await setup(t, { download: 'fail' });
-  const a = await s.still();
+  const cli = join(s.root, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
+  const pending = s.browsers.prepare({ cli, sessionId: 'creative-workshop' });
   await s.downloading();
   s.release();
-  const run = await s.settled(a.id);
-  assert.equal(run.state, 'failed');
-  assert.match(run.error, /渲染浏览器下载失败.*Could not download Chrome Headless Shell/);
+  await assert.rejects(pending, /渲染浏览器下载失败.*Could not download Chrome Headless Shell/);
   assert.deepEqual([s.calls.some(c => c.op === 'still'), await s.browsers.discover()], [false, null]);
-  for (const path of [a.output, join(s.engines, 'remotion-browser-4.0.549', 'node_modules'), join(s.root, 'node_modules', '.remotion')]) {
+  for (const path of [join(s.engines, 'remotion-browser-4.0.549', 'node_modules'), join(s.root, 'node_modules', '.remotion')]) {
     await assert.rejects(stat(path), { code: 'ENOENT' }, path);
   }
-});
-
-test('等待浏览器时取消出片则不渲染；取消的是下载本身，等待的出片说明原因', async t => {
-  const first = await setup(t);
-  const a = await first.still();
-  await first.downloading();
-  first.runs.cancel(a.id);
-  first.release();
-  assert.deepEqual([(await first.settled(a.id)).state, first.calls.some(c => c.op === 'still')], ['cancelled', false]);
-  assert.equal((await first.settled(first.runs.list().find(r => r.kind === 'remotion-browser').id)).state, 'completed', '取消一件出片不打断共用的下载');
-  assert.ok(await first.browsers.discover());
-  const second = await setup(t);
-  const b = await second.still();
-  await second.downloading();
-  second.runs.cancel(second.runs.list().find(r => r.kind === 'remotion-browser').id);
-  const failed = await second.settled(b.id);
-  assert.deepEqual([failed.state, failed.error, second.calls.some(c => c.op === 'still')], ['failed', '渲染浏览器下载已取消', false]);
+  await assert.rejects(s.still(), /渲染浏览器还没装/);
 });
 
 test('中断的下载不算就绪：缺版本标记的浏览器目录不会被使用', async t => {
@@ -170,7 +154,7 @@ function fakeNpm(calls, outcome = 'completed') {
   })() }) };
 }
 
-test('从首页下载渲染浏览器：工坊给自己装一份与作品同版本的 Remotion 命令行，装进工坊目录而不是某件作品，装过就不再装', async t => {
+test('准备渲染浏览器（首页「下载」和 workshop_prepare 走的是同一条路）：工坊给自己装一份与作品同版本的 Remotion 命令行，装进工坊目录而不是某件作品，装过就不再装', async t => {
   const s = await setup(t);
   const calls = [];
   const tools = createRemotionTools(fakeNpm(calls), s.engines, { version: s.version, cache: s.cache, npm: 'workshop/npm-cli.js' });

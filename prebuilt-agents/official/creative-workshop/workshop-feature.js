@@ -64,7 +64,8 @@ export function workshopFeature({ serverOrigin, sessionId, imagesDir }, token = 
   }
   return { name: 'workshop-engines', source: import.meta.url, getTools: () => [
     ...photo.map(row => tool('photo', row)), ...video.map(row => tool('remotion', row)),
-    tool('workshop',['settings','读取全工坊共享的引擎设置。values 是已保存的值，留空即用工坊托管的；engines 写明 PhotoCraft 和渲染浏览器是否已就绪，没就绪的会在第一次用到时自动下载，不需要用户操作。不代表已连接。']),
+    tool('workshop',['settings','读取全工坊共享的引擎设置。values 是已保存的值，留空即用工坊托管的；engines 写明 PhotoCraft 和渲染浏览器是否已就绪，没就绪的用 workshop_prepare 装。不代表已连接。']),
+    tool('workshop',['prepare','装上工坊缺的引擎，是缺引擎时的标准做法：engine 填 photo（PhotoCraft 程序，约 216 MB）或 browser（Remotion 渲染浏览器，约 300 MB）。会等到装完才返回，可能要一两分钟；装进工坊的托管位置，装完不需要配置，直接重试刚才的工具。失败时错误里会说原因和退路。',{ engine:{ type:'string', enum:['photo','browser'] } }]),
     tool('workshop',['configure','只在用户要用自己安装的 PhotoCraft 或浏览器时使用；工坊托管的已就绪时保持留空。工具提示设置里的某个路径已失效时，把那一项清空即可。用 workshop_settings 返回的 revision 局部更新所有项目共享的引擎设置。路径填绝对路径，端口填字符串，tokenFile 只填凭证文件路径，空串恢复继承。告知用户具体变更；只对新连接和任务生效。',{
       revision:string, patch:{type:'object',properties:{cli:string,port:string,tokenFile:string,browser:string,cache:string},additionalProperties:false},
     }]),

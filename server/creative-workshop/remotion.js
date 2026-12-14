@@ -36,8 +36,9 @@ export async function npmPath() {
 
 // The workshop's own copy of the Remotion command line, pinned to the same
 // version as the works. `browser ensure` needs one, so this is what lets the
-// shared render browser be downloaded from the home page before any work
-// exists; works keep the copy installed in their own folder.
+// shared render browser be prepared before any work exists — from the home
+// page's download window, or by the Agent's workshop_prepare; works keep the
+// copy installed in their own folder.
 export function createRemotionTools(runs, root, { version = REMOTION_VERSION, cache, npm = npmPath() } = {}) {
   const dir = join(root, `remotion-tools-${version}`);
   const entry = join(dir, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
@@ -121,19 +122,17 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}, env = proc
   const args = [cli,op,'src/index.ts',composition,stage,'--concurrency=2'];
   if (still) args.push(`--frame=${frame}`);
   const browserOption = path => `--browser-executable=${path}`;
-  let before;
   const own = env.CLAW_REMOTION_BROWSER;
   if (own) args.push(browserOption(await realpath(resolve(own))));
   else {
     // No browser of the user's own: the shared one serves every work. Missing,
-    // it is downloaded as the first step of this task; the person manages
-    // downloads ahead of time from the home page, a task never waits for that.
+    // it is the Agent's own step to install it (workshop_prepare), like any other
+    // part of the work; the task only says so and is submitted again afterwards.
     const hosted = host.browsers ? await host.browsers.discover() : null;
     if (hosted) args.push(browserOption(hosted));
-    else if (host.browsers) before = host.browsers.prepare({ cli, sessionId });
+    else if (host.browsers) throw new Error('渲染浏览器还没装：调用 workshop_prepare（engine 填 browser）下载，约 300 MB，装好后重新提交。不要另下一份到作品目录里');
   }
-  const task = runs.start({ ...spec, args: before ? path => [...args, browserOption(path)] : args, before, waiting: '等待渲染浏览器下载',
-    verify: () => publish(stage,output,still) });
+  const task = runs.start({ ...spec, args, verify: () => publish(stage,output,still) });
   task.done.then(r => { if (r.released) return unlink(stage).catch(() => {}); });
   return { id:task.id, root, output, state:'submitted' };
 }
