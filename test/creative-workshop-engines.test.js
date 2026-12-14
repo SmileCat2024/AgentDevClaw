@@ -38,7 +38,7 @@ test('下载窗口读的是两台引擎的状态，读的时候不下载任何�
     [true, null, process.platform === 'win32' && process.arch === 'x64', null, 0]);
 });
 
-test('渲染浏览器只在人点击后下载：没有同意头一律拒绝，下载用工坊自己的 Remotion 命令行', async t => {
+test('下载窗口的点击：没有同意头的请求一律拒绝，下载用工坊自己的 Remotion 命令行', async t => {
   let ready = false;
   const prepared = [];
   const origin = await listen(t, {
@@ -84,4 +84,25 @@ test('Agent 读设置时同时看到两台引擎是否就绪，读的时候不�
   process.env.CLAW_PHOTOCRAFT_CLI = fileURLToPath(import.meta.url);
   t.after(() => { delete process.env.CLAW_PHOTOCRAFT_CLI; });
   assert.deepEqual((await read()).result.engines, { photo: true, browser: true });
+});
+
+test('工具需要 PhotoCraft 而它缺失：当场准备并记为这个对话的任务；目录未授权时先说授权，不下载', async t => {
+  const prepared = [], executed = [];
+  const program = { file: 'engines/photocraft-cli.exe' };
+  const origin = await listen(t, {
+    installer: { discover: async () => prepared.length ? program : null, prepare: async input => { prepared.push(input); return program; } },
+    photos: { list: () => [], execute: async (sessionId, cwd, op, input, connection) => { executed.push({ op, file: connection?.file }); return {}; } },
+  });
+  // The Agent calls with the internal token, as every tool call does.
+  const call = op => fetch(`${origin}/engine`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.PROTOCLAW_INTERNAL_TOKEN}` },
+    body: JSON.stringify({ sessionId: 's2', engine: 'photo', op, input: {} }) }).then(r => r.json());
+  // The grant is the one thing only the person can give: it comes first, nothing is downloaded before it.
+  assert.match((await call('new')).error, /授权/);
+  assert.deepEqual([prepared, executed], [[], []]);
+  const grant = await fetch(`${origin}/photo_authorize`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workshop-Consent': 'photo-read-write' }, body: JSON.stringify({ path: cwd }) });
+  assert.equal(grant.status, 200);
+  const created = await call('new');
+  assert.deepEqual([created.ok, prepared, executed], [true, [{ sessionId: 's2' }], [{ op: 'new', file: program.file }]], '没有人去点下载，工具自己把程序准备好了');
+  await call('view');
+  assert.equal(prepared.length, 1, '只准备一次');
 });

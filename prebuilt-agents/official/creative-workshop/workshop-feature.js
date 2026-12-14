@@ -37,29 +37,35 @@ export function workshopFeature({ serverOrigin, sessionId, imagesDir }, token = 
   function tool(prefix, [op, description, properties = {}, required = Object.keys(properties)]) {
     return { name: prefix + '_' + op, description, parameters: { type: 'object', properties, required, additionalProperties: false },
       async execute(input = {}) {
+        if (!sessionId || !token) return { error: '需要工坊运行中的对话' };
+        let body;
         try {
-          if (!sessionId || !token) return { error: '需要工坊运行中的对话' };
           const response = await fetch(new URL('/protoclaw/creative_workshop/engine', serverOrigin), {
             method: 'POST', redirect: 'error', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ sessionId, engine: prefix, op, input }),
           });
-          const { ok, result, error } = await response.json();
-          if (!response.ok || !ok) return { error: error || `HTTP ${response.status}` };
-          if (prefix !== 'photo' || op !== 'preview') return result;
+          body = await response.json();
+        } catch (e) { return { error: `${e.message}；这次调用的结果未知，请先核实当前状态，再决定是否重试。` }; }
+        // The workshop's own verdict arrives as a reason: the outcome is known
+        // (nothing was done, or it says what was), so no word about retrying.
+        if (!body.ok) return { error: body.error || '工坊没有说明原因' };
+        const result = body.result;
+        if (prefix !== 'photo' || op !== 'preview') return result;
+        // 预览图先入图片库再引用：消息里的 path 必须落在受管目录，模型读盘与界面
+        // 显示才取得到同一张图。引用临时文件则界面取不到，临时目录清理后历史
+        // 轮次也会丢图（docs/protocols/image-attachments.md）。
+        try {
           if (!['image/png', 'image/jpeg'].includes(result.mime)) throw new Error('预览格式不支持');
-          // 预览图先入图片库再引用：消息里的 path 必须落在受管目录，模型读盘与界面
-          // 显示才取得到同一张图。引用临时文件则界面取不到，临时目录清理后历史
-          // 轮次也会丢图（docs/protocols/image-attachments.md）。
           const snapshot = persistImageSnapshot({ storageDir: imagesDir, data: Buffer.from(result.data, 'base64'), mediaType: result.mime });
           return withImages(result.source, [{ path: snapshot.path, mediaType: result.mime, source: 'PhotoCraft' }]);
-        } catch (e) { return { error: `${e.message}；请核实状态，不自动重试写入。` }; }
+        } catch (e) { return { error: `${e.message}；文档上的操作已经完成，只是预览图没能带回对话，可以用 photo_preview 重新取图。` }; }
       },
     };
   }
   return { name: 'workshop-engines', source: import.meta.url, getTools: () => [
     ...photo.map(row => tool('photo', row)), ...video.map(row => tool('remotion', row)),
-    tool('workshop',['settings','读取全工坊共享的引擎设置。values 是已保存的值，留空即用工坊托管的；engines 写明 PhotoCraft 和渲染浏览器是否已就绪。不代表已连接。']),
-    tool('workshop',['configure','只在用户要用自己安装的 PhotoCraft 或浏览器时使用；工坊托管的已就绪时保持留空。用 workshop_settings 返回的 revision 局部更新所有项目共享的引擎设置。路径填绝对路径，端口填字符串，tokenFile 只填凭证文件路径，空串恢复继承。告知用户具体变更；只对新连接和任务生效。',{
+    tool('workshop',['settings','读取全工坊共享的引擎设置。values 是已保存的值，留空即用工坊托管的；engines 写明 PhotoCraft 和渲染浏览器是否已就绪，没就绪的会在第一次用到时自动下载，不需要用户操作。不代表已连接。']),
+    tool('workshop',['configure','只在用户要用自己安装的 PhotoCraft 或浏览器时使用；工坊托管的已就绪时保持留空。工具提示设置里的某个路径已失效时，把那一项清空即可。用 workshop_settings 返回的 revision 局部更新所有项目共享的引擎设置。路径填绝对路径，端口填字符串，tokenFile 只填凭证文件路径，空串恢复继承。告知用户具体变更；只对新连接和任务生效。',{
       revision:string, patch:{type:'object',properties:{cli:string,port:string,tokenFile:string,browser:string,cache:string},additionalProperties:false},
     }]),
   ] };

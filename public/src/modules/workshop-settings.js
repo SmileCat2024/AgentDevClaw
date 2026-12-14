@@ -1,5 +1,4 @@
 import { escapeHtml } from './markdown-utils.js';
-import { enhanceAll } from './claw-select.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 
 // Two pages of the workspace settings window, both the workshop's own.
@@ -25,14 +24,10 @@ const fields = [
   ['tokenFile', '桌面凭证文件路径', 'Desktop token file path', '用自己的桌面 PhotoCraft 时，它的凭证文件（不是密钥）。', 'Its token file (not a key), when using your own desktop PhotoCraft.'],
   ['browser', 'Remotion 渲染浏览器', 'Remotion render browser', '留空用工坊下载的那一份。', 'Leave empty for the one the workshop downloaded.'],
   ['cache', 'npm 缓存目录', 'npm cache', '留空用工坊保管的缓存。', 'Leave empty for the cache the workshop keeps.'],
-  ['download', '出片时自动下载缺少的渲染浏览器', 'Download a missing render browser when rendering',
-    '关闭时，缺渲染浏览器的出片会停下来，等你去首页下载。', 'Off: a render that finds no browser stops and waits for you to download it from the home page.'],
 ];
 
 function mountEngine(host) {
-  const control = key => key === 'download'
-    ? `<select class="ph-mc-select" id="cw-engine-${key}" name="${key}" data-claw-select><option value=""></option><option value="1">${text('允许', 'Allow')}</option><option value="0">${text('禁止', 'Deny')}</option></select>`
-    : `<input class="settings-input" id="cw-engine-${key}" name="${key}" autocomplete="off" spellcheck="false">`;
+  const control = key => `<input class="settings-input" id="cw-engine-${key}" name="${key}" autocomplete="off" spellcheck="false">`;
   host.innerHTML = `<form class="ph-mc-list cw-engine" data-engine>
     ${fields.map(([key, zh, en, noteZh, noteEn]) => `<div class="ph-mc-row"><div class="ph-mc-role"><div class="ph-mc-role-name"><label for="cw-engine-${key}">${text(zh, en)}</label></div>
       <div class="ph-mc-role-desc">${text(noteZh, noteEn)}</div></div><div class="ph-mc-single">${control(key)}</div></div>`).join('')}
@@ -59,11 +54,10 @@ function mountEngine(host) {
     for (const [key] of fields) {
       const field = input(key);
       const saved = state.values[key] || '';
-      if (key === 'download') field.options[0].text = text('继承', 'Inherited') + (state.inherited.download === '1' ? text('（当前允许）', ' (allowed)') : text('（当前禁止）', ' (denied)'));
       if (restore.includes(key) || String(field.value) === shown[key]) field.value = saved;
       // In sync as soon as the field shows the saved value, whichever side moved.
       if (String(field.value) === saved) shown[key] = saved;
-      if (key !== 'download') field.placeholder = state.inherited[key] || text('未指定', 'Not specified');
+      field.placeholder = state.inherited[key] || text('未指定', 'Not specified');
     }
     const c = state.change;
     if (!refused) say(c ? [c.actor === 'agent' ? 'Agent' : text('用户', 'User'), new Date(c.at).toLocaleString(), c.undo ? text('已撤销', 'Undone') : text('已保存', 'Saved'),
@@ -103,7 +97,7 @@ function mountEngine(host) {
   form.addEventListener('change', () => changed());
   // The dropdown is drawn after the first fill: its inherited option carries
   // the inherited value in its text.
-  return call('settings').then(result => { if (host.isConnected) { state = result; fill(); enhanceAll(host); } },
+  return call('settings').then(result => { if (host.isConnected) { state = result; fill(); } },
     e => { say(text('读取设置失败：', 'Could not load settings: ') + e.message); });
 }
 

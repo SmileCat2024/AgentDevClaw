@@ -63,8 +63,7 @@ async function setup(t, options) {
   }
   const engines = join(cwd, 'engines');
   const host = { browsers: createRemotionBrowser(engine.runs, engines, { version: dependencies.remotion }), cache: join(engines, 'npm-cache') };
-  const allow = { CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD: '1' };
-  const still = (input = {}, env = allow) => videoTask(engine.runs, 's', cwd, 'still', { project: 'demo', ...input }, env, host);
+  const still = (input = {}, env = {}) => videoTask(engine.runs, 's', cwd, 'still', { project: 'demo', ...input }, env, host);
   const settled = async id => {
     for (let i = 0; i < 600 && !engine.runs.list().find(r => r.id === id)?.finishedAt; i++) await delay(5);
     const run = engine.runs.list().find(r => r.id === id);
@@ -75,18 +74,7 @@ async function setup(t, options) {
   return { ...engine, cwd, root, engines, ...host, version: dependencies.remotion, still, settled, downloading };
 }
 
-test('没有可用浏览器且用户未允许下载：说明怎么办，不下载、不启动渲染', async t => {
-  const s = await setup(t);
-  await assert.rejects(s.still({}, {}), error => {
-    // 指到首页的下载入口；不向模型透露可通过改环境变量绕过的途径
-    assert.match(error.message, /渲染浏览器.*请用户在创意工坊首页点「下载」/);
-    assert.doesNotMatch(error.message, /CLAW_/);
-    return true;
-  });
-  assert.deepEqual([s.calls.length, s.runs.list().length, await s.browsers.discover()], [0, 0, null]);
-});
-
-test('允许下载：并发出片只下载一次到工坊目录，之后所有作品共用；npm 缓存落工坊目录', async t => {
+test('没有可用浏览器：不需要任何人点过允许，并发出片只下载一次到工坊目录，之后所有作品共用；npm 缓存落工坊目录', async t => {
   const s = await setup(t);
   const a = await s.still(), b = await s.still({ frame: 30 });
   const install = await videoTask(s.runs, 's', s.cwd, 'install', { project: 'demo' }, {}, s);
@@ -114,7 +102,7 @@ test('用户自己的设置优先：指定了浏览器和缓存目录就不下�
   const own = join(s.cwd, 'my-chrome.exe'), cache = join(s.cwd, 'my-cache');
   await writeFile(own, 'MZ');
   await mkdir(cache);
-  const task = await s.still({}, { CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD: '1', CLAW_REMOTION_BROWSER: own, CLAW_REMOTION_NPM_CACHE: cache });
+  const task = await s.still({}, { CLAW_REMOTION_BROWSER: own, CLAW_REMOTION_NPM_CACHE: cache });
   const install = await videoTask(s.runs, 's', s.cwd, 'install', { project: 'demo' }, { CLAW_REMOTION_NPM_CACHE: cache }, s);
   assert.equal((await s.settled(task.id)).state, 'completed');
   await s.settled(install.id);

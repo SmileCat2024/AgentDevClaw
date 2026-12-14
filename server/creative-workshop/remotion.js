@@ -125,12 +125,11 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}, env = proc
   const own = env.CLAW_REMOTION_BROWSER;
   if (own) args.push(browserOption(await realpath(resolve(own))));
   else {
-    // No browser of the user's own: the shared one serves every work. Downloading
-    // it is a one-time step the user allows in the settings, not something an
-    // agent decides; without that permission nothing is downloaded.
+    // No browser of the user's own: the shared one serves every work. Missing,
+    // it is downloaded as the first step of this task; the person manages
+    // downloads ahead of time from the home page, a task never waits for that.
     const hosted = host.browsers ? await host.browsers.discover() : null;
     if (hosted) args.push(browserOption(hosted));
-    else if (env.CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD !== '1') throw new Error('渲染浏览器还没准备好：请用户在创意工坊首页点「下载」，下载后即可使用。不要自行下载');
     else if (host.browsers) before = host.browsers.prepare({ cli, sessionId });
   }
   const task = runs.start({ ...spec, args: before ? path => [...args, browserOption(path)] : args, before, waiting: '等待渲染浏览器下载',

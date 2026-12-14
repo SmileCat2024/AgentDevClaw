@@ -18,7 +18,7 @@ export function showWorkshopDownload() {
   dialog.className = 'feature-detail-window cw-dialog cw-download';
   dialog.setAttribute('aria-labelledby', 'cw-download-title');
   dialog.innerHTML = `<header class="cw-dl-head"><div><strong id="cw-download-title">${text('下载创作引擎', 'Download engines')}</strong>
-      <small>${text('引擎由工坊下载和保管，每个只下载一次，所有项目共用。下载后不需要再配置。', 'The workshop downloads and keeps each engine once, for every project. Nothing to set up afterwards.')}</small></div>
+      <small>${text('引擎由工坊下载和保管，每个只下载一次，所有项目共用。没准备的，用到时工坊会自动下载；也可以在这里先准备好。下载后不需要再配置。', 'The workshop downloads and keeps each engine once, for every project. A missing one is downloaded when it is first needed; you can also get it ready here. Nothing to set up afterwards.')}</small></div>
       <button type="button" class="feature-detail-close" aria-label="${text('关闭', 'Close')}"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.5"/></svg></button></header>
     <div class="ph-mc-list">
       <div class="ph-mc-row" data-engine="photo"><div class="ph-mc-role"><div class="ph-mc-role-name">PhotoCraft</div><div class="ph-mc-role-desc" data-note></div></div><div class="ph-mc-control" data-side></div></div>
@@ -44,7 +44,7 @@ export function showWorkshopDownload() {
     const photo = parts('photo'), browser = parts('browser');
     photo.note.textContent = errors.photo || (facts.photo
       ? [facts.photo.version, sources[facts.photo.source]].filter(Boolean).join(' · ') + '\n' + facts.photo.file
-      : facts.photoSupported ? text('做图要用。官方便携版，约 216 MB，下载后校验。', 'For making pictures. Official portable build, about 216 MB, verified after download.')
+      : facts.photoSupported ? text('做图要用。官方便携版，约 216 MB，下载后校验。还没准备的话，第一次做图时会自动下载。', 'For making pictures. Official portable build, about 216 MB, verified after download. If it is not here yet, it is downloaded when you first make a picture.')
       : text('这台机器不能自动下载 PhotoCraft。', 'PhotoCraft cannot be downloaded automatically on this machine.'));
     photo.side.innerHTML = busy.photo ? badge('', text('下载中…', 'Downloading…'))
       : facts.photo ? badge('ok', text('已就绪', 'Ready'))
@@ -52,7 +52,7 @@ export function showWorkshopDownload() {
       : badge('warn', text('需在设置里填写路径', 'Set the path in Settings'));
     browser.note.textContent = errors.browser || (facts.browser
       ? sources.managed + '\n' + facts.browser
-      : text('出片要用。约 300 MB，第一次出片前准备好，所有视频共用。', 'For rendering videos. About 300 MB, ready before the first render, shared by every video.'));
+      : text('出片要用。约 300 MB，所有视频共用。还没准备的话，第一次出片时会自动下载。', 'For rendering videos. About 300 MB, shared by every video. If it is not here yet, it is downloaded when you first render.'));
     browser.side.innerHTML = busy.browser ? badge('', text('下载中…', 'Downloading…'))
       : facts.browser ? badge('ok', text('已就绪', 'Ready'))
       : button('browser', errors.browser ? text('重试', 'Retry') : text('下载', 'Download'));

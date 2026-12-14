@@ -3,9 +3,9 @@ import test from 'node:test';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
-const KEYS = ['cli', 'port', 'tokenFile', 'browser', 'cache', 'download'];
-// 工作坊返回的一份读数：保存过 npm 缓存目录和「允许下载」，浏览器路径来自环境变量。
-const reading = { revision: 'r1', values: { cache: 'C:/cache', download: '1' }, inherited: { browser: 'D:/chrome.exe', download: '' },
+const KEYS = ['cli', 'port', 'tokenFile', 'browser', 'cache'];
+// 工作坊返回的一份读数：保存过 npm 缓存目录和桌面控制端口，浏览器路径来自环境变量。
+const reading = { revision: 'r1', values: { cache: 'C:/cache', port: '9000' }, inherited: { browser: 'D:/chrome.exe', port: '' },
   change: { actor: 'user', at: Date.UTC(2026, 11, 13), fields: ['cache'] } };
 const tasks = [
   { id: 'render-1', kind: 'remotion-render', state: 'running', cancellable: true, progress: 'frame 30/150' },
@@ -48,14 +48,14 @@ function workshop(initial) {
 // 装载 markdown-utils（页签用它转义文字）所需的宿主面。
 const hostGlobals = { ClawFW: { actions: { registerMany() {} } }, KernelState: { defineKey() {}, claim() {} } };
 
-// 「创作引擎」页容器的替身：表单里的六个字段和状态行。
+// 「创作引擎」页容器的替身：表单里的五个字段、状态行和它所在的那一行（没话可说时整行隐藏）。
 function engineHost() {
   const inputs = Object.fromEntries(KEYS.map(key => [key, { value: '', placeholder: '', options: [{ text: '' }] }]));
   const form = { elements: { namedItem: key => inputs[key] }, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } };
-  const status = { textContent: '' };
+  const status = { textContent: '' }, row = { hidden: true };
   const host = { isConnected: true, dataset: {}, innerHTML: '', querySelectorAll: () => [] };
-  host.querySelector = selector => ({ form, '[data-status]': status })[selector];
-  return { host, inputs, form, status };
+  host.querySelector = selector => ({ form, '[data-status]': status, '[data-status-row]': row })[selector];
+  return { host, inputs, form, status, row };
 }
 
 // 「运行记录」页容器的替身：只记下画出来的内容和点下去的目标。
@@ -90,7 +90,7 @@ test('创作引擎页：显示已保存的值，没保存的把继承来的值�
   const server = workshop(reading);
   await enginePage(server, async ({ inputs, status, host }) => {
     assert.equal(inputs.cache.value, 'C:/cache');
-    assert.equal(inputs.download.value, '1', '保存过的「允许下载」要显示出来');
+    assert.equal(inputs.port.value, '9000', '保存过的「桌面控制端口」要显示出来');
     assert.equal(inputs.browser.value, '', '继承来的值不显示成已保存');
     assert.equal(inputs.browser.placeholder, 'D:/chrome.exe');
     assert.equal(inputs.cli.placeholder, 'Not specified');

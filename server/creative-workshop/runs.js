@@ -46,6 +46,10 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
       if (!ready || cancelled || exiting) throw new Error('Engine not running');
       child.stdin.write(JSON.stringify(message) + '\n');
     }
+    // A prerequisite may settle before the gate is ready — a download that fails
+    // at once. Its outcome is taken from the start, so a fast failure is never an
+    // unhandled rejection; it is applied once the task is ready to launch.
+    const prerequisite = before && before.then(value => ({ ok: true, value }), error => ({ ok: false, error }));
     function launch(value) {
       if (cancelled || exiting) return;
       info.state = 'running';
@@ -60,9 +64,10 @@ export function createWorkshopRuns({ spawn = spawnBackgroundProcess, drainMs = 5
         if (line !== 'ready') return;
         ready = true;
         if (cancelled) return owner.stop();
-        if (!before) return launch();
+        if (!prerequisite) return launch();
         if (waiting) info.progress = waiting;
-        before.then(launch, e => { if (!cancelled) { error = e?.message || String(e); stop(); } });
+        prerequisite.then(outcome => { if (!outcome.ok) throw outcome.error; return outcome.value; })
+          .then(launch, e => { if (!cancelled) { error = e?.message || String(e); stop(); } });
         return;
       }
       if (!cancelled) {

@@ -11,11 +11,11 @@ import { createPhotoDesk, desktopProgram } from './photo.js';
 import { setupPreviews } from './preview.js';
 import { workshopSettings } from './settings.js';
 
-export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, photos = createPhotoDesk(runs, {}), browsers, tools }) {
+export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, photos = createPhotoDesk(runs, {}), browsers, tools, installer }) {
   const settings = workshopSettings();
   // Programs and shared resources the workshop owns, independent of temp folders.
   const engines = join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'engines');
-  const installer = photoInstaller(runs, engines, {
+  installer ??= photoInstaller(runs, engines, {
     env: { SystemRoot: process.env.SystemRoot, get CLAW_PHOTOCRAFT_CLI() { return settings.get().effective.cli; }, LOCALAPPDATA: process.env.LOCALAPPDATA, ProgramFiles: process.env.ProgramFiles },
   });
   browsers ??= createRemotionBrowser(runs, engines, { version: REMOTION_VERSION });
@@ -41,8 +41,10 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
       res.json({ ok: true, photo, photoVersion: installer.version, photoSupported: installer.supported, browser: await browsers.discover() });
     } catch (e) { res.status(409).json({ ok: false, error: e.message }); }
   });
-  // The person asks for the shared render browser from the download window.
-  // The agent has no route to this: the consent header is the click.
+  // These two routes are the confirmed click in the home page's download window:
+  // how a person prepares an engine ahead of time. An agent never calls them —
+  // a tool that needs a missing engine prepares it itself (see the photo branch
+  // below and the render task), so the headers mark the click, not a permission.
   app.post(`${prefix}/browser_prepare`, async (req, res) => {
     if (authenticateInternalToken(req) || req.get('X-Workshop-Consent') !== 'browser-download') return res.sendStatus(403);
     try { res.json({ ok: true, file: await browsers.prepare({ cli: await tools.ensure(), sessionId: 'creative-workshop' }) }); }
@@ -110,7 +112,9 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
           const [photo, browser] = await Promise.all([installer.discover(), browsers.discover()]);
           return res.json({ ok: true, result: { ...settings.get(), engines: { photo: !!photo, browser: !!browser } } });
         }
-        if (op !== 'configure' || input?.undo || Object.hasOwn(input?.patch || {}, 'download')) throw new Error('下载许可和撤销只能由用户操作：请用户打开创意工坊的设置，在「创作引擎」页处理');
+        // Paths are the agent's to fix (a stale one is cleared the same way). Undo
+        // is a person's action in the settings window.
+        if (op !== 'configure' || input?.undo) throw new Error('Unsupported settings operation');
         return res.json({ok:true,result:await settings.update(input,'agent')});
       }
       const cwd = await realpath(session.openDirectory);
@@ -126,17 +130,21 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
       if (['new','open','desktop','desktop_status','view','handoff'].includes(op)) {
         const {port: rawPort, tokenFile} = settings.get().effective;
         const port = Number(rawPort);
-        const program = await installer.discover();
-        if (!program) throw new Error('PhotoCraft 还没准备好：请用户在创意工坊首页点「下载」，下载后即可使用，不需要配置');
+        const granted = await authorized(cwd);
+        // The grant comes first: it is the one thing only the person can give, so
+        // a download never precedes a refusal they still have to resolve.
+        if (['open','new'].includes(op) && !granted) throw new Error('PhotoCraft 还不能读写这个目录：请用户在所属项目的项目页点目录按钮，选「授权 PhotoCraft 读写此目录」。目录：' + cwd);
+        // Missing, the program is prepared here, once, as a task of this conversation.
+        // The download window is where the person manages that ahead of time; a tool
+        // that needs the engine does not send the person there first.
+        const program = await installer.discover() || await installer.prepare({ sessionId });
         const bridge = Number.isInteger(port) && port > 0 && port <= 65535 && tokenFile ? { port, tokenFile } : null;
         // Without a desktop connection of the user's own, the workshop opens its own
         // PhotoCraft window, for a folder the user already granted to the engine.
-        const granted = await authorized(cwd);
         connection = { file: program.file, bridge,
           desktop: bridge || !granted ? null : { program: desktopProgram(program.file), tokenFile: join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'desktop', 'control.token') },
           reason: bridge || granted ? undefined : '桌面协作需要这个目录的 PhotoCraft 授权：请用户在所属项目的项目页点目录按钮，选「授权 PhotoCraft 读写此目录」' };
       }
-      if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('PhotoCraft 还不能读写这个目录：请用户在所属项目的项目页点目录按钮，选「授权 PhotoCraft 读写此目录」。目录：' + cwd);
       const result = await photos.execute(sessionId, cwd, op, input, connection);
       if (['preview','edit','place','new','open'].includes(op)) {
         const doc = documents().find(d=>d.sessionId===sessionId);

@@ -4,18 +4,20 @@ import { dirname, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { agentLayerPath } from '../shared/feature-config-layers.js';
 
-const names = { cli:'CLAW_PHOTOCRAFT_CLI', port:'CLAW_PHOTOCRAFT_PORT', tokenFile:'CLAW_PHOTOCRAFT_TOKEN_FILE', browser:'CLAW_REMOTION_BROWSER', cache:'CLAW_REMOTION_NPM_CACHE', download:'CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD' };
+const names = { cli:'CLAW_PHOTOCRAFT_CLI', port:'CLAW_PHOTOCRAFT_PORT', tokenFile:'CLAW_PHOTOCRAFT_TOKEN_FILE', browser:'CLAW_REMOTION_BROWSER', cache:'CLAW_REMOTION_NPM_CACHE' };
 const key = 'workshop-engines';
 const record = x => x && typeof x === 'object' && !Array.isArray(x);
 // Names a person recognises, for the messages the settings page shows.
-const labels = { cli:'PhotoCraft 命令行程序', port:'桌面控制端口', tokenFile:'桌面凭证文件路径', browser:'Remotion 渲染浏览器', cache:'npm 缓存目录', download:'自动下载渲染浏览器' };
+const labels = { cli:'PhotoCraft 命令行程序', port:'桌面控制端口', tokenFile:'桌面凭证文件路径', browser:'Remotion 渲染浏览器', cache:'npm 缓存目录' };
 export function workshopSettings(file = agentLayerPath('creative-workshop'), env = process.env) {
   function read() {
     let layer;
     try { layer = JSON.parse(readFileSync(file,'utf8')); }
     catch (e) { if (e.code !== 'ENOENT') throw e; layer = {}; }
     if (!record(layer) || (key in layer && !record(layer[key]))) throw new Error('Invalid workshop configuration');
-    const { values = {}, revision = 'initial', previous, change } = layer[key] || {};
+    const { revision = 'initial', previous, change } = layer[key] || {};
+    // A field that is no longer a setting (the download permission was) must not linger in the stored values.
+    const values = Object.fromEntries(Object.entries(layer[key]?.values || {}).filter(([field]) => Object.hasOwn(names, field)));
     const inherited = {}, effective = {};
     for (const [field, variable] of Object.entries(names)) {
       inherited[field] = env[variable] ?? '';
@@ -33,8 +35,6 @@ export function workshopSettings(file = agentLayerPath('creative-workshop'), env
       if (!value) { delete values[field]; continue; }
       if (field === 'port') {
         if (!/^[1-9]\d{0,4}$/.test(value) || Number(value)>65535) throw new Error('端口应为 1–65535');
-      } else if (field === 'download') {
-        if (!['0','1'].includes(value)) throw new Error('download: 0 / 1');
       } else {
         if (!isAbsolute(value)) throw new Error(`「${labels[field]}」要填完整的绝对路径`);
         const info = await stat(value).catch(error => {
