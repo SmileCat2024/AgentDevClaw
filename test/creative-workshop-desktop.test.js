@@ -42,11 +42,13 @@ test('桌面连接由服务决定：用户自己的连接优先；目录已授�
   const own = { program:join(data,'pc','photocraft.exe'), tokenFile:join(data,'workspaces','creative-workshop','desktop','control.token') };
 
   // 1. Nothing granted and no connection of the user's: no window is offered, and
-  //    the reason names both ways out (grant the folder, or configure port + token file).
+  //    the reason names the one thing missing (the folder's grant) and where the
+  //    person grants it. It does not send the model off to configure a port.
   for (const op of ['desktop_status','desktop','view','handoff']) {
     const { reason, ...rest } = await connection(op);
     assert.deepEqual(rest, { file:program, bridge:null, desktop:null }, op);
-    assert.match(reason ?? '', /授权[\s\S]*端口/, op);
+    assert.match(reason ?? '', /授权[\s\S]*项目页点目录按钮/, op);
+    assert.doesNotMatch(reason ?? '', /端口/, op);
   }
   // 2. The folder is granted: the workshop offers its own window, nothing is missing.
   assert.equal((await post('photo_authorize',{path:cwd},'photo-read-write')).status,200);

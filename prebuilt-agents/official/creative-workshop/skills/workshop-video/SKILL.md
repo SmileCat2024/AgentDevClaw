@@ -5,7 +5,7 @@ description: 用 Remotion 编排视频、动画、字幕与声音，维护可移
 
 ## 工程
 
-新作用 remotion_create({"project":"intro"})，project 是创作目录下一级目录名。续作先读 package.json、src/index.ts、src/Root.tsx 和 public。保留注册入口、Video 和 composition 的导出约定。素材放 public，通过 staticFile('poster.png') 引用，不写本机绝对路径。授权下载后才调用 remotion_install；扩展依赖写进作品清单，不改宿主，不混装不同版本的 Remotion 包。安装返回 ID，用 remotion_status 确认对应任务完成。
+新作用 remotion_create({"project":"intro"})，project 是创作目录下一级目录名。续作先读 package.json、src/index.ts、src/Root.tsx 和 public。保留注册入口、Video 和 composition 的导出约定。素材放 public，通过 staticFile('poster.png') 引用，不写本机绝对路径。新建后用 remotion_install 装依赖，它用的是工坊自带的 Node 和 npm，不需要用户确认，也不要改用命令行安装；扩展依赖写进作品清单，不改宿主，不混装不同版本的 Remotion 包。安装返回 ID，用 remotion_status 确认对应任务完成。
 
 ## 编排
 
@@ -17,4 +17,4 @@ description: 用 Remotion 编排视频、动画、字幕与声音，维护可移
 
 每轮完成改稿后用 remotion_preview({"project":"intro"}) 将当前工程交给右栏。预览读取 src/Root.tsx 的静态 composition 导出（含 defaultProps），不支持 calculateMetadata；提交预览不等于检查成功，仍需实际抽帧。
 
-remotion_still 指定 project 和 frame，检查场景中段、转场前后及末帧（总帧数减一）。等对应 ID completed 后 read_image 读取 output；全黑的首帧不代表整片失败。remotion_render 提交后告知任务 ID；submitted、stopping 都不是完成。用 remotion_status 核实输出，取消只对目标 ID 调 remotion_cancel。失败时先定位依赖、浏览器或源码问题，不重复提交。渲染浏览器由工坊所有作品共用一份：提示未就绪时请用户在工坊共享引擎设置里允许下载，不要自行往作品目录下载。交付 MP4 和含 src、public、package.json、package-lock.json、README.md 的工程，说明 npm ci、npm run studio、npm run render。没有检查音轨或实际播放时如实说明。
+remotion_still 指定 project 和 frame，检查场景中段、转场前后及末帧（总帧数减一）。等对应 ID completed 后 read_image 读取 output；全黑的首帧不代表整片失败。remotion_render 提交后告知任务 ID；submitted、stopping 都不是完成。用 remotion_status 核实输出，取消只对目标 ID 调 remotion_cancel。失败时先定位依赖、浏览器或源码问题，不重复提交。渲染浏览器由工坊所有作品共用一份：提示还没准备好时，请用户在创意工坊首页点「下载」，不要自行下载。交付 MP4 和含 src、public、package.json、package-lock.json、README.md 的工程，说明 npm ci、npm run studio、npm run render。没有检查音轨或实际播放时如实说明。

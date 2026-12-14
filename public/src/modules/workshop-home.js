@@ -2,26 +2,32 @@ import { invoke } from './transport.js';
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
 
+// The workshop's home has two levels, the same as what a person has on disk:
+// the workshop holds projects, a project holds chats. Chats that belong to no
+// project sit in the "Default" project, which is a card like the others.
 const ID = 'creative-workshop';
-const KEY = 'claw.creative-workshop.current-project';
+// Which project page is open lives in memory only: a fresh page starts at the
+// workshop's home, and "back" from a project always leads there.
+// null = the home page, '' = the Default project. Keeping them apart is what
+// makes the Default card open like any other card.
+let page = null;
 let projects = null;
 let failure = '';
 let busy = false;
-let selected = '';
-try { selected = localStorage.getItem(KEY) || ''; } catch { /* memory only */ }
+// Creation folder → { path, at }. path null = the folder has no picture yet.
+const covers = new Map();
+let coversBusy = false;
 
 const current = () => window.getCurrentAgentRecord()?.id === ID;
 const refresh = () => { if (current()) window.renderCurrentMainView(); };
 const text = (zh, en) => getCurrentLanguage() === 'zh' ? zh : en;
 const defaultName = () => text('默认', 'Default');
 const baseDir = agent => agent.workspace_state?.forms?.['startup-form']?.work_dir || '';
-const project = () => projects?.find(item => item.id === selected);
-const directory = agent => project()?.defaultDirectory || baseDir(agent);
-
-function select(id) {
-  selected = id;
-  try { localStorage.setItem(KEY, id); } catch { /* memory only */ }
-}
+const project = id => projects?.find(item => item.id === id);
+// A chat runs in its project's folder, else in the workshop's.
+const directory = (agent, id = page) => project(id)?.defaultDirectory || baseDir(agent);
+const fileUrl = (id, path) => '/protoclaw/creative_workshop/work_file?project=' + encodeURIComponent(id)
+  + '&path=' + encodeURIComponent(path).replaceAll('%2F', '/');
 
 async function authorize(path) {
   if (!window.confirm(text(`允许 PhotoCraft 无头引擎持续读取和写入此目录及其子目录？\n${path}\n取消不影响普通对话。`, `Allow PhotoCraft to read and write this directory and its contents?\n${path}`))) return;
@@ -48,9 +54,28 @@ async function load() {
     const result = await request('projects');
     if (!Array.isArray(result.projects)) throw new Error(text('项目列表无效', 'Invalid projects'));
     projects = result.projects;
-    if (!project()) select('');
+    if (page !== null && page !== '' && !project(page)) page = null;
   } catch (e) { failure = e.message; }
   finally { busy = false; refresh(); }
+}
+
+// A project's cover is the newest picture in its creation folder. One bounded
+// look per folder, kept for a minute so re-rendering the home costs nothing.
+async function loadCovers(agent, items) {
+  if (coversBusy) return;
+  const folder = item => item.id ? directory(agent, item.id) : baseDir(agent);
+  const stale = items.filter(item => folder(item) && !(covers.get(folder(item))?.at > Date.now() - 60000));
+  if (!stale.length) return;
+  coversBusy = true;
+  try {
+    await Promise.all(stale.map(async item => {
+      let path = null;
+      try { path = (await request('cover?project=' + encodeURIComponent(item.id))).path || null; }
+      catch (e) { console.warn('[creative-workshop] cover:', e.message); }
+      covers.set(folder(item), { path, at: Date.now() });
+    }));
+  } finally { coversBusy = false; }
+  if (current() && page === null) refresh();
 }
 
 async function saveBase(agent, path) {
@@ -65,9 +90,9 @@ async function run(el) {
   const root = el.closest('.cw-home');
   root.querySelectorAll(':popover-open').forEach(menu => menu.hidePopover());
   if (op === 'retry') return load();
-  if (op === 'select') { select(id); refresh(); return; }
+  if (op === 'home' || op === 'open') { page = op === 'open' ? id : null; refresh(); return; }
   const agent = window.getCurrentAgentRecord();
-  const target = selected;
+  const target = page;
   busy = true;
   root.inert = true;
   try {
@@ -77,7 +102,7 @@ async function run(el) {
       if (name === defaultName() || projects.some(p => p.name === name)) throw new Error(text('名称已使用，请换一个名称。', 'Name already in use.'));
       const result = await request('project_create', { name });
       projects.push(result.project);
-      select(result.project.id);
+      page = result.project.id;
       return;
     }
     let path = directory(agent);
@@ -86,47 +111,7 @@ async function run(el) {
       if (current() && root.isConnected) showWorks(target, request, text);
       return;
     }
-    if (op === 'settings') {
-      const [{showWorkshopSettings}, state] = await Promise.all([import('./workshop-settings.js'),request('settings')]);
-      if (current() && root.isConnected) showWorkshopSettings(state,text);
-      return;
-    }
-    if (op === 'prepare') {
-      const { program, version, supported } = await request('photo_program');
-      if (!current() || !root.isConnected) return;
-      if (program) return window.alert(`${text('已找到 PhotoCraft', 'Found PhotoCraft')} ${program.version || ''}\n${program.file}`);
-      if (!supported) throw new Error(text('请配置 CLAW_PHOTOCRAFT_CLI，自动准备仅支持 Windows x64。', 'Set CLAW_PHOTOCRAFT_CLI. Automatic setup requires Windows x64.'));
-      if (!window.confirm(text(`从 GitHub 下载 PhotoCraft ${version} 官方便携版（约 216 MB）并校验？仅安装在工坊内，不授予创作目录权限。`, `Download and verify PhotoCraft ${version} from GitHub (216 MB)? This does not grant folder access.`))) return;
-      const response = await fetch('/protoclaw/creative_workshop/photo_prepare', { method: 'POST', headers: { 'X-Workshop-Consent': `install-${version}` } });
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result?.ok) throw new Error(result?.error || `HTTP ${response.status}`);
-      if (current()) window.alert(`${text('程序已准备好', 'Program installed')}\n${result.program.file}`);
-      return;
-    }
     if (op === 'grant') return await authorize(path);
-    if (op === 'tasks') {
-      const [{ documents }, { runs }] = await Promise.all([request('documents'), request('runs')]);
-      for (const d of documents.filter(x => x.dirty)) {
-        const name = window.prompt(`${d.name} · ${d.error || text('未保存','Unsaved')}\n${text('另存并释放编辑器（取消保留）','Save as and release (cancel to keep)')}`, `recover-${Date.now()}.pcraft`);
-        if (name) await request('recover', { sessionId: d.sessionId, name });
-      }
-      const running = runs.filter(r => !r.finishedAt);
-      const stoppable = running.filter(r => r.cancellable && ['starting','running'].includes(r.state));
-      const summary = [...running, ...runs.filter(r => r.finishedAt).slice(-8).reverse()].map(r => {
-        const index = stoppable.indexOf(r);
-        return `${index < 0 ? '' : `${index + 1}. `}${r.kind} · ${r.state} · ${r.id.slice(0,8)}\n${r.error || r.output || r.progress || ''}`;
-      }).join('\n');
-      if (!stoppable.length) window.alert(summary || text('暂无运行记录', 'No runs yet'));
-      else {
-        const choice = window.prompt(summary + '\n' + text('要停止任务请输入对应序号，取消仅关闭。','Enter a task number to stop, or cancel to close.'));
-        const task = stoppable[Number(choice) - 1];
-        if (task && window.confirm(`${text('停止此任务？','Stop this task?')} ${task.kind} · ${task.id}`)) {
-          const { run } = await request('runs/cancel', { id: task.id });
-          window.alert(`${run.kind} · ${run.state}`);
-        }
-      }
-      return;
-    }
     if (op === 'clear') path = null;
     else if (op !== 'create' || !path) {
       const pick = await invoke('select_directory');
@@ -153,6 +138,7 @@ async function run(el) {
 
 window.ClawFW.actions.registerMany({
   'workshop.run': run,
+  'workshop.download': () => import('./workshop-download.js').then(m => m.showWorkshopDownload()),
   'workshop.menu': el => {
     const menu = document.getElementById(el.getAttribute('aria-controls'));
     if (menu.matches(':popover-open')) return menu.hidePopover();
@@ -166,27 +152,52 @@ window.ClawFW.actions.registerMany({
 
 const icon = path => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
 const down = icon('m6 9 6 6 6-6');
+const back = icon('M15 18l-6-6 6-6');
+const plus = icon('M5 12h14M12 5v14');
 const folder = icon('M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20');
 const bubble = icon('M21 15a4 4 0 0 1-4 4H9l-6 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4zM8 9h8M8 13h5');
+const download = icon('M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14');
+const gear = icon('M12 8.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM19.1 14.4a1.6 1.6 0 0 0 .3 1.8 2 2 0 1 1-2.8 2.8 1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.4 2 2 0 1 1-4 0 1.6 1.6 0 0 0-1-1.4 1.6 1.6 0 0 0-1.8.3 2 2 0 1 1-2.8-2.8 1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.4-1 2 2 0 1 1 0-4 1.6 1.6 0 0 0 1.4-1 1.6 1.6 0 0 0-.3-1.8 2 2 0 1 1 2.8-2.8 1.6 1.6 0 0 0 1.8.3 1.6 1.6 0 0 0 1-1.4 2 2 0 1 1 4 0 1.6 1.6 0 0 0 1 1.4 1.6 1.6 0 0 0 1.8-.3 2 2 0 1 1 2.8 2.8 1.6 1.6 0 0 0-.3 1.8 1.6 1.6 0 0 0 1.4 1 2 2 0 1 1 0 4 1.6 1.6 0 0 0-1.4 1z');
 const button = (op, label, attrs = '') => `<button type="button" data-action="workshop.run" data-op="${op}" ${attrs}>${label}</button>`;
 const menu = (id, content) => `<div class="cw-menu" id="cw-${id}" popover>${content}</div>`;
 const trigger = (id, label, attrs = '') => `<button type="button" data-action="workshop.menu" aria-controls="cw-${id}" ${attrs}>${label}${down}</button>`;
-// 模型设置不是工坊操作，是宿主通用入口（与侧栏工作空间菜单「模型设置」同一动作，
-// 落工作空间设置的模型配置页，按 agentId 读写本工作空间的模型预设）：不走
-// workshop.run，直接挂既有 action；popovertarget 让点击后菜单自行收起。
-const modelSettings = () => `<button type="button" popovertarget="cw-directory" data-action="sessions.openModelSettings">${text('模型设置', 'Model settings')}</button>`;
 const normalize = path => String(path || '').replaceAll('\\', '/').replace(/\/$/, '');
 
-export function renderWorkshopHome(agent, sessions, { escapeHtml: esc, getSessionShortTime: time, renderSessionArchivedBadge }) {
-  if (!projects && !busy && !failure) void load();
-  if (!projects) return `<div class="cw-home">${failure ? esc(failure) + button('retry', text('重试', 'Retry')) : text('加载项目…', 'Loading projects…')}</div>`;
+// The workshop's home: every project as a card, and what belongs to no project
+// in particular — downloading engines and the workshop's settings — at hand.
+function renderHome(agent, sessions, { escapeHtml: esc, getSessionShortTime: time }) {
+  const items = [{ id: '', name: defaultName() }, ...projects];
+  void loadCovers(agent, items);
+  const cards = items.map(item => {
+    const own = item.id && project(item.id).defaultDirectory;
+    const dir = item.id ? directory(agent, item.id) : baseDir(agent);
+    const chats = sessions.filter(s => (s.workshopProjectId || '') === item.id);
+    const latest = chats.reduce((m, s) => String(s.updatedAt) > m ? String(s.updatedAt) : m, '');
+    const cover = dir && covers.get(dir)?.path;
+    const where = own || !item.id
+      ? (dir ? esc(dir) : text('尚未选择目录', 'No folder yet'))
+      : (dir ? text('沿用「默认」的目录', 'Uses the Default folder') : text('尚未选择目录', 'No folder yet'));
+    return `<button type="button" class="cw-card" data-action="workshop.run" data-op="open" data-id="${esc(item.id)}">
+      ${cover ? `<img class="cw-cover" src="${esc(fileUrl(item.id, cover))}" alt="" loading="lazy">` : '<span class="cw-cover cw-blank" aria-hidden="true"></span>'}
+      <span class="cw-body"><strong>${esc(item.name)}</strong>
+      <span>${[chats.length ? text(`${chats.length} 个对话`, `${chats.length} chats`) : text('还没有对话', 'No chats yet'), esc(time(latest) || '')].filter(Boolean).join(' · ')}</span>
+      <span title="${esc(dir)}">${where}</span></span></button>`;
+  }).join('');
+  return `<section class="cw-home"><div class="cw-bar"><b class="cw-title">${text('项目', 'Projects')} <small>${items.length}</small></b>
+    <div class="cw-tools">
+      <button type="button" class="settings-btn settings-btn-secondary" data-action="workshop.download">${download}${text('下载', 'Download')}</button>
+      <button type="button" class="ph-model-settings" data-action="sessions.openWorkspaceSettings" data-tab="workshop-engine" aria-label="${text('设置', 'Settings')}" title="${text('设置', 'Settings')}">${gear}</button>
+    </div></div>
+    <div class="cw-cards">${cards}
+      <button type="button" class="cw-card cw-new" data-action="workshop.run" data-op="add">${plus}<span class="cw-body"><strong>${text('新建项目', 'New project')}</strong><span>${text('一个项目对应一个创作目录', 'A project is one creation folder')}</span></span></button>
+    </div></section>`;
+}
+
+// A project page: its folder and what concerns that folder, then its chats.
+function renderProject(agent, sessions, { escapeHtml: esc, getSessionShortTime: time, renderSessionArchivedBadge }) {
   const dir = directory(agent);
-  const list = sessions.filter(s => (s.workshopProjectId || '') === selected)
+  const list = sessions.filter(s => (s.workshopProjectId || '') === page)
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-  const name = project()?.name || defaultName();
-  const options = [{ id: '', name: defaultName() }, ...projects].map(p => button('select',
-    `<span>${esc(p.name)}</span>` + (p.id === selected ? icon('m4 12 5 5L20 6') : ''),
-    `data-id="${esc(p.id)}" aria-pressed="${p.id === selected}"`)).join('');
   const rows = list.map(s => {
     const id = esc(s.id);
     const action = esc(JSON.stringify({ type: 'open_session', sessionId: s.id }));
@@ -197,21 +208,23 @@ export function renderWorkshopHome(agent, sessions, { escapeHtml: esc, getSessio
       <time>${esc(time(s.updatedAt) || '')}</time></button>`;
   }).join('');
   return `<section class="cw-home"><div class="cw-bar"><div class="cw-context">
-    ${trigger('projects', `<span>${esc(name)}</span>`, 'class="cw-project"')}
-    ${menu('projects', options + '<hr>' + button('add', text('＋ 新建项目', '+ New project')))}
+    <button type="button" class="feature-detail-close" data-action="workshop.run" data-op="home" aria-label="${text('所有项目', 'All projects')}" title="${text('所有项目', 'All projects')}">${back}</button>
+    <h1 class="cw-name">${esc(project(page)?.name || defaultName())}</h1>
     ${trigger('directory', folder + `<span>${esc(dir || text('选择创作目录', 'Choose directory'))}</span>`, `class="cw-dir" title="${esc(dir)}"`)}
-    ${menu('directory', (dir ? button('works', text('查看作品', 'Browse works')) : '') + button('set', selected ? text('更改项目默认目录', 'Change project default') : text('更改工坊默认目录', 'Change workspace default')) +
-      (project()?.defaultDirectory ? button('clear', text('恢复使用工坊默认目录', 'Use workspace default')) : '') +
-      modelSettings() +
-      button('settings', text('工坊共享引擎设置', 'Shared engine settings')) +
-      button('prepare', text('准备 PhotoCraft', 'Set up PhotoCraft')) +
-      (dir ? button('grant', text('授权 PhotoCraft 读写此目录', 'Grant PhotoCraft access')) : '') +
-      button('tasks', text('运行记录与未保存稿件', 'Runs and unsaved drafts')))}
+    ${menu('directory', (dir ? button('works', text('查看作品', 'Browse works')) : '') + button('set', page ? text('更改项目目录', 'Change project folder') : text('更改「默认」的目录', 'Change the Default folder')) +
+      (project(page)?.defaultDirectory ? button('clear', text('恢复沿用「默认」的目录', 'Use the Default folder')) : '') +
+      (dir ? button('grant', text('授权 PhotoCraft 读写此目录', 'Grant PhotoCraft access')) : ''))}
     </div><div class="cw-split">
-      ${button('create', icon('M5 12h14M12 5v14') + text('新建对话', 'New chat'), 'class="settings-btn settings-btn-primary"')}
+      ${button('create', plus + text('新建对话', 'New chat'), 'class="settings-btn settings-btn-primary"')}
       ${trigger('more', '', `class="settings-btn settings-btn-primary" aria-label="${text('更多新建方式', 'More creation options')}"`)}
       ${menu('more', button('once', text('在其他目录新建对话', 'New chat in another directory')))}
     </div></div>
     <div class="cw-heading"><b>${text('对话', 'Chats')} <small>${list.length}</small></b>${text('最近更新', 'Last updated')}</div>
     ${rows || `<p class="cw-empty">${text('这里还没有对话。点右上角「新建对话」开始创作。', 'No conversations yet. Choose New chat to begin.')}</p>`}</section>`;
+}
+
+export function renderWorkshopHome(agent, sessions, view) {
+  if (!projects && !busy && !failure) void load();
+  if (!projects) return `<div class="cw-home">${failure ? view.escapeHtml(failure) + button('retry', text('重试', 'Retry')) : text('加载项目…', 'Loading projects…')}</div>`;
+  return page === null ? renderHome(agent, sessions, view) : renderProject(agent, sessions, view);
 }

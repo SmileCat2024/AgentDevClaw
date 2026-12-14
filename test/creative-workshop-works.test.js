@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, rename, writeFile, rm, realpath, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, rename, writeFile, rm, realpath, symlink, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import express from 'express';
@@ -34,6 +34,39 @@ test('作品跟随磁盘改名、移动和项目默认目录，不接受任意�
   assert.deepEqual(await names('',id),[]);
   for (const path of ['../other','..\\other',other]) assert.equal((await list(path)).ok,false);
   assert.equal((await list('','unknown')).ok,false);
+});
+
+test('项目封面是创作目录里最近的图片：只看两层以内，跳过隐藏项、链接和 node_modules；没有图片就没有封面',async t=>{
+  const root = await realpath(await mkdtemp(join(tmpdir(),'cw-cover-')));
+  process.env.AGENTDEV_DATA_DIR = root;
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const { setupWorkshopWorks } = await import('../server/creative-workshop/works.js');
+  const {createCreativeWorkshopProject,setCreativeWorkshopProjectDirectory} = await import('../server/routes/creative-workshop-projects.js');
+  const base = join(root,'base'), other = join(root,'other'), empty = join(root,'empty');
+  for (const dir of [base,join(base,'片头','out'),join(base,'片头','out','更深'),join(base,'node_modules','pkg'),other,empty]) await mkdir(dir,{recursive:true});
+  const put = async (file, date) => { await writeFile(file, Buffer.from('89504e470d0a1a0a','hex')); await utimes(file, date, date); };
+  await put(join(base,'海报.png'), new Date('2026-01-01'));
+  await put(join(base,'片头','out','frame.png'), new Date('2026-03-01'));
+  await put(join(base,'片头','out','更深','太深.png'), new Date('2026-08-01'));
+  await put(join(base,'node_modules','pkg','包里的图.png'), new Date('2026-07-01'));
+  await put(join(base,'.partial-abc.png'), new Date('2026-06-01'));
+  await writeFile(join(base,'成片.mp4'), 'mp4');
+  await put(join(other,'封面.jpg'), new Date('2026-02-01'));
+  await symlink(other, join(base,'链接'), 'junction');
+  const app = express();
+  setupWorkshopWorks(app, async () => ({ forms: { 'startup-form': { work_dir: base } } }));
+  const server = app.listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await once(server,'listening');
+  const cover = async project => (await fetch(`http://127.0.0.1:${server.address().port}/protoclaw/creative_workshop/cover?${new URLSearchParams({ project })}`)).json();
+  assert.deepEqual(await cover(''), { ok: true, path: '片头/out/frame.png' }, '默认项目取工坊目录里最近的图片');
+  const { id } = await createCreativeWorkshopProject({ name: '片头' });
+  assert.deepEqual(await cover(id), { ok: true, path: '片头/out/frame.png' }, '项目没有自己的目录时沿用工坊目录');
+  await setCreativeWorkshopProjectDirectory(id, other);
+  assert.deepEqual(await cover(id), { ok: true, path: '封面.jpg' }, '有自己目录的项目只看自己的目录');
+  await setCreativeWorkshopProjectDirectory(id, empty);
+  assert.deepEqual(await cover(id), { ok: true, path: null }, '没有图片就没有封面');
+  assert.equal((await cover('unknown')).ok, false);
 });
 
 test('工坊内预览只读创作目录里的图片、视频和音频：支持分段读取，其余格式、隐藏项、链接和目录外路径都读不到',async t=>{

@@ -31,7 +31,7 @@ export function photoInstaller(runs, root, { env = process.env, download = fetch
   async function discover() {
     const file = env.CLAW_PHOTOCRAFT_CLI;
     if (file) {
-      if (!isAbsolute(file) || !(await stat(file)).isFile()) throw new Error('请检查 CLAW_PHOTOCRAFT_CLI 的绝对路径');
+      if (!isAbsolute(file) || !(await stat(file)).isFile()) throw new Error('设置里的 PhotoCraft 程序路径不是有效的文件，请在创意工坊设置的「创作引擎」页更正');
       return { file, source: 'configured' };
     }
     if (!supported) return null;
@@ -44,7 +44,7 @@ export function photoInstaller(runs, root, { env = process.env, download = fetch
   async function install() {
     const found = await discover();
     if (found) return found;
-    if (!supported) throw new Error('自动准备仅支持 Windows x64，请手动配置 CLAW_PHOTOCRAFT_CLI');
+    if (!supported) throw new Error('这台机器不能自动下载 PhotoCraft：请在创意工坊设置的「创作引擎」页填写 PhotoCraft 命令行程序的路径');
     await mkdir(root,{ recursive:true });
     const stage = await mkdtemp(join(root,'.install-'));
     try {
@@ -54,7 +54,7 @@ export function photoInstaller(runs, root, { env = process.env, download = fetch
       // archive, so the person is told what to do instead of "fetch failed".
       let response;
       try { response = await download(url,{ signal: AbortSignal.timeout(300000) }); }
-      catch (e) { throw new Error(`PhotoCraft 下载失败（${e.cause?.code || e.name}）：无法连接 GitHub。请检查网络后重试，或在「工坊共享引擎设置」里填写 PhotoCraft 命令行程序的路径`, { cause: e }); }
+      catch (e) { throw new Error(`PhotoCraft 下载失败（${e.cause?.code || e.name}）：无法连接 GitHub。请检查网络后重试；本机装有官方版时会被自动发现，也可以在设置的「创作引擎」页填写 PhotoCraft 命令行程序的路径`, { cause: e }); }
       if (!response.ok) throw new Error(`PhotoCraft download HTTP ${response.status}`);
       let count = 0;
       await pipeline(response.body, async function* (stream) {

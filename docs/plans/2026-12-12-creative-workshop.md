@@ -148,3 +148,19 @@
 - 每阶段定向运行 `npm run test:file -- <实际测试文件>` 或 `npm run test:features`。集成后跑 `npm test`、`npm run check:cycles`、`npm run check:frontend-globals`、`npm run check:lint`；同时复核桌面包入口。逐项记录退出状态和失败项。
 - 记录格式：`日期 / 用例编号 / 阶段与入口 / 提交和版本 / 输入与复现步骤 / 预期与实测 / 证据位置 / 结论与未覆盖项 / 清理结果`。结论限通过、失败、阻塞、未执行；复验保留原失败记录。用例若仅在原型、模拟器或开发态通过，须注明范围。脱敏报告放 `docs/investigations/`，测试产物、凭证、下载包不入库。
 - 收口时将每项证据链接回本计划。P0 验证报告：[2026-12-13 创意工坊 P0 技术验证报告](../investigations/2026-12-13-creative-workshop-p0-verification.md)（PC1 → §2，PC2–PC6 → §3.1–§3.5，RM1–RM5 → §5.2–§5.6，LF1–LF3 → §6.2–§6.3，未执行项 → §8.2）。实测没有要求修改两份 ADR 的承诺；带进 P1–P3 的约束见报告 §4、§5.7、§6.4、§6.5。技术路线调整只改计划；改变用户可见承诺时先修订对应 ADR。
+
+## 6. 2026-12-14 记录：两级首页、下载窗口与设置归位
+
+结构决策见 [ADR-0072](../adr/0072-creative-workshop-two-level-home.md)；现状说明见[链路说明](../reference/creative-workshop-link-map.md)第 6 节。
+
+| 项目 | 实测 |
+|---|---|
+| 工坊自动化用例（`node --test test/creative-workshop-*.test.js`） | 136 项：135 通过、1 跳过（真实 PhotoCraft，需显式指定程序）、0 失败 |
+| 前端新用例的变异检查（脚本为临时文件，未留存） | 27 条：25 条被捕获；2 条待变异文本未匹配、未执行，对应行为有用例断言但未做变异验证 |
+| `npm run test:core` | 7860 项：33 失败。抽 `frontend-app-settings-panel`、`frontend-render-rebuild-anchor`、`kernel-bridge-debt-gate` 三个文件在 HEAD 基线副本（`git archive` 还原到临时目录）逐个单跑，失败项数与工作区完全一致，均为既有失败 |
+| `npm run check:cycles` / `check:frontend-globals` / `check:lint` | 全部通过：新增循环 0；state 层无新增；错误 0、警告 864（基线 875） |
+| 隔离实例冒烟（真实前端，127.0.0.1 临时实例） | 首页（项目卡片、下载、设置入口）、项目页（含「默认」卡片进入）、下载窗口三行、设置三页与自动保存（含拒绝显示）逐页打开，控制台无报错 |
+
+冒烟发现并已修：「默认」卡片点不开（页面状态把「首页」和「默认项目」混在同一个值）；设置页路径写错时暴露 Node 原始报错（改为说明是哪一项、该怎么办）。两处均有用例锁定。
+
+未覆盖：真人桌面交接、完整桌面安装版环境、渲染浏览器经工坊真实下载、真实模型的完整创作流程。运行中的正式服务在重启前仍是旧代码。

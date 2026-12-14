@@ -71,7 +71,10 @@ export function setPhSettingsAgentId(value) {
   phSettingsAgentId = value;
 }
 
-let _phSettingsTab = 'model'; // 'model' | 'runtime' | 'feature' | 'coder'
+let _phSettingsTab = 'model'; // 'model' | 'runtime' | 'feature' | 'coder' | 'workshop-engine' | 'workshop-runs'
+// 创意工坊专有的两页（创作引擎 / 运行记录）：和模型配置同在一个工作空间设置
+// 弹窗里靠左栏切换，内容在 workshop-settings.js 按页挂载。
+const WORKSHOP_TABS = ['workshop-engine', 'workshop-runs'];
 let _phFeatureSubTab = 'mounts'; // 当前身份页的视图：策略（仅 coder）| 装配清单 | 参数配置
 let _phRuntimeSubTab = 'local'; // 运行环境页视图：本地运行设置 | 容器运行设置
 let _phFeatureEditor = null;
@@ -1004,7 +1007,7 @@ const _phSetNotifySceneEnabled = async function(agentId, sceneIdx, checked) {
 // ── Main panel render ─────────────────────────────────────────
 
 export function renderPhSettingsOverlay(agent, presets, { initialTab } = {}) {
-  if (initialTab && (initialTab === 'model' || initialTab === 'feature' || initialTab === 'coder')) {
+  if (initialTab && (initialTab === 'model' || initialTab === 'feature' || initialTab === 'coder' || WORKSHOP_TABS.includes(initialTab))) {
     _phSettingsTab = initialTab;
     if (PH_FEATURE_PAGES[initialTab]) {
       _phFeatureSubTab = PH_FEATURE_PAGES[initialTab].defaultSubTab || 'mounts';
@@ -1030,6 +1033,10 @@ export function renderPhSettingsOverlay(agent, presets, { initialTab } = {}) {
   if (_phSettingsTab === 'notification' && getPhSettingsAgentId() !== 'programming-helper') {
     _phSettingsTab = 'model';
   }
+  // 创作引擎与运行记录两页只属于创意工坊；他域记忆值回退模型配置页
+  if (WORKSHOP_TABS.includes(_phSettingsTab) && getPhSettingsAgentId() !== 'creative-workshop') {
+    _phSettingsTab = 'model';
+  }
   // 运行环境页（进程模式 / 容器运行设置）只属于编程小助手域；他域记忆值回退模型配置页
   if (_phSettingsTab === 'runtime' && getPhSettingsAgentId() !== 'programming-helper') {
     _phSettingsTab = 'model';
@@ -1052,7 +1059,15 @@ export function renderPhSettingsOverlay(agent, presets, { initialTab } = {}) {
       { key: 'feature', label: isZh ? '插件及配置' : 'Plugins & Config', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/></svg>' },
       { key: 'coder', label: isZh ? 'Coder设置' : 'Coder Settings', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 4l-4 16"/></svg>' },
     ] : []),
+    ...(getPhSettingsAgentId() === 'creative-workshop' ? [{
+      key: 'workshop-engine', label: isZh ? '创作引擎' : 'Engines',
+      icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 10 5-10 5L2 7l10-5Z"/><path d="m2 12 10 5 10-5"/><path d="m2 17 10 5 10-5"/></svg>',
+    }] : []),
     { key: 'model', label: isZh ? '模型配置' : 'Model Config', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>' },
+    ...(getPhSettingsAgentId() === 'creative-workshop' ? [{
+      key: 'workshop-runs', label: isZh ? '运行记录' : 'Runs',
+      icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>',
+    }] : []),
     ...(getPhSettingsAgentId() === 'programming-helper' ? [
       { key: 'runtime', label: isZh ? '运行环境' : 'Runtime Environment', icon: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>' },
     ] : []),
@@ -1107,6 +1122,11 @@ export function renderPhSettingsOverlay(agent, presets, { initialTab } = {}) {
     contentHtml = '<div class="ph-mc-list" id="ph-notification-host">'
       + '<div class="ph-settings-empty">' + escapeHtml(isZh ? '正在读取通知设置…' : 'Loading notifications…') + '</div>'
       + '</div>';
+  } else if (WORKSHOP_TABS.includes(_phSettingsTab)) {
+    // 工坊两页的内容由 workshop-settings.js 挂载（见渲染后的挂载段）
+    contentHtml = '<div class="ph-mc-list" id="ph-workshop-page-host" data-page="' + _phSettingsTab + '">'
+      + '<div class="ph-settings-empty">' + escapeHtml(isZh ? '正在读取…' : 'Loading…') + '</div>'
+      + '</div>';
   } else if (_phSettingsTab === 'runtime') {
     // 运行环境页：本地运行设置（原进程模式页）/ 容器运行设置（原容器镜像页）
     // 两分页内容原样平移；容器分页对非编程小助手域不显示。
@@ -1132,7 +1152,11 @@ export function renderPhSettingsOverlay(agent, presets, { initialTab } = {}) {
 
   const subtitle = _phSettingsTab === 'model'
     ? (isZh ? '为主代理设置主模型和备选模型，其他角色设置单个模型' : 'Set primary and secondary models for main agent, single model for other roles')
-    : featurePage
+    : _phSettingsTab === 'workshop-engine'
+      ? (isZh ? '做图和出片用的引擎由工坊下载和保管；只在自己安装了版本时才填写路径，改动自动保存' : 'The engines are downloaded and kept by the workshop. Fill in a path only for a version of your own; changes save on their own')
+      : _phSettingsTab === 'workshop-runs'
+        ? (isZh ? '工坊里进行中的任务，和还没保存的稿件' : 'Tasks running in the workshop, and drafts not saved yet')
+        : featurePage
       ? (isZh ? featurePage.subtitleZh : featurePage.subtitleEn)
       : _phSettingsTab === 'notification'
           ? (isZh ? '编程小助手的系统通知：任务完成、等待选择与 Coder 交付，可按场景选择提醒方式' : 'Programming Helper toasts — finished tasks, choices, and Coder deliveries; pick a style per scenario')
@@ -1196,6 +1220,9 @@ export function renderPhSettingsOverlay(agent, presets, { initialTab } = {}) {
     loadContainerImagesPanel();
   }
   if (_phSettingsTab === 'notification') _phLoadNotificationSettings();
+  if (WORKSHOP_TABS.includes(_phSettingsTab)) {
+    import('./workshop-settings.js').then(m => m.mountWorkshopPage(document.getElementById('ph-workshop-page-host')));
+  }
 
   // Enhance native selects with custom dropdown
   requestAnimationFrame(function() {

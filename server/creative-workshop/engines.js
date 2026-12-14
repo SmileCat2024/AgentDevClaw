@@ -4,21 +4,22 @@ import { PREBUILT_WORKSPACES_ROOT } from '../shared/constants.js';
 import { isAbsolute, join, resolve } from 'node:path';
 import { photoInstaller } from './photo-install.js';
 import { authenticateInternalToken } from '../auth.js';
-import { REMOTION_VERSION, videoTask } from './remotion.js';
+import { createRemotionTools, REMOTION_VERSION, videoTask } from './remotion.js';
 import { createRemotionBrowser } from './remotion-browser.js';
 import { createPhotoDesk, desktopProgram } from './photo.js';
 
 import { setupPreviews } from './preview.js';
 import { workshopSettings } from './settings.js';
 
-export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, photos = createPhotoDesk(runs, {}) }) {
+export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, photos = createPhotoDesk(runs, {}), browsers, tools }) {
   const settings = workshopSettings();
   // Programs and shared resources the workshop owns, independent of temp folders.
   const engines = join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'engines');
   const installer = photoInstaller(runs, engines, {
     env: { SystemRoot: process.env.SystemRoot, get CLAW_PHOTOCRAFT_CLI() { return settings.get().effective.cli; }, LOCALAPPDATA: process.env.LOCALAPPDATA, ProgramFiles: process.env.ProgramFiles },
   });
-  const browsers = createRemotionBrowser(runs, engines, { version: REMOTION_VERSION });
+  browsers ??= createRemotionBrowser(runs, engines, { version: REMOTION_VERSION });
+  tools ??= createRemotionTools(runs, engines, { cache: join(engines, 'npm-cache') });
   const documents = () => photos?.list() ?? [];
   const prefix = '/protoclaw/creative_workshop';
   const previews = setupPreviews(app,express,{prefix,runs,settings,documents});
@@ -30,6 +31,21 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
   });
   app.get(`${prefix}/photo_program`, async (_req, res) => {
     try { res.json({ ok: true, program: await installer.discover(), version: installer.version, supported: installer.supported }); }
+    catch (e) { res.status(409).json({ ok: false, error: e.message }); }
+  });
+  // What the home page's download window shows: which engines are in place and
+  // which are not. Nothing is downloaded by reading this.
+  app.get(`${prefix}/engines`, async (_req, res) => {
+    try {
+      const photo = await installer.discover();
+      res.json({ ok: true, photo, photoVersion: installer.version, photoSupported: installer.supported, browser: await browsers.discover() });
+    } catch (e) { res.status(409).json({ ok: false, error: e.message }); }
+  });
+  // The person asks for the shared render browser from the download window.
+  // The agent has no route to this: the consent header is the click.
+  app.post(`${prefix}/browser_prepare`, async (req, res) => {
+    if (authenticateInternalToken(req) || req.get('X-Workshop-Consent') !== 'browser-download') return res.sendStatus(403);
+    try { res.json({ ok: true, file: await browsers.prepare({ cli: await tools.ensure(), sessionId: 'creative-workshop' }) }); }
     catch (e) { res.status(409).json({ ok: false, error: e.message }); }
   });
   app.post(`${prefix}/photo_prepare`, express.json(), async (req, res) => {
@@ -88,8 +104,13 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
       const session = await lookup('creative-workshop', sessionId);
       if (!session?.openDirectory || session.archived) throw new Error('No active workshop directory');
       if (req.body.engine === 'workshop') {
-        if (op === 'settings') return res.json({ok:true,result:settings.get()});
-        if (op !== 'configure' || input?.undo || Object.hasOwn(input?.patch || {}, 'download')) throw new Error('请在工坊设置中管理下载许可或撤销');
+        // The model reads this before starting: whether both engines are in place,
+        // so it can tell the person everything they must do in one go.
+        if (op === 'settings') {
+          const [photo, browser] = await Promise.all([installer.discover(), browsers.discover()]);
+          return res.json({ ok: true, result: { ...settings.get(), engines: { photo: !!photo, browser: !!browser } } });
+        }
+        if (op !== 'configure' || input?.undo || Object.hasOwn(input?.patch || {}, 'download')) throw new Error('下载许可和撤销只能由用户操作：请用户打开创意工坊的设置，在「创作引擎」页处理');
         return res.json({ok:true,result:await settings.update(input,'agent')});
       }
       const cwd = await realpath(session.openDirectory);
@@ -106,16 +127,16 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
         const {port: rawPort, tokenFile} = settings.get().effective;
         const port = Number(rawPort);
         const program = await installer.discover();
-        if (!program) throw new Error('请在工坊目录菜单选择「准备 PhotoCraft」或配置引擎路径');
+        if (!program) throw new Error('PhotoCraft 还没准备好：请用户在创意工坊首页点「下载」，下载后即可使用，不需要配置');
         const bridge = Number.isInteger(port) && port > 0 && port <= 65535 && tokenFile ? { port, tokenFile } : null;
         // Without a desktop connection of the user's own, the workshop opens its own
         // PhotoCraft window, for a folder the user already granted to the engine.
         const granted = await authorized(cwd);
         connection = { file: program.file, bridge,
           desktop: bridge || !granted ? null : { program: desktopProgram(program.file), tokenFile: join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'desktop', 'control.token') },
-          reason: bridge || granted ? undefined : '桌面协作需要该目录的 PhotoCraft 授权：请在创意工坊目录菜单授权，或配置桌面控制端口与凭证文件路径' };
+          reason: bridge || granted ? undefined : '桌面协作需要这个目录的 PhotoCraft 授权：请用户在所属项目的项目页点目录按钮，选「授权 PhotoCraft 读写此目录」' };
       }
-      if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('请在创意工坊目录菜单授权 PhotoCraft 读写此目录：' + cwd);
+      if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('PhotoCraft 还不能读写这个目录：请用户在所属项目的项目页点目录按钮，选「授权 PhotoCraft 读写此目录」。目录：' + cwd);
       const result = await photos.execute(sessionId, cwd, op, input, connection);
       if (['preview','edit','place','new','open'].includes(op)) {
         const doc = documents().find(d=>d.sessionId===sessionId);

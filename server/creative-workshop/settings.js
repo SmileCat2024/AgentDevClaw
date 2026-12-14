@@ -7,6 +7,8 @@ import { agentLayerPath } from '../shared/feature-config-layers.js';
 const names = { cli:'CLAW_PHOTOCRAFT_CLI', port:'CLAW_PHOTOCRAFT_PORT', tokenFile:'CLAW_PHOTOCRAFT_TOKEN_FILE', browser:'CLAW_REMOTION_BROWSER', cache:'CLAW_REMOTION_NPM_CACHE', download:'CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD' };
 const key = 'workshop-engines';
 const record = x => x && typeof x === 'object' && !Array.isArray(x);
+// Names a person recognises, for the messages the settings page shows.
+const labels = { cli:'PhotoCraft 命令行程序', port:'桌面控制端口', tokenFile:'桌面凭证文件路径', browser:'Remotion 渲染浏览器', cache:'npm 缓存目录', download:'自动下载渲染浏览器' };
 export function workshopSettings(file = agentLayerPath('creative-workshop'), env = process.env) {
   function read() {
     let layer;
@@ -34,9 +36,14 @@ export function workshopSettings(file = agentLayerPath('creative-workshop'), env
       } else if (field === 'download') {
         if (!['0','1'].includes(value)) throw new Error('download: 0 / 1');
       } else {
-        if (!isAbsolute(value)) throw new Error(`${field}: 请填写绝对路径`);
-        const info = await stat(value);
-        if (!(field === 'cache' ? info.isDirectory() : info.isFile())) throw new Error(`${field}: 路径类型不匹配`);
+        if (!isAbsolute(value)) throw new Error(`「${labels[field]}」要填完整的绝对路径`);
+        const info = await stat(value).catch(error => {
+          // A plain "ENOENT ... stat 'D:	mp'" says nothing a person can act on.
+          if (error.code === 'ENOENT') throw new Error(`「${labels[field]}」在这个位置找不到，请检查路径是否写对`);
+          throw error;
+        });
+        if (!(field === 'cache' ? info.isDirectory() : info.isFile()))
+          throw new Error(`「${labels[field]}」应该填${field === 'cache' ? '文件夹' : '文件'}的路径`);
       }
       values[field] = value;
     }

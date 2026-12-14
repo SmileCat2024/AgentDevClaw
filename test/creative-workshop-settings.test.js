@@ -48,3 +48,21 @@ test('user → Agent A → Agent B → user undo across sessions',async t=>{
   assert.equal(restored.effective.cache,cwd);
   assert.equal(restored.canUndo,false);
 });
+
+test('路径写错时说明是哪一项、该怎么办，不把 Node 的原始报错摆到设置页上', async t => {
+  const root = await mkdtemp(join(tmpdir(),'cw-settings-msg-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const settings = workshopSettings(join(root,'layer.json'), {});
+  const { revision } = settings.get();
+  const missing = join(root,'nope','cache');
+  await assert.rejects(settings.update({ revision, patch:{ cache: missing } }, 'user'), error => {
+    assert.match(error.message, /npm 缓存目录/, '写出是哪一项');
+    assert.match(error.message, /找不到/, '说明发生了什么');
+    assert.doesNotMatch(error.message, /ENOENT|stat '/, '不漏原始错误');
+    return true;
+  });
+  // 类型不对同样用人能看懂的说法点名是哪一项、该填什么
+  const file = join(root,'not-a-dir.txt');
+  await writeFile(file,'');
+  await assert.rejects(settings.update({ revision, patch:{ cache: file } }, 'user'), /npm 缓存目录.*文件夹/);
+});

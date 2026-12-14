@@ -27,11 +27,43 @@ export const Root = () => <Composition {...composition}/>;
   await writeFile(join(root,'README.md'), '# Remotion\n\nNode.js 24 + npm 11. Run `npm ci` (first setup without a lockfile: `npm install`), then `npm run studio`, `npm run still` or `npm run render`. First render may download a browser. Include package-lock.json, src and public when sharing.\n');
 }
 
-async function npmPath() {
+export async function npmPath() {
   for (const file of [join(PROJECT_ROOT,'runtime/npm/bin/npm-cli.js'),join(dirname(process.execPath),'node_modules/npm/bin/npm-cli.js'),join(dirname(process.execPath),'../lib/node_modules/npm/bin/npm-cli.js')]) {
     if (await stat(file).then(s => s.isFile(), () => false)) return file;
   }
-  throw new Error('找不到随附 npm，请在工程中执行 npm install');
+  throw new Error('找不到工坊自带的 npm：安装可能不完整，请告知用户修复安装；不要自行安装 Node.js 或 npm，也不要改用命令行装依赖');
+}
+
+// The workshop's own copy of the Remotion command line, pinned to the same
+// version as the works. `browser ensure` needs one, so this is what lets the
+// shared render browser be downloaded from the home page before any work
+// exists; works keep the copy installed in their own folder.
+export function createRemotionTools(runs, root, { version = REMOTION_VERSION, cache, npm = npmPath() } = {}) {
+  const dir = join(root, `remotion-tools-${version}`);
+  const entry = join(dir, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
+  async function ready() {
+    try {
+      const pkg = JSON.parse(await readFile(join(dir, 'node_modules', '@remotion', 'cli', 'package.json'), 'utf8'));
+      return pkg.version === version && (await stat(entry)).isFile() ? entry : null;
+    } catch { return null; }
+  }
+  let pending;
+  async function install() {
+    const found = await ready();
+    if (found) return found;
+    await mkdir(dir, { recursive: true });
+    const manifest = join(dir, 'package.json');
+    if (!(await stat(manifest).then(s => s.isFile(), () => false))) {
+      await writeFile(manifest, JSON.stringify({ name: 'creative-workshop-remotion-tools', private: true, dependencies: { remotion: version, '@remotion/cli': version } }, null, 2));
+    }
+    const task = runs.start({ file: process.execPath, cwd: dir, sessionId: 'creative-workshop', kind: 'remotion-tools-install',
+      args: [await npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--maxsockets=4', ...(cache ? ['--cache', resolve(cache), '--prefer-offline'] : ['--prefer-online'])] });
+    const result = await task.done;
+    const file = result.state === 'completed' ? await ready() : null;
+    if (!file) throw new Error(result.error || `Remotion 命令行安装后不可用（${result.state}）`);
+    return file;
+  }
+  return { dir, ready, ensure: () => pending ??= install().finally(() => { pending = null; }) };
 }
 
 async function publish(stage, output, still) {
@@ -98,7 +130,7 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}, env = proc
     // agent decides; without that permission nothing is downloaded.
     const hosted = host.browsers ? await host.browsers.discover() : null;
     if (hosted) args.push(browserOption(hosted));
-    else if (env.CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD !== '1') throw new Error('渲染浏览器未就绪：请允许下载渲染浏览器（工坊共享引擎设置，或 CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD=1），或填写浏览器路径');
+    else if (env.CLAW_REMOTION_ALLOW_BROWSER_DOWNLOAD !== '1') throw new Error('渲染浏览器还没准备好：请用户在创意工坊首页点「下载」，下载后即可使用。不要自行下载');
     else if (host.browsers) before = host.browsers.prepare({ cli, sessionId });
   }
   const task = runs.start({ ...spec, args: before ? path => [...args, browserOption(path)] : args, before, waiting: '等待渲染浏览器下载',

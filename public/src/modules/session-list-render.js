@@ -1288,6 +1288,8 @@ window.ClawFW.actions.registerMany({
   'sessions.toggleProjectDropdown': (el, event) => phToggleProjectDropdown(event),
   'sessions.openSettings': () => phOpenSettings({ initialTab: 'feature' }),
   'sessions.openModelSettings': () => phOpenSettings({ initialTab: 'model' }),
+  // 同一个工作空间设置弹窗，落到调用方指定的页（创意工坊首页的齿轮 → 创作引擎页）
+  'sessions.openWorkspaceSettings': (el) => phOpenSettings({ initialTab: el?.dataset?.tab || 'model' }),
   'sessions.toggleModelSlot': () => phToggleModelSlot(),
   'sessions.loadMore': () => phLoadMoreSessions(),
   'sessions.switchTab': (el) => switchPhSessionTab(el),

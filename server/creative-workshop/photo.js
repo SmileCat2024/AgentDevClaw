@@ -81,7 +81,7 @@ export function createPhotoDesk(runs, { file: defaultFile, bridge: defaultBridge
       try { return await connect(runs, spec); }
       catch (e) {
         if (!live) throw e;
-        if (live.exited) throw new Error(`PhotoCraft 桌面窗口未能启动（退出码 ${live.code ?? '未知'}）。请确认程序完整，或改用自己打开的 PhotoCraft：在共享引擎设置里填写桌面控制端口和凭证文件路径`, { cause: e });
+        if (live.exited) throw new Error(`PhotoCraft 桌面窗口未能启动（退出码 ${live.code ?? '未知'}）。请确认程序完整，或改用自己打开的 PhotoCraft：在创意工坊设置的「创作引擎」页填写桌面控制端口和凭证文件路径`, { cause: e });
         if (Date.now() >= until) throw new Error(`PhotoCraft 桌面窗口没有在 ${Math.round(reachMs / 1000)} 秒内响应：${e.message}`, { cause: e });
         await delay(retryMs);
       }

@@ -22,7 +22,7 @@ const photo = [
 const project = { type:'string', description:'创作目录内一级工程文件夹名' };
 const video = [
   ['create','新建标准工程。编辑 src/Root.tsx 的 Video 和 composition，素材放 public，随后安装依赖。',{ project }],
-  ['install','用户同意下载后，用工坊 Node 安装工程声明的依赖，返回任务 ID。扩展依赖只加在本工程。',{ project }],
+  ['install','用工坊自带的 Node 和 npm 安装工程声明的依赖，返回任务 ID；不需要用户确认，也不要改用命令行安装。扩展依赖只加在本工程。',{ project }],
   ['preview','改稿后将工程的 Main 合成送到右侧预览。src/Root.tsx 需导出静态 composition；面板打开时才构建，不代表画面已通过检查。',{ project }],
   ['still','提交指定帧 PNG，默认 Main 第 0 帧。完成后用 read_image 检查实际文件。',{ project, composition:string, frame:integer },['project']],
   ['render','提交独立 MP4 渲染，默认 Main。返回任务 ID，不代表已完成。',{ project, composition:string },['project']],
@@ -38,7 +38,7 @@ export function workshopFeature({ serverOrigin, sessionId, imagesDir }, token = 
     return { name: prefix + '_' + op, description, parameters: { type: 'object', properties, required, additionalProperties: false },
       async execute(input = {}) {
         try {
-          if (!sessionId || !token) throw new Error('需要工坊运行中的对话');
+          if (!sessionId || !token) return { error: '需要工坊运行中的对话' };
           const response = await fetch(new URL('/protoclaw/creative_workshop/engine', serverOrigin), {
             method: 'POST', redirect: 'error', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ sessionId, engine: prefix, op, input }),
@@ -58,8 +58,8 @@ export function workshopFeature({ serverOrigin, sessionId, imagesDir }, token = 
   }
   return { name: 'workshop-engines', source: import.meta.url, getTools: () => [
     ...photo.map(row => tool('photo', row)), ...video.map(row => tool('remotion', row)),
-    tool('workshop',['settings','读取全工坊共享设置。values 是已保存覆盖，effective 含环境默认值，不代表已连接。']),
-    tool('workshop',['configure','用 workshop_settings 返回的 revision 局部更新所有项目共享的引擎设置。路径填绝对路径，端口填字符串，tokenFile 只填凭证文件路径，空串恢复继承。告知用户具体变更；只对新连接和任务生效。',{
+    tool('workshop',['settings','读取全工坊共享的引擎设置。values 是已保存的值，留空即用工坊托管的；engines 写明 PhotoCraft 和渲染浏览器是否已就绪。不代表已连接。']),
+    tool('workshop',['configure','只在用户要用自己安装的 PhotoCraft 或浏览器时使用；工坊托管的已就绪时保持留空。用 workshop_settings 返回的 revision 局部更新所有项目共享的引擎设置。路径填绝对路径，端口填字符串，tokenFile 只填凭证文件路径，空串恢复继承。告知用户具体变更；只对新连接和任务生效。',{
       revision:string, patch:{type:'object',properties:{cli:string,port:string,tokenFile:string,browser:string,cache:string},additionalProperties:false},
     }]),
   ] };
