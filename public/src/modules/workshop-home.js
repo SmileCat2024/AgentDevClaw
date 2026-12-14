@@ -183,7 +183,7 @@ function renderHome(agent, sessions, { escapeHtml: esc, getSessionShortTime: tim
       <span>${[chats.length ? text(`${chats.length} 个对话`, `${chats.length} chats`) : text('还没有对话', 'No chats yet'), esc(time(latest) || '')].filter(Boolean).join(' · ')}</span>
       <span title="${esc(dir)}">${where}</span></span></button>`;
   }).join('');
-  return `<section class="cw-home"><div class="cw-bar"><b class="cw-title">${text('项目', 'Projects')} <small>${items.length}</small></b>
+  return `<section class="cw-home"><div class="cw-heading"><h1 class="cw-name">${text('项目', 'Projects')} <small>${items.length}</small></h1>
     <div class="cw-tools">
       <button type="button" class="settings-btn settings-btn-secondary" data-action="workshop.download">${download}${text('下载', 'Download')}</button>
       <button type="button" class="ph-model-settings" data-action="sessions.openWorkspaceSettings" data-tab="workshop-engine" aria-label="${text('设置', 'Settings')}" title="${text('设置', 'Settings')}">${gear}</button>
@@ -208,7 +208,7 @@ function renderProject(agent, sessions, { escapeHtml: esc, getSessionShortTime: 
       <time>${esc(time(s.updatedAt) || '')}</time></button>`;
   }).join('');
   return `<section class="cw-home"><div class="cw-bar"><div class="cw-context">
-    <button type="button" class="feature-detail-close" data-action="workshop.run" data-op="home" aria-label="${text('所有项目', 'All projects')}" title="${text('所有项目', 'All projects')}">${back}</button>
+    <button type="button" class="cw-back" data-action="workshop.run" data-op="home">${back}${text('所有项目', 'All projects')}</button>
     <h1 class="cw-name">${esc(project(page)?.name || defaultName())}</h1>
     ${trigger('directory', folder + `<span>${esc(dir || text('选择创作目录', 'Choose directory'))}</span>`, `class="cw-dir" title="${esc(dir)}"`)}
     ${menu('directory', (dir ? button('works', text('查看作品', 'Browse works')) : '') + button('set', page ? text('更改项目目录', 'Change project folder') : text('更改「默认」的目录', 'Change the Default folder')) +

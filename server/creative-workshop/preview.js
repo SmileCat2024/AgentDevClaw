@@ -51,13 +51,19 @@ export function setupPreviews(app,express,{prefix,runs,settings,documents}) {
     if (current.size > 12) current.delete(current.keys().next().value);
   }
   app.get(`${prefix}/preview`,(req,res)=>{
-    const {sessionId:id, revision} = req.query;
+    const {sessionId:id, revision, filmId} = req.query;
     const item = current.get(id);
     const tasks = runs.list().filter(r=>r.sessionId===id && r.kind !== 'remotion-preview');
     const recent = new Set(tasks.filter(r=>r.finishedAt).slice(-3));
+    const availableFilms = films(id);
+    const film = typeof filmId === 'string'
+      ? availableFilms.find(run => run.id === filmId)
+      : availableFilms.at(-1);
     res.set('Cache-Control','no-store').json({ok:true,revision:item?.revision,
       work:item && revision !== item.revision ? { name:item.name, image:item.image, error:item.previewError, video:!!item.root } : undefined,
-      runs:tasks.filter(r=>!r.finishedAt || recent.has(r)), film:films(id).at(-1), change:settings.get().change,
+      runs:tasks.filter(r=>!r.finishedAt || recent.has(r)),
+      outputs:tasks.filter(r=>r.finishedAt && r.state === 'completed' && r.output && ['remotion-render','remotion-still'].includes(r.kind)).slice(-4).reverse(),
+      film, change:settings.get().change,
       document:documents().find(d=>d.sessionId===id) });
   });
   // The film of a conversation, by the id of the render that made it. Range

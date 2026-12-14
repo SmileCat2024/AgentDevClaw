@@ -1,4 +1,4 @@
-.cw-home { width: min(900px, 100%); min-width: 0; margin: 22px auto; color: var(--text-primary); container-type: inline-size; }
+.cw-home { position: relative; width: min(900px, 100%); min-width: 0; margin: 22px auto; color: var(--text-primary); container-type: inline-size; }
 .cw-home svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* Plain in-page buttons. The container is :where() so the rule stays at the
    lowest specificity: the two icon recipes and the cards keep their own look. */
@@ -7,8 +7,6 @@
 :where(.cw-home) button:not(:where(.settings-btn, .feature-detail-close, .ph-model-settings)):hover { background: var(--hover-bg); }
 .cw-home button:focus-visible { outline: 2px solid var(--accent-text); }
 .cw-bar, .cw-heading, .cw-split { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.cw-title { font-size: 16px; }
-.cw-title small { color: var(--text-secondary); margin-left: 5px; font-weight: 400; }
 .cw-tools { display: flex; align-items: center; gap: 8px; flex: none; }
 .cw-tools .settings-btn { height: 36px; padding: 0 14px; }
 /* Project cards: the picture a project made, its name, and where it lives. */
@@ -53,12 +51,24 @@ dialog.cw-download[open] { width:min(720px,94vw); gap:16px; }
 .cw-dialog header, .cw-dialog footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .cw-dialog small { color:var(--text-secondary); line-height:1.6; overflow-wrap:anywhere; }
 .cw-dialog input, .cw-dialog select { min-width:0; padding:8px; font:inherit; color:inherit; border:1px solid var(--border-color,#8993a466); background:var(--hover-bg); border-radius:8px; }
-/* Project page header: back, name, and the folder with what concerns it. */
+/* The page title, shared by both pages: the home's "项目" and a project page's
+   name sit in the same slot at the same size, so going from one to the other
+   keeps the eye in place. Both start flush with the content's left edge and at
+   the same height: the line box is taller than the tools beside it, so centering
+   never moves the title off the top of its row, where a project page's name sits.
+   flex is reset because the global h1 rule gives every heading a zero basis and
+   lets it grow: in the project page's wrapping header that left the name with no
+   width, and overflow: hidden then clipped the text away entirely. */
+.cw-home .cw-name { flex: 0 1 auto; margin: 0; min-width: 0; font-size: 26px; font-weight: 650; line-height: 1.5; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Project page header: the way back, the name, then the folder with what concerns it. */
 .cw-context { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .cw-context button { max-width: 100%; }
-.cw-context .feature-detail-close { justify-content: center; }
-.cw-context .feature-detail-close svg { width: 16px; height: 16px; }
-.cw-home .cw-name { margin: 0; min-width: 0; font-size: 26px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Back to the home: a breadcrumb link floating above the name, out of the flow,
+   so the name stays at the same height as the home's title. Not an icon button
+   beside the name (that would push it off the edge). The chevron is drawn in the
+   middle of its box; pulling it left lines its stroke up with the edge. */
+.cw-home .cw-back { position: absolute; left: -8px; bottom: calc(100% - 6px); gap: 4px; padding: 6px 8px; font-size: 13px; color: var(--text-secondary); }
+.cw-back svg { width: 16px; height: 16px; margin-left: -6px; }
 .cw-home .cw-dir { flex-basis: 100%; margin-left: -10px; color: var(--text-secondary); font-size: 13px; }
 .cw-context span, .cw-menu span, .cw-copy > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cw-split { flex: none; gap: 0; }
@@ -68,9 +78,14 @@ dialog.cw-download[open] { width:min(720px,94vw); gap:16px; }
 .cw-home .cw-menu button { width: 100%; justify-content: space-between; font-size: 14px; padding: 11px; }
 .cw-home .cw-menu button[aria-pressed=true] { color: var(--accent-text); background: var(--accent-bg); }
 .cw-menu hr { border: none; border-top: 1px solid var(--border-color); margin: 5px; }
-.cw-heading { margin-top: 32px; padding-bottom: 14px; font-size: 13px; color: var(--text-secondary); border-bottom: 1px solid var(--border-color); }
-.cw-heading b { font-size: 16px; color: var(--text-primary); }
-.cw-heading small { color: var(--text-secondary); margin-left: 5px; font-weight: 400; }
+/* A heading row with a rule under it. The home puts its page title and the
+   workshop's tools in it; the project page puts the "对话" label and its count. */
+.cw-heading { padding-bottom: 12px; font-size: 13px; color: var(--text-secondary); border-bottom: 1px solid var(--border-color); }
+/* Under the project page's header the label row gets its own room and a floor;
+   the home's title row is first and gets neither (see .cw-name). */
+.cw-bar + .cw-heading { margin-top: 32px; min-height: 44px; }
+.cw-heading b { font-size: 18px; font-weight: 600; color: var(--text-primary); }
+.cw-heading small { color: var(--text-secondary); margin-left: 8px; font-size: 13px; font-weight: 400; }
 .cw-home button.cw-row { width: 100%; padding: 19px 8px; gap: 16px; border-radius: 0; border-bottom: 1px solid var(--border-color); color: var(--text-secondary); font-size: 14px; }
 .cw-copy { flex: 1; min-width: 0; line-height: 1.6; }
 .cw-copy strong { font-size: 16px; font-weight: 550; color: var(--text-primary); }
@@ -81,7 +96,7 @@ dialog.cw-download[open] { width:min(720px,94vw); gap:16px; }
 .cw-dir span, .cw-copy .cw-other { direction: rtl; text-align: left; }
 @container (max-width: 540px) {
   .cw-bar { flex-wrap: wrap; }
-  .cw-home .cw-name { font-size: 20px; }
+  .cw-home .cw-name { font-size: 20px; line-height: 36px; }
   .cw-cards { grid-template-columns: 1fr; }
   .cw-split .settings-btn { padding: 0 8px; }
   .cw-row > svg { display: none; }
