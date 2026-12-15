@@ -134,5 +134,5 @@ export async function videoTask(runs, sessionId, cwd, op, input = {}, env = proc
   }
   const task = runs.start({ ...spec, args, verify: () => publish(stage,output,still) });
   task.done.then(r => { if (r.released) return unlink(stage).catch(() => {}); });
-  return { id:task.id, root, output, state:'submitted' };
+  return { id:task.id, root, output, state:'submitted', done:task.done };
 }

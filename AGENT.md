@@ -162,14 +162,14 @@ dev agent 注入技能：`agent-studio-workflow`（权威工作流）+ `agentdev
 
 ### 创意工坊（creative-workshop）★
 
-入口 `prebuilt-agents/official/creative-workshop/`。用 Agent 做创作的落脚点，不是创作工具。产品边界见 [ADR-0070](docs/adr/0070-creative-workshop-workspace.md)，引擎接入与协作见 [ADR-0071](docs/adr/0071-creative-workshop-engines.md)；已建成的链路结构（能力托管、共享设置、Agent 的各条链路、PhotoCraft 的连接形态、界面对应关系）见[链路说明](docs/reference/creative-workshop-link-map.md)。
+入口 `prebuilt-agents/official/creative-workshop/`。用 Agent 做创作的落脚点，不是创作工具。产品边界见 [ADR-0070](docs/adr/0070-creative-workshop-workspace.md)，产出记录与封面见 [ADR-0073](docs/adr/0073-creative-workshop-output-record.md)，引擎接入与协作见 [ADR-0071](docs/adr/0071-creative-workshop-engines.md)；已建成的链路结构（能力托管、共享设置、Agent 的各条链路、PhotoCraft 的连接形态、界面对应关系）见[链路说明](docs/reference/creative-workshop-link-map.md)。
 
 - **分工**：对话里的 Agent 只向 Claw 服务的工坊接口发请求（[server/creative-workshop/](server/creative-workshop/)），引擎进程由 Claw 服务启动和持有，对话退出后已受理的渲染照常进行。外部引擎的代码不进仓库。
 - **托管**：PhotoCraft 程序、Remotion 渲染浏览器、npm 缓存放数据目录 `workspaces/creative-workshop/engines/`；设置里填了的优先，否则用托管的。
 - **设置**：全工坊一份引擎共享设置（五个路径类字段），人和 Agent 读写同一份，带版本号防覆盖。项目只覆盖默认创作目录。
 - **授权**：目录授权只能由人在界面确认。引擎（PhotoCraft 程序、渲染浏览器）缺了时由 Agent 自己调 `workshop_prepare` 装，不需要人确认，环境也不在工具内部替它下载；首页「下载」窗口是人提前准备和管理的入口（[ADR-0072](docs/adr/0072-creative-workshop-two-level-home.md) D7）。
-- **产物**：落在创作目录的磁盘上；工坊不建产物存储，也不建对话与产物的关联数据。
-- **界面**：两级首页（[ADR-0072](docs/adr/0072-creative-workshop-two-level-home.md)）——工坊首页是项目卡片（含收纳直属对话的「默认」），右上「下载」准备两个引擎、齿轮进工作空间设置窗口（创作引擎 / 模型配置 / 运行记录，改动即保存）；项目页的目录菜单只放目录自己的事（查看作品、更改目录、授权）。右栏「创作预览」显示 PhotoCraft 画面、Remotion 播放器、任务列表和成片播放。
+- **产物**：落在创作目录的磁盘上，工坊不存副本；官方工具成功后自动把产出的位置记进产出记录（`workspaces/creative-workshop/works.json`，按项目卡片归，不约束 Agent，见 [ADR-0073](docs/adr/0073-creative-workshop-output-record.md)），项目页的作品与卡片封面都由这本记录得出。
+- **界面**：两级首页（[ADR-0072](docs/adr/0072-creative-workshop-two-level-home.md)）——工坊首页是项目卡片（含收纳直属对话的「默认」），右上「下载」准备两个引擎、齿轮进工作空间设置窗口（创作引擎 / 模型配置 / 运行记录，改动即保存）；项目页是「作品 / 工程」切换器加对话列表，每栏最多两行，封面在卡片上固定；目录菜单只放目录自己的事（更改目录、授权）。右栏「创作预览」显示 PhotoCraft 画面、Remotion 播放器、任务列表和成片播放。
 
 ## Plain Agent 与 claw CLI
 

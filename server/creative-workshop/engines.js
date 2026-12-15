@@ -1,7 +1,7 @@
 import { realpath, stat, writeFile, mkdir, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { PREBUILT_WORKSPACES_ROOT } from '../shared/constants.js';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { photoInstaller } from './photo-install.js';
 import { authenticateInternalToken } from '../auth.js';
 import { createRemotionTools, REMOTION_VERSION, videoTask } from './remotion.js';
@@ -10,8 +10,9 @@ import { createPhotoDesk, desktopProgram } from './photo.js';
 
 import { setupPreviews } from './preview.js';
 import { workshopSettings } from './settings.js';
+import { createWorkshopLedger, isValidLedgerProject } from './ledger.js';
 
-export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, photos = createPhotoDesk(runs, {}), browsers, tools, installer }) {
+export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, photos = createPhotoDesk(runs, {}), browsers, tools, installer, ledger = createWorkshopLedger() }) {
   const settings = workshopSettings();
   // Programs and shared resources the workshop owns, independent of temp folders.
   const engines = join(PREBUILT_WORKSPACES_ROOT, 'creative-workshop', 'engines');
@@ -22,6 +23,32 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
   tools ??= createRemotionTools(runs, engines, { cache: join(engines, 'npm-cache') });
   const documents = () => photos?.list() ?? [];
   const prefix = '/protoclaw/creative_workshop';
+  // 产出记录（ADR-0073）：工具做成之后，工坊自己把产出的位置记一笔。Agent
+  // 不需要做任何事；记账失败只留一条警告，工具照样算成功——账是便利，不是关卡。
+  const noted = note => {
+    try { void note()?.catch(error => console.warn('[creative-workshop] ledger:', error.message)); }
+    catch (error) { console.warn('[creative-workshop] ledger:', error.message); }
+  };
+  // Which document a conversation's exports belong to: the file that was opened,
+  // not the working copy PhotoCraft saves an opened file under.
+  const opened = new Map();
+  const within = (dir, target) => relative(dir, target).split(sep).join('/');
+  // A finished still or film goes into the ledger. A film then gets one frame
+  // of its own as its picture, made after the film is already delivered; the
+  // task is the workshop's, so it is not listed among the conversation's.
+  async function filmed(key, sessionId, cwd, op, input, done, env, host) {
+    const result = await done;
+    if (result.state !== 'completed') return;
+    const base = { tool: 'remotion', work: input.project, dir: cwd, sessionId };
+    const file = within(cwd, result.output);
+    if (op === 'still') return ledger.record(key, { ...base, kind: 'still', file, frame: input.frame ?? 0 });
+    const film = await ledger.record(key, { ...base, kind: 'render', file });
+    try {
+      const poster = await videoTask(runs, 'creative-workshop', cwd, 'still', { project: input.project, composition: input.composition, frame: 0 }, env, host);
+      const still = await poster.done;
+      if (still.state === 'completed') await ledger.attach(key, film.id, { poster: within(cwd, still.output) });
+    } catch (error) { console.warn('[creative-workshop] poster:', error.message); }
+  }
   const previews = setupPreviews(app,express,{prefix,runs,settings,documents});
   app.get(`${prefix}/settings`, (_req,res) => res.json({ok:true, ...settings.get()}));
   app.post(`${prefix}/settings`, express.json(), async (req,res) => {
@@ -127,8 +154,14 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
         return res.json({ok:true,result:await settings.update(input,'agent')});
       }
       const cwd = await realpath(session.openDirectory);
+      // Outputs belong to the card the conversation sits on: its project, else Default.
+      const key = isValidLedgerProject(session.workshopProjectId) ? session.workshopProjectId : '';
       if (req.body.engine === 'remotion') {
-        const result = await videoTask(runs, sessionId, cwd, op, input, settings.environment(), { browsers, cache: join(engines, 'npm-cache') });
+        const env = settings.environment(), host = { browsers, cache: join(engines, 'npm-cache') };
+        // The task's completion stays here for the ledger; the tool gets the rest.
+        const { done, ...result } = await videoTask(runs, sessionId, cwd, op, input, env, host);
+        noted(() => ledger.record(key, { kind: 'work', tool: 'remotion', name: input.project, file: input.project, dir: cwd, sessionId }));
+        if (['still', 'render'].includes(op)) noted(() => filmed(key, sessionId, cwd, op, input, done, env, host));
         if (op === 'preview' || (['still','render'].includes(op) && (!input.composition || input.composition === 'Main'))) {
           previews.publish(sessionId,{name:input.project,root:result.root});
         }
@@ -152,12 +185,21 @@ export function setupWorkshopEngines(app, express, { runs, lookup, lifecycle, ph
       }
       if (['open','new'].includes(op) && !(await authorized(cwd))) throw new Error('PhotoCraft 还不能读写这个目录：请用户在所属项目的项目页点目录按钮，选「授权 PhotoCraft 读写此目录」。目录：' + cwd);
       const result = await photos.execute(sessionId, cwd, op, input, connection);
+      // The document in use is a work. An export belongs to the one that was opened.
+      const work = op === 'open' ? input.name : op === 'save_as' ? result?.name : documents().find(d => d.sessionId === sessionId)?.name;
+      if (['new', 'open', 'desktop', 'save_as'].includes(op) && work) {
+        opened.set(sessionId, work);
+        noted(() => ledger.record(key, { kind: 'work', tool: 'photo', name: work, file: work, dir: cwd, sessionId }));
+      }
+      if (op === 'export') noted(() => ledger.record(key, { kind: 'export', tool: 'photo', file: input.name, dir: cwd, work: opened.get(sessionId), sessionId }));
       if (['preview','edit','place','new','open'].includes(op)) {
         const doc = documents().find(d=>d.sessionId===sessionId);
         if (doc && (!doc.desktop || op === 'preview')) {
           try {
             const image = op === 'preview' ? result : await photos.execute(sessionId,cwd,'preview');
             previews.publish(sessionId,{name:doc.name,image});
+            const name = opened.get(sessionId) ?? doc.name;
+            noted(() => ledger.shot(key, { tool: 'photo', name, file: name, dir: cwd, sessionId }, image));
           } catch (e) {
             result.previewError = e.message;
             previews.publish(sessionId,{name:doc.name,previewError:e.message});

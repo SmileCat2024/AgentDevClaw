@@ -1,77 +1,67 @@
+// One output opened from a project page: the picture or the film itself, what it
+// is and where it is, and what a person can do with it — copy its path, or make
+// its picture the card's cover. The bytes come from the workshop's own read-only
+// route, asked for by the entry's id in the workshop's records.
 const api = '/protoclaw/creative_workshop/';
-const previewable = /\.(png|jpe?g|gif|webp|svg|mp4|webm|mov|wav|mp3)$/i;
-const elementFor = name => /\.(mp4|webm|mov)$/i.test(name) ? 'video' : /\.(wav|mp3)$/i.test(name) ? 'audio' : 'img';
-export function showWorks(project, request, t) {
+const nameOf = file => file.slice(file.lastIndexOf('/') + 1);
+const day = at => new Date(at).toLocaleDateString();
+const size = bytes => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
+// A path as the person's system writes it: the folder, the system's own
+// separator, then the file. The workshop records a folder as the system gave it
+// and a file as a path inside it with `/`.
+export function fullPath(dir, file) {
+  const sep = dir.includes('\\') ? '\\' : '/';
+  return dir + sep + file.replaceAll('/', sep);
+}
+
+/**
+ * `output` is one entry of the card's outputs as the project page read them;
+ * `cover` is the card's cover as it was read then ({ source, item, stale }).
+ * `onCover` has the page choose this output's picture (`{ item }`) or give the
+ * choice up (`{ clear: true }`); it rejects with the reason when that fails.
+ */
+export function showWork(project, output, cover, { text: t, onCover }) {
   const dialog = document.createElement('dialog');
-  dialog.className = 'feature-detail-window cw-dialog';
-  dialog.setAttribute('aria-labelledby','cw-works-title');
-  dialog.innerHTML = `<header><strong id="cw-works-title">${t('查看作品','Browse works')}</strong><button class="feature-detail-close" aria-label="${t('关闭','Close')}"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.5"/></svg></button></header>
-    <small role="status"></small><div class="cw-works"></div><footer><button class="settings-btn" data-back>${t('返回列表','Back to list')}</button><button class="settings-btn" data-copy>${t('复制路径','Copy path')}</button><button class="settings-btn" data-up>${t('上一级','Up')}</button><button class="settings-btn" data-refresh>${t('刷新','Refresh')}</button></footer>`;
-  const list = dialog.querySelector('.cw-works');
-  const status = dialog.querySelector('small');
-  const [back, copy, up, refresh] = ['back','copy','up','refresh'].map(name => dialog.querySelector(`[data-${name}]`));
-  let path = [], revision = 0, viewed;
-  async function copyPath(full, note) {
-    try { await navigator.clipboard.writeText(full); note.textContent = t('路径已复制','Path copied'); }
-    catch { status.textContent = full; }
-  }
-  async function load(next) {
-    const key = ++revision;
-    path = next;
-    viewed = undefined;
-    dialog.classList.remove('cw-viewing');
-    up.disabled = !path.length;
-    list.replaceChildren();
-    status.textContent = t('正在读取目录…','Reading directory…');
-    try {
-      const data = await request(`works?${new URLSearchParams({project,path:path.join('/')})}`);
-      if (key !== revision || !dialog.open) return;
-      status.textContent = data.dir;
-      if (!data.items.length) list.textContent = t('暂无可显示的作品','No works found');
-      for (const item of data.items) {
-        const row = document.createElement('button');
-        const meta = document.createElement('small');
-        const full = data.dir + (data.dir.includes('\\') ? '\\' : '/') + item.name;
-        const preview = !item.folder && previewable.test(item.name);
-        row.textContent = item.name;
-        meta.textContent = item.folder ? t('文件夹 ›','Folder ›') : `${new Date(item.modified).toLocaleDateString()} · ${preview ? t('预览','Preview') : t('复制路径','Copy path')}`;
-        row.title = full;
-        row.append(meta);
-        row.onclick = () => item.folder ? load([...path,item.name]) : preview ? show(item, full, key) : copyPath(full, meta);
-        list.append(row);
-      }
-    } catch (e) { if (key === revision) status.textContent = e.message; }
-  }
-  // One work inside the dialog. Its bytes come from the workshop's own read-only
-  // route, so only this creation folder can be addressed.
-  function show(item, full, key) {
-    const figure = document.createElement('figure');
-    const media = document.createElement(elementFor(item.name));
-    const caption = document.createElement('figcaption');
-    const title = document.createElement('strong');
-    const facts = document.createElement('small');
-    const size = item.size >= 1048576 ? `${(item.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(item.size / 1024))} KB`;
-    viewed = full;
-    copy.textContent = t('复制路径','Copy path');
-    title.textContent = item.name;
-    facts.textContent = `${new Date(item.modified).toLocaleDateString()} · ${size}`;
-    media.onerror = () => { if (key === revision) status.textContent = t('无法预览，可复制路径后用其他程序打开：','Cannot preview it here; copy the path and open it elsewhere: ') + item.name; };
-    if (media.tagName === 'IMG') media.alt = item.name;
-    else media.controls = true;
-    caption.append(title, facts);
-    figure.append(media, caption);
-    list.replaceChildren(figure);
-    status.textContent = full;
-    dialog.classList.add('cw-viewing');
-    media.src = api + 'work_file?' + new URLSearchParams({ project, path: [...path, item.name].join('/') });
-  }
-  back.onclick = () => load(path);
-  copy.onclick = () => { if (viewed) copyPath(viewed, copy); };
-  up.onclick = () => load(path.slice(0,-1));
-  refresh.onclick = () => load(path);
+  dialog.className = 'feature-detail-window cw-dialog cw-view';
+  dialog.setAttribute('aria-labelledby', 'cw-view-name');
+  dialog.innerHTML = `<header><strong id="cw-view-name"></strong><button class="feature-detail-close" aria-label="${t('关闭', 'Close')}"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.5"/></svg></button></header>
+    <div class="cw-stage"></div><small data-facts></small><small class="selectable-text" data-path></small>
+    <footer><small role="status" data-note></small><span class="cw-view-actions"><button class="settings-btn" data-copy>${t('复制路径', 'Copy path')}</button><button class="settings-btn" data-cover></button></span></footer>`;
+  const stage = dialog.querySelector('.cw-stage');
+  const note = dialog.querySelector('[data-note]');
+  const [copy, choose] = ['copy', 'cover'].map(name => dialog.querySelector(`[data-${name}]`));
+  const name = nameOf(output.file);
+  const full = fullPath(output.dir, output.file);
+
+  const media = document.createElement(output.video ? 'video' : output.audio ? 'audio' : 'img');
+  media.onerror = () => { note.textContent = t('这里无法预览，可以复制路径后用其他程序打开。', 'Cannot be previewed here; copy the path and open it elsewhere.'); };
+  if (media.tagName === 'IMG') media.alt = name;
+  else media.controls = true;
+  // A film shows the frame made for it until it plays.
+  if (output.video && output.poster) media.poster = api + 'work_file?' + new URLSearchParams({ project, item: output.id, picture: '1' });
+  media.src = api + 'work_file?' + new URLSearchParams({ project, item: output.id });
+  stage.append(media);
+  dialog.querySelector('#cw-view-name').textContent = name;
+  dialog.querySelector('[data-facts]').textContent = `${day(output.at)} · ${size(output.size)}`;
+  dialog.querySelector('[data-path]').textContent = full;
+
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(full); note.textContent = t('路径已复制', 'Path copied'); }
+    catch { note.textContent = full; }
+  };
+  // Only a picture can be the cover: an exported picture, or the frame made for
+  // a film. The one chosen now offers to give the choice up instead.
+  const chosen = cover?.source === 'pinned' && cover.item === output.id;
+  choose.hidden = !(output.image || output.poster);
+  choose.textContent = chosen ? t('恢复自动封面', 'Use the newest picture') : t('设为封面', 'Use as cover');
+  choose.onclick = async () => {
+    choose.disabled = true;
+    try { await onCover(chosen ? { clear: true } : { item: output.id }); dialog.close(); }
+    catch (e) { note.textContent = e.message; choose.disabled = false; }
+  };
   dialog.querySelector('.feature-detail-close').onclick = () => dialog.close();
   dialog.onclose = () => dialog.remove();
   document.body.append(dialog);
   dialog.showModal();
-  void load([]);
 }

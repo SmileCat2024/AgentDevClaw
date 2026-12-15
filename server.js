@@ -103,7 +103,7 @@ import { setupFeatureConfigRoutes } from './server/routes/feature-config.js';
 import { validatePluginSettingsWrite } from './server/feature-runtime/plugin-settings-context.js';
 import { setupPreflightRoutes } from './server/routes/preflight.js';
 import { setupFsOperationsRoutes } from './server/routes/fs-operations.js';
-import { setupWorkspaceFileRoutes } from './server/routes/workspace-files.js';
+import { setupWorkspaceFileRoutes, resolveSessionRoot } from './server/routes/workspace-files.js';
 import { setupGitRoutes } from './server/routes/git.js';
 import {
   setupModelConfigRoutes,
@@ -204,8 +204,9 @@ import {
 } from './server/routes/ph-projects.js';
 import { setupWorkshopEngines } from './server/creative-workshop/engines.js';
 import { setupWorkshopRuns } from './server/creative-workshop/runs.js';
+import { createWorkshopLedger } from './server/creative-workshop/ledger.js';
 import { setupWorkshopWorks } from './server/creative-workshop/works.js';
-import { setupCreativeWorkshopProjectRoutes } from './server/routes/creative-workshop-projects.js';
+import { setupCreativeWorkshopProjectRoutes, resolveCreativeWorkshopSessionRoot } from './server/routes/creative-workshop-projects.js';
 import { setupGuideRoutes } from './server/routes/guide.js';
 import { setupSpeechStreamProxy } from './server/routes/speech-stream.js';
 import { setupWorkspaceCreatorRoutes } from './server/routes/workspace-creators.js';
@@ -798,9 +799,12 @@ setupPhProjectRoutes(app, express, {
 // 创意工坊项目（ADR-0070 Q20 / P1.2a）：独立存储的命名归属，只需创建 / 列表
 // / 按稳定 ID 查询。与上方 PH 项目表分属两套，不共用 agentId 守卫。
 setupCreativeWorkshopProjectRoutes(app, express);
-setupWorkshopWorks(app, readWorkspaceState);
+// 产出记录只有一本账、一个写方：工具记账和人在作品页的收录、选封面写的是同一个实例
+// （写锁和截图去重都在实例内，各建一个会互相覆盖）。
+const workshopLedger = createWorkshopLedger();
+setupWorkshopWorks(app, readWorkspaceState, express, { ledger: workshopLedger });
 const workshopRuns = setupWorkshopRuns(app, express);
-setupWorkshopEngines(app, express, { runs: workshopRuns, lookup: findPrebuiltSessionRecordShared, lifecycle: agentLifecycle });
+setupWorkshopEngines(app, express, { runs: workshopRuns, lookup: findPrebuiltSessionRecordShared, lifecycle: agentLifecycle, ledger: workshopLedger });
 
 setupProjectDocsetRoutes(app, express);
 
@@ -1391,7 +1395,14 @@ app.post('/protoclaw/prebuilt_project/delete', express.json(), async (req, res, 
 
 
 setupFsOperationsRoutes(app);
-setupWorkspaceFileRoutes(app, { requireAgentLight });
+// 文件面板显示哪个目录，按工作空间回答：工坊的目录是会话自己的执行目录（项目
+// 的目录、对话共用），编程小助手按会话的运行目录。两个空间之外的一律拒绝。
+setupWorkspaceFileRoutes(app, {
+  requireAgentLight,
+  resolveRoot: (agentId, sessionId) => agentId === 'creative-workshop'
+    ? resolveCreativeWorkshopSessionRoot(agentId, sessionId)
+    : resolveSessionRoot(agentId, sessionId, requireAgentLight),
+});
 
 setupGitRoutes(app, express);
 
