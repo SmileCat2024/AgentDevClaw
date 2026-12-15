@@ -63,6 +63,7 @@ import { checkChatHostContinuity, checkChatReloadContinuity, checkComposerClickW
 import { createHomeDashboardResponses } from './claw-home-dashboard-mocks.mjs';
 
 import { checkManualStopReload } from './manual-stop-reload-browser-case.mjs';
+import { countBridgeCalls } from '../scripts/frontend-bridge/debt.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -218,30 +219,13 @@ const CORE_RAIL_PANELS = [
 ];
 
 /**
- * 桥债静态口径（与 test/kernel-bridge-debt-gate.test.js 同款模式）：
- * public/src 下 defineKey / claim 的文本调用点数，排除桥实现自身。
+ * 桥债静态口径：与 test/kernel-bridge-debt-gate.test.js 共用 scripts/frontend-bridge/debt.mjs，
+ * 即 public/src 下 defineKey / claim 的真实调用点数，排除桥实现自身。
  * 这是与 .kernel-bridge-baseline.json 同量纲的口径；运行时 stats() 是实际键数，
  * 两者不能相减。
  */
 function countStaticBridgeCalls() {
-  const scanRoot = path.join(PUBLIC, 'src');
-  const bridgeImpl = path.join(scanRoot, 'modules', 'kernel-state.js');
-  const counts = { registered: 0, claimed: 0 };
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.isFile() && entry.name.endsWith('.js')) {
-        if (path.resolve(full) === bridgeImpl) continue; // 桥实现定义协议，不持有业务键
-        const source = fs.readFileSync(full, 'utf8');
-        counts.registered += source.match(/KernelState\.defineKey\(/g)?.length ?? 0;
-        counts.claimed += source.match(/KernelState\.claim\(/g)?.length ?? 0;
-      }
-    }
-  };
-  walk(scanRoot);
-  return counts;
+  return countBridgeCalls(path.join(PUBLIC, 'src'));
 }
 
 function sendJson(res, body, status = 200) {
@@ -1038,7 +1022,7 @@ async function runDeferredRailClickProbe(browser, port) {
 }
 
 async function checkAppearance(page) {
-  await page.evaluate(() => window.openGeneralSettings('appearance'));
+  await page.evaluate(() => window.ClawFW.actions.invoke('generalSettings.open', null, null, 'appearance'));
   const panel = page.locator('#general-settings-content');
   const normal = panel.locator('input[name="linkColor"]');
   const hover = panel.locator('input[name="linkHoverColor"]');
@@ -1108,7 +1092,7 @@ async function checkAppearance(page) {
   assert.deepEqual(await colors(), ['rgb(171, 205, 239)', 'rgb(171, 205, 239)']);
   await link.hover();
   assert.deepEqual(await colors(), ['rgb(254, 220, 186)', 'rgb(254, 220, 186)']);
-  await page.evaluate(() => window.openGeneralSettings('appearance'));
+  await page.evaluate(() => window.ClawFW.actions.invoke('generalSettings.open', null, null, 'appearance'));
   await panel.locator('[data-key="linkColor"]').click();
   assert.equal(await normal.inputValue(), '#ededed');
   assert.equal(await hover.inputValue(), '#fedcba');
@@ -1125,7 +1109,7 @@ async function checkAppearance(page) {
     const zoom = Number(getComputedStyle(el.closest('.message-content')).zoom);
     return parseFloat(getComputedStyle(el).fontSize) * zoom;
   }), 15);
-  await page.evaluate(() => window.closeGeneralSettings());
+  await page.evaluate(() => window.ClawFW.actions.invoke('generalSettings.close'));
   await page.mouse.move(0, 0);
   assert.deepEqual(await colors(), ['rgb(18, 18, 18)', 'rgb(18, 18, 18)']);
   await link.hover();
@@ -1134,7 +1118,7 @@ async function checkAppearance(page) {
   for (const [stored, expected] of [[{ chatFontScale: -1 }, '14'], [{ chatFontSize: 16 }, '18'], [{ chatFontPx: 99 }, '20']]) {
     await page.evaluate(value => {
       localStorage.setItem('agentdev-appearance', JSON.stringify(value));
-      window.openGeneralSettings('appearance');
+      window.ClawFW.actions.invoke('generalSettings.open', null, null, 'appearance');
     }, stored);
     assert.equal(await px.inputValue(), expected);
     assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--chat-font-scale')), String(Number(expected) / 16));
@@ -1143,7 +1127,7 @@ async function checkAppearance(page) {
   await page.evaluate(async () => {
     const store = await import('/src/modules/agent-store-state.js');
     store.setAllAgents([{ id: 'coder', name: 'Coder', source: 'prebuilt', visibility: 'on-demand' }]);
-    window.openGeneralSettings('workspace');
+    window.ClawFW.actions.invoke('generalSettings.open', null, null, 'workspace');
   });
   const visibility = panel.locator('.claw-select-trigger');
   await visibility.waitFor({ state: 'visible' });

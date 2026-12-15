@@ -232,7 +232,7 @@ async function saveAuthSettings() {
     authState.enabled = data.enabled === true;
     authState.configured = data.configured === true;
     authState.authenticated = true;
-    if (document.getElementById('general-auth-container')) window.closeGeneralSettings?.();
+    if (document.getElementById('general-auth-container')) window.ClawFW.actions.invoke('generalSettings.close');
     else closeAuthSettings();
     window.alert(text('访问保护设置已保存。', 'Access protection settings saved.'));
   } catch (error) {
@@ -274,7 +274,7 @@ const authApi = {
 // 动作分发器由 index.html 的 classic 标签先于一切模块装载（模块相必然就位）。
 window.ClawFW.actions.registerMany({
   'authClient.close': () => {
-    if (document.getElementById('general-auth-container')) window.closeGeneralSettings?.();
+    if (document.getElementById('general-auth-container')) window.ClawFW.actions.invoke('generalSettings.close');
     else closeAuthSettings();
   },
   'authClient.save': () => saveAuthSettings(),

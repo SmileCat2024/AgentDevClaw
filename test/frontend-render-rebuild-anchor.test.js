@@ -35,6 +35,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createStyleDeclaration } from './helpers/dom-style.js';
 
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { APP_UI_DOMAIN, prepareClassicSandbox, prepareEsmModules } from './p2-classic-hosts.js';
@@ -180,7 +181,7 @@ function makeFollowLatestButton() {
 
 function makeDocument(container, followLatestButton) {
   const generic = () => ({
-    style: {}, dataset: {}, children: [], innerHTML: '', textContent: '', id: '',
+    style: createStyleDeclaration(), dataset: {}, children: [], innerHTML: '', textContent: '', id: '',
     classList: makeClassList(),
     addEventListener() {}, removeEventListener() {}, appendChild() {},
     querySelector() { return null; }, querySelectorAll() { return []; },
@@ -202,7 +203,7 @@ function makeDocument(container, followLatestButton) {
     // applyChatViewportAnchor 检查旧行是否仍挂载：重建后的行都是新对象，
     // 「已脱离」正是真实重建走的 walk-forward-from-rowIdx 路径。
     body: { contains: () => false, appendChild() {}, classList: makeClassList() },
-    head: generic(), documentElement: generic(),
+    head: generic(), documentElement: { ...generic(), style: createStyleDeclaration() },
   };
 }
 

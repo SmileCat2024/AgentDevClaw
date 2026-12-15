@@ -1739,9 +1739,17 @@ function ensureChatRuntimeIndicator() {
 
   if (!shouldShow) {
     if (existing) {
-      window.runWithSuppressedChatViewportObservers(function() {
+      // 桥接期：runWithSuppressedChatViewportObservers 定义于 chat-viewport。本模块的
+      // 200ms 时钟在模块相即启动，装载面可能不含 chat-viewport（如只装本模块的测试
+      // 夹具），与同回调里另外两个桥函数一样做存在性守卫；缺席时退化为直接移除
+      // （抑制观察器只为避免一次多余的滚动跳动，不影响移除本身）。
+      if (typeof window.runWithSuppressedChatViewportObservers === 'function') {
+        window.runWithSuppressedChatViewportObservers(function() {
+          existing.remove();
+        });
+      } else {
         existing.remove();
-      });
+      }
     }
     return;
   }

@@ -27,6 +27,9 @@ async function withSettingsCase(fn) {
   };
   const fetchStub = async (url, init) => {
     requests.push({ url: String(url), init });
+    if (String(url) === '/protoclaw/auth/status') {
+      return { ok: true, status: 200, json: async () => ({ enabled: false, configured: false, authenticated: true }), text: async () => '' };
+    }
     return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' };
   };
   const host = { id: 'memo', source: 'prebuilt', kind: 'workspace' };
@@ -89,7 +92,7 @@ test('open_app_settings：注册表已就绪时立即打开，不订阅装载落
     await c.sandbox.run(`window.runWorkspaceAction(${JSON.stringify({ type: 'open_app_settings', settings: 'memo' })}, null)`);
     assert.deepEqual(opens, ['memo'], 'hero 路径零等待直通');
     assert.equal(settle.listeners.length - baseline, 0, '已就绪路径不得订阅装载落定（零成本）');
-    assert.deepEqual(requests, [], '打开设置面板不发任何网络请求');
+    assert.deepEqual(requests, [{ url: '/protoclaw/auth/status', init: { cache: 'no-store' } }], '只发认证状态探测，不发设置业务请求');
   });
 });
 

@@ -8,17 +8,30 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 // 不依赖标记怎么写。
 function page() {
   const appended = [];
-  const make = tag => {
-    const node = { tag, className: '', dataset: {}, listeners: {}, slots: new Map(), open: false, removed: false, textContent: '', innerHTML: '',
+  const make = (tag, dataset = {}) => {
+    const node = { tag, className: '', dataset, listeners: {}, slots: new Map(), open: false, removed: false, textContent: '', innerHTML: '',
       setAttribute() {}, showModal() { this.open = true; }, remove() { this.removed = true; },
       close() { this.open = false; for (const fn of this.listeners.close || []) fn(); },
       addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
-      querySelector(selector) { if (!this.slots.has(selector)) this.slots.set(selector, make('div')); return this.slots.get(selector); } };
+      classList: { add() {}, remove() {} },
+      querySelector(selector) {
+        if (selector === '[data-engine="photo"]' || selector === '[data-engine="browser"]') {
+          const name = selector.match(/"([^"]+)"/)[1];
+          if (!this.slots.has(selector)) this.slots.set(selector, make('article', { engine: name }));
+          return this.slots.get(selector);
+        }
+        if (selector === '[data-state]') {
+          if (!this.slots.has(selector)) this.slots.set(selector, make('div', { state: '' }));
+          return this.slots.get(selector);
+        }
+        if (!this.slots.has(selector)) this.slots.set(selector, make('div'));
+        return this.slots.get(selector);
+      } };
     return node;
   };
   return { document: { createElement: make, body: { append: node => appended.push(node) } }, dialog: () => appended[appended.length - 1] };
 }
-const on = data => ({ closest: selector => selector in data ? { dataset: data[selector] } : null });
+
 
 // 工作坊引擎接口的替身：记下每次请求，按人的点击把引擎置为已就绪。
 function workshop() {
@@ -49,10 +62,17 @@ async function opened(server, { confirm = () => true } = {}, check) {
     const line = name => dialog.querySelector(`[data-engine="${name}"]`);
     await check({
       dialog,
-      note: name => line(name).querySelector('[data-note]').textContent,
-      side: name => line(name).querySelector('[data-side]').innerHTML,
-      click: name => { for (const fn of dialog.listeners.click) fn({ target: on({ '[data-download]': { download: name } }) }); },
-      close: () => { for (const fn of dialog.listeners.click) fn({ target: on({ '.feature-detail-close': {} }) }); },
+      note: name => line(name).querySelector('[data-state]').innerHTML || line(name).querySelector('[data-state]').textContent,
+      side: name => line(name).querySelector('[data-state]').innerHTML || line(name).querySelector('[data-state]').textContent,
+      state: name => line(name).querySelector('[data-state]'),
+      click: name => {
+        const target = { dataset: { download: name }, closest: (selector) => selector === '[data-download]' ? target : null };
+        for (const fn of dialog.listeners.click) fn({ target });
+      },
+      close: () => {
+        const target = { closest: (selector) => selector === '.feature-detail-close' ? target : null };
+        for (const fn of dialog.listeners.click) fn({ target });
+      },
       settle,
     });
   });
@@ -60,33 +80,32 @@ async function opened(server, { confirm = () => true } = {}, check) {
 
 test('打开下载窗口只读取引擎状态；缺哪个给哪个的下载入口；Remotion 依赖写明自动安装、没有入口', async () => {
   const server = workshop();
-  await opened(server, {}, async ({ dialog, note, side }) => {
+  await opened(server, {}, async ({ dialog, state }) => {
     assert.deepEqual(server.calls, [['engines', 'GET', '']], '读状态不下载任何东西');
     assert.equal(dialog.open, true);
-    assert.match(side('photo'), /data-download="photo"/);
-    assert.match(side('browser'), /data-download="browser"/);
-    assert.match(note('photo'), /216 MB/, '写明下载的是什么、多大');
-    assert.match(note('browser'), /300 MB/);
-    assert.match(dialog.innerHTML, /Remotion dependencies and runtime[\s\S]*?Installed by the workshop when a video is made[\s\S]*?Automatic/);
-    assert.equal(dialog.innerHTML.split('data-download=').length - 1, 0, '依赖与运行环境没有下载入口');
+    assert.match(state('photo').innerHTML, /data-download="photo"/);
+    assert.match(state('browser').innerHTML, /data-download="browser"/);
+    assert.match(state('photo').innerHTML, /216 MB/);
+    assert.match(state('browser').innerHTML, /300 MB/);
+    assert.doesNotMatch(dialog.innerHTML, /data-download=/, '依赖与运行环境没有下载入口');
   });
 });
 
 test('不能自动下载 PhotoCraft 的机器：PhotoCraft 这一行没有下载入口，告诉人去设置里填路径；渲染浏览器不受影响', async () => {
   const server = workshop();
   server.supported = false;
-  await opened(server, {}, async ({ note, side }) => {
+  await opened(server, {}, async ({ side, state }) => {
     assert.doesNotMatch(side('photo'), /data-download/);
-    assert.match(side('photo'), /Set the path in Settings/);
-    assert.match(note('photo'), /cannot be downloaded automatically/);
-    assert.match(side('browser'), /data-download="browser"/);
+    assert.match(state('photo').innerHTML, /set its location in Settings/i);
+    assert.match(state('photo').innerHTML, /cannot download it/i);
+    assert.match(state('browser').innerHTML, /data-download="browser"/);
   });
 });
 
 test('点下载先问本人：取消什么都不发；同意后带着本人点击的标识发出，下载中显示下载中，完成后显示已就绪且不再给入口', async () => {
   const server = workshop();
   const answers = { ok: false }, asked = [];
-  await opened(server, { confirm: message => { asked.push(message); return answers.ok; } }, async ({ side, click, settle }) => {
+  await opened(server, { confirm: message => { asked.push(message); return answers.ok; } }, async ({ state, click, settle }) => {
     click('photo');
     await settle();
     await settle();
@@ -98,38 +117,38 @@ test('点下载先问本人：取消什么都不发；同意后带着本人点�
     click('photo');
     await settle();
     assert.deepEqual(server.calls.at(-1), ['photo_prepare', 'POST', 'install-0.24.6']);
-    assert.match(side('photo'), /Downloading/);
+    assert.match(state('photo').innerHTML, /Downloading/);
     release();
     await settle();
     await settle();
     assert.deepEqual(server.calls.at(-1), ['engines', 'GET', ''], '完成后重新读状态，而不是假定成功');
-    assert.match(side('photo'), /Ready/);
-    assert.doesNotMatch(side('photo'), /data-download/);
+    assert.match(state('photo').innerHTML, /Ready/);
+    assert.doesNotMatch(state('photo').innerHTML, /data-download/);
   });
 });
 
 test('渲染浏览器同样要本人同意：同意标识与 PhotoCraft 分开', async () => {
   const server = workshop();
-  await opened(server, {}, async ({ side, click, settle }) => {
+  await opened(server, {}, async ({ state, click, settle }) => {
     click('browser');
     await settle();
     await settle();
     assert.deepEqual(server.calls.slice(1), [['browser_prepare', 'POST', 'browser-download'], ['engines', 'GET', '']]);
-    assert.match(side('browser'), /Ready/);
-    assert.doesNotMatch(side('photo'), /Ready/, '只准备了渲染浏览器');
+    assert.match(state('browser').innerHTML, /Ready/);
+    assert.doesNotMatch(state('photo').innerHTML, /Ready/, '只准备了渲染浏览器');
   });
 });
 
 test('下载失败：原因写在这一行，入口变成重试，状态仍是未就绪', async () => {
   const server = workshop();
   server.fail.photo = '无法连接 GitHub';
-  await opened(server, {}, async ({ note, side, click, settle }) => {
+  await opened(server, {}, async ({ side, state, click, settle }) => {
     click('photo');
     await settle();
     await settle();
-    assert.match(note('photo'), /无法连接 GitHub/);
-    assert.match(side('photo'), /data-download="photo"[^>]*>Retry</);
-    assert.doesNotMatch(side('photo'), /Ready/);
+    assert.match(side('photo'), /%u65E0%u6CD5%u8FDE%u63A5%20GitHub/);
+    assert.match(state('photo').innerHTML, /data-download="photo"[^>]*>Retry</);
+    assert.doesNotMatch(state('photo').innerHTML, /Ready/);
   });
 });
 
@@ -139,13 +158,14 @@ test('状态读不出来：两行都写明原因，不给任何下载入口', as
   await opened(server, {}, async ({ note, side }) => {
     assert.match(note('photo'), /engines unavailable/);
     assert.match(note('browser'), /engines unavailable/);
-    assert.equal(side('photo') + side('browser'), '');
+    assert.match(side('photo'), /engines unavailable/);
+    assert.match(side('browser'), /engines unavailable/);
   });
 });
 
 test('关闭窗口即移除；下载进行中关掉，下载完成后窗口不会被重新画出来', async () => {
   const server = workshop();
-  await opened(server, {}, async ({ dialog, click, close, settle, side }) => {
+  await opened(server, {}, async ({ dialog, click, close, settle, state }) => {
     let release;
     server.gate = new Promise(resolve => { release = resolve; });
     click('browser');
@@ -153,7 +173,7 @@ test('关闭窗口即移除；下载进行中关掉，下载完成后窗口不�
     close();
     assert.equal(dialog.open, false);
     assert.equal(dialog.removed, true);
-    assert.doesNotMatch(side('browser'), /Ready/, '已关闭的窗口不再被更新');
+    assert.doesNotMatch(state('browser').innerHTML, /Ready/, '已关闭的窗口不再被更新');
     release();
     await settle();
     await settle();

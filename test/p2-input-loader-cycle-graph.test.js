@@ -61,6 +61,7 @@ class NoopObserver {
 /** 装载期会发出的真实端点（逐个按生产契约应答；未登记的端点即测试失败）。 */
 const DECLARATIONS_API = '/api/feature-ui/declarations';
 const APP_INFO_API = '/protoclaw/app_info';
+const AUTH_STATUS_API = '/protoclaw/auth/status';
 /**
  * 装载期请求集合（精确相等）。P4 批次把 debug-panel-host / voice-input 并入
  * kernel-entry 图后新增三项，都是模块求值期的真实请求：rail 面板偏好拉取
@@ -69,6 +70,7 @@ const APP_INFO_API = '/protoclaw/app_info';
 const EXPECTED_ENDPOINTS = [
   DECLARATIONS_API,
   APP_INFO_API,
+  AUTH_STATUS_API,
   '/api/feature-ui/ui-prefs?agentId=home',
   '/sounds/voice-recording-start.mp3',
   '/sounds/voice-recording-stop.mp3',
@@ -94,6 +96,9 @@ function createGraphHarness() {
     if (target === APP_INFO_API) {
       // 生产契约（server/routes/agent-lifecycle.js）：{ ok, version, … }
       return jsonResponse({ ok: true, version: '0.0.0-graph-fixture', frameworkVersion: '0.0.0-graph-fixture' });
+    }
+    if (target === AUTH_STATUS_API) {
+      return jsonResponse({ enabled: false, configured: false, authenticated: true });
     }
     return jsonResponse({ ok: false, error: `unexpected endpoint: ${target}` });
   };
@@ -182,8 +187,8 @@ test('生产入口整图求值：kernel-entry → p2-entry 下新增环与 impor
     assert.equal(c.window.ClawFW.SseClient.getLastQueuedSnapshot, sse.getLastQueuedSnapshot,
       'ClawFW.SseClient 命名空间指向真实模块导出');
     // fixture 契约被真正走到：装载即拉取的两个端点恰好是这两个（不多不少）
-    assert.deepEqual([...new Set(harness.endpoints)].sort(), [...EXPECTED_ENDPOINTS].sort(),
-      '装载期请求集合 = feature-ui declarations + app_info（按真实契约应答）');
+      assert.deepEqual([...new Set(harness.endpoints)].sort(), [...EXPECTED_ENDPOINTS].sort(),
+        '装载期端点均在登记清单中，并由夹具按真实契约应答');
   });
 });
 

@@ -39,6 +39,14 @@ const REGISTRATION_HOMES = [
     suffix: '',
   },
   {
+    id: '懒面板声明清单',
+    file: 'public/src/modules/panel-plugins.js',
+    start: 'const DECLARATIONS = [',
+    end: null,
+    prefix: 'const getCurrentLanguage = () => currentLanguage;',
+    suffix: '',
+  },
+  {
     id: 'git 插件声明',
     file: 'public/src/panel-plugins/git.js',
     start: 'export default {',
@@ -55,6 +63,16 @@ const REGISTRATION_HOMES = [
     // bg-panel 已迁 ESM（P4 L3）：注册块的 title() 经模块顶部 import 的
     // getCurrentLanguage 取语言；金样本只执行注册块，按同语义给出沙箱内绑定。
     prefix: 'const getCurrentLanguage = () => currentLanguage;',
+    suffix: '',
+  },
+  {
+    id: 'workshop-preview 插件声明',
+    file: 'public/src/panel-plugins/workshop-preview.js',
+    start: "export default {",
+    end: null,
+    esm: true,
+    activate: true,
+    prefix: 'const mountBody = () => {}; const unmountBody = () => {}; const panels = new WeakMap(); const t = (zh, en) => currentLanguage === "zh" ? zh : en;',
     suffix: '',
   },
   {
@@ -77,19 +95,19 @@ function captureRegistrySnapshot() {
   for (const home of REGISTRATION_HOMES) {
     let block = sourceBetween(readModule(home.file), home.start, home.end);
     if (home.esm) {
-      // 插件形态：只取 default 导出的 panels 声明（命名导出引用块外实现，
-      // 与注册面无关，剥掉）；按 activatePlugin 的声明式注册同语义落进
-      // 注册表（含 owner），金样本钉住同一份元数据。
+      // 插件形态：把静态声明转成沙箱可执行代码，再经宿主激活路径注册，
+      // 让 register 与懒声明占位按生产规则合流。
       block = block
         .replace(/export\s*\{[^}]*\};?/gs, '')
         .replace(/export\s+const\s+/g, 'const ')
         .replace('export default', 'window.__pluginDecl =');
-      block += `
-        for (const [pid, p] of Object.entries(window.__pluginDecl.panels)) {
-          window.ClawHost.panels.register(pid, p, window.__pluginDecl.id);
-        }`;
+      block += home.activate
+        ? `window.ClawHost.activatePlugin(window.__pluginDecl.id, window.__pluginDecl, '/src/panel-plugins/workshop-preview.js');`
+        : `for (const [pid, p] of Object.entries(window.__pluginDecl.panels)) {
+            window.ClawHost.panels.register(pid, p, window.__pluginDecl.id);
+          }`;
     }
-    ctx.run(home.prefix + block + home.suffix);
+    ctx.run(`(() => { ${home.prefix}${block}${home.suffix} })()`);
   }
 
   return JSON.parse(ctx.run(`
@@ -136,10 +154,11 @@ test('every rail button in index.html maps to a registered panel', () => {
 });
 
 const GOLDEN_SNAPSHOT = [
-  { id: 'files', when: { agentIds: ['programming-helper'], surfaces: ['chat'] }, label: { zh: '文件', en: 'Files' }, description: { zh: '浏览当前会话工作目录', en: 'Browse the current session directory' }, preserveOnReRender: false, renderIsFunction: false, mountBodyHas: true, unmountBodyHas: true, scenesHas: true, iconHas: true, order: 5, onOpenHas: false, onCloseHas: false, titleZh: '文件', titleEn: '文件' },
+  { id: 'files', when: { agentIds: ['programming-helper', 'creative-workshop'], surfaces: ['chat'] }, label: { zh: '文件', en: 'Files' }, description: { zh: '浏览当前会话工作目录', en: 'Browse the current session directory' }, preserveOnReRender: false, renderIsFunction: false, mountBodyHas: true, unmountBodyHas: true, scenesHas: true, iconHas: true, order: 5, onOpenHas: false, onCloseHas: false, titleZh: '文件', titleEn: '文件' },
+  { id: 'workshop-preview', when: { agentIds: ['creative-workshop'], surfaces: ['chat'] }, label: { zh: '创作预览', en: 'Creative preview' }, description: { zh: '当前画面与渲染任务', en: 'Current work and renders' }, preserveOnReRender: false, renderIsFunction: false, mountBodyHas: true, unmountBodyHas: true, scenesHas: false, iconHas: true, order: 15, onOpenHas: false, onCloseHas: false, titleZh: '创作预览', titleEn: 'Creative preview' },
   { id: 'workspace', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '文件结构', en: 'Structure' }, description: { zh: '项目文件树', en: 'Project file tree' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: null, onOpenHas: false, onCloseHas: false, titleZh: 't:panel_structure', titleEn: 't:panel_structure' },
   { id: 'plan', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '计划', en: 'Plan' }, description: { zh: '任务与计划列表', en: 'Tasks and plan list' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 10, onOpenHas: false, onCloseHas: false, titleZh: 't:panel_plan', titleEn: 't:panel_plan' },
-  { id: 'git', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '源代码管理', en: 'Source Control' }, description: { zh: 'Git 状态与操作', en: 'Git status and actions' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 30, onOpenHas: true, onCloseHas: false, titleZh: '源代码管理', titleEn: 'Source Control' },
+  { id: 'git', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '源代码管理', en: 'Source Control' }, description: { zh: 'Git 状态与操作', en: 'Git status and operations' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 30, onOpenHas: true, onCloseHas: false, titleZh: '源代码管理', titleEn: 'Source Control' },
   { id: 'bg', when: { agentIds: ['programming-helper'], surfaces: ['chat'] }, label: { zh: '后台任务', en: 'Background' }, description: { zh: 'bash_bg 后台任务实时状态', en: 'Live bash_bg task status' }, preserveOnReRender: false, renderIsFunction: false, mountBodyHas: true, unmountBodyHas: true, scenesHas: false, iconHas: true, order: 40, onOpenHas: true, onCloseHas: true, titleZh: '后台任务', titleEn: 'Background' },
   { id: 'monitor', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '监控', en: 'Monitor' }, description: { zh: '运行状态监控', en: 'Runtime status monitor' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: null, onOpenHas: false, onCloseHas: false, titleZh: 't:panel_monitor', titleEn: 't:panel_monitor' },
   { id: 'hooks', when: { agentIds: null, surfaces: ['chat'] }, label: { zh: '功能', en: 'Features' }, description: { zh: 'Feature 功能面板', en: 'Feature panel' }, preserveOnReRender: false, renderIsFunction: true, mountBodyHas: false, unmountBodyHas: false, scenesHas: false, iconHas: true, order: 60, onOpenHas: false, onCloseHas: false, titleZh: 't:panel_features', titleEn: 't:panel_features' },

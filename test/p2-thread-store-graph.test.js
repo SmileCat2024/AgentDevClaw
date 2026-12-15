@@ -30,6 +30,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createStyleDeclaration } from './helpers/dom-style.js';
 import { prepareThreadClassicSandbox, seedThreadFacts, withThreadCaseEnv } from './p2-thread-case.js';
 
 const KERNEL_ENTRY = 'public/src/modules/kernel-entry.js';
@@ -60,7 +61,7 @@ const HOST = {
 function createInertElement() {
   const element = {
     dataset: {},
-    style: { setProperty() {}, getPropertyValue() { return ''; } },
+    style: createStyleDeclaration(),
     classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
     children: [],
     innerHTML: '',
@@ -102,7 +103,7 @@ function createInertDocument() {
     removeEventListener() {},
     body: inert(),
     head: inert(),
-    documentElement: inert(),
+    documentElement: { ...inert(), style: createStyleDeclaration() },
     activeElement: { dataset: {} },
     contains: () => false,
     readyState: 'complete',
@@ -323,7 +324,7 @@ function createRecordingDom() {
     addEventListener() {},
     removeEventListener() {},
     body: make(),
-    documentElement: make(),
+    documentElement: { ...make(), style: createStyleDeclaration() },
     activeElement: null,
     hidden: false,
     readyState: 'complete',

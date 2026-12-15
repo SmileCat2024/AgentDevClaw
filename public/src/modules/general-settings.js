@@ -202,15 +202,8 @@ export function closeGeneralSettings() {
   if (legacyProxy) legacyProxy.innerHTML = '';
 }
 
-const generalSettingsBridge = { openGeneralSettings, closeGeneralSettings };
-window.KernelState.defineKey('general-settings', 'openGeneralSettings', generalSettingsBridge.openGeneralSettings);
-window.KernelState.defineKey('general-settings', 'closeGeneralSettings', generalSettingsBridge.closeGeneralSettings);
-window.KernelState.claim('general-settings', {
-  get: (key) => generalSettingsBridge[key],
-  set: (key, value) => { generalSettingsBridge[key] = value; },
-});
-
 window.ClawFW.actions.registerMany({
+  'generalSettings.open': (_el, _event, tab) => openGeneralSettings(tab),
   'generalSettings.close': () => closeGeneralSettings(),
   'generalSettings.tab': (el) => {
     activeTab = el.dataset.tab;

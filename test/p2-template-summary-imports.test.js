@@ -32,6 +32,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { marked } from 'marked';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
+import { createStyleDeclaration } from './helpers/dom-style.js';
 import { prepareClassicSandbox } from './p2-classic-hosts.js';
 
 const KERNEL_ENTRY = 'public/src/modules/kernel-entry.js';
@@ -54,6 +55,7 @@ const APP_INFO_API = '/protoclaw/app_info';
 const LOAD_TIME_ENDPOINTS = [
   DECLARATIONS_API,
   APP_INFO_API,
+  '/protoclaw/auth/status',
   '/api/feature-ui/ui-prefs?agentId=home',
   '/sounds/voice-recording-start.mp3',
   '/sounds/voice-recording-stop.mp3',
@@ -104,7 +106,7 @@ function createDomStub() {
       disabled: false,
       hidden: false,
       files: null,
-      style: {},
+      style: createStyleDeclaration(),
       dataset: {},
       children: [],
       parentNode: null,
@@ -154,7 +156,7 @@ function createDomStub() {
   const documentStub = {
     body: createElement('body'),
     head: createElement('head'),
-    documentElement: createElement('html'),
+    documentElement: { ...createElement('html'), style: createStyleDeclaration() },
     readyState: 'complete',
     // Document 的真实必备面：RailCustomize 在模块求值期用 document.contains 判断
     // 焦点元素归属；缺它会 TypeError。
@@ -216,6 +218,7 @@ function createHarness() {
     // voice-input 预载提示音（静态资产，非 API）
     ['/sounds/', () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '' })],
     [APP_INFO_API, () => jsonResponse({ ok: true, version: '0.0.0-p2-fixture', frameworkVersion: '0.0.0-p2-fixture' })],
+    ['/protoclaw/auth/status', () => jsonResponse({ enabled: false, configured: false, authenticated: true })],
     // /protoclaw/get_connected_agents（app-core invoke 的 HTTP 回退，返回数组）
     ['/protoclaw/get_connected_agents', () => jsonResponse(agents)],
     // 项目清单与快照同批并行发出（首屏不再等已连接列表），刷新链路必然带它。

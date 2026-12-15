@@ -182,7 +182,7 @@ import { renderFeaturePanel, syncRailButtons } from './modules/debug-panel-host.
 import { filesSceneCapability } from './modules/files-scenes.js';
 import { createSceneContextSource } from './react-panels/workspace-files/scene-context.js';
 import { openSettings, renderSettingsOverlay } from './modules/model-settings.js';
-import { openGeneralSettings } from './modules/general-settings.js';
+import { closeGeneralSettings, openGeneralSettings } from './modules/general-settings.js';
 import { openRemoteConnectionsManager } from './modules/remote-connections.js';
 import { openUsageInfo } from './modules/usage-info-overlay.js';
 import { openMcpGateway } from './modules/mcp-gateway-ui.js';
@@ -2103,7 +2103,7 @@ document.getElementById('settings-flyout-general').addEventListener('click', () 
 
 document.getElementById('settings-flyout-config').addEventListener('click', () => {
   settingsFlyout.classList.remove('open');
-  window.closeGeneralSettings();
+  closeGeneralSettings();
   // 桥接期：定义于 auth-client（访问保护设置面）。不具名 import——该模块求值期
   // 要求 action 分发器与桥存储就位，静态边会把装载期副作用铺进主视图域整张图。
   if (typeof window.closeAuthSettings === 'function') window.closeAuthSettings();

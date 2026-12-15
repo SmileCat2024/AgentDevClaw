@@ -52,7 +52,7 @@ function closeWorkspaceSettings() {
   workspaceSettingsOpen = false;
   const host = document.getElementById('workspace-settings-overlay-host');
   if (host) host.innerHTML = '';
-  if (document.getElementById('general-workspace-container')) window.closeGeneralSettings?.();
+  if (document.getElementById('general-workspace-container')) window.ClawFW.actions.invoke('generalSettings.close');
 }
 
 function renderWorkspaceSettingsOverlay() {

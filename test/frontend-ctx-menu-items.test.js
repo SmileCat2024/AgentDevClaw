@@ -1264,7 +1264,7 @@ describe('ctx-menu-items: workspace role menu composition', () => {
     ]);
   });
 
-  it('settings shortcuts family: creative-workshop offers the model tab, nothing PH-only', () => {
+  it('settings shortcuts family: creative-workshop offers its model shortcut, nothing PH-only', () => {
     // 真实声明形态：metadata.json 声明 sidebarSessions: visible（未声明策略）。
     // 模型设置走与编程小助手同一个 ph-tab 落点；插件 / Coder / 通知不登记。
     const { ctx } = loadCtxMenuItems({ allAgents: [TEST_AGENT, { id: 'creative-workshop', sidebarSessions: 'visible' }] });
@@ -1350,7 +1350,7 @@ describe('ctx-menu-items: dispatch open-settings (workspace settings shortcuts)'
     assert.deepEqual(activeCase.switchCalls, ['creative-workshop'], '切换事务以被右键的工作空间为目标');
     assert.equal(activeTab(workshopHtml), 'model', '落模型配置页');
     assert.match(workshopHtml, /创意工坊助手/, 'default 行名 = 创意工坊声明的默认 Agent，不是编程小助手');
-    assert.deepEqual(tabKeys(workshopHtml), ['model'], '运行环境 / 插件 / Coder / 通知页签都只属于编程小助手域');
+    assert.deepEqual(tabKeys(workshopHtml), ['workshop-engine', 'model', 'workshop-runs'], '创意工坊只显示共享的创作引擎、模型配置和运行记录页签');
     assert.doesNotMatch(workshopHtml, /编程小助手|不支持共享进程模式/);
     // 面板身份是创意工坊：不替编程小助手拉 coder 预置
     assert.deepEqual(
@@ -1361,7 +1361,7 @@ describe('ctx-menu-items: dispatch open-settings (workspace settings shortcuts)'
     ctx.run(`window.ClawFW.actions.invoke('phSettings.switchTab', { dataset: { tab: 'runtime' } })`);
     const afterSwitchHtml = String(doc.elements.get('ph-settings-host').innerHTML);
     assert.equal(activeTab(afterSwitchHtml), 'model');
-    assert.deepEqual(tabKeys(afterSwitchHtml), ['model']);
+    assert.deepEqual(tabKeys(afterSwitchHtml), ['workshop-engine', 'model', 'workshop-runs']);
 
     // 保存按工作空间身份寻址：写的是 agent-configs/creative-workshop.json，
     // 不碰编程小助手的预设文件

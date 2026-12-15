@@ -78,7 +78,7 @@ function closeProxySettings() {
   window.ClawFW.proxyOverlayOpen = false;
   let host = document.getElementById('proxy-overlay-host');
   if (host) host.innerHTML = '';
-  if (document.getElementById('general-proxy-container')) window.closeGeneralSettings?.();
+  if (document.getElementById('general-proxy-container')) window.ClawFW.actions.invoke('generalSettings.close');
 }
 
 function renderProxyOverlay() {

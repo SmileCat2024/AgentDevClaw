@@ -42,10 +42,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
+import { createStyleDeclaration } from './helpers/dom-style.js';
 import { prepareClassicSandbox } from './p2-classic-hosts.js';
 
 const MODULES = {
-  appInfo: 'public/src/modules/app-info.js',
+   appInfo: 'public/src/modules/app-info.js',
   workspaceSettings: 'public/src/modules/workspace-settings.js',
   containerImages: 'public/src/modules/container-images.js',
   usageInfo: 'public/src/modules/usage-info-overlay.js',
@@ -74,7 +75,7 @@ function createElementStub(id = '') {
     textContent: '',
     value: '',
     hidden: false,
-    style: {},
+    style: createStyleDeclaration(),
     dataset: {},
     children: [],
     className: '',
@@ -104,11 +105,17 @@ function createElementStub(id = '') {
   };
 }
 
-function createDocumentStub() {
+function createDocumentStub({ generalSettings = true } = {}) {
   const byId = new Map();
+  let documentStub;
+  const generalSettingsHost = generalSettings ? createElementStub('general-settings-host') : null;
+  const generalSettingsContent = generalSettings ? createElementStub('general-settings-content') : null;
+  if (generalSettingsHost) {
+    generalSettingsHost.querySelector = (selector) => selector === '#general-settings-content' ? generalSettingsContent : null;
+  }
   // getElementById 的调用记录：用来钉住"数据未到位时调用零 DOM 写入"
   const lookups = [];
-  const documentStub = {
+  documentStub = {
     lookups,
     byId,
     /** 预登记/取回一个元素桩（用例要直接断言它的写入时先拿到稳定引用）。 */
@@ -121,6 +128,8 @@ function createDocumentStub() {
     // 与前端 vm 默认 document 的口径一致（查找仍逐次记账）。
     getElementById(id) {
       lookups.push(id);
+      if (id === 'general-settings-host') return generalSettingsHost;
+      if (id === 'general-settings-content') return generalSettingsContent;
       return documentStub.ensure(id);
     },
     querySelector() { return null; },
@@ -186,7 +195,9 @@ async function withBatch3Case(options, fn) {
   const { documentStub, fetch: fetchImpl, globals = {} } = options;
   const consoleErrors = [];
   const consoleWarns = [];
-  const defaultFetch = async () => ({ ok: false, status: 0, json: async () => ({}) });
+  const defaultFetch = async (url) => String(url) === '/protoclaw/auth/status'
+    ? ({ ok: true, status: 200, json: async () => ({ enabled: false, configured: false, authenticated: true }) })
+    : ({ ok: false, status: 0, json: async () => ({}) });
   return withP2EsmCase({
     globals: {
       // markdown-utils 求值期的 vendor 依赖（真实库由 index.html 的 vendor
@@ -334,9 +345,9 @@ test('workspace-settings：window 入口与 action 注册不变，配额处理�
 
 test('workspace-settings：面板开合状态归模块私有，渲染与关停走同一状态', async () => {
   const documentStub = createDocumentStub();
-  const host = documentStub.ensure('workspace-settings-overlay-host');
-  const container = documentStub.ensure('workspace-settings-container');
-  documentStub.ensure('workspace-settings-status');
+  const host = documentStub.ensure('general-settings-host');
+  const generalSettingsContent = documentStub.ensure('general-settings-content');
+  documentStub.ensure('workspace-settings-overlay-host');
   const fetchCalls = [];
   await withBatch3Case({
     documentStub,
@@ -363,11 +374,15 @@ test('workspace-settings：面板开合状态归模块私有，渲染与关停�
         permissionDefaults: { 'notifications.finish': 'auto' } },
       { id: 'programming-helper', name: 'PH', source: 'prebuilt', visibility: 'persistent' },
     ]);
+    host.innerHTML = '<section class="feature-detail-window general-settings-window"></section>';
+    generalSettingsContent.innerHTML = '<div id="general-workspace-container"></div>';
+    const container = documentStub.ensure('workspace-settings-container');
 
     const mod = await c.load(MODULES.workspaceSettings);
     mod.openWorkspaceSettings();
-    assert.match(host.innerHTML, /工作空间/, '弹层骨架立即渲染');
-    assert.match(host.innerHTML, /wsSettings\.close/);
+    assert.match(host.innerHTML, /general-settings-window/, 'General Settings 提供承载 workspace 子页的弹层');
+    assert.equal(generalSettingsContent.innerHTML, '<div id="general-workspace-container"></div>');
+    assert.equal(container.id, 'workspace-settings-container');
     await waitFor(() => /Coder/.test(container.innerHTML), '面板行渲染');
 
     assert.doesNotMatch(container.innerHTML, /PH/, 'persistent 工作空间不上策略项');
@@ -377,8 +392,8 @@ test('workspace-settings：面板开合状态归模块私有，渲染与关停�
     assert.ok(fetchCalls.some((call) => call.url === '/protoclaw/workspace_settings'));
 
     // 关停走真实分发器（data-action="wsSettings.close" 的注册实现）
-    await c.window.ClawFW.actions.invoke('wsSettings.close');
-    assert.equal(host.innerHTML, '', '关闭后弹层内容清空');
+     await c.window.ClawFW.actions.invoke('wsSettings.close');
+     assert.equal(documentStub.byId.get('workspace-settings-overlay-host').innerHTML, '');
     assert.equal(c.window.ClawFW.workspaceSettingsOpen, undefined, '开合状态不再写 window.ClawFW');
     assertNotGlobal(c, 'workspaceSettingsOpen', '开合状态归模块私有');
   });

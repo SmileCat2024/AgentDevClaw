@@ -205,8 +205,9 @@ describe('thread-store: stable thread conversation input', () => {
         capabilityActivations: ['skill-x'], metadata: { note: 1 },
       });
       assert.equal(result.delivery, 'delivered');
-      assert.equal(requests[0].url, '/protoclaw/threads/wt-input/input');
-      const body = JSON.parse(requests[0].init.body);
+      assert.equal(requests.find(({ url }) => url === '/protoclaw/threads/wt-input/input').url, '/protoclaw/threads/wt-input/input');
+      const inputRequest = requests.find(({ url }) => url === '/protoclaw/threads/wt-input/input');
+      const body = JSON.parse(inputRequest.init.body);
       assert.equal(body.text, 'continue');
       assert.deepEqual(body.images, [{ id: 'img-1' }]);
       assert.deepEqual(body.capabilityActivations, ['skill-x']);
