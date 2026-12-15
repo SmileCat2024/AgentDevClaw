@@ -43,6 +43,14 @@ import {
 
 const PANEL_ID = 'files';
 
+// 创意工坊的目录不属于对话：一个项目（卡片）一个创作目录，对话共用它。按对话
+// 分页签、把某个对话固定成页签在那里没有意义——工坊的面板就是一个目录现场，
+// 跟随当前对话所属的项目。页签条不画，图钉不出现，面板上下文直接给当前身份。
+const SINGLE_SCENE_AGENTS = new Set(['creative-workshop']);
+function singleScene(identity = currentIdentity()) {
+  return SINGLE_SCENE_AGENTS.has(identity.agentId);
+}
+
 // 「固定此对话」入口图标：正立图钉，与侧栏会话 pin（sidebar-render.js）同一字形。
 // 这里必须是 SVG 而不是「+」文字——加号会被读成「新建」（设计系统 §6.3 也禁止
 // 用文字符号冒充图标）。
@@ -351,11 +359,12 @@ setLayoutRecordsListener((records, agentId) => {
  * 实例给出，不再由本模块提供。
  */
 function overlayContext() {
+  const identity = currentIdentity();
+  if (singleScene(identity)) return { identity: { agentId: identity.agentId, sessionId: identity.sessionId }, pinned: false };
   const selectedKey = effectiveSelectedKey();
   const scene = selectedKey ? pinnedScenes.get(selectedKey) : null;
   if (!scene) {
-    const { agentId, sessionId } = currentIdentity();
-    return { identity: { agentId, sessionId }, pinned: false };
+    return { identity: { agentId: identity.agentId, sessionId: identity.sessionId }, pinned: false };
   }
   return {
     identity: { agentId: scene.agentId, sessionId: headSessionIdOf(scene) },
@@ -367,6 +376,7 @@ function overlayContext() {
 /** 头部对话页签条：固定页签在前，当前页签垫底（当前对话已固定则隐藏）。 */
 function renderStrip(stripEl) {
   const identity = currentIdentity();
+  if (singleScene(identity)) { stripEl.innerHTML = ''; return; }
   tryRestorePinnedScenes(identity.agentId); // 同空间已恢复后 no-op；换空间触发解除记账并补恢复
   const selectedKey = effectiveSelectedKey();
   const showCurrent = !!identity.sessionId

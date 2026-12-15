@@ -113,7 +113,7 @@ async function resolveInside(root, relativePath) {
   return { absolutePath: candidate, relativePath: safeRelative };
 }
 
-async function resolveSessionRoot(agentId, sessionId, requireAgentLight) {
+export async function resolveSessionRoot(agentId, sessionId, requireAgentLight) {
   if (!agentId || !sessionId) return { error: 'agentId_and_sessionId_required' };
   if (agentId !== 'programming-helper') return { error: 'unsupported_workspace' };
   const agent = await requireAgentLight(agentId);

@@ -25,6 +25,7 @@ import { promises as fs } from 'fs';
 import { PREBUILT_WORKSPACES_ROOT } from '../shared/constants.js';
 import { ensureDir } from '../shared/fs-helpers.js';
 import { cleanSessionText } from '../shared/string-helpers.js';
+import { readSessionRecordById } from '../shared/session-access.js';
 
 const CREATIVE_WORKSHOP_AGENT_ID = 'creative-workshop';
 const PROJECTS_SCHEMA_VERSION = 1;
@@ -287,4 +288,28 @@ export function setupCreativeWorkshopProjectRoutes(app, express) {
       next(error);
     }
   });
+}
+
+/**
+ * 工坊会话的文件面板显示哪个目录：会话自己的执行目录（openDirectory）。
+ * 工坊里目录是项目的属性、对话共用它，而会话的执行目录在创建时就已经是
+ * 所属项目的目录（项目没有自己的目录则是「默认」的）；引擎记账读的也是这
+ * 一个字段。这里不另走「项目 → defaultDirectory」的解析：项目的目录只给新
+ * 会话提供默认值，不改变既有会话的目录，两条路一旦分叉，面板和账本会对同
+ * 一个对话给出不同的目录。返回形态与 workspace-files 的 resolveRoot 一致。
+ */
+export async function resolveCreativeWorkshopSessionRoot(agentId, sessionId) {
+  if (agentId !== CREATIVE_WORKSHOP_AGENT_ID) return { error: 'unsupported_workspace' };
+  if (!sessionId) return { error: 'agentId_and_sessionId_required' };
+  const record = readSessionRecordById(agentId, sessionId);
+  if (!record || record.archived) return { error: 'session_not_found' };
+  const root = cleanSessionText(record.openDirectory);
+  if (!root) return { error: 'workspace_unavailable' };
+  try {
+    const stat = await fs.stat(root);
+    if (!stat.isDirectory()) return { error: 'workspace_unavailable' };
+    return { root: await fs.realpath(root) };
+  } catch {
+    return { error: 'workspace_unavailable' };
+  }
 }
