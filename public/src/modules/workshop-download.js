@@ -36,10 +36,10 @@ export function showWorkshopDownload() {
   dialog.innerHTML = `<div class="cw-dl-head"><strong id="cw-download-title">${text('下载创作引擎', 'Download engines')}</strong>
       <button type="button" class="feature-detail-close" aria-label="${text('关闭', 'Close')}">${ICONS.close}</button></div>
     <div class="cw-dl-grid">
-      <article class="cw-engine" data-engine="photo"><div class="cw-engine-face pcy">${MARKS.photo}</div>
-        <div class="cw-engine-body"><h3>PhotoCraft</h3><p>${text('开源图像编辑器。修图、调色、合成、文字排版，直接打开和保存 PSD。', 'Open-source image editor. Retouch, color grade, composite and set type; opens and saves PSD.')}</p><div class="cw-engine-state" data-state></div></div></article>
-      <article class="cw-engine" data-engine="browser"><div class="cw-engine-face rmo">${MARKS.browser}</div>
-        <div class="cw-engine-body"><h3>Remotion</h3><p>${text('用代码制作视频的框架。动效、字幕、转场、批量出片。', 'The framework for making videos with code. Motion graphics, captions, transitions, batch renders.')}</p><div class="cw-engine-state" data-state></div></div></article>
+      <article class="cw-engine-card" data-engine="photo"><div class="cw-download-face pcy">${MARKS.photo}</div>
+        <div class="cw-download-body"><h3>PhotoCraft</h3><p>${text('开源图像编辑器。修图、调色、合成、文字排版，直接打开和保存 PSD。', 'Open-source image editor. Retouch, color grade, composite and set type; opens and saves PSD.')}</p><div class="cw-download-state" data-state></div></div></article>
+      <article class="cw-engine-card" data-engine="browser"><div class="cw-download-face rmo">${MARKS.browser}</div>
+        <div class="cw-download-body"><h3>Remotion</h3><p>${text('用代码制作视频的框架。动效、字幕、转场、批量出片。', 'The framework for making videos with code. Motion graphics, captions, transitions, batch renders.')}</p><div class="cw-download-state" data-state></div></div></article>
     </div>`;
   const card = name => dialog.querySelector(`[data-engine="${name}"]`);
   const state = name => card(name).querySelector('[data-state]');
