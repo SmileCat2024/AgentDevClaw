@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import express from 'express';
 
 const cwd = await mkdtemp(join(tmpdir(),'cw-settings-'));
@@ -29,9 +29,8 @@ test('only patch shared engine fields, reject stale writes and malformed layers'
 test('user → Agent A → Agent B → user undo across sessions',async t=>{
   const app = express();
   setupWorkshopEngines(app, express,{runs:{},lookup:(_id,id)=>({openDirectory:cwd,workshopProjectId:id}),lifecycle:{onAgentExit(){}}});
-  const server = app.listen(0,'127.0.0.1');
+  const server = await listenHttp(app);
   t.after(()=>server.close());
-  await once(server,'listening');
   const serverOrigin=`http://127.0.0.1:${server.address().port}`;
   const url=serverOrigin+'/protoclaw/creative_workshop/settings';
   const user=async body=>(await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Workshop-Consent':'settings'},body:JSON.stringify(body)})).json();

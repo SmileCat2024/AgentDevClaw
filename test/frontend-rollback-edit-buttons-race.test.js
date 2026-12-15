@@ -484,7 +484,7 @@ function deferred() {
 }
 
 for (const producer of ['poll', 'load']) {
-  test(`${producer} 真实异步链：旧空快照晚于 SSE，最终保留编辑按钮和其他数据`, { timeout: 1000 }, async () => {
+  test(`${producer} 真实异步链：旧空快照晚于 SSE，最终保留编辑按钮和其他数据`, async () => {
     await withChatCase(async ({ c, container, pollCycle, dataLoader }) => {
       c.read(`currentMessages = ${JSON.stringify(MSGS)}`);
       c.read('render(currentMessages)');

@@ -64,7 +64,7 @@ function runProbe() {
 describe('T007 真实运行链：coder 身份装配（提示词 + 工具未退回 main）', () => {
   let assembly;
 
-  describe('probe 结果（真实 import + 真实实例化 + strict 装配）', { timeout: 130_000 }, () => {
+  describe('probe 结果（真实 import + 真实实例化 + strict 装配）', () => {
     it('两个 APP 各自装配自己的 Agent 类（无 sessionType 分派）', async () => {
       assembly = await runProbe();
       assert.equal(assembly.coder.className, 'CoderAgent', 'coder 会话装配 CoderAgent');

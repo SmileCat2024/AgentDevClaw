@@ -24,6 +24,8 @@ export default [
       'test/_render-test.mjs',
       '.trash/**',
       '.agentdev/**',
+      // Playwright CLI 的本机截图、页面快照与临时测量脚本，不属于仓库源码。
+      '.playwright-cli/**',
       // Untracked external projects in workspace root
       'json-render/**',
       'openui/**',

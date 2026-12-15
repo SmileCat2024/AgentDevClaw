@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import express from 'express';
 import { createPhotoDesk, desktopLaunch, desktopProgram, startDesktop } from '../server/creative-workshop/photo.js';
@@ -128,7 +129,7 @@ test('工坊自己的窗口按 PhotoCraft 的控制协议启动：端口、凭�
 
 // Runs the real start of the workshop's own window; the fake PhotoCraft above
 // never reaches it. Found by starting the real program: the start never completed.
-test('工坊启动自己的窗口：选定的端口随即让出，程序起不来有明确错误，程序退出会被记下', { timeout: 10000 }, async t => {
+test('工坊启动自己的窗口：选定的端口随即让出，程序起不来有明确错误，程序退出会被记下', async t => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'cw-window-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const tokenFile = join(dir, 'profile', 'control.token');
@@ -165,9 +166,8 @@ test('PhotoCraft CLI: feature → HTTP → isolated headless editor → recover 
   let exit;
   const app = express();
   setupWorkshopEngines(app, express, { runs, lookup: () => ({ openDirectory: cwd }), lifecycle: { onAgentExit(fn) { exit = fn; } } });
-  const server = app.listen(0, '127.0.0.1');
+  const server = await listenHttp(app);
   t.after(async () => { server.close(); await runs.shutdown(); });
-  await once(server, 'listening');
   const serverOrigin = `http://127.0.0.1:${server.address().port}`;
   const url = serverOrigin + '/protoclaw/creative_workshop/';
   const sessionId = 'photo-test';

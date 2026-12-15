@@ -263,7 +263,7 @@ async function withRig(t, run) {
   }
 }
 
-test('情形 1：工单主轮还在跑、后台命令也在跑时越线', { timeout: 4000 }, async t => withRig(t, async rig => {
+test('情形 1：工单主轮还在跑、后台命令也在跑时越线', async t => withRig(t, async rig => {
   rig.background(true);
   const release = rig.holdNextTurn();
   await rig.dispatchJob();
@@ -274,7 +274,7 @@ test('情形 1：工单主轮还在跑、后台命令也在跑时越线', { time
   await assertNotStranded(rig);
 }));
 
-test('情形 2：工单等后台结果、唤醒轮正在跑时越线', { timeout: 4000 }, async t => withRig(t, async rig => {
+test('情形 2：工单等后台结果、唤醒轮正在跑时越线', async t => withRig(t, async rig => {
   rig.background(true);
   const release = rig.holdNextTurn();
   await rig.dispatchJob();
@@ -290,7 +290,7 @@ test('情形 2：工单等后台结果、唤醒轮正在跑时越线', { timeout
   await assertNotStranded(rig);
 }));
 
-test('情形 3：越线时还有待执行的唤醒', { timeout: 4000 }, async t => withRig(t, async rig => {
+test('情形 3：越线时还有待执行的唤醒', async t => withRig(t, async rig => {
   const release = rig.holdNextTurn();
   await rig.dispatchJob();
   await rig.waitTurnStart();
@@ -302,7 +302,7 @@ test('情形 3：越线时还有待执行的唤醒', { timeout: 4000 }, async t 
   await assertNotStranded(rig);
 }));
 
-test('情形 4：工单主轮还在跑，后台任务刚结束，唤醒轮在排队时越线', { timeout: 4000 }, async t => withRig(t, async rig => {
+test('情形 4：工单主轮还在跑，后台任务刚结束，唤醒轮在排队时越线', async t => withRig(t, async rig => {
   rig.background(true);
   const release = rig.holdNextTurn();
   await rig.dispatchJob();
@@ -315,7 +315,7 @@ test('情形 4：工单主轮还在跑，后台任务刚结束，唤醒轮在排
   await assertNotStranded(rig);
 }));
 
-test('情形 5：工单等后台结果，唤醒轮排在普通轮次后面还没开跑时越线', { timeout: 4000 }, async t => withRig(t, async rig => {
+test('情形 5：工单等后台结果，唤醒轮排在普通轮次后面还没开跑时越线', async t => withRig(t, async rig => {
   rig.background(true);
   const release = rig.holdNextTurn();
   await rig.dispatchJob();
@@ -332,7 +332,7 @@ test('情形 5：工单等后台结果，唤醒轮排在普通轮次后面还没
   await assertNotStranded(rig);
 }));
 
-test('情形 6：停旧会话之前工单已经做完并登记结果，结果仍要发布', { timeout: 4000 }, async t => withRig(t, async rig => {
+test('情形 6：停旧会话之前工单已经做完并登记结果，结果仍要发布', async t => withRig(t, async rig => {
   rig.background(true);
   const release = rig.holdNextTurn();
   await rig.dispatchJob();
@@ -357,7 +357,7 @@ test('情形 6：停旧会话之前工单已经做完并登记结果，结果仍
   assert.deepEqual(rig.errors, []);
 }));
 
-test('对照：接续时后台全空，照常续上并跑完', { timeout: 4000 }, async t => withRig(t, async rig => {
+test('对照：接续时后台全空，照常续上并跑完', async t => withRig(t, async rig => {
   const release = rig.holdNextTurn();
   await rig.dispatchJob();
   await rig.waitTurnStart();
@@ -367,7 +367,7 @@ test('对照：接续时后台全空，照常续上并跑完', { timeout: 4000 }
   await assertNotStranded(rig);
 }));
 
-test('对照：工单最后一条回复刚好越线，新会话续跑后完成', { timeout: 4000 }, async t => withRig(t, async rig => {
+test('对照：工单最后一条回复刚好越线，新会话续跑后完成', async t => withRig(t, async rig => {
   const release = rig.holdNextTurn();
   await rig.dispatchJob();
   await rig.waitTurnStart();
@@ -410,7 +410,7 @@ function wakeAfterTrip(rig) {
   return { runtime, accepted };
 }
 
-test('时序 A：普通轮次被越线打断、还在收尾时最后一个后台任务跑完、唤醒到达', { timeout: 4000 },
+test('时序 A：普通轮次被越线打断、还在收尾时最后一个后台任务跑完、唤醒到达',
   async t => withRig(t, async rig => {
     rig.background(true);
     await jobWaitsForBackground(rig);
@@ -422,7 +422,7 @@ test('时序 A：普通轮次被越线打断、还在收尾时最后一个后台
     await assertNotStranded(rig, late);
   }));
 
-test('时序 B：普通轮次已收尾、宿主还没停旧会话时唤醒到达', { timeout: 4000 },
+test('时序 B：普通轮次已收尾、宿主还没停旧会话时唤醒到达',
   async t => withRig(t, async rig => {
     rig.background(true);
     await jobWaitsForBackground(rig);
@@ -435,7 +435,7 @@ test('时序 B：普通轮次已收尾、宿主还没停旧会话时唤醒到达
     await assertNotStranded(rig, late);
   }));
 
-test('时序 C：越线是在普通轮次的回复里观察到的（生产顺序），之后唤醒到达', { timeout: 4000 },
+test('时序 C：越线是在普通轮次的回复里观察到的（生产顺序），之后唤醒到达',
   async t => withRig(t, async rig => {
     rig.background(true);
     await jobWaitsForBackground(rig);

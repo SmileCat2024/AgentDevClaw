@@ -247,7 +247,7 @@ test('raw endpoint streams media bytes without buffering whole files and rejects
   assert.equal(xls.headers.get('content-type'), 'application/vnd.ms-excel');
 });
 
-test('closing a preview response releases its file without draining it', { timeout: 2000 }, async t => {
+test('closing a preview response releases its file without draining it', async t => {
   const { root } = await fixture(t);
   const previewPath = path.join(root, 'large.pdf');
   const fixtureFile = await fs.open(previewPath, 'w');

@@ -103,7 +103,7 @@ test('transport rejection and runtime retirement during admission do not accept 
   assert.equal((await env.dispatch().submit(caller, input)).duplicate, false);
 }));
 
-test('deletion racing dispatch sees the accepted job before any destructive cleanup', { timeout: 2000 }, () => fixture(async env => {
+test('deletion racing dispatch sees the accepted job before any destructive cleanup', () => fixture(async env => {
   const { ledger, caller, target, control, core, input } = env;
   const entered = Promise.withResolvers();
   const proceed = Promise.withResolvers();

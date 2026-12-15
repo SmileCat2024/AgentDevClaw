@@ -2,7 +2,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
+import { allocateHttpPort } from '../local-features/http-test-listener.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -699,21 +699,9 @@ describe('命令行', () => {
   });
 
   it('stop 的结果行带事件名：实例已不在运行时为 already-stopped', async () => {
-    // 取两个此刻没有服务监听的端口：监听 0 让系统分配，随即关闭。
-    const freePorts = (count) => new Promise((resolve, reject) => {
-      const ports = [];
-      const take = () => {
-        if (ports.length === count) return resolve(ports);
-        const server = net.createServer();
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-          const { port } = server.address();
-          server.close(() => { ports.push(port); take(); });
-        });
-      };
-      take();
-    });
-    const [appPort, viewerPort] = await freePorts(2);
+    // 取两个此刻没有服务监听的端口：让系统分配 fetch 可用的端口，随即关闭。
+    const appPort = await allocateHttpPort();
+    const viewerPort = await allocateHttpPort();
     const exited = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
     assert.equal(exited.status, 0);
     const dataDir = tmpSub('stopped-record');

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, truncate, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { once } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import express from 'express';
 import { playerAssets, setupPreviews } from '../server/creative-workshop/preview.js';
 
@@ -36,9 +36,8 @@ test('Preview isolates conversations and drops obsolete builds without losing ol
   };
   const app = express();
   const previews = setupPreviews(app,express,{prefix:'',runs,settings:{get:()=>({})},documents:()=>[]});
-  const server=app.listen(0,'127.0.0.1');
+  const server=await listenHttp(app);
   t.after(()=>server.close());
-  await once(server,'listening');
   const origin=`http://127.0.0.1:${server.address().port}`;
   const get=async q=>(await fetch(`${origin}/preview?sessionId=${q}`)).json();
   previews.publish('a',{root,name:'demo'});
@@ -71,9 +70,8 @@ test('成片按任务记录取回：只认本对话已完成的渲染，可分�
   ] };
   const app = express();
   setupPreviews(app,express,{prefix:'',runs,settings:{get:()=>({})},documents:()=>[]});
-  const server = app.listen(0,'127.0.0.1');
+  const server = await listenHttp(app);
   t.after(()=>server.close());
-  await once(server,'listening');
   const origin = `http://127.0.0.1:${server.address().port}`;
   const fetchFilm = (query, headers={}) => fetch(`${origin}/film?${new URLSearchParams(query)}`,{headers});
   // What the panel learns from the conversation it is open on.

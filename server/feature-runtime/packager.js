@@ -51,6 +51,7 @@ function parsePackOutput(stdout) {
 export async function packageFeatureProject({
   projectDir,
   repositoryDir = USER_FEATURE_REPOSITORY_ROOT,
+  commandRunner = runCommand,
 } = {}) {
   const root = path.resolve(String(projectDir || '').trim());
   if (!root) throw new Error('projectDir 不能为空。');
@@ -63,8 +64,8 @@ export async function packageFeatureProject({
   const npm = packNpmCommand();
   const pathValue = [path.dirname(process.env.STUDIO_NODE_PATH || ''), path.dirname(process.env.STUDIO_NPM_PATH || ''), process.env.PATH || process.env.Path || ''].join(delimiter);
   const env = process.env.STUDIO_NODE_PATH ? { ...process.env, PATH: pathValue, Path: pathValue, npm_node_execpath: process.env.STUDIO_NODE_PATH } : process.env;
-  await runCommand(npm.command, [...npm.prefix, 'run', 'build'], { cwd: root, env });
-  const { stdout } = await runCommand(npm.command, [...npm.prefix, 'pack', '--json'], { cwd: root, env });
+  await commandRunner(npm.command, [...npm.prefix, 'run', 'build'], { cwd: root, env });
+  const { stdout } = await commandRunner(npm.command, [...npm.prefix, 'pack', '--json'], { cwd: root, env });
   const packed = parsePackOutput(stdout);
   const sourceArchivePath = path.join(root, packed.filename);
   const targetRoot = path.resolve(repositoryDir);

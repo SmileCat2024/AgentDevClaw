@@ -75,7 +75,9 @@ async function listPlainAgents() {
     let meta = {};
     try {
       meta = JSON.parse(readFileSync(join(PLAIN_AGENTS_ROOT, entry.name, 'metadata.json'), 'utf8')) || {};
-    } catch {}
+    } catch {
+      // 单个 Agent 的元数据损坏时继续列出其他 Agent，并使用默认元数据。
+    }
     agents.push({
       id: entry.name,
       name: cleanText(meta.name) || entry.name,

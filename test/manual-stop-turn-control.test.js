@@ -48,7 +48,7 @@ function setup(t, hooks = {}) {
   return { ledger, calls, agent, arbiter, dispatch, submit: (id, turnId) => ledger.submitStop(scope, id, target(turnId)) };
 }
 
-test('targeted stop during pending segment admission cannot reach the model or clear a later envelope', { timeout: 2000 }, async t => {
+test('targeted stop during pending segment admission cannot reach the model or clear a later envelope', async t => {
   const entered = Promise.withResolvers();
   const resume = Promise.withResolvers();
   const { ledger, arbiter, calls, dispatch, submit } = setup(t, {
@@ -74,7 +74,7 @@ test('targeted stop during pending segment admission cannot reach the model or c
   assert.equal(ledger.readStop(scope, 'b').handoff, 'joined');
 });
 
-test('a late operation never reaches the next turn, including after a lost terminal write response', { timeout: 2000 }, async t => {
+test('a late operation never reaches the next turn, including after a lost terminal write response', async t => {
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   let requests = 0;
@@ -105,7 +105,7 @@ test('a late operation never reaches the next turn, including after a lost termi
   assert.deepEqual(calls, [['first text'], ['first text', 'next text']]);
 });
 
-test('a committed stop fences a continuation even before its delivery frame arrives', { timeout: 2000 }, async t => {
+test('a committed stop fences a continuation even before its delivery frame arrives', async t => {
   const checkpoint = Promise.withResolvers();
   const saved = Promise.withResolvers();
   const { agent, calls, arbiter, submit, ledger } = setup(t, {

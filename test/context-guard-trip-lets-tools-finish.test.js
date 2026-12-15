@@ -42,7 +42,7 @@ const cases = [
 ];
 
 for (const { label, cause, reported, make } of cases) {
-  test(`${label}: tool calls issued by the crossing step finish before the turn is interrupted`, { timeout: 4000 }, async (t) => {
+  test(`${label}: tool calls issued by the crossing step finish before the turn is interrupted`, async (t) => {
     const executed = [];
     const trips = [];
     const posted = [];

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 
@@ -20,9 +20,8 @@ const prefix = '/protoclaw/creative_workshop';
 async function listen(t, options) {
   const app = express();
   setupWorkshopEngines(app, express, { runs: {}, lookup: () => ({ openDirectory: cwd }), lifecycle: { onAgentExit() {} }, ...options });
-  const server = app.listen(0, '127.0.0.1');
+  const server = await listenHttp(app);
   t.after(() => server.close());
-  await once(server, 'listening');
   return `http://127.0.0.1:${server.address().port}${prefix}`;
 }
 

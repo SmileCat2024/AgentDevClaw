@@ -344,7 +344,7 @@ test('the guarded head commit cannot authorize first admission or an unread revi
 });
 
 for (const cut of ['after-seal', 'after-head-commit']) {
-  test(`a killed coordinator leaves the execution fenced ${cut}`, { timeout: 2000 }, async ({ signal }) => {
+  test(`a killed coordinator leaves the execution fenced ${cut}`, async ({ signal }) => {
     const baseDir = mkdtempSync(join(tmpdir(), 'claw-job-handoff-crash-'));
     let ledger;
     let child;

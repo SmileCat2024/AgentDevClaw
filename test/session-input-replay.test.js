@@ -76,7 +76,7 @@ async function fixture(t) {
   };
 }
 
-test('same submission keeps its input identity; equal text with a new key remains a new input', { timeout: 8000 }, async t => {
+test('same submission keeps its input identity; equal text with a new key remains a new input', async t => {
   const f = await fixture(t);
   await fc.assert(fc.asyncProperty(fc.string({ minLength: 1, maxLength: 48 }), fc.integer({ min: 2, max: 4 }), async (text, copies) => {
     const before = f.queue().length;
@@ -95,7 +95,7 @@ test('same submission keeps its input identity; equal text with a new key remain
   assert.deepEqual(stopped.cancelledInputIds, queuedIds);
 });
 
-test('after lost acknowledgement, stop and reopen, a choice lease cannot hide the cancelled submission', { timeout: 8000 }, async t => {
+test('after lost acknowledgement, stop and reopen, a choice lease cannot hide the cancelled submission', async t => {
   const f = await fixture(t);
   await f.send('pending');
   const [original] = f.queue();
@@ -115,7 +115,7 @@ test('after lost acknowledgement, stop and reopen, a choice lease cannot hide th
   assert.notEqual((await f.send('pending', 'new-key')).id, original.id);
 });
 
-test('replaying a consumed submission reports the original input without queuing it again', { timeout: 8000 }, async t => {
+test('replaying a consumed submission reports the original input without queuing it again', async t => {
   const f = await fixture(t);
   const first = await f.send('consume this');
   f.consume();

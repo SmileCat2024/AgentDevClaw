@@ -20,7 +20,7 @@
  */
 
 import { listenHttp } from '../local-features/http-test-listener.mjs';
-import { describe, it, beforeEach, afterEach, mock } from 'node:test';
+import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync } from 'fs';
@@ -59,37 +59,49 @@ afterEach(() => {
 
 // ── fixture：打包真实 tgz（package/ 前缀，npm pack 同构） ──────────
 
+const pluginTgzFixtureCache = new Map();
+
 function makePluginTgz({
   packageName = 'demo-plugin',
   version = '1.0.0',
   manifest = null,
   clientFiles = { 'index.js': 'export default {}' },
   serverFiles = null,
+  archiveName = null,
 } = {}) {
-  const src = join(root, 'pack-src');
-  const pkgDir = join(src, 'package');
-  mkdirSync(pkgDir, { recursive: true });
-  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: packageName, version }));
-  if (manifest) {
-    writeFileSync(join(pkgDir, 'agentdev-feature.json'), JSON.stringify(manifest, null, 2));
+  const fixture = { packageName, version, manifest, clientFiles, serverFiles: serverFiles || {} };
+  const key = JSON.stringify(fixture);
+  const keyPart = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
+  let archiveBytes = pluginTgzFixtureCache.get(key);
+  if (!archiveBytes) {
+    const src = join(root, `pack-src-${keyPart}`);
+    const pkgDir = join(src, 'package');
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: packageName, version }));
+    if (manifest) {
+      writeFileSync(join(pkgDir, 'agentdev-feature.json'), JSON.stringify(manifest, null, 2));
+    }
+    for (const [name, content] of Object.entries(clientFiles)) {
+      const file = join(pkgDir, 'client', name);
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(file, content);
+    }
+    for (const [name, content] of Object.entries(serverFiles || {})) {
+      const file = join(pkgDir, 'server', name);
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(file, content);
+    }
+    // 相对路径 + cwd 打包：Windows GNU tar 会把 "C:\..." 盘符冒号当远程主机
+    // 分隔符（与 catalog.js 同坑），相对路径对 GNU/BSD tar 都安全。
+    const packedPath = join(root, `fixture-${keyPart}.tgz`);
+    execFileSync('tar', ['-czf', pathRelative(root, packedPath), '-C', pathRelative(root, src), 'package'], { cwd: root });
+    archiveBytes = readFileSync(packedPath);
+    pluginTgzFixtureCache.set(key, archiveBytes);
   }
-  for (const [name, content] of Object.entries(clientFiles)) {
-    const file = join(pkgDir, 'client', name);
-    mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, content);
-  }
-  for (const [name, content] of Object.entries(serverFiles || {})) {
-    const file = join(pkgDir, 'server', name);
-    mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, content);
-  }
-  // 相对路径 + cwd 打包：Windows GNU tar 会把 "C:\..." 盘符冒号当远程主机
-  // 分隔符（与 catalog.js 同坑），相对路径对 GNU/BSD tar 都安全。
-  // scoped 包名（@adv/demo）里的 "/" 不能进文件名（join 会拼出子目录），
-  // 与资产目录同款转义为 "!"。
-  const archivePath = join(root, `${packageName.replace(/[/\\]/g, '!')}-${version}.tgz`);
-  execFileSync('tar', ['-czf', pathRelative(root, archivePath), '-C', pathRelative(root, src), 'package'], { cwd: root });
-  const digest = `sha256:${crypto.createHash('sha256').update(readFileSync(archivePath)).digest('hex')}`;
+  const defaultArchiveName = `${packageName.replace(/[/\\]/g, '!')}-${version}-${keyPart}.tgz`;
+  const archivePath = join(root, archiveName || defaultArchiveName);
+  writeFileSync(archivePath, archiveBytes);
+  const digest = `sha256:${crypto.createHash('sha256').update(archiveBytes).digest('hex')}`;
   return { archivePath, digest };
 }
 
@@ -139,6 +151,8 @@ describe('extractClientAssets', async () => {
   it('rejects same version with a different digest (同版本不同字节)', async () => {
     const first = makePluginTgz();
     const second = makePluginTgz({ clientFiles: { 'index.js': 'export default { changed: true }' } });
+    assert.notEqual(first.archivePath, second.archivePath, 'different fixture bytes use separate archive paths');
+    assert.notEqual(readFileSync(first.archivePath).toString('hex'), readFileSync(second.archivePath).toString('hex'));
     const assetsRoot = join(root, 'assets');
     await extractClientAssets(
       { archivePath: first.archivePath, packageName: 'demo-plugin', version: '1.0.0', archiveDigest: first.digest },
@@ -1130,13 +1144,10 @@ describe('空间私有包资产分区', () => {
     const assetsRoot = join(root, 'assets-base');
     const globalPkg = makePluginTgz({ clientFiles: { 'index.js': 'global' } });
     // 同名同版本、不同内容的第二个 tgz（makePluginTgz 输出路径按包名+版本，先搬走）
-    const privateSrc = join(root, 'private-src');
-    mkdirSync(join(privateSrc, 'package', 'client'), { recursive: true });
-    writeFileSync(join(privateSrc, 'package', 'package.json'), JSON.stringify({ name: 'demo-plugin', version: '1.0.0' }));
-    writeFileSync(join(privateSrc, 'package', 'client', 'index.js'), 'private');
-    const privateTgz = join(root, 'private-demo-plugin-1.0.0.tgz');
-    execFileSync('tar', ['-czf', pathRelative(root, privateTgz), '-C', pathRelative(root, privateSrc), 'package'], { cwd: root });
-    const privateDigest = `sha256:${crypto.createHash('sha256').update(readFileSync(privateTgz)).digest('hex')}`;
+    const { archivePath: privateTgz, digest: privateDigest } = makePluginTgz({
+      clientFiles: { 'index.js': 'private' },
+      archiveName: 'private-demo-plugin-1.0.0.tgz',
+    });
 
     await extractClientAssets(
       { archivePath: globalPkg.archivePath, packageName: 'demo-plugin', version: '1.0.0', archiveDigest: globalPkg.digest },

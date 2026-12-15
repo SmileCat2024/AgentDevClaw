@@ -67,13 +67,36 @@ describe('feature snapshot packager', () => {
     }));
     await writeFile(path.join(projectDir, 'README.md'), '# demo\n');
     await writeFile(path.join(projectDir, 'dist', 'index.js'), 'export class DemoFeature {}\n');
-    const first = await packageFeatureProject({ projectDir, repositoryDir });
+
+    const commands = [];
+    const commandRunner = async (_command, args, { cwd }) => {
+      commands.push(args.join(' '));
+      if (args[0] === 'run' && args[1] === 'build') {
+        assert.ok((await readFile(path.join(cwd, 'agentdev-feature.json'), 'utf8')).includes('"schemaVersion"'), 'manifest is prepared before build');
+        return { stdout: '', stderr: '' };
+      }
+      assert.deepEqual(args, ['pack', '--json']);
+      const pkg = JSON.parse(await readFile(path.join(cwd, 'package.json'), 'utf8'));
+      assert.ok(pkg.files.includes('agentdev-feature.json'), 'manifest is included in npm pack selection');
+      const filename = 'agentdevjs-demo-feature-1.0.0.tgz';
+      await writeFile(path.join(cwd, filename), await readFile(path.join(cwd, 'dist', 'index.js')));
+      return {
+        stdout: JSON.stringify([{ filename, files: pkg.files.map(file => ({ path: file })) }]),
+        stderr: '',
+      };
+    };
+
+    const first = await packageFeatureProject({ projectDir, repositoryDir, commandRunner });
     assert.equal(first.packageName, '@agentdevjs/demo-feature');
     assert.equal(first.reused, false);
-    const second = await packageFeatureProject({ projectDir, repositoryDir });
+    const firstBytes = await readFile(first.archivePath);
+    assert.ok(firstBytes.length > 0, 'packed archive is copied into the repository');
+    const second = await packageFeatureProject({ projectDir, repositoryDir, commandRunner });
     assert.equal(second.reused, true);
+    assert.deepEqual(await readFile(second.archivePath), firstBytes, 'unchanged package bytes reuse the snapshot');
     await writeFile(path.join(projectDir, 'dist', 'index.js'), 'export class DifferentFeature {}\n');
-    await assert.rejects(() => packageFeatureProject({ projectDir, repositoryDir }), /不同内容/);
+    await assert.rejects(() => packageFeatureProject({ projectDir, repositoryDir, commandRunner }), /不同内容/);
+    assert.deepEqual(commands, Array(3).fill(['run build', 'pack --json']).flat());
   });
 });
 
@@ -102,7 +125,7 @@ describe('feature runtime provisioner and loader', () => {
     assert.equal(result.agentCopied, true);
     assert.notEqual(result.agentEntry, path.join(agentRoot, 'agent.js'));
     assert.match(await readFile(result.agentEntry, 'utf8'), /ExternalAgent/);
-  }, { timeout: 120000 });
+  });
 
   it('loads source features, applies config and mounts in static inject order', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'feature-runtime-loader-'));

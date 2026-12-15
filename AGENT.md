@@ -312,9 +312,9 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
   动态 `import()` + 注入 presenter（`mount(host)`），每个用例唯一 query 绕开模块缓存
 - 加载顺序是真实依赖：`ClawPanels` 委托给 `ClawHost.panels`，测右栏注册表必须先 `loadSource('claw-host.js')`
 
-时长预算（超预算当 bug 排查，不要调大预算）：单用例 < 100ms（真实 IO / 子进程放宽到 2s）、单文件墙钟 < 1.5s（硬上限 10s）、全量 `test:core` ~15s（上限 30s）。已知合理慢文件（生产语义决定，不要"修复"）：`oauth-codex`（设备码 interval 下限 + 网络退避）、`feature-runtime`（真实子进程生命周期）、`session-summary`（扫描真实 context-handoffs 目录，已知待办：注入隔离）。
+超时只用于检测挂死，不是性能预算。运行时长取决于机器、负载和并发，测试作者控制不了：不写时长规范，不把时长当验收，用例"慢"不按 bug 排查。超时上限的原则是正确的用例在任何负载下都碰不到；需要上限时由测试运行层统一设，用例不各自设 `timeout`（被测行为本身就是超时语义的除外）。觉得套件慢就去测量并修根因，不靠调 timeout。`oauth-codex`（设备码 interval 下限 + 网络退避）和 `feature-runtime`（真实子进程生命周期）天然要等真实时间，不是问题。
 
-写测试规则：模拟等待用最小 interval 或 `mock.timers`，禁止真实 sleep > 500ms；`Promise.race` 竞速的 fallback 定时器，胜出分支必须 `clearTimeout`；`after()` / `finally` 杀掉 spawn 的子进程、restore 全局补丁；不读真实用户数据目录。慢测试排查路径：逐文件计时定位 → `getActiveResourcesInfo()` 残留句柄探针（`Timeout` = 未清理定时器、`PipeWrap`×2 = 未退出子进程）→ 定时器创建堆栈补丁。
+写测试规则：等待用 `mock.timers` 或最小 interval 模拟，不靠真实 sleep；`Promise.race` 竞速的 fallback 定时器，胜出分支必须 `clearTimeout`；`after()` / `finally` 杀掉 spawn 的子进程、restore 全局补丁；不读真实用户数据目录。测量套件耗时时逐文件计时定位；挂死或进程不退出时用 `getActiveResourcesInfo()` 残留句柄探针（`Timeout` = 未清理定时器、`PipeWrap`×2 = 未退出子进程）→ 定时器创建堆栈补丁。
 
 ## import 循环依赖检查（ratchet）
 

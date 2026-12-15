@@ -10,14 +10,14 @@ function start(t, source) {
   return child;
 }
 
-test('cleanup can join a child that already exited normally', { timeout: 5000 }, async (t) => {
+test('cleanup can join a child that already exited normally', async (t) => {
   const child = start(t, 'process.exit(0)');
   await once(child, 'close');
   assert.deepEqual(await waitForChildExit(child), { code: 0, signal: null });
   await stopChild(child);
 });
 
-test('cleanup also joins a child already terminated by signal', { timeout: 5000 }, async (t) => {
+test('cleanup also joins a child already terminated by signal', async (t) => {
   const child = start(t, 'setInterval(() => {}, 1000)');
   const closed = once(child, 'close');
   child.kill('SIGKILL');

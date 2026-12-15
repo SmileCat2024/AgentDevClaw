@@ -227,7 +227,7 @@ describe('mountUserConfiguredFeatures（真实装配链）', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  }, { timeout: 120000 });
+  });
 
   it('包设置覆盖映射字段，同时保留未映射的原生参数', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'user-plugin-settings-'));
@@ -319,7 +319,7 @@ describe('mountUserConfiguredFeatures（真实装配链）', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  }, { timeout: 120000 });
+  });
 
   it('多命名导出且无 default 无 manifest 声明时 fail fast（不猜）', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'user-feature-mount-'));
@@ -362,7 +362,7 @@ describe('mountUserConfiguredFeatures（真实装配链）', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  }, { timeout: 120000 });
+  });
 
   it('仓库缺包时 fail fast（不静默降级）', async () => {
     const agent = { features: new Map(), config: { features: {} }, async mountFeature() {} };
@@ -422,7 +422,7 @@ describe('mountUserConfiguredFeatures（真实装配链）', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  }, { timeout: 120000 });
+  });
 });
 
 describe('feature-store 数据面', () => {

@@ -61,7 +61,7 @@ async function startPlatformCapture() {
   return { server, requests, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
-test('real runtime asks for a minimal thread-event receipt and keeps the event contract', { timeout: 30000 }, async () => {
+test('real runtime asks for a minimal thread-event receipt and keeps the event contract', async () => {
   let viewer;
   let runtime;
   let capture;

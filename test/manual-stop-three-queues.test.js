@@ -15,7 +15,7 @@ import { startRuntimeViewer } from './helpers/runtime-viewer.js';
 const sessionId = 'three-queues-session';
 const runtimeInstanceId = 'three-queues-runtime';
 
-test('one stop cut covers Thread Inbox and Viewer leases; the next input reaches the model through CallArbiter', { timeout: 8000 }, async t => {
+test('one stop cut covers Thread Inbox and Viewer leases; the next input reaches the model through CallArbiter', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'stop-three-queues-'));
   const filename = dir;
   const ledger = openManualStopLedger(filename);

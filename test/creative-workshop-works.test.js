@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { mkdir, mkdtemp, rm, realpath, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -27,8 +27,7 @@ const asTool = { 'X-Workshop-Consent': 'works', Authorization: `Bearer ${process
 async function serve(t, work_dir, ledger) {
   const app = express();
   setupWorkshopWorks(app, async () => ({ forms: { 'startup-form': { work_dir } } }), express, { ledger });
-  const server = app.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  const server = await listenHttp(app);
   t.after(() => server.close());
   const origin = `http://127.0.0.1:${server.address().port}/protoclaw/creative_workshop/`;
   return {

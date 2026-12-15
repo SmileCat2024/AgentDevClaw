@@ -32,7 +32,7 @@ test('重复使用进程号不会让旧任务取消新任务；握手前取消�
   assert.throws(() => runs.start(spec));
 });
 
-test('真实进程：只停目标，保留另一任务和外部进程，收尾时可查询', { timeout: 9000 }, async t => {
+test('真实进程：只停目标，保留另一任务和外部进程，收尾时可查询', async t => {
   const runs = createWorkshopRuns();
   const external = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true });
   t.after(async () => { external.stdin.end(); await runs.shutdown(); });

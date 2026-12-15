@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import express from 'express';
 
 // The data root, the program and the grants all live in a temporary folder.
@@ -24,9 +24,8 @@ test('桌面连接由服务决定：用户自己的连接优先；目录已授�
   const photos = { list:()=>[], execute:async(_sessionId,_cwd,op,_input,connection)=>{ seen.push([op,connection]); return {}; } };
   const app = express();
   setupWorkshopEngines(app,express,{runs:{},lookup:(_id,id)=>({openDirectory:id==='other'?data:cwd}),lifecycle:{onAgentExit(){}},photos});
-  const server = app.listen(0,'127.0.0.1');
+  const server = await listenHttp(app);
   t.after(()=>server.close());
-  await once(server,'listening');
   const origin = `http://127.0.0.1:${server.address().port}/protoclaw/creative_workshop/`;
   // The Agent calls with the internal token; a person's consent is a header the Agent cannot send.
   const post = async (route,body,consent) => {

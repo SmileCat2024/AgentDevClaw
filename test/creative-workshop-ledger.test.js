@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import { PassThrough } from 'node:stream';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
@@ -29,8 +30,7 @@ async function until(check, what) {
   assert.ok(await check(), what);
 }
 async function listen(t, app) {
-  const server = app.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  const server = await listenHttp(app);
   t.after(() => server.close());
   return `http://127.0.0.1:${server.address().port}/protoclaw/creative_workshop/`;
 }

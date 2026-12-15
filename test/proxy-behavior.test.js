@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { once } from 'node:events';
+import { listenHttp } from '../local-features/http-test-listener.mjs';
 import express from 'express';
 import { proxyToViewer } from '../server/shared/proxy.js';
 
@@ -15,14 +16,12 @@ it('forwards a local message snapshot before Viewer finishes and cancels it when
     upstreamClosed = once(res, 'close');
     res.set('Cache-Control', 'no-store').type('json').write(prefix);
   });
-  const upstream = viewer.listen(0, '127.0.0.1');
-  await once(upstream, 'listening');
+  const upstream = await listenHttp(viewer);
   const claw = express();
   claw.get('/api/agents/:agentId/message-sync', (req, res, next) => {
     proxyToViewer(req, res, { viewerOrigin: `http://127.0.0.1:${upstream.address().port}` }).catch(next);
   });
-  const downstream = claw.listen(0, '127.0.0.1');
-  await once(downstream, 'listening');
+  const downstream = await listenHttp(claw);
   const url = `http://127.0.0.1:${downstream.address().port}/api/agents/probe/message-sync`;
   const deadline = AbortSignal.timeout(1500);
   try {
