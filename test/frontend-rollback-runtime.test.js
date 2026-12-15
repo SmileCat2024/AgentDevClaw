@@ -89,6 +89,8 @@ function createMiniElement(tagName, doc) {
     textContent: '',
     value: '',
     style: {},
+    dataset: {},
+    scrollHeight: 0,
     get id() { return attributes.has('id') ? attributes.get('id') : ''; },
     set id(value) {
       if (value) attributes.set('id', String(value));
@@ -126,6 +128,14 @@ function createMiniElement(tagName, doc) {
       child.parentNode = el;
       el.children.push(child);
       return child;
+    },
+    insertBefore(node, ref) {
+      if (node.parentNode) node.parentNode.removeChild(node);
+      const at = ref ? el.children.indexOf(ref) : -1;
+      if (at < 0) el.children.push(node);
+      else el.children.splice(at, 0, node);
+      node.parentNode = el;
+      return node;
     },
     removeChild(child) {
       el.children = el.children.filter((c) => c !== child);
@@ -185,6 +195,7 @@ function createMiniDocument() {
   doc.body = createMiniElement('body', doc);
   doc.createElement = (tag) => createMiniElement(tag, doc);
   doc.getElementById = (id) => findAllDeep(doc.body, (el) => el.id === id)[0] || null;
+  doc.querySelectorAll = (selector) => findAllDeep(doc.body, selectorPredicate(selector));
   doc.addEventListener = () => {};
   return doc;
 }
@@ -215,13 +226,20 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
   const choiceContainer = createMiniElement('div', doc);
   choiceContainer.id = 'choice-input-container';
   doc.body.appendChild(choiceContainer);
+  // 常驻输入框节点：回退预填写入它绑定的会话键草稿槽（真实 input-composer 的
+  // prefillSessionInputDraft 按节点上的 sessionKey 判定「输入框是否绑定该键」）。
+  const textarea = createMiniElement('textarea', doc);
+  textarea.id = 'input-persistent';
+  textarea.dataset.sessionKey = 'test-session';
+  doc.body.appendChild(textarea);
 
   const state = {
     doc,
     inputContainer,
     choiceContainer,
+    textarea,
     toasts: [],
-    calls: { interruptAgent: [], requests: [], surfaceNotices: 0, prefill: [] },
+    calls: { interruptAgent: [], requests: [], surfaceNotices: 0 },
     interruptPending: new Map(),
     gates: { manualStop: null },
     flags: { runtimeCalling: false, interruptResult: { ok: true }, submitOk: true },
@@ -265,9 +283,9 @@ function rollbackCase({ messages = [], inputRequests = [] } = {}) {
       notifyInputSurfaceChanged: () => { state.calls.surfaceNotices += 1; },
       detachTransientInputContent: () => {},
       hidePersistentComposerCard: () => {},
-      // 回退预填的真实实现属 input-composer（本夹具不装载常驻输入框）：按
-      // 调用记录观察「原文由页面写入、写进哪个对话的草稿槽位」。
-      prefillSessionInputDraft: (text, key) => { state.calls.prefill.push({ text, key }); },
+      // 回退预填走真实实现：rollback-dialog-runtime 经 restoreDraftToComposer
+      // （persistent-input）→ prefillSessionInputDraft（input-composer），用例直接
+      // 观察 #input-persistent 的 value 与附件桶，不再经 window 桩记录。
       runWithSuppressedChatViewportObservers: (fn) => fn(),
       _getSessionInputCacheKey: () => state.sessionKey,
       // 动作提交的 classic 汇点（生产分别定义于 app-main / chat-viewport /
@@ -347,6 +365,11 @@ async function withRollbackCase(options, fn) {
     // 走具名 import；对话框经 owner 导出的同一实现打开。
     assert.equal(typeof c.window.requestRollbackEdit, 'undefined', '回退编辑入口不上桥');
     const actions = await c.load('public/src/modules/input-actions.js');
+    // 回退确认时产品代码按需 import() persistent-input（见 rollback-dialog-runtime）。
+    // 动态装载不经 c.load，基座不会随之接通它带进图的状态域访问器；这里预载
+    // 同一实例只为补齐记账——渲染图不含 composer 这一点由装载 chat-renderer 的
+    // 渲染用例守住。
+    await c.load('public/src/modules/persistent-input.js');
     const interrupt = await c.load('public/src/modules/call-interrupt-host.js');
     // ClawToast 已是 ESM 依赖：替换真实对象的 show 接口观察通知（同一实例）。
     const toast = await c.load('public/src/modules/toast-notify.js');
@@ -366,6 +389,8 @@ async function withRollbackCase(options, fn) {
         setRequests: (requests) => { storage.setCurrentInputRequests(requests); },
         setMessages: (messages) => { storage.setCurrentMessages(messages); },
         openDialog: () => rollbackRuntime.requestRollbackEdit(0),
+        /** 打开指定消息的回退对话框（目标 user 行不在索引 0 的记录）。 */
+        openDialogAt: (index) => rollbackRuntime.requestRollbackEdit(index),
         /** 在 mock 时钟上安排一个真实定时器（如 lease 迟到的时刻）。 */
         timer: (ms, handler) => setTimeout(handler, ms),
         /** 推进 mock 时钟并让等待链的微任务续体跑完。 */
@@ -513,8 +538,8 @@ describe('runtime-mode confirm path (interrupt then wait for the next lease)', (
         assert.equal(submit.input.payload.callIndex, 0);
         assert.equal(Object.keys(submit.input.payload).join(','), 'callIndex',
           '运行时只收到轮次号：被回退消息的原文由页面自己写回输入框');
-        assert.deepEqual(state.calls.prefill, [{ text: 'draft me', key: 'test-session' }],
-          '打断后等到的 lease 同样成立：预填写入发起回退的那条对话的草稿槽位');
+        assert.equal(state.textarea.value, 'draft me',
+          '打断后等到的 lease 同样成立：预填写入发起回退的那条对话的输入框');
         assert.ok(state.toasts.some((t) => t.status === 'info' && t.title.includes('打断')),
           '打断动作对用户透明（info toast）');
       });
@@ -653,8 +678,8 @@ describe('rollback prefill is owned by the page, not the runtime', () => {
 
       assert.deepEqual(submittedActions(state).map((entry) => entry.input.payload), [{ callIndex: 0 }],
         '运行时不接收原文：回退动作只带轮次号');
-      assert.deepEqual(state.calls.prefill, [{ text: 'draft me', key: 'test-session' }],
-        '原文由页面写入当前对话的草稿槽位（键取输入框绑定的会话键）');
+      assert.equal(state.textarea.value, 'draft me',
+        '原文由页面写入输入框当前绑定的会话草稿槽位');
     });
   });
 
@@ -668,10 +693,137 @@ describe('rollback prefill is owned by the page, not the runtime', () => {
       await clickRollback();
 
       assert.equal(submittedActions(state).length, 1, '回退请求已发出');
-      assert.equal(state.calls.prefill.length, 0, '回退未被接受时输入框不出现预填');
+      assert.equal(state.textarea.value, '', '回退未被接受时输入框不出现预填');
       assert.ok(state.toasts.some((t) => t.status === 'error' && t.title.includes('回退')),
         '提交失败有用户可见反馈');
     });
+  });
+});
+
+// ── 回退预填还原完整草稿（ADR-0035 2026-12-16 扩展）────────────────────
+//
+// 承诺：回退被接受后，被回退那轮的输入以「一份草稿」回到 composer——正文、
+// 技能 pill、图片、三类引用；每一项在还原时刻重新判定是否仍然有效，失效的
+// 不还原并一条 toast 告知；输入框已有内容时整体跳过，不做部分合并。
+// 数据来源是对话记录里的结构化事实（msg.content / msg.images / 紧邻系统行的
+// tag），不从正文猜命令。
+
+/**
+ * 一轮带全量附件的记录：前一轮之后是运行时写的提醒行（两枚技能：一枚仍在
+ * 清单、一枚已下线；三类引用），再是目标用户消息（index 7，turn 1）。
+ */
+const FULL_TURN_MESSAGES = [
+  { role: 'user', turn: 0, content: 'earlier turn' },
+  { role: 'assistant', turn: 0 },
+  { role: 'system', source: 'skill', tag: { kind: 'skill-activation', skill: 'kept' }, content: '[技能激活：kept]' },
+  { role: 'system', source: 'skill', tag: { kind: 'skill-activation', skill: 'gone' }, content: '[技能激活：gone]' },
+  { role: 'system', tag: { kind: 'session-reference', references: [{ agentId: 'ph', sessionId: 's-1', title: '旧会话' }] } },
+  { role: 'system', tag: { kind: 'topic-reference', references: [{ agentId: 'ph', topicId: 't-1', title: '主题' }] } },
+  { role: 'system', tag: { kind: 'file-reference', references: [{ path: 'D:/code/a.js' }] } },
+  {
+    role: 'user', turn: 1, content: '/kept /gone look at this',
+    images: [
+      { path: '/data/images/ok.png', mediaType: 'image/png', source: 'upload' },
+      { path: '/data/images/lost.png', mediaType: 'image/png', source: 'upload' },
+    ],
+  },
+];
+const FULL_TURN_TARGET_INDEX = FULL_TURN_MESSAGES.length - 1;
+
+/** 当前命令清单里只剩 skill.kept；图片可达性由探测桩按文件名判定。 */
+async function prepareRestoreEnvironment(c, { reachable }) {
+  const slash = await c.load('public/src/modules/slash-menu.js');
+  slash.SlashMenu.registerCommands([
+    { name: 'skill.kept', kind: 'prompt', destination: 'session' },
+    { name: 'trim', destination: 'host' },
+  ]);
+  const restore = await c.load('public/src/modules/rollback-draft-restore.js');
+  restore.__testRollbackDraft.probeImage = async (url) => reachable.some(name => url.includes(name));
+}
+
+/** 读回 composer 当前挂着的附件（各自域的公开读面；桶键 = 当前活动附件键）。 */
+async function readComposerAttachments(c) {
+  const persistent = await c.load('public/src/modules/persistent-input.js');
+  const sessionRef = await c.load('public/src/modules/session-reference-picker.js');
+  const topicRef = await c.load('public/src/modules/topic-reference-picker.js');
+  const fileRef = await c.load('public/src/modules/file-reference-picker.js');
+  const slash = await c.load('public/src/modules/slash-menu.js');
+  const key = sessionRef.activeKey() || 'default';
+  return {
+    key,
+    images: persistent.__testInputState.pendingImageBuckets.get(key) || [],
+    prompts: slash.ClawSlash.hasPendingPrompts(key) ? slash.ClawSlash.takePrompts(key) : [],
+    sessionRefs: sessionRef.peekSessionReferences(key),
+    topicRefs: topicRef.peekTopicReferences(key),
+    fileRefs: fileRef.peekFileReferences(key),
+  };
+}
+
+describe('rollback restores the full draft from the transcript', () => {
+  it('restores text without the pill prefixes, live skills, reachable images and references; reports what was dropped',
+    async () => {
+      await withRollbackCase({ messages: FULL_TURN_MESSAGES, inputRequests: leaseWithIndices([1]) },
+        async ({ c, openDialogAt, clickRollback, state }) => {
+          await prepareRestoreEnvironment(c, { reachable: ['ok.png'] });
+          openDialogAt(FULL_TURN_TARGET_INDEX);
+          await clickRollback();
+
+          assert.equal(state.textarea.value, 'look at this',
+            '正文回到输入框，发送时拼进去的两枚 pill 短名前缀被剥掉');
+          const attached = await readComposerAttachments(c);
+          assert.deepEqual(attached.prompts.map(cmd => cmd.name), ['skill.kept'],
+            '仍在命令清单里的技能还原为 pill，已下线的技能不还原');
+          assert.deepEqual(attached.images.map(entry => entry.path), ['/data/images/ok.png'],
+            '当前主机可达的图片以库引用回到图片桶');
+          assert.equal(attached.images[0]._base64, undefined, '引用条目不持有字节（已上传即引用，不重传）');
+          assert.deepEqual(attached.sessionRefs.map(ref => ref.sessionId), ['s-1'], '会话引用回到选择器');
+          assert.deepEqual(attached.topicRefs.map(ref => ref.topicId), ['t-1'], '主题引用回到选择器');
+          assert.deepEqual(attached.fileRefs.map(ref => ref.path), ['D:/code/a.js'], '文件引用回到选择器');
+
+          const dropped = state.toasts.find(t => t.title === '部分附件未能还原');
+          assert.ok(dropped, '有附件未能还原时给一条说明，不静默');
+          assert.match(dropped.description, /技能 \/gone 已不可用，未还原/);
+          assert.match(dropped.description, /第 2 张图片在当前主机取不到，未还原/,
+            '取不到的图片按被回退消息里的序号指认');
+          assert.doesNotMatch(dropped.description, /kept|ok\.png|第 1 张/, '已还原的项不出现在缺失说明里');
+        });
+    });
+
+  it('skips the whole restore while the composer already holds a draft', async () => {
+    await withRollbackCase({ messages: FULL_TURN_MESSAGES, inputRequests: leaseWithIndices([0]) },
+      async ({ c, openDialog, clickRollback, state }) => {
+        await prepareRestoreEnvironment(c, { reachable: ['ok.png'] });
+        state.textarea.value = 'typing something else';
+        openDialog();
+        await clickRollback();
+
+        assert.equal(submittedActions(state).length, 1, '回退本身照常提交');
+        assert.equal(state.textarea.value, 'typing something else', '用户正在输入的内容不被覆盖');
+        const attached = await readComposerAttachments(c);
+        assert.equal(attached.images.length + attached.prompts.length
+          + attached.sessionRefs.length + attached.topicRefs.length + attached.fileRefs.length, 0,
+          '整体跳过：附件不合并进用户已有的草稿');
+        assert.equal(state.toasts.some(t => t.title === '部分附件未能还原'), false,
+          '没有尝试还原，也就没有缺失说明');
+      });
+  });
+
+  it('does not strip a leading /word that was not an activated skill of this turn', async () => {
+    const messages = [
+      { role: 'user', turn: 0, content: 'earlier turn' },
+      { role: 'assistant', turn: 0 },
+      { role: 'system', source: 'skill', tag: { kind: 'skill-activation', skill: 'kept' }, content: '[技能激活：kept]' },
+      { role: 'user', turn: 1, content: '/kept please read /etc/hosts and keep /kept as text' },
+    ];
+    await withRollbackCase({ messages, inputRequests: leaseWithIndices([1]) },
+      async ({ c, openDialogAt, clickRollback, state }) => {
+        await prepareRestoreEnvironment(c, { reachable: [] });
+        openDialogAt(messages.length - 1);
+        await clickRollback();
+
+        assert.equal(state.textarea.value, 'please read /etc/hosts and keep /kept as text',
+          '只剥正文开头、且属于本轮激活技能的片段：正文中间的斜杠词原样保留');
+      });
   });
 });
 

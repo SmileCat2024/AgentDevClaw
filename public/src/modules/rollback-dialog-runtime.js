@@ -24,13 +24,18 @@
  *     currentRuntimeAgentId（orchestration-state）、isSessionViewTokenCurrent
  *     （session-view-commit-host）、isInterruptSuppressed（call-interrupt-host）、
  *     动作查询与提交（input-actions）、部分压缩记账与状态 setter
- *     （p2-w2-3b-rollback-domain）。
+ *     （p2-w2-3b-rollback-domain）、回退草稿捕获与缺失文案
+ *     （rollback-draft-restore）、user 行 chips 结构化读取（user-row-chips）。
+ *   - 按需装载：草稿写回 composer（persistent-input 的 restoreRollbackDraft，与
+ *     发送失败恢复同一实现）在回退被接受后 `import()`——本模块经 chat-renderer
+ *     进入聊天渲染图，persistent-input 带模块级计时器与 composer 宿主面，
+ *     渲染路径不需要它。
  *   - 仍 classic 的显式 window 晚绑定（原实现同为运行期调用，`typeof` 守卫与
  *     直调形态按原样保留）：`captureSessionViewToken` / `applySessionViewPatch`
  *     （session-view-state）、`_getSessionInputCacheKey`（app-main）、
  *     `isRuntimeCalling`（runtime-status）、`interruptAgent`（persistent-input）、
  *     `notifyInputSurfaceChanged`（input-render）、`detachTransientInputContent` /
- *     `hidePersistentComposerCard` / `prefillSessionInputDraft`（input-composer）、
+ *     `hidePersistentComposerCard`（input-composer）、
  *     `runWithSuppressedChatViewportObservers`（app-ui）。
  *   - ClawToast 已是 ESM 模块（toast-notify）并直接 import。
  */
@@ -56,6 +61,8 @@ import {
   setPartialCompactRuntimeId,
   setPartialCompactContextKey,
 } from './p2-w2-3b-rollback-domain.js';
+import { captureRollbackDraft, describeDropped } from './rollback-draft-restore.js';
+import { collectUserRowChips } from './user-row-chips.js';
 
 // ── 运行期回退（轮次执行中的回退编排）──────────────────────────
 // 回退能力由输入 lease 驱动：轮次执行期间（模型思考中 / 报错重试中 / 工具
@@ -171,6 +178,9 @@ export async function requestRollbackEdit(messageIndex) {
   if (!msg || msg.role !== 'user') {
     return;
   }
+  // 本轮附属事实（技能激活 / 三类引用）在对话框打开时从记录读出：此时消息
+  // 尚未被回退截断，提醒行与 user 行的位置关系完整。
+  const chips = collectUserRowChips(currentMessages, messageIndex);
 
   const fallbackCallIndex = currentMessages
     .slice(0, messageIndex + 1)
@@ -180,7 +190,7 @@ export async function requestRollbackEdit(messageIndex) {
 
   const request = getRollbackInputRequest();
   if (request) {
-    showRollbackActionDialog(request, callIndex, msg);
+    showRollbackActionDialog(request, callIndex, msg, chips);
     return;
   }
 
@@ -190,14 +200,14 @@ export async function requestRollbackEdit(messageIndex) {
   const runtimeId = currentRuntimeAgentId;
   // 桥接期：isRuntimeCalling 定义于 runtime-status（运行时状态域收敛时改 import）。
   if (runtimeId && (window.isRuntimeCalling(runtimeId) || isInterruptSuppressed(runtimeId))) {
-    showRollbackActionDialog(null, callIndex, msg);
+    showRollbackActionDialog(null, callIndex, msg, chips);
     return;
   }
   // 既无 lease 也无运行轮次：没有可回退的输入面，给出明确反馈。
   _notifyRollbackNoLease();
 }
 
-function showRollbackActionDialog(request, callIndex, msg) {
+function showRollbackActionDialog(request, callIndex, msg, chips) {
   const inputContainer = document.getElementById('user-input-container');
   const choiceContainer = document.getElementById('choice-input-container');
   if (!inputContainer || !choiceContainer) return;
@@ -285,6 +295,19 @@ function showRollbackActionDialog(request, callIndex, msg) {
   // 在隐藏态（原实现表现为关闭后输入区空置，同一疏漏）。
   window.notifyInputSurfaceChanged();
 
+  // 预填归页面（ADR-0035 2026-11-26 修订；2026-12-16 扩为完整草稿）：被回退
+  // 那轮的输入由页面从记录里捕获（正文 + 图片引用 + 三类引用 + 技能 pill，
+  // 逐项过有效性闸门）并写回 composer，不交给宿主保管——宿主曾经下一次输入
+  // 请求回传，线程对话里该请求只被撤销、永不被应答，原文因此在每次空闲时被
+  // 重新送回。两把键在对话框打开时捕获（读取方式与 persistent-input 的提交
+  // 路径同款）：await 期间切换会话时，预填仍落在发起回退的那条对话的槽位。
+  // 捕获在打开时就开始（图片预取是异步的），提交被接受后才写回；写回仍遵守
+  // 「仅当该会话当前没有草稿」，缺失项以一条 toast 呈现，不静默。
+  const boundDraftKey = document.getElementById('input-persistent')?.dataset?.sessionKey
+    || window._getSessionInputCacheKey();
+  const boundAttachmentKey = window.SessionReference?.activeKey?.() || 'default';
+  const capturePromise = captureRollbackDraft({ msg, chips });
+
   card.querySelector('[data-mode="rollback"]').addEventListener('click', async () => {
     close();
     const lease = runningTurn
@@ -292,20 +315,20 @@ function showRollbackActionDialog(request, callIndex, msg) {
       : request;
     if (!lease) return;
     if (!isSessionViewTokenCurrent(viewToken)) return;
-    // 预填归页面：被回退消息的原文由页面写回输入框草稿，不交给宿主保管
-    // （宿主曾经下一次输入请求回传；线程对话里该请求只被撤销、永不被应答，
-    // 原文因此在每次空闲时被重新送回）。提交被接受后才写入。绑定键在提交前
-    // 捕获（读取方式与 persistent-input 的提交路径同款）：await 期间切换会话
-    // 时，预填仍落在发起回退的那条对话的草稿槽位。
-    const draftText = typeof msg.content === 'string' ? msg.content : '';
-    const boundDraftKey = document.getElementById('input-persistent')?.dataset?.sessionKey
-      || window._getSessionInputCacheKey();
     const accepted = await submitInputAction(lease.requestId, 'rollback_to_call', {
       callIndex,
     }, boundRuntimeId, viewToken);
-    if (accepted && draftText) {
-      // 桥接期：定义于 input-composer（装载序约束见其文件末尾）。
-      window.prefillSessionInputDraft(draftText, boundDraftKey);
+    if (!accepted) return;
+    const [{ draft, dropped }, { restoreRollbackDraft }] = await Promise.all([
+      capturePromise,
+      import('./persistent-input.js'),
+    ]);
+    const restored = restoreRollbackDraft(draft, boundDraftKey, boundAttachmentKey, boundRuntimeId);
+    if (restored && dropped.length) {
+      const isZh = getCurrentLanguage() === 'zh';
+      _rollbackToast('info',
+        isZh ? '部分附件未能还原' : 'Some attachments were not restored',
+        describeDropped(dropped, isZh).join('\n'));
     }
   });
 

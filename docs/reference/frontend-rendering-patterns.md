@@ -161,7 +161,7 @@ if (_lastRenderedChatEmptyHtml === emptyHtml && container.querySelector('.empty-
 
 `Message.tag` 是框架对所有 role 通用的自由 JSON 值，框架不解释业务语义；编译层只按 `source` 与位置分流，不看 tag，因此改 tag 形状不影响模型看到的内容。两条消息通道都原样带 tag：存活会话走 Viewer 的 `/api/agents/:id/messages`，只读与历史走 Claw 的 `/protoclaw/session_record`（白名单含 tag）。
 
-**位置归属规则**（`chat-renderer.js` 的 `collectUserRowChips`）：从 user 行向前扫，遇到 role 不是 system 的行立即停止。技能行要求 `source === 'skill'` 且 `tag.skill` 是非空字符串；引用行要求 `tag.kind` 对应上表且 `tag.references` 是数组。其余系统行（字符串 tag 的账本提醒、时间感知等）跳过但不中断扫描。
+**位置归属规则**（`user-row-chips.js` 的 `collectUserRowChips`，聊天渲染与回退草稿还原共用的叶模块）：从 user 行向前扫，遇到 role 不是 system 的行立即停止。技能行要求 `source === 'skill'` 且 `tag.skill` 是非空字符串；引用行要求 `tag.kind` 对应上表且 `tag.references` 是数组。其余系统行（字符串 tag 的账本提醒、时间感知等）跳过但不中断扫描。
 
 **文件和文件夹引用**：文件面板拖拽使用列表返回的绝对路径，不按接收对话的目录重新解释，固定页签也适用。Windows 桌面端由 WebView2 桥接返回原路径和目录标记；普通浏览器不转成上传。两种来源都只投放到本地编程小助手的可编辑输入框，随本条消息以 `metadata['file-reference']` 发送，不读取文件或列出目录内容。文件和文件夹用琥珀色药丸，由图标区分。消息上的文件药丸经 [面板打开请求](../adr/0057-panel-open-request-protocol.md) 打开原文件；文件夹药丸点击复制原路径，不扩展文件面板的目录读取权限。
 
@@ -624,7 +624,7 @@ runtime optimistic cache 至少应同时保存：
 
 ### `initialValue` 的优先级
 
-> 2026-11-26 现状：本节的 request textarea 已随 requests 模式退役（[ADR-0035](../adr/0035-input-channel-decoupling.md)），常驻 composer 不消费输入请求上的 `initialValue`。回退后的预填由页面自己写入（`input-composer.js` 的 `prefillSessionInputDraft`），遵循的正是下面的优先级：会话草稿或输入框现值非空时不写，并校验输入框仍绑定目标会话。以下保留为任何「异步把默认值写进输入框」场景的通用规则。
+> 2026-11-26 现状：本节的 request textarea 已随 requests 模式退役（[ADR-0035](../adr/0035-input-channel-decoupling.md)），常驻 composer 不消费输入请求上的 `initialValue`。回退后的预填由页面自己写入（`input-composer.js` 的 `prefillSessionInputDraft`），遵循的正是下面的优先级：会话草稿或输入框现值非空时不写，并校验输入框仍绑定目标会话。2026-12-16 起预填扩为完整草稿（正文 + 技能 pill + 图片引用 + 三类引用，经 `persistent-input.js` 的 `restoreRollbackDraft` → `restoreDraftToComposer` 写回，与发送失败恢复同一实现），「非空不写」升级为整体跳过：已挂任何附件同样不还原。以下保留为任何「异步把默认值写进输入框」场景的通用规则。
 
 request textarea 可能在 `setTimeout` 中写入后端 `initialValue`。优先级必须是：
 

@@ -26,6 +26,8 @@
  * 命名导出：桥键同源函数（见文件末尾注册块）+ `onPersistentBtnClick` /
  * `handlePersistentInputKey` / `handleInputPaste` / `onImageFilesSelected`
  * （唯一生产消费方 input-composer，本批同批转换，直接 import）+
+ * `restoreDraftToComposer` / `restoreRollbackDraft` / `imageEntryFromReference`
+ * （回退草稿还原，消费方 rollback-dialog-runtime 按需装载）+
  * `__testInputState` 提供图片桶的测试读写缝。
  *
  * 外来键三选一结论（配方步 3）：
@@ -136,6 +138,7 @@ import {
 } from './topic-reference-picker.js';
 import { peekFileReferences, consumeFileReferences, restoreFileReferences, fileReferenceChipsHtml } from './file-reference-picker.js';
 import { FILE_REF_METADATA_KEY } from './file-reference-format.js';
+import { libraryImageUrl, resolveImageAssetUrl } from './image-asset-url.js';
 
 // 排队投影与通话结束时间的状态 owner 在 p2-w2-3a-* 模块（import 活绑定 + setter
 // 消费），window 上不再注册这些状态键。
@@ -400,6 +403,28 @@ function _uploadImageEntryTo(entry, targetAgentId) {
     return entry;
   });
   return entry._uploadPromise;
+}
+
+/**
+ * 按图片库引用构造待发送条目（不经上传）。
+ *
+ * `path` 是库内路径：内容寻址、库只增不删，同一主机上永久有效，所以已上传到
+ * 目标主机的图不需要再持有字节——引用就是附件。主机键按当前发送目标记，预览
+ * 地址由库路径拼出（远程前缀 / 部署前缀与聊天缩略图同一份规则）。没有
+ * `_base64` / `_uploadPromise`：发送解析器见「有 path 且主机键匹配」原样放行；
+ * 跨主机时无法转存（没有字节），调用方须在构造前自行确认文件在当前主机可达
+ * （回退路径用预取校验，见 rollback-draft-restore）。
+ */
+export function imageEntryFromReference(ref, targetAgentId) {
+  const path = typeof ref?.path === 'string' ? ref.path : '';
+  if (!path) return null;
+  return {
+    mediaType: ref.mediaType || 'image/png',
+    source: ref.source || '(restored image)',
+    path,
+    _hostKey: _imageHostKey(targetAgentId),
+    _previewUrl: resolveImageAssetUrl(libraryImageUrl(path)),
+  };
 }
 
 function _getAttachmentPreviewTargets() {
@@ -680,22 +705,51 @@ function _skillActivationsFromPrompts(prompts) {
   return names;
 }
 
+/**
+ * 把一份完整草稿放回 composer，仅当该会话当前没有草稿。
+ *
+ * 「已有草稿」= 附件键下挂了任何附件、草稿缓存槽位非空、或输入框正绑定该会话
+ * 且有现值；三者任一成立即整体跳过，不做部分合并——用户正在输入的内容不被
+ * 回来的草稿打断或混入。两个调用方：发送失败的 recoverSubmission（草稿来自
+ * 提交前捕获的 draft）与回退预填（草稿来自被回退消息的记录，见
+ * rollback-draft-restore）。附件各走各域的 restore，键都是附件键：图片进桶、
+ * 三类引用进各自选择器、药丸进 slash 暂存桶。
+ *
+ * 返回是否写入。
+ */
+export function restoreDraftToComposer(draft, cacheKey, attachmentKey) {
+  if (hasAttachments(attachmentKey) || _hasSessionInputDraft(cacheKey)) return false;
+  const live = document.getElementById('input-persistent');
+  const boundKey = live ? (live.dataset?.sessionKey || window._getSessionInputCacheKey()) : null;
+  if (boundKey === cacheKey && live.value) return false;
+  if (draft.value && !prefillSessionInputDraft(draft.value, cacheKey)) return false;
+  if (draft.images.length) _pendingImageBuckets.set(attachmentKey, draft.images);
+  window.SessionReference?.restore?.(draft.sessionRefs, attachmentKey);
+  restoreTopicReferences(draft.topicRefs, attachmentKey);
+  restoreFileReferences(draft.fileRefs, attachmentKey);
+  window.ClawSlash?.restorePrompts?.(draft.prompts, attachmentKey);
+  if (_imageBucketKey() === attachmentKey) _renderAttachmentPreview();
+  return true;
+}
+
+/**
+ * 回退草稿写回：draft.images 是图片库引用（rollback-draft-restore 已判定在
+ * 当前主机可达），这里转成桶条目后交给 restoreDraftToComposer。主机键按发起
+ * 回退时绑定的 runtime 记，与发送解析器的目标判定同源。
+ */
+export function restoreRollbackDraft(draft, cacheKey, attachmentKey, runtimeId) {
+  const images = (Array.isArray(draft?.images) ? draft.images : [])
+    .map(ref => imageEntryFromReference(ref, runtimeId))
+    .filter(Boolean);
+  return restoreDraftToComposer({ ...draft, images }, cacheKey, attachmentKey);
+}
+
 function recoverSubmission(draft, cacheKey, attachmentKey, sendId, error, outcomeUnknown) {
   let restoredOnce = false;
   const restoreIfEmpty = () => {
     if (restoredOnce) return false;
-    if (hasAttachments(attachmentKey) || _hasSessionInputDraft(cacheKey)) return false;
-    const live = document.getElementById('input-persistent');
-    const boundKey = live && (live.dataset.sessionKey || window._getSessionInputCacheKey());
-    if (boundKey === cacheKey && live.value) return false;
-    if (draft.value && !prefillSessionInputDraft(draft.value, cacheKey)) return false;
+    if (!restoreDraftToComposer(draft, cacheKey, attachmentKey)) return false;
     restoredOnce = true;
-    if (draft.images.length) _pendingImageBuckets.set(attachmentKey, draft.images);
-    window.SessionReference?.restore?.(draft.sessionRefs, attachmentKey);
-    restoreTopicReferences(draft.topicRefs, attachmentKey);
-    restoreFileReferences(draft.fileRefs, attachmentKey);
-    window.ClawSlash?.restorePrompts?.(draft.prompts, attachmentKey);
-    if (_imageBucketKey() === attachmentKey) _renderAttachmentPreview();
     return true;
   };
   const restored = !outcomeUnknown && restoreIfEmpty();
