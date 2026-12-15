@@ -1976,10 +1976,10 @@ function renderUserImages(images) {
   let thumbs = images.map(function(img) {
     let url = imageUrlFromImage(img);
     if (!url) return '';
-    // img 自身声明 data-event="error"：加载失败在 img 处派发并终止，不会落到
-    // 外层的放大动作上（见 replaceUnavailableImage）。
+    // 图片自身处理 click / error：点击直接打开原图，加载失败时替换为不可点击占位。
+    // 外层缩略图仍响应边框上的点击；事件委托在 target 的声明动作上终止，避免双开。
     return '<div class="message-img-thumb" data-action="chat.openImageZoom" data-zoom-src="' + escapeHtml(url) + '">' +
-      '<img src="' + url + '" alt="' + escapeHtml(img.source || '') + '" data-action="chat.imageFailed" data-event="error" loading="lazy" decoding="async">' +
+      '<img src="' + url + '" alt="' + escapeHtml(img.source || '') + '" data-action="chat.imageInteraction" data-event="click error" data-zoom-src="' + escapeHtml(url) + '" loading="lazy" decoding="async">' +
       '</div>';
   }).join('');
   return '<div class="message-images">' + thumbs + '</div>';
@@ -2254,9 +2254,12 @@ window.ClawFW.actions.registerMany({
   },
   // 图片缩放（openImageZoom 经桥键服务 claw-host 的 env 转调与各插件面板）
   'chat.openImageZoom': (el) => openImageZoom(el.dataset.zoomSrc),
-  // 缩略图加载失败占位。error 不冒泡，须经 capture 委托；img 自身声明
-  // data-event="error"，分发在 img 处终止，不会落到外层的放大动作上。
-  'chat.imageFailed': (el) => replaceUnavailableImage(el),
+  // 图片自身接收点击与加载失败：error 不冒泡，须经 capture 委托；点击用 img 上
+  // 的地址开大图，失败则原位替换为占位，均在此处理而不落到外层动作。
+  'chat.imageInteraction': (el, event) => {
+    if (event.type === 'error') replaceUnavailableImage(el);
+    else if (event.type === 'click') openImageZoom(el.dataset.zoomSrc);
+  },
 });
 window.ClawFW.actions.bindEventType('error', { capture: true });
 

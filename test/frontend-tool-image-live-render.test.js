@@ -98,17 +98,25 @@ function elementFromTag(tag, parent) {
     attrs, parentNode: parent, replacedWith: null,
     getAttribute: (key) => (key in attrs ? attrs[key] : null),
     hasAttribute: (key) => key in attrs,
+    dataset: Object.fromEntries(Object.entries(attrs)
+      .filter(([key]) => key.startsWith('data-'))
+      .map(([key, value]) => [key.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase()), value])),
     matches(selector) { return selector === '.message-img-thumb' && this.attrs.class === 'message-img-thumb'; },
     closest(selector) { for (let node = this; node; node = node.parentNode) if (node.matches(selector)) return node; return null; },
     replaceWith(node) { this.replacedWith = node; },
   };
 }
 
-test('a thumbnail that cannot be fetched is replaced by an explicit placeholder and never opens the zoom view', async () => {
+test('clicking an image opens its zoom view and a load failure replaces it with a placeholder', async () => {
   const appended = [];
   const listeners = [];
   const document = makeDocument();
-  document.createElement = (tag) => ({ tag, style: {}, dataset: {}, classList: { add() {} } });
+  document.createElement = (tag) => ({
+    tag, style: {}, dataset: {}, children: [], classList: { add() {} },
+    appendChild(node) { this.children.push(node); },
+    remove() { this.removed = true; },
+    addEventListener() {},
+  });
   document.body.appendChild = (node) => appended.push(node);
   document.addEventListener = (type, _handler, capture) => listeners.push({ type, capture });
   await withP2EsmCase({
@@ -136,12 +144,18 @@ test('a thumbnail that cannot be fetched is replaced by an explicit placeholder 
     // error 不冒泡：必须以 capture 委托，document 冒泡阶段收不到
     assert.ok(listeners.some((entry) => entry.type === 'error' && entry.capture === true), JSON.stringify(listeners));
 
-    const appendedBefore = appended.length;
+    actions.dispatch({ type: 'click', target: img, preventDefault() {} });
+    assert.equal(appended.length, 1, '点击真实渲染的图片应创建放大层');
+    assert.equal(appended[0].id, 'image-zoom-overlay');
+    assert.equal(appended[0].children[0].src, img.getAttribute('data-zoom-src'), '放大层显示同一张图片');
+
+    appended[0].remove();
+    appended.length = 0;
     assert.equal(actions.dispatch({ type: 'error', target: img, preventDefault() {} }), true);
     const placeholder = thumb.replacedWith;
     assert.equal(placeholder?.className, 'message-img-unavailable', '失败的缩略图被占位取代');
     assert.ok(['图片不可用', 'Image unavailable'].includes(placeholder.textContent), placeholder.textContent);
     assert.match(placeholder.title, /PhotoCraft/, '占位保留附件来源与地址，供排查');
-    assert.equal(appended.length, appendedBefore, '取不回的缩略图不得打开放大预览');
+    assert.equal(appended.length, 0, '加载失败只换占位，不创建放大层');
   });
 });
