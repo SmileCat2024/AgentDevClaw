@@ -7749,7 +7749,8 @@ body[data-theme="light"] .git-sub-chev {
   background-clip: padding-box;
 }
 
-.git-rm-item {
+.git-rm-item,
+.git-fm-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -7762,7 +7763,8 @@ body[data-theme="light"] .git-sub-chev {
   transition: background 0.1s;
 }
 
-.git-rm-item:hover {
+.git-rm-item:hover,
+.git-fm-item:hover {
   background: var(--hover-bg);
 }
 
@@ -7936,8 +7938,17 @@ body[data-theme="light"] .git-sub-count {
   background: rgba(255,255,255,0.05);
 }
 
+/* 右键菜单弹出期间的高亮：指针移到菜单上后仍指出菜单作用于哪个文件 */
+.git-file.is-menu-active {
+  background: var(--active-bg);
+}
+
 body[data-theme="light"] .git-file:hover {
   background: rgba(0,0,0,0.045);
+}
+
+body[data-theme="light"] .git-file.is-menu-active {
+  background: var(--active-bg);
 }
 
 .git-file-icon {

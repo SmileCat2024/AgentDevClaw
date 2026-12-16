@@ -19,10 +19,15 @@ import path from 'node:path';
  *   - export default <expr> → const __pluginDefault = <expr>
  *   - export { a, b }; → 删除（名字进入收集清单）
  *   - export const NAME = … → const NAME = …（名字进入收集清单）
+ *   - import 声明 → 删除（被导入符号按裸标识符从沙箱注入的同名全局解析；
+ *     需要覆盖导入实现的用例在 createFrontendSandbox overrides 里注入同名全局）
  * 末尾挂 window.__pluginModule = { __pluginDefault, a, b, ... }。
  */
 export function transformEsmPluginSource(source) {
-  let out = source.replace(/export\s+default\s+/, 'const __pluginDefault = ');
+  let out = source
+    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?[ \t]*$/gm, '')
+    .replace(/^\s*import\s+['"][^'"]+['"];?[ \t]*$/gm, '');
+  out = out.replace(/export\s+default\s+/, 'const __pluginDefault = ');
   if (out === source && /export\s+default/.test(source)) {
     throw new Error('export default 形态未被识别，请检查模块结构');
   }

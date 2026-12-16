@@ -54,7 +54,7 @@ const okGraph = {
 const okBranches = { ok: true, locals: [], remotes: [], current: 'main' };
 const record = { workspace_sessions: { sessions: [{ id: 'sess-1', openDirectory: '/repo' }] } };
 
-async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) {
+async function makeSandbox({ fetchImpl, agentRecord = record, clipboard, overrides = {} } = {}) {
   const timers = new Map();
   const bodyListeners = {};
   const docListeners = {};
@@ -130,6 +130,7 @@ async function makeSandbox({ fetchImpl, agentRecord = record, clipboard } = {}) 
     getActiveWorkspaceSessionId: () => 'sess-1',
     getCurrentAgentRecord: () => agentRecord,
     renderFeaturePanel: () => { ctx.__dom = ctx.__gitPanel.render(); },
+    ...overrides,
   });
   ctx.__disposeTimers = () => { for (const t of timers.keys()) trackedClear(t); timers.clear(); };
   ctx.__advanceTimers = (ms) => {
@@ -1145,6 +1146,95 @@ describe('git-panel 刷新链路稳定性', () => {
       scroll(1480);
       await tick(); await tick();
       assert.equal(graphCalls, 2, '返回条数少于 limit 后不再加载');
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
+  it('更改与暂存文件行右键菜单：在文件面板中打开 / 复制绝对路径 / 复制相对路径', async () => {
+    const root = 'D:\\work\\project';
+    const files = [
+      { path: 'src/staged.js', index: 'M', working_dir: ' ' },
+      { path: 'docs/说明.md', index: ' ', working_dir: 'M' },
+    ];
+    const fetchImpl = async (url) => {
+      const op = url.split('/').pop();
+      if (op === 'status') {
+        const base = okStatus(root);
+        return { ok: true, json: async () => ({ ...base, root, status: { ...base.status, files } }) };
+      }
+      return { ok: true, json: async () => ({ graph: okGraph, branches: okBranches }[op]) };
+    };
+    const copied = [];
+    const opened = [];
+    const ctx = await makeSandbox({
+      fetchImpl,
+      agentRecord: { workspace_sessions: { sessions: [{ id: 'sess-1', openDirectory: root }] } },
+      clipboard: { writeText: async (value) => { copied.push(value); } },
+      overrides: {
+        openPanelRequest: async (request) => { opened.push(request); return { ok: true }; },
+        getCurrentSessionViewIdentity: () => ({ agentId: 'programming-helper', sessionId: 'sess-1' }),
+      },
+    });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const html = ctx.__gitPanel.render();
+      assert.match(html, /class="git-file"[^>]*data-gp-path="src\/staged\.js"/, '暂存文件行携带仓库相对路径');
+      assert.match(html, /class="git-file"[^>]*data-gp-path="docs\/说明\.md"/, '更改文件行携带仓库相对路径');
+
+      let prevented = false;
+      const rowClasses = new Set();
+      const row = {
+        dataset: { gpPath: 'src/staged.js' },
+        classList: {
+          add: (name) => rowClasses.add(name),
+          remove: (name) => rowClasses.delete(name),
+        },
+      };
+      ctx.__fireBody('contextmenu', {
+        target: { closest: (sel) => (sel === '.git-file' ? row : null) },
+        clientX: 120, clientY: 140,
+        preventDefault() { prevented = true; },
+      });
+      assert.equal(prevented, true, '右键文件行接管浏览器默认菜单');
+      assert.equal(rowClasses.has('is-menu-active'), true, '菜单弹出期间对应文件行保持高亮');
+      const openMenuHtml = ctx.__gitPanel.render();
+      assert.match(openMenuHtml, /class="git-file is-menu-active"[^>]*data-gp-path="src\/staged\.js"/, '重绘时高亮落在对应文件行');
+      assert.ok(!openMenuHtml.includes('<div class="git-file is-menu-active" data-gp-path="docs/说明.md"'), '其他文件行不高亮');
+      const menu = ctx.__appendedBodyNodes.filter((node) => node.id === 'git-file-menu').at(-1);
+      assert.ok(menu, '弹出文件右键菜单');
+      assert.match(menu.innerHTML, /data-gp-file-action="open"[^>]*>在文件面板中打开</, '第一项是在文件面板中打开');
+      assert.match(menu.innerHTML, /data-gp-file-action="copy-path"[^>]*>复制文件路径</, '第二项是复制文件路径');
+      assert.match(menu.innerHTML, /data-gp-file-action="copy-relative-path"[^>]*>复制文件相对路径</, '第三项是复制文件相对路径');
+
+      const fireMenuClick = (action) => {
+        const item = {
+          dataset: { gpFileAction: action },
+          closest: (sel) => (sel === '#git-file-menu' ? menu : null),
+        };
+        ctx.__fireDocBody('click', {
+          preventDefault() {},
+          target: { closest: (sel) => (sel === '#git-file-menu [data-gp-file-action]' ? item : null) },
+        });
+      };
+
+      fireMenuClick('copy-path');
+      await tick();
+      assert.equal(copied.at(-1), 'D:\\work\\project\\src\\staged.js', '复制文件路径写入仓库根拼出的绝对路径');
+      assert.equal(rowClasses.has('is-menu-active'), false, '菜单关闭后清除文件行高亮');
+
+      fireMenuClick('copy-relative-path');
+      await tick();
+      assert.equal(copied.at(-1), 'src/staged.js', '复制文件相对路径写入 git 报告的仓库相对路径');
+
+      fireMenuClick('open');
+      await tick();
+      assert.equal(opened.length, 1, '发起一次打开文件请求');
+      assert.equal(opened[0].type, 'file', '寻址文件面板打开处理器');
+      assert.equal(opened[0].identity.agentId, 'programming-helper', '携带当前会话工作空间身份');
+      assert.equal(opened[0].identity.sessionId, 'sess-1', '携带当前会话身份');
+      assert.equal(opened[0].target.path, 'src/staged.js', '文件面板按会话内相对路径打开（与文件树页签同一身份）');
     } finally {
       ctx.__disposeTimers();
     }
