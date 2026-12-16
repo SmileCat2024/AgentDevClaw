@@ -1,7 +1,7 @@
 # 回退后注入行残留：根因、波及面与框架修复规格
 
 - 日期：2026-12-16
-- 状态：待框架实施（本机无框架源码仓库，本文是交付物）
+- 状态：已由 [ADR-0074](../adr/0074-context-content-lifecycles-and-continuity-boundary.md) 接管（2026-12-16）——修复顺序改为先拆基座阶段、再前移 checkpoint 边界；本篇保留为根因与波及面记录
 - 关联：[ADR-0035](../adr/0035-input-channel-decoupling.md)（回退动作与预填）、[ADR-0002](../adr/0002-session-continuity-as-transformation.md)（连续性三层模型）、[ADR-0028](../adr/0028-layering.md)（契约与语义归框架）
 
 ## 现象
@@ -45,7 +45,7 @@ this.commitCallCheckpoint({ kind: "context-boundary", contextBoundary: preCallBo
 | 路径 | 是否受影响 | 说明 |
 |---|---|---|
 | `rollback_to_call`（回退到此轮） | 直接 | 边界含注入行，回退后孤立残留 |
-| `compact_from_call`（从此处压缩） | 是 | pivot 定位在用户消息；提醒行在用户消息之前，落在「保留前缀」尾部：既不进摘要，也不随回退消失 |
+| `compact_from_call`（从此处压缩） | 是 | pivot 定位在用户消息；提醒行在用户消息之前，落在「保留前缀」尾部：既不进摘要，也不随回退消失。另：压缩自行按消息形态推导分界而非使用 checkpoint 边界，D6 落地后该分界会与边界分叉——见 ADR-0074 D10 |
 | 插话 checkpoint | 是 | 同序；回退到插话锚点同样残留 |
 | 接续（trim） | 是 | trim 原样保留尾部截面，残留随截面进入下一代会话 |
 | 接续（summary） | 间接 | 残留被摘要吸收，不单独可见；摘要内容会包含孤立注入的文字 |
@@ -97,6 +97,6 @@ this.commitCallCheckpoint({ kind: "context-boundary", contextBoundary: preCallBo
 - 隔离实例手测一次「带技能与引用的轮次 → 回退 → 重发」，确认上下文无重复注入。
 - 在 ADR-0035 的 2026-12-16 修订记录里补一句：回退对注入行的清理依赖框架 checkpoint 边界前移，落地前注入行会残留。
 
-## 本机可落地性
+## 落地
 
-框架源码仓库（AgentDev）不在这台机器上，`node_modules` 内的构建产物不允许修改，因此本次不改代码，以本文作为交付。
+决策与落地顺序见 ADR-0074（D6、D9、D10）：先拆基座阶段，再把 checkpoint 边界与运行态捕获前移到激活派发与 `CallStart` 之前；「从此处压缩」的分界同时收敛到同一个 checkpoint 边界锚点。框架源码仓库为相邻的 AgentDev，开发态经 junction 链接，框架构建后重启 Claw 生效。
