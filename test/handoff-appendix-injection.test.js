@@ -3,8 +3,9 @@
  *
  * 覆盖两段 Claw 侧接线：摘要包落盘时写入 appendix（`writeSummarizedHandoffPackage`），
  * runtime 启动时经 `parseHandoffContent` 解析、按 `run-prebuilt-agent` 的构造方式
- * 交给框架 `HandoffSeedFeature`。断言注入结果：摘要 seed 一条 + 用户最近输入
- * 提醒块一条（system / reminder），且提醒块不计入 seed 注入账目。
+ * 挂载框架 `HandoffSeedFeature`，由框架 `constructContext` 安放种子。断言注入结果：
+ * 摘要 seed 一条 + 用户最近输入提醒块一条（system / reminder），且提醒块不计入
+ * seed 注入账目。
  */
 
 import { describe, it, after } from 'node:test';
@@ -13,7 +14,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { Context, HandoffSeedFeature, withMessageSource } from '@agentdevjs/core';
+import { Agent, HandoffSeedFeature } from '@agentdevjs/core';
 import { writeSummarizedHandoffPackage, buildRecentUserInputReminder } from '../server/context-continuity/summarized-handoff.js';
 import { buildHandoffSeedConfig, parseHandoffContent } from '../server/shared/handoff-payload.js';
 
@@ -50,13 +51,15 @@ async function bootSeedFeature(handoffPath) {
 }
 
 async function inject(feature) {
-  const context = new Context();
-  await feature.injectHandoffSummary({
-    input: '继续',
-    isFirstCall: true,
-    context: withMessageSource(context, feature.name),
-    agent: { _callIndex: 0, getFeature: () => undefined, projectRoot: tmpdir() },
+  const agent = new Agent({
+    name: 'appendix-inject-test',
+    maxTurns: 1,
+    projectRoot: tmpdir(),
+    llm: { async chat() { return { content: 'ok' }; } },
   });
+  agent.use(feature);
+  await agent.constructContext();
+  const context = agent.getContext();
   return { messages: context.getAll(), enrichedMessages: context.getAllEnriched() };
 }
 

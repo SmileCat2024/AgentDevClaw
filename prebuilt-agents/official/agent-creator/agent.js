@@ -284,7 +284,7 @@ export class AgentCreatorAgent extends BasicAgent {
       .add('\n如果讨论点明显落在 Feature 边界，再补充使用 `agentdev-feature-guide`。')
       .add('\n如果用户明确说“先不要实操 / 先分析 / 先讨论”，你必须先文字分析，不要先读目录、跑命令或改代码。')
       .add('\n\n## AgentDev 能力\n\n')
-      .add('你已挂载 `agent-dev`。首轮对话开始时，它会自动把用户工作空间中保存的装配态草稿、项目态草稿和目录信息以 Markdown 注入上下文。')
+      .add('你已挂载 `agent-dev`。会话开始时（上下文构造的基座阶段），它会自动把用户工作空间中保存的装配态草稿、项目态草稿和目录信息以 Markdown 注入上下文。')
       .add('\n`agent-dev` 还提供 `agentdev_set_mode` 工具，用于显式切换 `plan / code / debug` 三种工作模式。')
       .add('\n当你在装配态形成了结构化结果时，优先使用 `agentdev_write_assembly_spec` 写入 assembly spec。')
       .add('\n当你判断当前 Agent 存在能力缺口、需要先开发一个 Feature 时，优先使用 `agentdev_create_feature_handoff` 写入一条标准化 handoff 记录，而不是只在回复里口头说明。')

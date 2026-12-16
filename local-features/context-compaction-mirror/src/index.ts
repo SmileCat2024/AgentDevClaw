@@ -5,19 +5,19 @@ import type {
 } from '@agentdevjs/core';
 import { CoreLifecycle } from '@agentdevjs/core';
 import type { HookDeclarations } from '@agentdevjs/core';
-import type { CallStartContext } from '@agentdevjs/core';
+import type { ContextConstructContext } from '@agentdevjs/core';
 
 const __filename = fileURLToPath(import.meta.url);
 
 export class ContextCompactionMirrorFeature implements AgentFeature {
 
   static hooks: HookDeclarations = {
-    disableAllToolsOnFirstCall: { lifecycle: CoreLifecycle.CallStart, kind: 'observe' as const },
+    disableAllToolsOnFirstCall: { lifecycle: CoreLifecycle.ContextConstruct, kind: 'observe' as const },
   };
   readonly name = 'context-compaction-mirror';
   readonly dependencies: string[] = [];
   readonly source = __filename.replace(/\\/g, '/');
-  readonly description = 'Disables all LLM-visible tools on the first call of a mirror compaction runtime while preserving tool visibility for cache-friendly prompt shape.';
+  readonly description = 'Disables all LLM-visible tools when a mirror compaction context is constructed while preserving tool visibility for cache-friendly prompt shape.';
 
   private armed = true;
   private logger?: FeatureInitContext['logger'];
@@ -27,8 +27,8 @@ export class ContextCompactionMirrorFeature implements AgentFeature {
     this.logger?.info('Context compaction mirror feature initiated');
   }
 
-  async disableAllToolsOnFirstCall(ctx: CallStartContext): Promise<void> {
-    if (!this.armed || !ctx.isFirstCall) {
+  async disableAllToolsOnFirstCall(ctx: ContextConstructContext): Promise<void> {
+    if (!this.armed) {
       return;
     }
 

@@ -1,8 +1,8 @@
 /**
  * ContextCompactionMirrorFeature smoke test (node:test format)
  *
- * Validates that the feature disables all tools on the first call
- * and does not touch them on subsequent calls.
+ * Validates that the feature disables all tools during context construction
+ * (base phase) and does not touch them after the armed flag is consumed.
  */
 
 import { describe, it } from 'node:test';
@@ -11,7 +11,7 @@ import { ContextCompactionMirrorFeature } from '../src/index.js';
 
 describe('ContextCompactionMirrorFeature', () => {
 
-  it('should disable all tools on first call', async () => {
+  it('should disable all tools during context construction', async () => {
     const disabled: string[] = [];
     const feature = new ContextCompactionMirrorFeature();
 
@@ -20,7 +20,6 @@ describe('ContextCompactionMirrorFeature', () => {
     } as any);
 
     await feature.disableAllToolsOnFirstCall({
-      isFirstCall: true,
       agent: {
         getTools() {
           return {
@@ -44,7 +43,7 @@ describe('ContextCompactionMirrorFeature', () => {
     assert.ok(disabled.includes('shell_exec'));
   });
 
-  it('should NOT disable tools on subsequent calls', async () => {
+  it('should NOT disable tools again after armed is consumed', async () => {
     const disabled: string[] = [];
     const feature = new ContextCompactionMirrorFeature();
 
@@ -52,8 +51,7 @@ describe('ContextCompactionMirrorFeature', () => {
       logger: { info() {} },
     } as any);
 
-    await feature.disableAllToolsOnFirstCall({
-      isFirstCall: false,
+    const ctx = {
       agent: {
         getTools() {
           return {
@@ -67,8 +65,13 @@ describe('ContextCompactionMirrorFeature', () => {
           };
         },
       },
-    } as any);
+    } as any;
 
+    await feature.disableAllToolsOnFirstCall(ctx);
+    assert.equal(disabled.length, 1);
+    disabled.length = 0;
+
+    await feature.disableAllToolsOnFirstCall(ctx);
     assert.equal(disabled.length, 0);
   });
 });

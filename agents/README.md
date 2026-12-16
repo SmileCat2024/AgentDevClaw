@@ -230,8 +230,8 @@ CLI 通过 `stdio: inherit` 直通适配器的 stdin/stdout/stderr，不在 JSON
 熔丝随实例重建）以框架 R3 恢复指令语义续跑原目标。与 coder 线程链路的差异：
 
 - 不落 handoff 包文件、不产生 `context-handoffs` 审计产物（进程内接力无
-  跨进程传输需求）；continuity feature 状态经 `importFeatureContinuity`
-  恢复，seed 随 successor 会话落盘可回查
+  跨进程传输需求）；continuity feature 状态随框架 `constructContext` 构造序列
+  恢复（先于基座阶段），seed 随 successor 会话落盘可回查
 - index 登记发生在 successor 构建成功之后——build 失败不会留下指向不
   存在会话文件的孤儿记录
 - 执行中 Ctrl+C 是硬杀（SIGINT handler 仅在 `--keep-alive` 收敛路径），

@@ -21,6 +21,7 @@
     "./context-compaction-mirror/src/**/*.ts",
     "./context-compaction-mirror/test/**/*.ts",
     "./agent-dev/src/**/*.ts",
+    "./agent-dev/test/**/*.ts",
     "./agent-studio/src/**/*.ts",
     "./agent-studio/test/**/*.ts",
     "./claw-help/src/**/*.ts",

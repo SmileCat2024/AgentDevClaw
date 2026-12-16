@@ -13,7 +13,7 @@
  *   4. 组装 HandoffSeedPayload（不落 handoff 包文件——进程内接力没有
  *      跨进程传输需求，seed 直接交给新 agent 实例）；
  *   5. 退役旧 agent，构建 successor（新 LLM 实例 + 底座 + metadata
- *      features + HandoffSeedFeature + importFeatureContinuity），
+ *      features + HandoffSeedFeature + constructContext 状态导入），
  *      以框架 R3 恢复指令语义续跑原目标。
  *
  * 每轮接力 = 全新 agent 实例 + 全新模型实例，context-rotation-trigger 的
