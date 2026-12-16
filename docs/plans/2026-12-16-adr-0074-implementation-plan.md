@@ -8,7 +8,7 @@
 
 - 阶段一（D1–D5）：已完成。框架侧 AgentDev `3f03a98`；Claw 侧 `d5381e69`。
 - 阶段二（D6、D10）：已完成。框架侧 AgentDev `c4cb340`；Claw 侧 `f48656c7`。
-- 阶段三（D7、D8）：待开始。
+- 阶段三（D7、D8）：已完成。框架侧 AgentDev `cfadde1`；Claw 侧 `1bdedca7`。
 
 ## 顺序（ADR D9）
 
