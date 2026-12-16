@@ -19,7 +19,7 @@ describe('archive-and-replace contract', () => {
     const start = sessionRoutes.indexOf("app.post('/protoclaw/sessions/branch'");
     const end = sessionRoutes.indexOf("app.get('/protoclaw/session_summary'", start);
     const route = sessionRoutes.slice(start, end);
-    assert.match(route, /const branchMessages = rawMessages\.slice\(0, cutMsgIndexEnd \+ 1\)/);
+    assert.match(route, /const branchMessages = Array\.isArray\(validatedBranch\?\.runtime\?\.context\?\.messages\)/);
     assert.match(route, /buildBranchSnapshot\(sourceSnapshot, cutMsgIndexEnd/);
   });
 

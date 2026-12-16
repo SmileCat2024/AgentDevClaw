@@ -3,7 +3,31 @@ import assert from 'node:assert/strict';
 
 import { findMissingCheckpoints } from '../server/shared/session-access.js';
 import { buildBranchSnapshot, sessionSnapshotRevision } from '../server/routes/session-branch.js';
-import { Agent } from '@agentdevjs/core';
+import { buildSessionTrimPreview } from '../server/routes/session-helpers-pure.js';
+import { Agent, CoreLifecycle } from '@agentdevjs/core';
+
+class TurnInjectionFeature {
+  static hooks = {
+    injectTurn: { lifecycle: CoreLifecycle.CallStart, kind: 'observe' },
+  };
+
+  name = 'turn-injection';
+  dependencies = [];
+  runs = 0;
+
+  async injectTurn(ctx) {
+    this.runs += 1;
+    ctx.context.addSystemMessage(`TURN_INJECTION:${ctx.input}`, ctx.agent?._callIndex ?? 0);
+  }
+
+  captureState() {
+    return { runs: this.runs };
+  }
+
+  restoreState(snapshot) {
+    if (snapshot && typeof snapshot.runs === 'number') this.runs = snapshot.runs;
+  }
+}
 
 it('branches a real Agent snapshot at a completed call boundary and restores it', async () => {
   const source = new Agent({ llm: { async chat() { return { content: 'done' }; } }, maxTurns: 1 });
@@ -26,7 +50,15 @@ it('branches a real Agent snapshot at a completed call boundary and restores it'
 });
 
 it('branches a complete historical boundary with matching feature state, not state before the retained turn', () => {
-  const messages = [{ role: 'user', turn: 0, content: 'image', images: [{ base64: 'abc' }] }, { role: 'assistant', turn: 0, content: 'done' }, { role: 'user', turn: 1, content: 'running' }];
+  // D6 之后下一轮的注入行位于其用户消息之前，不再落在上一轮 checkpoint 边界内。
+  // 轮次预览仍把这些行划进上一轮，切点下标（2）与边界 messagesLength（2）因此分叉：
+  // 分支必须按 callIndex 锚点取边界，而不是按 messagesLength === length 匹配。
+  const messages = [
+    { role: 'user', turn: 0, content: 'image', images: [{ base64: 'abc' }] },
+    { role: 'assistant', turn: 0, content: 'done' },
+    { role: 'system', turn: 1, content: 'INJECTED_FOR_TURN_1' },
+    { role: 'user', turn: 1, content: 'running' },
+  ];
   const snapshot = {
     runtime: { callIndex: 1, callState: 'running', featureStates: [{ name: 'later' }],
       context: { messages, enrichedMessages: messages, generation: 0 } },
@@ -34,14 +66,59 @@ it('branches a complete historical boundary with matching feature state, not sta
       contextBoundary: { messagesLength: 2, enrichedMessagesLength: 2, sequence: 2, generation: 0 },
       runtimeState: { callIndex: 0, initialized: true, featureStates: [{ name: 'at-boundary' }] } }],
   };
-  const branch = buildBranchSnapshot(snapshot, 1, { sessionId: 'new', live: true });
+  const branch = buildBranchSnapshot(snapshot, 2, { sessionId: 'new', live: true });
   assert.deepEqual(branch.runtime.context.messages, messages.slice(0, 2));
   assert.deepEqual(branch.runtime.featureStates, [{ name: 'at-boundary' }]);
   assert.equal(branch.runtime.callIndex, 0);
   assert.deepEqual(branch.rollbackHistory, []);
   assert.equal(snapshot.runtime.callState, 'running', 'branch must not alter the running source');
-  assert.throws(() => buildBranchSnapshot(snapshot, 2, { live: true }), { code: 'branch_boundary_unavailable' });
+  assert.throws(() => buildBranchSnapshot(snapshot, 3, { live: true }), { code: 'branch_boundary_unavailable' });
   assert.throws(() => buildBranchSnapshot(snapshot, 0, { live: true }), { code: 'branch_boundary_unavailable' });
+});
+
+it('branches a turn whose injections precede the user message without pulling in the next turn', async () => {
+  const echoLLM = {
+    async chat(messages) {
+      const lastUser = [...messages].reverse().find(message => message.role === 'user')?.content || '';
+      return { content: `reply:${lastUser}` };
+    },
+  };
+  const sourceFeature = new TurnInjectionFeature();
+  const source = new Agent({ llm: echoLLM, maxTurns: 1 }).use(sourceFeature);
+  const branchFeature = new TurnInjectionFeature();
+  const branch = new Agent({ llm: echoLLM, maxTurns: 1 }).use(branchFeature);
+  try {
+    await source.onCall('first');
+    await source.onCall('second');
+    const current = await source.createSessionSnapshot('source');
+    const messages = current.runtime.context.messages;
+    const rounds = buildSessionTrimPreview(messages);
+    const cut = rounds[0].msgIndexEnd;
+    assert.ok(String(messages[cut].content).includes('TURN_INJECTION:second'),
+      'preview round 0 ends on the next turn injection row (D6 placement)');
+
+    const fork = buildBranchSnapshot(current, cut, { sessionId: 'branch', live: true });
+    const forkContents = fork.runtime.context.messages.map(message => String(message.content));
+    assert.ok(forkContents.some(content => content.includes('TURN_INJECTION:first')));
+    assert.ok(forkContents.some(content => content === 'first'));
+    assert.ok(!forkContents.some(content => content.includes('TURN_INJECTION:second')));
+    assert.ok(!forkContents.some(content => content === 'second'));
+    assert.equal(fork.runtime.callIndex, 0);
+    assert.ok(fork.runtime.context.messages.length < messages.length);
+
+    await branch.restoreSessionSnapshot(fork);
+    assert.equal(branchFeature.runs, 1, 'feature state comes from the same checkpoint (end of turn 0)');
+    await branch.onCall('third');
+    const branchContents = branch.getContext().getAll().map(message => String(message.content));
+    assert.ok(branchContents.some(content => content.includes('TURN_INJECTION:third')));
+    assert.ok(!branchContents.some(content => content.includes('TURN_INJECTION:second')));
+    assert.deepEqual(
+      branch.getContext().getAll().filter(message => message.role === 'user').map(message => message.content),
+      ['first', 'third'],
+    );
+  } finally {
+    await Promise.all([source.dispose(), branch.dispose()]);
+  }
 });
 
 it('keeps named checkpoints within the branched history and drops those beyond it', () => {

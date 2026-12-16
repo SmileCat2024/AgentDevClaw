@@ -8,6 +8,41 @@ function invalidBoundary(message) {
   return Object.assign(new Error(message), { code: 'branch_boundary_unavailable', status: 409, statusCode: 409 });
 }
 
+/**
+ * 从 cutMsgIndexEnd 推导被保留的轮次号（ADR-0074 D10）：该切点所在轮次的
+ * 用户消息 turn 即该轮 callIndex。切点落在轮内时用户消息仍在切片内。
+ */
+function resolveRoundTurn(messages, cutMsgIndexEnd) {
+  const end = Math.min(cutMsgIndexEnd, messages.length - 1);
+  for (let i = end; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role === 'user' && typeof message.turn === 'number' && Number.isFinite(message.turn)) {
+      return message.turn;
+    }
+  }
+  return null;
+}
+
+/**
+ * 保留到第 N 轮末尾 = 第 N+1 轮 checkpoint 的边界（该边界之前恰好是第 N 轮
+ * 结束后的消息）。按 callIndex 取严格大于 N 的最小 checkpoint；插话锚点的
+ * callIndex 为分数（N+1-2^-k），同样按此序落在正确位置。
+ */
+function findNextCheckpoint(checkpoints, roundTurn) {
+  if (roundTurn == null) return null;
+  let next = null;
+  for (const checkpoint of checkpoints) {
+    if (!checkpoint || typeof checkpoint.callIndex !== 'number' || !Number.isFinite(checkpoint.callIndex)) continue;
+    if (checkpoint.callIndex <= roundTurn) continue;
+    if (!next || checkpoint.callIndex < next.callIndex
+      || (checkpoint.callIndex === next.callIndex
+        && checkpoint.kind === 'context-boundary' && next.kind !== 'context-boundary')) {
+      next = checkpoint;
+    }
+  }
+  return next;
+}
+
 /** Copy a complete persisted boundary; never mix cut messages with pre-call state. */
 export function buildBranchSnapshot(source, cutMsgIndexEnd, { sessionId, live = false } = {}) {
   const runtime = source?.runtime || {};
@@ -18,25 +53,31 @@ export function buildBranchSnapshot(source, cutMsgIndexEnd, { sessionId, live = 
     throw invalidBoundary('分支点已失效，请重新打开分支预览。');
   }
   const checkpoints = Array.isArray(source.rollbackHistory) ? source.rollbackHistory : [];
-  const checkpoint = checkpoints.find(cp => cp.kind === 'context-boundary'
-    ? cp.contextBoundary?.messagesLength === length
-    : cp.runtime?.context?.messages?.length === length);
+  const checkpoint = findNextCheckpoint(checkpoints, resolveRoundTurn(messages, cutMsgIndexEnd));
   let state;
   let branchContext;
   if (checkpoint?.kind === 'context-boundary') {
     const boundary = checkpoint.contextBoundary;
-    if (boundary.generation !== context.generation
+    if (!boundary
+      || !Number.isInteger(boundary.messagesLength)
+      || !Number.isInteger(boundary.enrichedMessagesLength)
+      || boundary.messagesLength > length
+      || boundary.messagesLength > messages.length
+      || boundary.generation !== context.generation
       || boundary.enrichedMessagesLength > (context.enrichedMessages?.length || 0)) {
       throw invalidBoundary('历史分支点与当前快照不一致，请选择其他完整轮次。');
     }
+    // 切片与运行态取自同一 checkpoint（ADR-0074 D10），不从请求切点另算一份。
     state = checkpoint.runtimeState;
-    branchContext = { ...context, messages: messages.slice(0, length),
+    branchContext = { ...context, messages: messages.slice(0, boundary.messagesLength),
       enrichedMessages: (context.enrichedMessages || []).slice(0, boundary.enrichedMessagesLength),
       sequence: boundary.sequence };
   } else if (checkpoint?.runtime?.context) {
+    // 旧版全量快照兼容：仍按 callIndex 锚点定位，快照自身的 context 就是边界。
     state = checkpoint.runtime;
     branchContext = state.context;
-    if (JSON.stringify(branchContext.messages) !== JSON.stringify(messages.slice(0, length))) {
+    if (branchContext.messages.length > length
+      || JSON.stringify(branchContext.messages) !== JSON.stringify(messages.slice(0, branchContext.messages.length))) {
       throw invalidBoundary('历史分支点与当前快照不一致，请选择其他完整轮次。');
     }
   } else if (length === messages.length

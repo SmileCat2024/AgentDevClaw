@@ -913,7 +913,11 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
       ? sourceSnapshot.runtime.context.messages
       : [];
 
-    const branchMessages = rawMessages.slice(0, cutMsgIndexEnd + 1);
+    // 分支消息与 runtime 快照取自同一 checkpoint 边界（ADR-0074 D10），
+    // 不再按请求切点另算一份切片。
+    const branchMessages = Array.isArray(validatedBranch?.runtime?.context?.messages)
+      ? validatedBranch.runtime.context.messages
+      : [];
 
     if (branchMessages.length === 0) {
       res.status(400).json({ error: 'No messages to keep after branch cut' });
