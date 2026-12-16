@@ -4,6 +4,12 @@
 - 来源：[ADR-0074](../adr/0074-context-content-lifecycles-and-continuity-boundary.md)
 - 分工：编程小助手负责调研、规划与验收；实现由 Coder 执行。
 
+## 进度
+
+- 阶段一（D1–D5）：已完成。框架侧 AgentDev `3f03a98`；Claw 侧 `d5381e69`。
+- 阶段二（D6、D10）：待开始。
+- 阶段三（D7、D8）：待开始。
+
 ## 顺序（ADR D9）
 
 1. 阶段一：基座阶段与构造序列（D1–D5）
