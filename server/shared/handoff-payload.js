@@ -18,8 +18,9 @@ import {
 /**
  * 把已解析的 handoff JSON 归一化为规范接续包。
  *
- * schemaVersion=1 走单一终止兼容入口；其余交框架严格校验（版本不符 /
- * 未知字段 / 缺字段直接抛错）。
+ * schemaVersion=1 走单一终止兼容入口；升级前写出的分支注入文件没有
+ * schemaVersion、只带 v1 独有的 featureContinuity 容器，按形态识别后同样
+ * 走该入口。其余交框架严格校验（版本不符 / 未知字段 / 缺字段直接抛错）。
  */
 export function normalizeHandoffPackage(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -28,7 +29,19 @@ export function normalizeHandoffPackage(value) {
   if (value.schemaVersion === LEGACY_CONTINUITY_SCHEMA_VERSION) {
     return parseLegacyContinuityPackage(value);
   }
+  if (value.schemaVersion === undefined && value.featureContinuity !== undefined) {
+    return parseLegacyContinuityPackage({ ...value, schemaVersion: LEGACY_CONTINUITY_SCHEMA_VERSION });
+  }
   return parseContinuityPackage(value);
+}
+
+/**
+ * 读取接续包的宿主簿记段（规范包里可选的对象段；缺失按空对象处理）。
+ * 消费端只应从这里取 bookkeeping，不在各处重复防御性取值。
+ */
+export function readHandoffBookkeeping(pkg) {
+  const bookkeeping = pkg?.bookkeeping;
+  return bookkeeping && typeof bookkeeping === 'object' && !Array.isArray(bookkeeping) ? bookkeeping : {};
 }
 
 /**

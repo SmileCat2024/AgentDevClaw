@@ -209,7 +209,7 @@ Claw 不自带连续性引擎，全部消费 `@agentdevjs/core`。权威设计�
 
 三层概念：
 
-- **Session**：会话快照与 SuccessorSeed（变换产物），落盘为 handoff 包
+- **Session**：会话快照与接续包 ContinuityPackage（变换产物，单一 schema），落盘为 handoff 包；构造顺序与 checkpoint 锚点见 [ADR-0074](docs/adr/0074-context-content-lifecycles-and-continuity-boundary.md)
 - **Transformation**：官方变换（Trim / Summary / 组合），LLM 经 `TransformContext.llm` 进程内注入
 - **WorkThread**：线程状态机与看板，替代 Claw 原线程控制
 

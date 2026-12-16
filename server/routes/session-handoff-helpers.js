@@ -26,8 +26,8 @@ import {
 } from '../context-continuity/summarized-handoff.js';
 import { runTrimTranscriptWithSummary } from '../context-continuity/trim-appended-summary.js';
 import { runAdaptiveRotationHandoff } from '../context-continuity/adaptive-rotation.js';
-import { applyContinuityToolPolicy } from '../context-continuity/feature-continuity.js';
 import { buildChildRuntimeAgent, sessionRecordToWorkspaceMeta } from './session-helpers-pure.js';
+import { readHandoffBookkeeping } from '../shared/handoff-payload.js';
 
 export function createSessionHandoffHelpers(deps) {
   const {
@@ -118,10 +118,10 @@ export function createSessionHandoffHelpers(deps) {
         sourceSessionSnapshot: sessionSnapshot,
         // 批次数在这里就换算成框架的调用数预算：组合变换只认
         // keepRecentToolCalls，不认识 Claw 侧的 keepRecentToolBatches。
-        policy: applyContinuityToolPolicy(resolveTrimToolBatchPolicy(
+        policy: resolveTrimToolBatchPolicy(
           policy,
           sessionSnapshot?.runtime?.context?.messages ?? [],
-        )),
+        ),
         signal: options.signal || null,
         timeoutMs: options.timeoutMs,
       });
@@ -175,7 +175,7 @@ export function createSessionHandoffHelpers(deps) {
       handoffPath,
     });
     trace?.mark('handoff_loaded');
-    const bookkeeping = handoff?.bookkeeping && typeof handoff.bookkeeping === 'object' ? handoff.bookkeeping : {};
+    const bookkeeping = readHandoffBookkeeping(handoff);
     const sourceRecord = bookkeeping.sourceRecord && typeof bookkeeping.sourceRecord === 'object'
       ? bookkeeping.sourceRecord
       : {};

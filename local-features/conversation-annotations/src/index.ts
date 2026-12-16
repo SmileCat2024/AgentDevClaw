@@ -7,7 +7,7 @@
  *   框架会话快照（captureState / restoreState，随 callFinished / step
  *   auto-save / 进程退出落盘），不自建任何文件存储；
  * - trim / rotate 接续经 declareContinuity（GENERIC_CONTINUITY_PROTOCOL
- *   透传）随 SuccessorSeed 流转，新会话 restoreState 时恢复；
+ *   透传）随接续包 ContinuityPackage 流转，新会话 restoreState 时恢复；
  *   - trim 系 / branch：种子消息携带原 turn（编号空间连续），导入条目保持
  *     live，锚位继续有效；
  *   - summary 系（summarized-* 及未知形态）：transcript 被摘要替换、turn 从
@@ -116,9 +116,9 @@ function isAnnotationRecord(value: unknown): value is AnnotationRecord {
 /**
  * restoreState 的来源标记形态（第二参的本地视图）。
  *
- * kind / sourceSessionId 是框架 RestoreOrigin 的既有字段；mode 是 Claw 宿主
- * 装配层（run-prebuilt-agent）从 handoff 产物透传的扩展字段，框架类型未
- * 声明，故此处按结构读取并防御缺省。
+ * kind / sourceSessionId / mode 都是框架 RestoreOrigin 的字段：mode 是接续
+ * 形态（trim-transcript / summarized-nine-section / branch …），由框架从接续包
+ * identity 透传；此处按结构读取并防御缺省。
  */
 export interface AnnotationsRestoreOrigin {
   kind?: string;

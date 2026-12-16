@@ -40,7 +40,6 @@ const { createThreadRotationService } = await import('../server/thread-control/t
 const { createSessionHandoffHelpers } = await import('../server/routes/session-handoff-helpers.js');
 const { buildRotationStrategyResolver } = await import('../server/context-continuity/rotation-strategy-resolver.js');
 const { runAdaptiveRotationHandoff } = await import('../server/context-continuity/adaptive-rotation.js');
-const { getContinuityToolPolicy } = await import('../server/context-continuity/feature-continuity.js');
 const { getPrebuiltSessionFilePath } = await import('../server/shared/session-access.js');
 
 const AGENT_ID = 'coder';
@@ -240,10 +239,6 @@ describe('scenario A: session strategy payload trim rotates a tool-heavy thread 
     const handoff = JSON.parse(await readFile(handoffPath, 'utf8'));
     assert.equal(handoff.identity.mode, 'trim-transcript');
     assert.equal(handoff.bookkeeping.policy.keepRecentToolCalls, MIXED_RETAINED_TOOL_IDS.length);
-    // continuity 装饰真实进入落盘 policy（按名保护工具并集）
-    for (const name of getContinuityToolPolicy().preserveToolNames) {
-      assert.ok(handoff.bookkeeping.policy.preserveToolNames.includes(name), `preserveToolNames should carry ${name}`);
-    }
     // 保护面按批计：最近五批全部保留，最后一批同批两个工具也一并保留；
     // 早期五批调查调用折叠成一条活动记录。
     assertReplayedToolBatchResults(handoff, ['fix-1-1', 'fix-1-2', 'fix-2-1', 'fix-3-1', 'fix-4-1', 'fix-5-1']);

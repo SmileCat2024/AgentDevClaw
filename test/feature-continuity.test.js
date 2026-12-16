@@ -1,10 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { importContextContinuityStates } from '@agentdevjs/core';
-import {
-  applyContinuityToolPolicy,
-  exportFeatureContinuity,
-} from '../server/context-continuity/feature-continuity.js';
+import { exportContinuityStates, importContextContinuityStates } from '@agentdevjs/core';
+import { registerClawContinuityProtocols } from '../server/context-continuity/feature-continuity.js';
 import {
   declareContinuity,
   GENERIC_CONTINUITY_PROTOCOL,
@@ -12,9 +9,13 @@ import {
   CONTINUITY_FIELD_KEY,
 } from '../local-features/dist/continuity-participant/src/index.js';
 
+// 协议适配器按进程显式注册（框架注册表是进程内的）；本文件验证的正是
+// Claw 登记的 todo 适配器在框架导出 / 导入链路上的行为。
+registerClawContinuityProtocols();
+
 const TODO_PROTOCOL = 'claw.todo-continuity.v1';
 
-/** 框架契约：状态导入由框架 importContextContinuityStates 执行（ADR-0074 D8）。 */
+/** 状态导入由框架 importContextContinuityStates 执行（ADR-0074 D8）。 */
 async function importFeatureContinuity(agent, entries, { sourceSessionId, mode } = {}) {
   const origin = {
     kind: 'continuity-import',
@@ -46,6 +47,11 @@ function createMockBase({ featureName, initialState = {} }) {
   };
 }
 
+/** 状态导出由框架 exportContinuityStates 执行；mode 写入每条 state 条目。 */
+function exportStates(sessionSnapshot, { mode } = {}) {
+  return exportContinuityStates(sessionSnapshot, { mode });
+}
+
 describe('feature continuity protocol (descriptor-driven)', () => {
   it('exports todo state when snapshot carries continuity descriptor', () => {
     const sessionSnapshot = {
@@ -74,7 +80,7 @@ describe('feature continuity protocol (descriptor-driven)', () => {
       },
     };
 
-    const states = exportFeatureContinuity(sessionSnapshot, { mode: 'trim-transcript' });
+    const states = exportStates(sessionSnapshot, { mode: 'trim-transcript' });
 
     assert.equal(states.length, 1);
     assert.equal(states[0].mode, 'trim-transcript');
@@ -83,21 +89,8 @@ describe('feature continuity protocol (descriptor-driven)', () => {
     assert.equal(states[0].state.tasks[0].subject, 'Keep the plan');
     // 交付物属于任务状态本身：精简/接续后新 runtime 要继续展示，不能丢
     assert.equal(states[0].state.tasks[0].deliver, 'test/plan.test.js 通过');
-    // export adapter 应剥离 __claw_continuity__ 字段，state 内不应再见 descriptor
+    // export adapter 应剥离 continuity descriptor 字段，state 内不应再见 descriptor
     assert.equal(states[0].state[CONTINUITY_FIELD_KEY], undefined);
-    assert.equal(applyContinuityToolPolicy({}).preserveToolNames.includes('task_update'), false);
-  });
-
-  it('merges protected tool names into an existing export policy', () => {
-    const policy = applyContinuityToolPolicy({
-      preserveToolNames: ['invoke_skill', 'task_update'],
-    });
-
-    // Todo tools are no longer protected; only the caller's own list should remain
-    assert.deepEqual(
-      [...policy.preserveToolNames].sort(),
-      ['invoke_skill', 'task_update'].sort(),
-    );
   });
 
   it('imports todo state when agent feature declares matching protocol', async () => {
@@ -154,7 +147,7 @@ describe('feature continuity protocol (descriptor-driven)', () => {
     const sourceSnapshot = sourceFeature.captureState();
     assert.equal(sourceSnapshot[CONTINUITY_FIELD_KEY].protocol, OPENCODE_BASIC_CONTINUITY_PROTOCOL);
 
-    const states = exportFeatureContinuity({
+    const states = exportStates({
       runtime: {
         featureStates: [{ featureName: 'opencode-basic', snapshot: sourceSnapshot }],
       },
@@ -201,7 +194,7 @@ describe('feature continuity protocol (descriptor-driven)', () => {
       },
     };
 
-    const states = exportFeatureContinuity(sessionSnapshot, { mode: 'handoff' });
+    const states = exportStates(sessionSnapshot, { mode: 'handoff' });
 
     assert.equal(states.length, 1);
     assert.equal(states[0].featureName, 'todo');
@@ -279,7 +272,7 @@ describe('feature continuity protocol (descriptor-driven)', () => {
       },
     };
 
-    const states = exportFeatureContinuity(sessionSnapshot, { mode: 'handoff' });
+    const states = exportStates(sessionSnapshot, { mode: 'handoff' });
     assert.equal(states.length, 0);
   });
 
@@ -319,7 +312,7 @@ describe('feature continuity protocol (descriptor-driven)', () => {
     assert.equal(snapshot.interruptTargetId, 'task-1');
     assert.equal(snapshot[CONTINUITY_FIELD_KEY].protocol, TODO_PROTOCOL);
 
-    const states = exportFeatureContinuity({
+    const states = exportStates({
       runtime: { featureStates: [{ featureName: 'todo', snapshot }] },
     }, { mode: 'trim-transcript' });
 
@@ -369,7 +362,7 @@ describe('todo continuity export adapter field contract', () => {
   }
 
   function exportTodo(snapshot) {
-    return exportFeatureContinuity({
+    return exportStates({
       runtime: {
         featureStates: [{ featureName: 'todo', snapshot }],
       },
@@ -428,46 +421,11 @@ describe('todo continuity export adapter field contract', () => {
     assert.equal(state.interruptTargetId, undefined);
   });
 
-  it('drops __claw_continuity__ descriptor field', () => {
+  it('drops continuity descriptor field', () => {
     const states = exportTodo(buildTodoSnapshotWithAllFields());
     const state = states[0].state;
 
     assert.equal(state[CONTINUITY_FIELD_KEY], undefined);
-  });
-
-  it('recognizes legacy __claw_continuity__ snapshots (read-old write-new)', () => {
-    // 切换前持久化的会话快照：descriptor 挂在旧字段 key 下。
-    // exportFeatureContinuity 仍应识别它、按 protocol 应用 adapter，并剥离旧 key。
-    const legacySnapshot = {
-      runtime: {
-        featureStates: [
-          {
-            featureName: 'todo',
-            snapshot: {
-              tasks: [{
-                id: '1',
-                subject: 'Legacy snapshot task',
-                description: '',
-                status: 'pending',
-                createdAt: 1,
-                updatedAt: 2,
-              }],
-              counter: 1,
-              __claw_continuity__: { protocol: TODO_PROTOCOL, importMode: 'replace' },
-            },
-          },
-        ],
-      },
-    };
-
-    const states = exportFeatureContinuity(legacySnapshot, { mode: 'trim-transcript' });
-
-    assert.equal(states.length, 1, 'legacy-key descriptor should still be exported');
-    assert.equal(states[0].protocol, TODO_PROTOCOL);
-    assert.equal(states[0].state.tasks[0].subject, 'Legacy snapshot task');
-    // 旧 key 与新 key 都不应出现在转移后的 state 里
-    assert.equal(states[0].state.__claw_continuity__, undefined);
-    assert.equal(states[0].state[CONTINUITY_FIELD_KEY], undefined);
   });
 
   it('skips entry entirely when tasks are empty (returns null)', () => {

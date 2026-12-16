@@ -88,10 +88,16 @@ export function buildBranchSnapshot(source, cutMsgIndexEnd, { sessionId, live = 
     throw invalidBoundary('该分支点尚无完整快照，不能复制执行中的半轮状态；请等待本轮结束或选择已有检查点的历史轮次。');
   }
   if (!state || !Number.isFinite(state.callIndex)) throw invalidBoundary('分支点缺少可恢复的运行状态。');
+  // 锚点保留规则与切点规则同源：以轮首边界为切点时，保留 callIndex 严格小于该边界的
+  // 全部锚点——被保留轮次内的插话锚点（N.5）随之保留，分支里那条插话仍可回退；
+  // 旧版全量快照与末尾空闲快照没有边界锚点，按运行态 callIndex 保留。
+  const retainedCheckpoints = checkpoint?.kind === 'context-boundary'
+    ? checkpoints.filter(cp => cp.callIndex < checkpoint.callIndex)
+    : checkpoints.filter(cp => cp.callIndex <= state.callIndex);
   return {
     ...source, sessionId, savedAt: Date.now(),
     runtime: { ...state, context: branchContext, callState: 'idle' },
-    rollbackHistory: checkpoints.filter(cp => cp.callIndex <= state.callIndex),
+    rollbackHistory: retainedCheckpoints,
     // Named checkpoints keep meaning within the branched history; beyond the cut
     // they would dangle — same boundary policy as rollbackHistory.
     namedCheckpoints: (Array.isArray(source?.namedCheckpoints) ? source.namedCheckpoints : [])

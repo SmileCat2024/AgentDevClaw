@@ -9,6 +9,7 @@
 - 阶段一（D1–D5）：已完成。框架侧 AgentDev `3f03a98`；Claw 侧 `d5381e69`。
 - 阶段二（D6、D10）：已完成。框架侧 AgentDev `c4cb340`；Claw 侧 `f48656c7`。
 - 阶段三（D7、D8）：已完成。框架侧 AgentDev `cfadde1`；Claw 侧 `1bdedca7`。
+- 收敛清理（阶段三之后的审查修正）：已完成，见文末「收敛清理」。
 
 ## 顺序（ADR D9）
 
@@ -61,3 +62,21 @@
 - 新会话与接续的基座内容各恰好一份（不再依赖 `injected` 标志与 `isFirstCall` 防重）。
 - 构造顺序符合 D3；构造幂等。
 - 回退到首轮后基座内容不重复、不丢失（接续种子的重放路径随基座拆开消失）。
+
+## 收敛清理
+
+三阶段提交之后对两仓库做了一次审查，修正了实现与决策之间的偏差，并清掉了迁移留下的历史兼容。清理后的状态是本文各项的最终形态。
+
+正确性修正：
+
+- 存量分支注入文件：ADR-0074 之前写出的分支注入文件不带 `schemaVersion`（只有 `mode` / `sourceSessionId` / `featureContinuity`），严格校验会拒绝它，升级后首次打开的分支 runtime 启动失败。`normalizeHandoffPackage` 按形态识别这类文件（无版本号且带 `featureContinuity`），补上 v1 版本号后走传统入口；无版本号且没有该容器的对象仍被拒绝。
+- 协议适配器的注册方式：框架注册表是进程内的，状态导出发生在 server 进程、导入发生在 runtime 进程。原先靠模块导入副作用注册，prebuilt / one-shot 进程从不导入该模块，导入侧静默走透传。现改为显式函数 `registerClawContinuityProtocols()`，由 `server.js` 与三个 runtime 入口（`run-prebuilt-agent.js` / `run-one-shot-agent.js` / `run-plain-agent.js`）在启动时调用。
+- 旧 v1 摘要包的 `compactOutput.sessionTitle` 随容器被消费而丢失：框架传统入口把它带出到 `bookkeeping.sessionTitle`。
+- 分支锚点保留规则：以轮首边界为切点时保留 callIndex 严格小于该边界的全部锚点。原按运行态 `callIndex` 过滤，切在插话轮之后会丢掉插话锚点（N.5），分支里的插话无法回退。
+
+历史兼容与别名退役：
+
+- 框架：删除 `SuccessorSeed` 类型别名与 `HANDOFF_SCHEMA_VERSION` 常量（统一用 `ContinuityPackage` / `CONTINUITY_PACKAGE_SCHEMA_VERSION`）；删除 `preInjectCallStart` 废弃入口。
+- Claw：删除自有的 `exportFeatureContinuity`，trim / summary / 分支三处写入端统一用框架 `exportContinuityStates`；`continuity-participant` 删除旧字段 `__claw_continuity__` 的读兼容，只保留 Claw 协议命名空间常量；删除不再保护任何工具的 continuity 工具策略（`applyContinuityToolPolicy`）；`feature-dev` 的工作区状态注入迁入 `ContextConstruct` 基座阶段。
+
+仍按决策保留的过渡项：`isFirstCall` 在框架 `CallStart` 契约中保留一个版本的废弃期（D5），Claw 内已无使用者；`parseLegacyContinuityPackage` 是 v1 包的唯一传统入口，长期只服务存量包的读取。

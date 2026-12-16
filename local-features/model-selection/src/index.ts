@@ -7,7 +7,7 @@
  *   厂商默认档经编辑 preset 配置表达，见实施方案 §7）；
  * - 持久化完全交给框架会话快照（captureState / restoreState），
  *   不自建文件存储；trim / summary / rotate 接续经 declareContinuity
- *   随 SuccessorSeed 流转（源为接续前最新选择）；
+ *   随接续包 ContinuityPackage 流转（源为接续前最新选择）；
  * - 恢复行为按 RestoreOrigin 区分（ADR-0034 决策 2 链级当前状态原则）：
  *   rollback 忽略快照中的选择（保留当前值），session-revive /
  *   continuity-import / branch-import / hot-reload 应用快照选择；

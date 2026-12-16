@@ -7,12 +7,9 @@ import {
   HANDOFF_COMPILER_VERSION,
   normalizeExportPolicy,
   buildTrimmedSeedMessages,
+  exportContinuityStates,
 } from '@agentdevjs/core';
-import {
-  applyContinuityToolPolicy,
-  exportFeatureContinuity,
-} from './feature-continuity.js';
-import { normalizeHandoffPackage } from '../shared/handoff-payload.js';
+import { normalizeHandoffPackage, readHandoffBookkeeping } from '../shared/handoff-payload.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 
 // Trim 策略引擎（DEFAULT_EXPORT_POLICY / normalizeExportPolicy / buildTrimmedSeedMessages）
@@ -74,9 +71,9 @@ export function getContextHandoffFilePath(userDataRoot, agentId, handoffId) {
 /**
  * seedBoundary 形状规整（ADR-0024 PR-3 marker 双落盘之协议层）。
  *
- * 变换产物（SuccessorSeed）顶层声明的透传校验：形状不合法按缺失处理
+ * 变换产物（ContinuityPackage）顶层声明的透传校验：形状不合法按缺失处理
  * （返回 null），由消费方（线程流读取）按 incomplete 报告，落盘侧不
- * 捏造、不拒写。旧产物无该字段不是错误（框架 SuccessorSeed 契约：可选）。
+ * 捏造、不拒写。旧产物无该字段不是错误（框架 ContinuityPackage 契约：可选）。
  */
 export function normalizeSeedBoundary(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -190,11 +187,11 @@ export async function exportHistoryOnlyHandoffPackage({
 }) {
   // 会话文件经统一助手解码展开（2.2 起落盘形态差量化），再读消息与时间投影
   const sessionSnapshot = await readSessionSnapshotFile(path.resolve(String(sessionPath || '').trim()));
-  const states = exportFeatureContinuity(sessionSnapshot, { mode: 'trim-transcript' });
+  const states = exportContinuityStates(sessionSnapshot, { mode: 'trim-transcript' });
   const rawMessages = Array.isArray(sessionSnapshot?.runtime?.context?.messages)
     ? sessionSnapshot.runtime.context.messages
     : [];
-  const policy = normalizeExportPolicy(applyContinuityToolPolicy(resolveTrimToolBatchPolicy(rawPolicy, rawMessages)));
+  const policy = normalizeExportPolicy(resolveTrimToolBatchPolicy(rawPolicy, rawMessages));
   // 源消息时间投影（enriched 侧 timestamp）：透传进 trim 产物，接续会话保留
   // 历史时间线；长度失配的结构异常快照按无时间锚降级。
   const enrichedMessages = Array.isArray(sessionSnapshot?.runtime?.context?.enrichedMessages)
@@ -275,9 +272,7 @@ export async function writeTrimWithSummaryHandoffPackage({
   sourceRecord = {},
   seed,
 }) {
-  const seedBookkeeping = seed?.bookkeeping && typeof seed.bookkeeping === 'object'
-    ? seed.bookkeeping
-    : {};
+  const seedBookkeeping = readHandoffBookkeeping(seed);
   const seedIdentity = seed?.identity && typeof seed.identity === 'object'
     ? seed.identity
     : {};

@@ -44,6 +44,7 @@ import { resolveAgentRuntimePlan } from '../server/feature-runtime/resolver.js';
 import { provisionRuntimeEnvironment } from '../server/feature-runtime/provisioner.js';
 import { mountResolvedFeatures } from '../server/feature-runtime/loader.js';
 import { getRegisteredAgent } from '../server/feature-runtime/agent-registry.js';
+import { registerClawContinuityProtocols } from '../server/context-continuity/feature-continuity.js';
 import { buildHandoffSeedConfig } from '../server/shared/handoff-payload.js';
 import { SUMMARY_TUNE_MAX_TOKENS, SUMMARY_TUNED_IDLE_MS } from '../server/context-continuity/inprocess-summary.js';
 import { executePlainCallWithRotation, newPlainSessionId } from './plain-agent-rotation.js';
@@ -234,6 +235,8 @@ function outputResult(result, format) {
 }
 
 async function main() {
+  // Claw 的 todo 协议适配器登记到框架进程内注册表（导入侧）：未登记则状态导入走透传。
+  registerClawContinuityProtocols();
   const definition = await plainDefinitionPromise;
   if (!definition || !existsSync(definition.agentPath)) {
     throw new Error(`未找到独立 Agent：${agentId}。内建 Agent 位于 agents/<name>/；用户 Agent 请先执行 claw agents register <project-dir>。`);
@@ -433,7 +436,7 @@ async function main() {
           },
         });
         await agent.saveSession(roundSessionId, sessionStore);
-        console.error(`[PlainAgent] ✓ 已导入 continuity feature state: ${handoff.states.map((state) => state.featureName).join(', ')}`);
+        console.error('[PlainAgent] ✓ 接续状态导入已执行并落盘');
       } catch (err) {
         console.warn(`[PlainAgent] continuity feature state 导入失败: ${err instanceof Error ? err.message : String(err)}`);
       }

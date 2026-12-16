@@ -186,4 +186,41 @@ describe('partial compact use the turn checkpoint boundary', () => {
       await agent.dispose();
     }
   });
+
+  it('rejects a legacy full-snapshot checkpoint explicitly instead of deriving a boundary from messages', async () => {
+    const { agent, llm } = makeAgent();
+    const errors = [];
+    const originalError = console.error;
+    console.error = (...args) => {
+      errors.push(args.map(arg => (arg instanceof Error ? arg.message : String(arg))).join(' '));
+    };
+    try {
+      await agent.onCall('first');
+      // 升级前落盘的 checkpoint 只有 runtime.context，没有 contextBoundary。
+      agent._callCheckpoints.push({
+        kind: 'legacy-full-snapshot',
+        callIndex: 1,
+        runtime: { callIndex: 0, context: { messages: [{ role: 'user', content: 'legacy' }] } },
+      });
+      const before = agent.getContext().getAll().map(message => String(message.content));
+      const { ctx } = makeCtx(agent);
+      const handlers = createSummaryHandlers(ctx);
+      llm.summaryMode = true;
+
+      await handlers.handleInputResponse({
+        kind: 'action',
+        actionId: 'compact_from_call',
+        payload: { callIndex: 1 },
+      });
+
+      const after = agent.getContext().getAll().map(message => String(message.content));
+      assert.deepEqual(after, before, 'no rollback or summary may happen from a snapshot without boundary');
+      assert.equal(llm.summaryInputs.length, 0);
+      assert.ok(errors.some(line => line.includes('旧版全量快照')),
+        `expected explicit legacy-snapshot error, got: ${errors.join(' | ')}`);
+    } finally {
+      console.error = originalError;
+      await agent.dispose();
+    }
+  });
 });

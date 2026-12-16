@@ -27,6 +27,7 @@ import { attachSessionEventOutput, emitFatalSessionError } from './headless-sess
 import { WORKSPACE_SESSION_AGENT_IDS, resolveUserDataDir } from '../server/shared/constants.js';
 import { registerSessionBundleAgentsFromScan, resolveSessionStoreDir } from '../server/shared/session-storage.js';
 import { buildHandoffSeedConfig, parseHandoffContent } from '../server/shared/handoff-payload.js';
+import { registerClawContinuityProtocols } from '../server/context-continuity/feature-continuity.js';
 import { resolveWorkspaceAgent, resolveWorkspaceAgentClass, workspaceAgentDisplayName } from '../server/shared/workspace-agents.js';
 import { resolveSessionRuntimeDirectory } from '../server/shared/session-project.js';
 
@@ -185,6 +186,8 @@ function outputResult(result) {
 }
 
 async function main() {
+  // Claw 的 todo 协议适配器登记到框架进程内注册表（导入侧）：未登记则状态导入走透传。
+  registerClawContinuityProtocols();
   console.error(`[OneShot] Starting agent=${agentId} session=${sessionId || '(new)'} goal="${goal.slice(0, 80)}"`);
 
   // 会话事件流输出：jsonl 模式写 stdout，其余模式渲染 human 可读行到 stderr

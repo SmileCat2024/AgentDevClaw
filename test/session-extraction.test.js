@@ -45,7 +45,7 @@ assert.ok(
 );
 const { setupSessionRoutes } = await import('../server/routes/session.js');
 const { createSessionHandoffHelpers } = await import('../server/routes/session-handoff-helpers.js');
-import { HANDOFF_SCHEMA_VERSION } from '@agentdevjs/core';
+import { CONTINUITY_PACKAGE_SCHEMA_VERSION } from '@agentdevjs/core';
 
 // ─── Helpers ───────────────────────────────────────────────────────
 
@@ -243,7 +243,7 @@ describe('compacted resume identity continuity', () => {
 
     const handoffPath = path.join(os.tmpdir(), `handoff-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
     await fs.writeFile(handoffPath, JSON.stringify({
-      schemaVersion: HANDOFF_SCHEMA_VERSION,
+      schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
       content: { seedMessages: [] },
       states: [],
       identity: { sourceSessionId: 'source', mode: 'trim-transcript' },

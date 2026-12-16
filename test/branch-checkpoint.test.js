@@ -121,6 +121,44 @@ it('branches a turn whose injections precede the user message without pulling in
   }
 });
 
+it('branches around an in-turn interjection anchor (fractional callIndex) using the same checkpoint chain', async () => {
+  // 插话锚点由框架按 N+1-2^-k 编号（首轮内为 0.5），与轮首（0）和下一轮（1）严格可序。
+  // 预览把插话当作独立一轮；两种切点都要落到正确的 checkpoint：
+  // 切在首轮末尾 → 0.5 锚点（边界在插话之前）；切在插话轮末尾 → 1（第二轮边界）。
+  const source = new Agent({ llm: { async chat() { return { content: 'done' }; } }, maxTurns: 1 });
+  try {
+    await source.onCall('first');
+    const context = source.getContext();
+    const anchor = await source.captureInterjectionCheckpoint('interject', context);
+    assert.equal(anchor, 0.5);
+    context.addUserMessage('interject', anchor);
+    context.addAssistantMessage({ content: 'reply-after-interject' }, 0);
+    await source.onCall('second');
+
+    const current = await source.createSessionSnapshot('source');
+    assert.deepEqual(current.rollbackHistory.map(cp => cp.callIndex), [0, 0.5, 1], 'real anchor chain');
+    const rounds = buildSessionTrimPreview(current.runtime.context.messages);
+    assert.deepEqual(rounds.map(round => round.turnStart), [0, 0.5, 1], 'preview treats the interjection as its own round');
+
+    const beforeInterjection = buildBranchSnapshot(current, rounds[0].msgIndexEnd, { sessionId: 'b1', live: true });
+    const contentsBefore = beforeInterjection.runtime.context.messages.map(message => String(message.content));
+    assert.ok(contentsBefore.includes('first'));
+    assert.ok(contentsBefore.every(content => !content.includes('interject')));
+    assert.equal(beforeInterjection.runtime.callIndex, 0);
+    assert.deepEqual(beforeInterjection.rollbackHistory.map(cp => cp.callIndex), [0], 'interjection anchor lies beyond the cut');
+
+    const afterInterjection = buildBranchSnapshot(current, rounds[1].msgIndexEnd, { sessionId: 'b2', live: true });
+    const contentsAfter = afterInterjection.runtime.context.messages.map(message => String(message.content));
+    assert.ok(contentsAfter.includes('interject'));
+    assert.ok(contentsAfter.includes('reply-after-interject'));
+    assert.ok(contentsAfter.every(content => content !== 'second'));
+    assert.equal(afterInterjection.runtime.callIndex, 0, 'runtimeState of the turn-1 boundary reflects the interjection round end');
+    assert.deepEqual(afterInterjection.rollbackHistory.map(cp => cp.callIndex), [0, 0.5]);
+  } finally {
+    await source.dispose();
+  }
+});
+
 it('keeps named checkpoints within the branched history and drops those beyond it', () => {
   const snapshot = { runtime: { callIndex: 2, callState: 'idle',
       context: { messages: [{ role: 'assistant', content: 'done' }], enrichedMessages: [], sequence: 1 } },

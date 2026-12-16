@@ -60,7 +60,7 @@ describe('runTrimTranscriptWithSummary', () => {
     assert.deepEqual(seed.content.importantSkills, ['slash-only']);
     assert.ok(seed.content.seedMessages.some(m => m.content === 'SLASH-DOC' && m.tag.skill === 'slash-only'));
   });
-  it('produces a SuccessorSeed with framework combination semantics', async () => {
+  it('produces a ContinuityPackage with framework combination semantics', async () => {
     const seed = await runWith(buildSnapshot());
 
     assert.equal(seed.identity.mode, 'trim-transcript-with-summary');

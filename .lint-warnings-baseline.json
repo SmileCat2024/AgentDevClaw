@@ -4,8 +4,8 @@
   "no-console": 36,
   "no-empty": 68,
   "no-restricted-syntax": 2,
-  "no-unused-vars": 298,
-  "no-useless-assignment": 47,
+  "no-unused-vars": 286,
+  "no-useless-assignment": 45,
   "no-var": 403,
   "preserve-caught-error": 12
 }

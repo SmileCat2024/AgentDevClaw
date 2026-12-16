@@ -1,7 +1,7 @@
 /**
  * handoff 包 seedBoundary 透传落盘（ADR-0024 PR-3 marker 双落盘之协议层）
  *
- *   1. writeTrimWithSummaryHandoffPackage：变换产物（SuccessorSeed）顶层
+ *   1. writeTrimWithSummaryHandoffPackage：变换产物（ContinuityPackage）顶层
  *      声明形状规整后透传；旧框架产物（无 seedBoundary）不写该字段，
  *      schemaVersion 不动（旧包兼容）；
  *   2. exportHistoryOnlyHandoffPackage：Claw 本地构建产物自带账目自洽的

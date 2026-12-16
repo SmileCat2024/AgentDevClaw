@@ -33,7 +33,6 @@
     "./checkpoint/src/**/*.ts",
     "./checkpoint/test/**/*.ts",
     "./continuity-participant/src/**/*.ts",
-    "./continuity-participant/test/**/*.ts",
     "./conversation-annotations/src/**/*.ts",
     "./conversation-annotations/test/**/*.ts",
     "./feature-wrappers/src/**/*.ts",

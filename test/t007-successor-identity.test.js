@@ -23,7 +23,7 @@ import { promises as fs, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { HANDOFF_SCHEMA_VERSION } from '@agentdevjs/core';
+import { CONTINUITY_PACKAGE_SCHEMA_VERSION } from '@agentdevjs/core';
 
 import { createSessionHandoffHelpers } from '../server/routes/session-handoff-helpers.js';
 
@@ -31,7 +31,7 @@ import { createSessionHandoffHelpers } from '../server/routes/session-handoff-he
 
 function makeHandoffFile(root, { sessionType = 'coder', mode = 'trim-transcript' }) {
   const handoff = {
-    schemaVersion: HANDOFF_SCHEMA_VERSION,
+    schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
     content: { seedMessages: [] },
     states: [],
     identity: {
@@ -116,7 +116,7 @@ describe('T007 S1/S2: successor Session 继承 coder 身份（会话侧）', () 
       // 身份未知时 createPrebuiltSession 收 undefined，由会话创建侧按
       // 来源 Session 回读决定——绝不在此处猜测成 coder 或 main。
       const handoff = {
-        schemaVersion: HANDOFF_SCHEMA_VERSION,
+        schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
         content: { seedMessages: [] },
         states: [],
         identity: {

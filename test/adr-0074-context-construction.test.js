@@ -12,11 +12,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Agent, CONTINUITY_PACKAGE_SCHEMA_VERSION, CoreLifecycle, HandoffSeedFeature } from '@agentdevjs/core';
+import { Agent, CONTINUITY_PACKAGE_SCHEMA_VERSION, ContinuityProtocolRegistry, CoreLifecycle, HandoffSeedFeature, importContextContinuityStates } from '@agentdevjs/core';
 import { buildHandoffSeedConfig } from '../server/shared/handoff-payload.js';
-// 模块副作用：向框架协议注册表登记 Claw 的 todo protocol adapter
-import '../server/context-continuity/feature-continuity.js';
+import { registerClawContinuityProtocols } from '../server/context-continuity/feature-continuity.js';
 import { AgentDevFeature } from '../local-features/dist/agent-dev/src/index.js';
+
+// 协议适配器按进程显式登记（框架注册表是进程内的），与各 runtime 入口的调用一致。
+registerClawContinuityProtocols();
 
 const PROBE_PROTOCOL = 'claw.adr-0074-probe.v1';
 const TODO_PROTOCOL = 'claw.todo-continuity.v1';
@@ -244,6 +246,30 @@ describe('ADR-0074 Claw 侧构造序列回归', () => {
     assert.equal(restored.tasks[0].subject, 'carry me');
     assert.equal(restored.metadata.importedBy, 'claw-continuity');
     assert.equal(restored.metadata.sourceSessionId, 'session-source');
+  });
+
+  it('注册表是进程内的：未经 registerClawContinuityProtocols 登记的注册表不做 todo 装饰', async () => {
+    // 对照上一条：适配器只存在于登记过的进程。prebuilt / one-shot 进程曾因从不
+    // 导入登记模块而静默走透传，所以每个导入状态的进程都必须显式登记。
+    let restored = null;
+    const features = new Map([['todo', {
+      name: 'todo',
+      getContinuityDescriptor() {
+        return { protocol: TODO_PROTOCOL, importMode: 'replace' };
+      },
+      restoreState(state) {
+        restored = state;
+      },
+    }]]);
+    const imported = await importContextContinuityStates(features, [{
+      featureName: 'todo',
+      protocol: TODO_PROTOCOL,
+      state: { tasks: [{ id: '1', subject: 'carry me', status: 'in_progress' }], counter: 1 },
+    }], { kind: 'continuity-import', sourceSessionId: 'session-source' }, { registry: new ContinuityProtocolRegistry() });
+
+    assert.deepEqual(imported, ['todo']);
+    assert.equal(restored.tasks[0].subject, 'carry me');
+    assert.equal(restored.metadata, undefined);
   });
 
   it('agent-dev：工作区说明走 ContextConstruct 基座阶段，每轮模式提示留在 CallStart', async () => {

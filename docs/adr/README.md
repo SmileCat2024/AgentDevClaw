@@ -27,7 +27,7 @@
 - [0048 会话标注跨接续的锚位语义](0048-annotation-anchor-semantics-across-continuation.md) — turn 编号空间按会话界定：trim/branch live 导入，summary 系降级 dormant（不参与本会话匹配，防碰撞误高亮）
 - [0062 会话列表只读索引读模型](0062-session-list-index-only-read-model.md) — 读路径不重算、不回退、不写；全部 agent 统一只读索引，不完整与过时记录由离线对账任务修（启动后首次读取 + runtime 结束触发），读路径守卫与写入点清单门禁
 - [0064 聊天页面的寿命由对话访问决定](0064-chat-host-conversation-lifetime.md) — 导航独占页面身份，Session 正文原子换代，Runtime 可缺席（本地编程小助手已实施）
-- [0074 上下文内容的三生命周期与连续性边界](0074-context-content-lifecycles-and-continuity-boundary.md) — 基座 / 本轮投影 / 连续性各一个触发条件；基座阶段每 context 一次、构造顺序归框架；CallStart 契约为本轮投影、checkpoint 边界前移；接续包单一 schema 并与 continuity 协议下沉框架；回退、压缩、分支按轮次切分上下文共用同一 checkpoint 锚点；先拆基座再挪边界（Proposed）
+- [0074 上下文内容的三生命周期与连续性边界](0074-context-content-lifecycles-and-continuity-boundary.md) — 基座 / 本轮投影 / 连续性各一个触发条件；基座阶段每 context 一次、构造顺序归框架；CallStart 契约为本轮投影、checkpoint 边界前移；接续包单一 schema 并与 continuity 协议下沉框架；回退、压缩、分支按轮次切分上下文共用同一 checkpoint 锚点；先拆基座再挪边界（Accepted）
 
 ## 运行时与执行环境
 

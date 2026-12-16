@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { readHandoffBookkeeping } from '../shared/handoff-payload.js';
 
 function clean(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -50,7 +51,7 @@ export function segmentGeneration(record) {
   if (!handoff) return { ...base, notes: ['handoff-missing'] };
 
   const handoffContent = handoff.content && typeof handoff.content === 'object' ? handoff.content : {};
-  const handoffBookkeeping = handoff.bookkeeping && typeof handoff.bookkeeping === 'object' ? handoff.bookkeeping : {};
+  const handoffBookkeeping = readHandoffBookkeeping(handoff);
   const seed = Array.isArray(handoffContent.seedMessages) ? handoffContent.seedMessages : [];
   if (!seed.length) return { ...base, notes: ['seed-empty'] };
 

@@ -2,7 +2,7 @@
 
 日期：2026-12-16
 
-状态：Proposed（已决策、未实施）
+状态：Accepted（2026-12-16 三阶段实施落地：框架 AgentDev `3f03a98` / `c4cb340` / `cfadde1`，Claw `d5381e69` / `f48656c7` / `1bdedca7`；实施记录与阶段后的收敛清理见[实施计划](../plans/2026-12-16-adr-0074-implementation-plan.md)）
 
 ## 问题
 

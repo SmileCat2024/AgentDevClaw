@@ -67,12 +67,12 @@ import { META_VERSION, buildSessionDirectoryEntries } from './session-helpers.js
 import { setupTokenRefreshRoute } from './session-token-refresh.js';
 import { buildBranchSnapshot, sessionSnapshotRevision } from './session-branch.js';
 import { resolveSessionRuntimeMode, supportsSessionRuntimeMode } from '../shared/coder-runtime-policy.js';
-import { exportFeatureContinuity, hasFeatureContinuity } from '../context-continuity/feature-continuity.js';
 import { getContextHandoffFilePath } from '../context-continuity/handoff-package.js';
+import { readHandoffBookkeeping } from '../shared/handoff-payload.js';
 import { withSessionOperation } from '../shared/session-operation.js';
 import { readWorkspaceResourcePolicies } from './workspace-settings.js';
 import { readSessionSnapshotFile, decodeSessionSnapshotRaw } from '../shared/session-file-reader.js';
-import { CONTINUITY_PACKAGE_SCHEMA_VERSION, FileSessionStore } from '@agentdevjs/core';
+import { CONTINUITY_PACKAGE_SCHEMA_VERSION, FileSessionStore, exportContinuityStates } from '@agentdevjs/core';
 import { getThreadIntegration, isSuccessionGateFailure } from '../thread-control/thread-integration.js';
 import { getThreadControl } from '../thread-control/thread-controller.js';
 import { createManualHandoffOperations } from '../thread-control/manual-handoff-operations.js';
@@ -971,9 +971,9 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
     // 采集自声明 continuity 的 Feature 状态（即源会话当前值，非边界历史值），
     // 经注入文件随分支会话传递，runtime 首启导入（origin=branch-import）后删除。
     // server 不解析 continuity 内容（无 feature 白名单、无私有字段读取）。
-    const branchContinuity = exportFeatureContinuity(sourceSnapshot, { mode: 'branch' });
+    const branchContinuity = exportContinuityStates(sourceSnapshot, { mode: 'branch' });
     let branchHandoffPath = '';
-    if (hasFeatureContinuity(branchContinuity)) {
+    if (branchContinuity.length > 0) {
       branchHandoffPath = getContextHandoffFilePath(USER_DATA_ROOT, agentId, `branch-${newSessionId}`);
       await fs.writeFile(branchHandoffPath, `${JSON.stringify({
         schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
@@ -1166,9 +1166,7 @@ app.get('/protoclaw/session_summary', async (req, res, next) => {
       res.status(404).json({ error: 'No summary found for this session' });
       return;
     }
-    const handoffBookkeeping = handoff.bookkeeping && typeof handoff.bookkeeping === 'object'
-      ? handoff.bookkeeping
-      : {};
+    const handoffBookkeeping = readHandoffBookkeeping(handoff);
     res.json({
       sessionId,
       summaryText: handoff.content?.sourceSummary || handoffBookkeeping.summaryArtifact?.summaryText || '',

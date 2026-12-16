@@ -99,7 +99,6 @@ describe('plain agent 进程内上下文自接力', () => {
         trimCalls.push(params);
         assert.equal(params.sourceSessionSnapshot.runtime.context.messages.length, 2);
         assert.equal(params.llm, injectedLLM);                       // 工厂产物逐轮注入
-        assert.ok(Array.isArray(params.policy?.preserveToolNames));  // continuity 工具装饰同参
         return {
           schemaVersion: 2,
           content: {
@@ -132,11 +131,8 @@ describe('plain agent 进程内上下文自接力', () => {
     assert.equal(builds[1].handoff.identity.mode, 'trim-transcript-with-summary');
     assert.equal(builds[1].handoff.content.sourceSummary, '摘要文本');
     assert.equal(Array.isArray(builds[1].handoff.content.seedMessages), true);
-    // continuity 状态随 seed 转移（opencode-basic 先读后写授权）
-    assert.equal(Array.isArray(builds[1].handoff.states), true);
-    // llm 工厂与 continuity policy 装饰随 runTrim 调用注入
+    // llm 工厂随 runTrim 调用注入
     assert.equal(trimCalls[0].llm, injectedLLM);
-    assert.ok(Array.isArray(trimCalls[0].policy?.preserveToolNames));
     assert.equal(trimCalls.length, 1);
   });
 

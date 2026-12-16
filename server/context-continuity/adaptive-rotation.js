@@ -32,7 +32,6 @@ import {
 } from './handoff-package.js';
 import { exportSummarizedHandoffPackage } from './summarized-handoff.js';
 import { runTrimTranscriptWithSummary } from './trim-appended-summary.js';
-import { applyContinuityToolPolicy } from './feature-continuity.js';
 import { createClawLogger } from '../shared/claw-logger.js';
 
 const logger = createClawLogger('adaptive-rotation');
@@ -120,10 +119,10 @@ export async function runAdaptiveRotationHandoff(params) {
 
   // 试探 trim 与精简加摘要档的产物策略完全同面（含 continuity 装饰），
   // 定档与落盘出自同一策略，避免「测一套、写一套」的分叉。
-  const probePolicy = applyContinuityToolPolicy(resolveTrimToolBatchPolicy({
+  const probePolicy = resolveTrimToolBatchPolicy({
     ...rawPolicy,
     keepRecentToolBatches: ROTATION_KEEP_RECENT_TOOL_BATCHES,
-  }, rawMessages));
+  }, rawMessages);
   const { seedMessages } = buildTrimmedSeedMessages(rawMessages, normalizeExportPolicy(probePolicy));
   const originalTotal = measureMessagesCharTotal(rawMessages);
   const trimmedTotal = measureMessagesCharTotal(seedMessages);

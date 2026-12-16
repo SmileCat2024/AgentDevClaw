@@ -36,6 +36,7 @@ import { WORKSPACE_SESSION_AGENT_IDS, resolveUserDataDir, DEFAULT_COMPRESS_RATIO
 import { declareSessionBundleAgent, resolveSessionStoreDir } from '../server/shared/session-storage.js';
 import { resolveDesktopWorkspace } from '../server/shared/desktop-workspace.js';
 import { buildHandoffSeedConfig, parseHandoffContent } from '../server/shared/handoff-payload.js';
+import { registerClawContinuityProtocols } from '../server/context-continuity/feature-continuity.js';
 import { internalAuthHeaders } from '../server/shared/internal-auth.js';
 import { resolveWorkspaceAgent, resolveWorkspaceAgentClass, workspaceAgentDisplayName } from '../server/shared/workspace-agents.js';
 import { resolveSessionRuntimeDirectory } from '../server/shared/session-project.js';
@@ -1172,6 +1173,17 @@ SessionLifecycle.prototype.start = async function () {
     const shouldImportContinuity = !this.restoreFailed
       && handoffStates.length > 0
       && (!sessionLoaded || handoffMode === 'branch');
+    // branch 注入文件一次性消费（正确性要求，非清理美化）：不删除的话，分支会话
+    // 重启会再次按 branch-import 导入，把分支自己的当前选择覆盖回创建时刻的源值。
+    // 接续 handoff 文件保持既有生命周期，不在此删。
+    const consumeBranchInjectionFile = () => {
+      if (handoffMode !== 'branch' || !this.runtimeHandoff.source) return;
+      try {
+        rmSync(this.runtimeHandoff.source, { force: true });
+      } catch (error) {
+        console.warn('[ProtoClaw Runtime] branch 注入文件删除失败:', error instanceof Error ? error.message : String(error));
+      }
+    };
 
     // 新会话（含接续）：框架持有构造顺序（系统提示词 → 状态导入 → 基座 → 种子），
     // 构造完成后落盘一次。接续的状态导入与基座在同一构造事务内，保证导入先于基座。
@@ -1205,19 +1217,7 @@ SessionLifecycle.prototype.start = async function () {
         try {
           await this.agent.saveSession(this.sessionId, sessionStore);
           console.log('[ProtoClaw Runtime] ✓ 新会话 context 已构造并落盘');
-          if (handoffStates.length > 0) {
-            console.log(`[ProtoClaw Runtime] ✓ 已导入 continuity feature state (continuity-import): ${handoffStates.map((state) => state.featureName).join(', ')}`);
-            // branch 注入文件一次性消费（正确性要求，非清理美化）：不删除的话，
-            // 分支会话重启会再次按 branch-import 导入，把分支自己的当前选择
-            // 覆盖回创建时刻的源值。接续 handoff 文件保持既有生命周期，不在此删。
-            if (handoffMode === 'branch' && this.runtimeHandoff.source) {
-              try {
-                rmSync(this.runtimeHandoff.source, { force: true });
-              } catch (error) {
-                console.warn('[ProtoClaw Runtime] branch 注入文件删除失败:', error instanceof Error ? error.message : String(error));
-              }
-            }
-          }
+          consumeBranchInjectionFile();
         } catch (error) {
           console.warn('[ProtoClaw Runtime] 新会话 context 落盘失败:', error instanceof Error ? error.message : String(error));
         }
@@ -1242,17 +1242,8 @@ SessionLifecycle.prototype.start = async function () {
             },
           });
           await this.agent.saveSession(this.sessionId, sessionStore);
-          console.log(`[ProtoClaw Runtime] ✓ 已导入 continuity feature state (branch-import): ${handoffStates.map((state) => state.featureName).join(', ')}`);
-          // branch 注入文件一次性消费（正确性要求，非清理美化）：不删除的话，
-          // 分支会话重启会再次按 branch-import 导入，把分支自己的当前选择
-          // 覆盖回创建时刻的源值。接续 handoff 文件保持既有生命周期，不在此删。
-          if (handoffMode === 'branch' && this.runtimeHandoff.source) {
-            try {
-              rmSync(this.runtimeHandoff.source, { force: true });
-            } catch (error) {
-              console.warn('[ProtoClaw Runtime] branch 注入文件删除失败:', error instanceof Error ? error.message : String(error));
-            }
-          }
+          console.log('[ProtoClaw Runtime] ✓ 分支状态导入（branch-import）已执行并落盘');
+          consumeBranchInjectionFile();
         } catch (error) {
           console.warn('[ProtoClaw Runtime] continuity feature state 导入失败:', error instanceof Error ? error.message : String(error));
         }
@@ -1899,6 +1890,8 @@ function loadRuntimeHandoffFromPath(handoffPath) {
 
 // ── Main: process host ────────────────────────────────────────
 async function main() {
+  // Claw 的 todo 协议适配器登记到框架进程内注册表（导入侧）：未登记则状态导入走透传。
+  registerClawContinuityProtocols();
   if (REGISTER_MODE) {
     // ADR-0037 M6：容器形态的优雅停止通道——平台经 Viewer 连接下发
     // stop-agent，宿主侧对齐本地 SIGTERM 语义。收尾必须经

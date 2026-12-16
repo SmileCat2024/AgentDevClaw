@@ -28,7 +28,7 @@ import { promises as fs, mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { WorkThreadRuntimeBridge, HANDOFF_SCHEMA_VERSION } from '@agentdevjs/core';
+import { WorkThreadRuntimeBridge } from '@agentdevjs/core';
 
 const DATA_ROOT = mkdtempSync(path.join(os.tmpdir(), 'claw-t002-recovery-'));
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;

@@ -4,14 +4,12 @@ import { promises as fs } from 'fs';
 import {
   getContextHandoffFilePath,
 } from './handoff-package.js';
-import {
-  exportFeatureContinuity,
-} from './feature-continuity.js';
 import { runInProcessSummary } from './inprocess-summary.js';
 import {
   CONTINUITY_PACKAGE_SCHEMA_VERSION,
   normalizeSummaryPolicy,
   buildSummarySeedMessage,
+  exportContinuityStates,
 } from '@agentdevjs/core';
 import { SESSION_TRANSFORMATION_TIMEOUT_MS } from '../shared/constants.js';
 
@@ -155,7 +153,7 @@ export async function writeSummarizedHandoffPackage({
   const policy = normalizeSummaryPolicy(rawPolicy);
   const states = Array.isArray(featureContinuity)
     ? featureContinuity
-    : exportFeatureContinuity(sourceSessionSnapshot, { mode: 'summarized-nine-section' });
+    : exportContinuityStates(sourceSessionSnapshot, { mode: 'summarized-nine-section' });
   const createdAt = new Date().toISOString();
   const handoffId = `handoff-${Date.now()}-${randomUUID().slice(0, 8)}`;
   const summaryText = cleanMultilineText(rawSummaryText);

@@ -8,10 +8,10 @@
  *   1. context-rotation-trigger 过界打断当前轮（onTrip 回调）；
  *   2. saveSession 落盘源会话 → 读取快照；
  *   3. 框架权威组合变换 TrimTranscriptWithSummaryTransformation 产出
- *      SuccessorSeed（Claw 装配层 runTrimTranscriptWithSummary：快照 +
- *      continuity 装饰 + 模型预设注入，与 compact / summary 共享实现）；
- *   4. 组装 HandoffSeedPayload（不落 handoff 包文件——进程内接力没有
- *      跨进程传输需求，seed 直接交给新 agent 实例）；
+ *      接续包 ContinuityPackage（Claw 装配层 runTrimTranscriptWithSummary：
+ *      快照读取 + 模型预设解析 + 重试，与 compact / summary 共享实现）；
+ *   4. 补包身份后把接续包经 HandoffSeedFeature 交给 successor（不落 handoff
+ *      包文件——进程内接力没有跨进程传输需求）；
  *   5. 退役旧 agent，构建 successor（新 LLM 实例 + 底座 + metadata
  *      features + HandoffSeedFeature + constructContext 状态导入），
  *      以框架 R3 恢复指令语义续跑原目标。
@@ -24,7 +24,6 @@
 
 import { CONTINUITY_PACKAGE_SCHEMA_VERSION } from '@agentdevjs/core';
 import { runTrimTranscriptWithSummary } from '../server/context-continuity/trim-appended-summary.js';
-import { applyContinuityToolPolicy } from '../server/context-continuity/feature-continuity.js';
 
 /**
  * 恢复指令。措辞逐字对齐框架 WorkThread 的 R3 官方默认
@@ -264,10 +263,10 @@ export async function executePlainCallWithRotation({
         sessionId: persistedHead, // 快照真身：save 失败窗口内与 sessionId 可能不同
         sourceSessionSnapshot: snapshot,
         // 摘要 LLM 由 runner 以工厂注入（每轮新实例，OAuth 凭证不冻结在
-        // 启动时刻）；缺省时 runTrim 落回 agentDir 预设解析。continuity
-        // 工具装饰与工作区 compact 路径同参（runTrim docstring 的调用方契约）。
+        // 启动时刻）；缺省时 runTrim 落回 agentDir 预设解析。trim 策略走
+        // 框架默认值。
         ...(typeof trimSource.llm === 'function' ? { llm: trimSource.llm() } : {}),
-        policy: applyContinuityToolPolicy({}),
+        policy: {},
       });
     } catch (err) {
       return failureResult({

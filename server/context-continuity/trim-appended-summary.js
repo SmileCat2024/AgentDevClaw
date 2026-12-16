@@ -28,11 +28,11 @@ import {
  * @param {string} params.sessionId - 源会话 ID
  * @param {string} params.projectRoot - 项目根目录
  * @param {object|null} [params.sourceSessionSnapshot] - 会话快照；未提供时由装配器读取
- * @param {object} [params.policy] - trim 策略面（调用方负责 continuity 装饰，如 applyContinuityToolPolicy）
+ * @param {object} [params.policy] - trim 策略面
  * @param {object|null} [params.llm] - 显式注入的 LLM 基座；缺省走模型预设解析（system 角色）
  * @param {number} [params.maxAttempts=3] - 变换失败时的重试次数
  * @param {number} [params.timeoutMs=SESSION_TRANSFORMATION_TIMEOUT_MS] - 单次 attempt 的超时；超时只中止当前 attempt（对标 react-loop 每步 LLM 调用各自持有完整 deadline），重试预算不被已失败的 attempt 侵占
- * @returns {Promise<import('@agentdevjs/core').SuccessorSeed>}
+ * @returns {Promise<import('@agentdevjs/core').ContinuityPackage>}
  */
 export async function runTrimTranscriptWithSummary({
   agentRelativeDir,

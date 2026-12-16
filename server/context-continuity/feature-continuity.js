@@ -1,40 +1,23 @@
 /**
- * Feature Continuity Protocol (Claw 侧装配)
+ * Claw 侧 continuity 协议装配（ADR-0074 D7/D8）。
  *
- * 用于在会话精简（trim-transcript）与摘要（summarized-nine-section）时
- * 把源会话的 Feature 内存状态转移到新 runtime。
+ * 协议层归框架（@agentdevjs/core）：描述符校验、状态条目导出（exportContinuityStates）、
+ * 状态导入（importContextContinuityStates）与按 protocol 注册的适配器注册表都在
+ * 框架 `continuity/protocol`。本模块只保留一件宿主职责：向框架协议注册表登记
+ * Claw 的协议适配器（`claw.todo-continuity.v1`：任务状态规范化与导入 metadata
+ * 装饰）。未登记的 protocol（含 Claw 通用协议）在框架侧走通用透传，无需登记。
  *
- * ADR-0074 D8 后协议层归框架（@agentdevjs/core）：描述符校验、状态条目
- * 导出、按 protocol 注册的适配器注册表都在框架 `continuity/protocol`。
- * 本模块只保留 Claw 两件宿主职责：
- * - 向框架协议注册表登记 Claw 的协议适配器（`claw.todo-continuity.v1`：
- *   任务状态规范化与导入 metadata 装饰）；
- * - 快照描述符读取的旧字段兼容（`__claw_continuity__` → 新 key，见
- *   continuity-participant），以及 Claw 通用协议的 protocol 名保持不变
- *   （protocol 字符串是持久化数据的一部分）。
- *
- * 导入端（状态导入到新 runtime）由框架 `importContextContinuityStates`
- * 按 descriptor 校验并经协议注册表适配器执行，Claw 不再重复实现校验/匹配。
+ * 注册表是进程内的：状态导出发生在 server 进程，状态导入发生在 runtime 进程，
+ * 需要适配器的进程必须在启动时显式调用 `registerClawContinuityProtocols()`
+ * （server.js、run-prebuilt-agent.js、run-one-shot-agent.js、run-plain-agent.js）。
  */
 
 import {
-  CONTINUITY_FIELD_KEY,
-  GENERIC_CONTINUITY_PROTOCOL,
-  readContinuityDescriptor,
-  stripContinuityField,
-} from '../../local-features/dist/continuity-participant/src/index.js';
-import {
-  defaultContinuityProtocolRegistry,
   registerContinuityProtocolAdapter,
+  stripContinuityField,
 } from '@agentdevjs/core';
 
 const TODO_PROTOCOL = 'claw.todo-continuity.v1';
-const TODO_FEATURE_NAME = 'todo';
-const DEFAULT_IMPORT_MODE = 'replace';
-
-// 不再保护 Todo 工具历史重放：Todo state 完全由 continuity 恢复，
-// 旧的工具调用和结果不再需要跨 trim/compact 保留。
-const TODO_PROTECTED_TOOLS = [];
 
 function cleanText(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -109,81 +92,11 @@ function decorateTodoImportState(state, options) {
 }
 
 /**
- * 向框架协议注册表登记 Claw 的协议适配器。
- *
- * 未登记的 protocol（含 GENERIC_CONTINUITY_PROTOCOL）在框架侧走通用透传：
- * state 原样进出。第三方 feature 用 declareContinuity + 通用协议即可参与
- * continuity，无需在此登记。
+ * 向框架协议注册表登记 Claw 的协议适配器。幂等：重复调用以同一适配器覆盖。
  */
-registerContinuityProtocolAdapter(TODO_PROTOCOL, {
-  exportAdapter: normalizeTodoExportState,
-  importAdapter: decorateTodoImportState,
-});
-
-export function getContinuityToolPolicy() {
-  return {
-    preserveToolNames: [...TODO_PROTECTED_TOOLS],
-  };
+export function registerClawContinuityProtocols() {
+  registerContinuityProtocolAdapter(TODO_PROTOCOL, {
+    exportAdapter: normalizeTodoExportState,
+    importAdapter: decorateTodoImportState,
+  });
 }
-
-export function applyContinuityToolPolicy(rawPolicy = {}) {
-  const existing = Array.isArray(rawPolicy?.preserveToolNames) ? rawPolicy.preserveToolNames.map(String) : [];
-  return {
-    ...rawPolicy,
-    preserveToolNames: [...new Set([...existing, ...getContinuityToolPolicy().preserveToolNames])],
-  };
-}
-
-/**
- * 从 sessionSnapshot 导出所有自声明 continuity 的 feature 状态条目。
- *
- * 遍历 runtime.featureStates，逐个检查 snapshot 内是否注入了 continuity descriptor。
- * 仅采集显式声明 descriptor 的 feature；未声明（即未通过 declareContinuity 包装）
- * 的 feature 一律不参与，框架自带的 captureState 不会被自动消费。
- *
- * 返回框架规范的 SessionContinuityEntry[]（直接作为接续包 states）。
- * 描述符读取走 Claw participant 的旧字段兼容（__claw_continuity__ 读旧写新）；
- * 适配器应用走框架协议注册表。
- */
-export function exportFeatureContinuity(sessionSnapshot, options = {}) {
-  const mode = cleanText(options.mode) || 'handoff';
-  const states = [];
-
-  const checkpoints = Array.isArray(sessionSnapshot?.runtime?.featureStates)
-    ? sessionSnapshot.runtime.featureStates
-    : [];
-
-  for (const checkpoint of checkpoints) {
-    const featureName = cleanText(checkpoint?.featureName);
-    if (!featureName) continue;
-
-    const rawSnapshot = checkpoint?.snapshot;
-    const descriptor = readContinuityDescriptor(rawSnapshot);
-    if (!descriptor) continue;
-
-    const adapter = defaultContinuityProtocolRegistry.get(descriptor.protocol);
-    const state = adapter?.exportAdapter
-      ? defaultContinuityProtocolRegistry.exportState(descriptor.protocol, rawSnapshot)
-      : cloneJson(stripContinuityField(rawSnapshot));
-
-    // adapter 返回 null/undefined 表示当前无可转移状态（如 todo tasks 为空）
-    if (state === null || state === undefined) continue;
-
-    states.push({
-      featureName,
-      protocol: descriptor.protocol,
-      state,
-      mode,
-      importMode: descriptor.importMode === 'merge' ? 'merge' : DEFAULT_IMPORT_MODE,
-    });
-  }
-
-  return states;
-}
-
-export function hasFeatureContinuity(states) {
-  return Array.isArray(states) && states.length > 0;
-}
-
-// 兼容性再导出：让 server 模块可以从这里统一拿到字段名常量
-export { CONTINUITY_FIELD_KEY, GENERIC_CONTINUITY_PROTOCOL };

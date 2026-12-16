@@ -16,7 +16,7 @@ Claw 仓库自有的 feature 与包装层源码（TypeScript，编译产物在 `
 
 | 包 | 职责 |
 |---|---|
-| `continuity-participant/` | continuity 协议消费层：`declareContinuity` 从框架 `agentdev` 消费，保留 Claw 协议命名空间（`claw.*`）与字段 key 读旧写新兼容（`__agentdev_continuity__` / 旧 `__claw_continuity__`），让 feature 状态可跨 trim/summary/分支迁移 |
+| `continuity-participant/` | continuity 协议消费层：转发框架 `declareContinuity` 与 descriptor 读写校验，只保留 Claw 协议命名空间（`claw.*`，协议字符串是持久化数据的一部分），让 feature 状态可跨 trim/summary/分支迁移 |
 | `feature-wrappers/` | 框架自带 feature 的薄包装（继承 + declareContinuity 叠加 Claw 协议，不复制实现）。当前含 `ControlledTodoFeature`（todo 中断控制 + 状态迁移）、`ContinuityAwareOpencodeBasic`（先读后写保护状态迁移）。消费方：编程小助手、official coder |
 
 ### 应用层（Claw 应用化 feature）

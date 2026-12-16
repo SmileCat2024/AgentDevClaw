@@ -147,6 +147,38 @@ describe('parseHandoffContent 接续包单一 schema', () => {
     assert.equal(parsed.content.sourceSummary, '九段摘要全文');
     assert.deepEqual(parsed.content.importantFiles, ['c.js']);
     assert.deepEqual(parsed.content.fileRanges, { 'c.js': '3-4' });
+    // sessionTitle 是宿主簿记（侧栏标题回退、摘要上传对话框读取），不能随 compactOutput 容器一起丢失
+    assert.equal(parsed.bookkeeping.sessionTitle, '标题');
+  });
+
+  test('升级前写出的无版本号分支注入文件经传统入口兼容读取', () => {
+    // ADR-0074 之前 session.js 写分支注入文件时不带 schemaVersion：
+    // { mode: 'branch', sourceSessionId, featureContinuity: [...] }
+    const raw = JSON.stringify({
+      mode: 'branch',
+      sourceSessionId: 'src-branch',
+      featureContinuity: [{
+        featureName: 'todo',
+        protocol: 'claw.todo-continuity.v1',
+        state: { tasks: [{ id: '1', subject: 't', status: 'pending' }] },
+        mode: 'branch',
+      }],
+    });
+    const parsed = parseHandoffContent(raw, '/fake/branch.json');
+    assert.equal(parsed.schemaVersion, 2);
+    assert.equal(parsed.identity.mode, 'branch');
+    assert.equal(parsed.identity.sourceSessionId, 'src-branch');
+    assert.deepEqual(parsed.content.seedMessages, []);
+    assert.equal(parsed.states.length, 1);
+    assert.equal(parsed.states[0].featureName, 'todo');
+    assert.equal(parsed.states[0].state.tasks[0].subject, 't');
+  });
+
+  test('无版本号且没有 v1 专属容器的对象仍被严格拒绝', () => {
+    assert.throws(
+      () => normalizeHandoffPackage({ content: { seedMessages: [] }, states: [], identity: {} }),
+      /schemaVersion is required/,
+    );
   });
 
   test('纯文本 payload 被拒绝（纯文本兜底已退役）', () => {

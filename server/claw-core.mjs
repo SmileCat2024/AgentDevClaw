@@ -12,7 +12,7 @@ import { join, dirname, resolve } from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { resolveUserDataDir } from './shared/constants.js';
-import { normalizeHandoffPackage } from './shared/handoff-payload.js';
+import { normalizeHandoffPackage, readHandoffBookkeeping } from './shared/handoff-payload.js';
 
 // ── 常量 ────────────────────────────────────────────────────────────
 
@@ -154,7 +154,7 @@ export function findHandoffSummary(workspaceId, sessionId) {
       continue; // 不可解析 / 版本不匹配的包不属于可消费的接续包，跳过
     }
     if (handoff.identity?.sourceSessionId !== sessionId) continue;
-    const bookkeeping = handoff.bookkeeping && typeof handoff.bookkeeping === 'object' ? handoff.bookkeeping : {};
+    const bookkeeping = readHandoffBookkeeping(handoff);
     const createdAt = typeof bookkeeping.createdAt === 'string' ? bookkeeping.createdAt : '';
     if (!best || createdAt > bestCreatedAt) {
       best = handoff;
@@ -165,7 +165,7 @@ export function findHandoffSummary(workspaceId, sessionId) {
 
   if (!best) return null;
 
-  const bookkeeping = best.bookkeeping && typeof best.bookkeeping === 'object' ? best.bookkeeping : {};
+  const bookkeeping = readHandoffBookkeeping(best);
   const content = best.content && typeof best.content === 'object' ? best.content : {};
   return {
     sessionId,

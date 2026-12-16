@@ -29,7 +29,7 @@ import {
   getPrebuiltSessionFilePath, normalizeSessionMetadata,
 } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
-import { normalizeHandoffPackage } from '../shared/handoff-payload.js';
+import { normalizeHandoffPackage, readHandoffBookkeeping } from '../shared/handoff-payload.js';
 import { recordSidebarDiagnosticEvent } from '../shared/sidebar-diagnostics.js';
 import { resolveSessionModelInfo } from './model-config.js';
 import {
@@ -66,7 +66,7 @@ async function buildSessionSummaryMap(agentId) {
         const raw = await fs.readFile(path.join(handoffsDir, file), 'utf8');
         const parsed = normalizeHandoffPackage(JSON.parse(raw));
         const sourceSessionId = parsed.identity?.sourceSessionId;
-        const bookkeeping = parsed.bookkeeping && typeof parsed.bookkeeping === 'object' ? parsed.bookkeeping : {};
+        const bookkeeping = readHandoffBookkeeping(parsed);
         if (sourceSessionId && !bookkeeping.stats?.synthetic) {
           const existing = map.get(sourceSessionId);
           const thisCreatedAt = bookkeeping.createdAt || '';

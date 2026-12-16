@@ -14,6 +14,7 @@ import {
 } from './server/context-continuity/handoff-package.js';
 import { exportSummarizedHandoffPackage, writeSummarizedHandoffPackage } from './server/context-continuity/summarized-handoff.js';
 import { loadSessionSnapshot } from './server/context-continuity/inprocess-summary.js';
+import { registerClawContinuityProtocols } from './server/context-continuity/feature-continuity.js';
 import { ClawMCPServer } from './server/claw-mcp.js';
 import { registerMCPGatewayRoutes } from './server/mcp-gateway/routes.js';
 import { getGatewayManager } from './server/mcp-gateway/manager.js';
@@ -300,6 +301,10 @@ const HTTP_CLOSE_GRACE_MS = 2000;
 // Authentication routes are public only for status/login; every existing
 // API/control endpoint is protected by the middleware below. Internal runtime
 // calls use the process-scoped bearer token injected into child processes.
+// Claw 的 todo 协议适配器登记到框架进程内注册表（导出侧）：trim / summary / 分支
+// 在本进程导出 feature 状态时经它规范化；runtime 进程各自在入口登记导入侧。
+registerClawContinuityProtocols();
+
 app.use(authMiddleware);
 registerAuthRoutes(app, express);
 
