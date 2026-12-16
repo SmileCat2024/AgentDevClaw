@@ -1,20 +1,104 @@
 /**
- * parseHandoffContent 共享解析器（server/shared/handoff-payload.js）
+ * 接续包解析（server/shared/handoff-payload.js）— ADR-0074 D7。
  *
- * run-prebuilt-agent / run-one-shot 的 runtime 消费端此前各自内联一份解析，
- * 且只读 compactOutput.*——trim-transcript-with-summary 包（trim / thread
- * 接力链路）的 appendedSummary 摘要正文与 importantFiles 进不了
- * HandoffSeedFeature，属字段断链。本文件锁定三形态读取契约。
+ * 单一 schema（ContinuityPackage，schemaVersion 2）：content / states / identity /
+ * bookkeeping。消费端读取规范结构，不存在字段名回退链，纯文本兜底已退役；
+ * 存量 v1 包只在 normalizeHandoffPackage 的版本分支经框架
+ * parseLegacyContinuityPackage 这一个显式入口兼容读取。
  */
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseHandoffContent } from '../server/shared/handoff-payload.js';
+import { parseHandoffContent, normalizeHandoffPackage } from '../server/shared/handoff-payload.js';
 
-describe('parseHandoffContent 共享解析器', () => {
-  test('trim-with-summary 包：appendedSummary 摘要正文与重要文件被读取', () => {
+describe('parseHandoffContent 接续包单一 schema', () => {
+  test('解析 v2 规范包：content / states / identity / bookkeeping 各归其位', () => {
     const raw = JSON.stringify({
+      schemaVersion: 2,
+      content: {
+        seedMessages: [{ role: 'user', content: '裁剪历史', turn: 0 }],
+        seedBoundary: { seedMessageCount: 1, appendedInjection: [] },
+        sourceSummary: '摘要正文',
+        importantFiles: ['a.js'],
+        importantSkills: ['deploy'],
+        fileRanges: { 'a.js': '1-10' },
+        appendix: { kind: 'recent-user-input', content: '用户最近输入原文' },
+      },
+      states: [{ featureName: 'todo', protocol: 'claw.todo-continuity.v1', state: { tasks: [] } }],
+      identity: {
+        packageId: 'handoff-x',
+        sourceSessionId: 'src-1',
+        mode: 'trim-transcript-with-summary',
+        sourceCallIndex: 4,
+      },
+      bookkeeping: { createdAt: '2026-01-01T00:00:00.000Z', seedKind: 'message-replay' },
+    });
+    const parsed = parseHandoffContent(raw, '/fake/path.json');
+    assert.equal(parsed.schemaVersion, 2);
+    assert.equal(parsed.content.sourceSummary, '摘要正文');
+    assert.deepEqual(parsed.content.importantFiles, ['a.js']);
+    assert.deepEqual(parsed.content.importantSkills, ['deploy']);
+    assert.deepEqual(parsed.content.fileRanges, { 'a.js': '1-10' });
+    assert.deepEqual(parsed.content.appendix, { kind: 'recent-user-input', content: '用户最近输入原文' });
+    assert.equal(parsed.content.seedMessages.length, 1);
+    assert.equal(parsed.identity.mode, 'trim-transcript-with-summary');
+    assert.equal(parsed.identity.packageId, 'handoff-x');
+    assert.equal(parsed.identity.sourceSessionId, 'src-1');
+    assert.equal(parsed.identity.sourceCallIndex, 4);
+    assert.equal(parsed.states.length, 1);
+    assert.equal(parsed.states[0].featureName, 'todo');
+    assert.equal(parsed.bookkeeping.seedKind, 'message-replay');
+  });
+
+  test('branch 导入包（无 seed / 摘要，只有 states 与 identity）可解析', () => {
+    const raw = JSON.stringify({
+      schemaVersion: 2,
+      content: { seedMessages: [] },
+      states: [{
+        featureName: 'model-selection',
+        protocol: 'generic',
+        state: { presetName: 'current-choice' },
+      }],
+      identity: { sourceSessionId: 'source-session', mode: 'branch' },
+    });
+    const parsed = parseHandoffContent(raw, '/fake/branch-continuity.json');
+    assert.equal(parsed.identity.mode, 'branch');
+    assert.equal(parsed.identity.sourceSessionId, 'source-session');
+    assert.equal(parsed.states.length, 1);
+    assert.deepEqual(parsed.states[0].state, { presetName: 'current-choice' });
+    assert.deepEqual(parsed.content.seedMessages, []);
+    assert.equal(parsed.content.sourceSummary, undefined);
+  });
+
+  test('当前版本不匹配直接拒绝（不做迁移、不静默降级）', () => {
+    assert.throws(
+      () => parseHandoffContent(JSON.stringify({
+        schemaVersion: 99,
+        content: { seedMessages: [] },
+        states: [],
+        identity: {},
+      }), '/fake/path.json'),
+      /解析 handoff 内容失败.*Unsupported continuity package schemaVersion/,
+    );
+  });
+
+  test('未知字段直接拒绝（严格 schema，无字段名回退链）', () => {
+    assert.throws(
+      () => parseHandoffContent(JSON.stringify({
+        schemaVersion: 2,
+        content: { seedMessages: [] },
+        states: [],
+        identity: {},
+        unexpectedField: true,
+      }), '/fake/path.json'),
+      /解析 handoff 内容失败.*unknown field/,
+    );
+  });
+
+  test('v1 存量包只在版本分支经单一传统入口兼容读取（归一化为 v2）', () => {
+    const raw = JSON.stringify({
+      schemaVersion: 1,
       handoffId: 'handoff-x',
       mode: 'trim-transcript-with-summary',
       sourceSessionId: 'src-1',
@@ -24,116 +108,70 @@ describe('parseHandoffContent 共享解析器', () => {
         summaryText: '真实摘要',
         importantFiles: ['a.js', 'b.js'],
         importantSkills: ['deploy'],
-        fileRanges: { 'a.js': [1, 10] },
+        fileRanges: { 'a.js': '1-10' },
       },
-      featureContinuity: { states: [{ featureName: 'x' }] },
+      featureContinuity: {
+        states: [{ featureName: 'x', protocol: 'generic', state: { marker: 1 } }],
+      },
     });
     const parsed = parseHandoffContent(raw, '/fake/path.json');
-    assert.equal(parsed.sourceSummary, '真实摘要');
-    assert.deepEqual(parsed.importantFiles, ['a.js', 'b.js']);
-    assert.deepEqual(parsed.importantSkills, ['deploy']);
-    assert.deepEqual(parsed.fileRanges, { 'a.js': [1, 10] });
-    assert.deepEqual(parsed.featureContinuity, { states: [{ featureName: 'x' }] });
-    assert.equal(parsed.seedMessages.length, 1);
-    assert.equal(parsed.mode, 'trim-transcript-with-summary');
-    assert.equal(parsed.packageId, 'handoff-x');
+    assert.equal(parsed.schemaVersion, 2);
+    assert.equal(parsed.content.sourceSummary, '真实摘要');
+    assert.deepEqual(parsed.content.importantFiles, ['a.js', 'b.js']);
+    assert.deepEqual(parsed.content.importantSkills, ['deploy']);
+    assert.deepEqual(parsed.content.fileRanges, { 'a.js': '1-10' });
+    assert.equal(parsed.states.length, 1);
+    assert.deepEqual(parsed.states[0].state, { marker: 1 });
+    assert.equal(parsed.content.seedMessages.length, 1);
+    assert.equal(parsed.identity.mode, 'trim-transcript-with-summary');
+    assert.equal(parsed.identity.packageId, 'handoff-x');
+    assert.equal(parsed.identity.sourceSessionId, 'src-1');
   });
 
-  test('nine-section 包（compact 链）：compactOutput 优先，行为不变', () => {
+  test('v1 存量包（nine-section）：compactOutput 字段被归一化读取', () => {
     const raw = JSON.stringify({
+      schemaVersion: 1,
       handoffId: 'handoff-y',
       mode: 'summarized-nine-section',
+      sourceSessionId: 'src-y',
       sourceSummary: '九段摘要全文',
       seedMessages: [],
       compactOutput: {
         sessionTitle: '标题',
         importantFiles: ['c.js'],
         importantSkills: [],
-        fileRanges: { 'c.js': [3, 4] },
+        fileRanges: { 'c.js': '3-4' },
       },
     });
     const parsed = parseHandoffContent(raw, '/fake/path.json');
-    assert.equal(parsed.sourceSummary, '九段摘要全文'); // 无 appendedSummary 时不受影响
-    assert.deepEqual(parsed.importantFiles, ['c.js']);
-    assert.deepEqual(parsed.fileRanges, { 'c.js': [3, 4] });
+    assert.equal(parsed.content.sourceSummary, '九段摘要全文');
+    assert.deepEqual(parsed.content.importantFiles, ['c.js']);
+    assert.deepEqual(parsed.content.fileRanges, { 'c.js': '3-4' });
   });
 
-  test('branch continuity 注入包无摘要与 seed 消息时仍可解析', () => {
-    const raw = JSON.stringify({
-      mode: 'branch',
-      sourceSessionId: 'source-session',
-      featureContinuity: { states: [{ featureName: 'model-selection', snapshot: { presetName: 'current-choice' } }] },
-    });
-    const parsed = parseHandoffContent(raw, '/fake/branch-continuity.json');
-    assert.equal(parsed.mode, 'branch');
-    assert.equal(parsed.sourceSessionId, 'source-session');
-    assert.deepEqual(parsed.featureContinuity.states, [
-      { featureName: 'model-selection', snapshot: { presetName: 'current-choice' } },
-    ]);
-    assert.deepEqual(parsed.seedMessages, []);
-    assert.equal(parsed.sourceSummary, '');
+  test('纯文本 payload 被拒绝（纯文本兜底已退役）', () => {
+    assert.throws(
+      () => parseHandoffContent('不是 JSON 的摘要文本', 'PROTOCLAW_HANDOFF_PAYLOAD'),
+      /解析 handoff 内容失败/,
+    );
   });
 
-  test('compactOutput 与 appendedSummary 并存时 compactOutput 优先（向后兼容）', () => {
-    const raw = JSON.stringify({
-      sourceSummary: 's',
-      compactOutput: { importantFiles: ['compact.js'] },
-      appendedSummary: { summaryText: '追加摘要', importantFiles: ['appended.js'] },
-    });
-    const parsed = parseHandoffContent(raw, '/fake/path.json');
-    assert.deepEqual(parsed.importantFiles, ['compact.js']);
-    // 摘要正文仍回退到 appendedSummary（compactOutput 不承载摘要正文）
-    assert.equal(parsed.sourceSummary, '追加摘要');
-  });
-
-  test('纯文本 payload（宽松模式）按原文收敛为 sourceSummary', () => {
-    const parsed = parseHandoffContent('不是 JSON 的摘要文本', 'PROTOCLAW_HANDOFF_PAYLOAD', { rawTextFallback: true });
-    assert.equal(parsed.sourceSummary, '不是 JSON 的摘要文本');
-    assert.deepEqual(parsed.seedMessages, []);
-  });
-
-  test('文件形态的损坏 JSON 抛错；非花括号文本按摘要收敛', () => {
+  test('文件形态的损坏 JSON 抛错', () => {
     assert.throws(() => parseHandoffContent('{broken', '/fake/path.json'), /解析 handoff 内容失败/);
-    const parsed = parseHandoffContent('手写摘要文本', '/fake/path.txt');
-    assert.equal(parsed.sourceSummary, '手写摘要文本');
   });
 
-  test('seedMessages 无效项被过滤：缺 role 或全空的消息不进 seed', () => {
-    const raw = JSON.stringify({
-      seedMessages: [
-        { role: 'user', content: '有效', turn: 1 },
-        { content: '没有 role' },
-        { role: 'assistant' }, // 无内容无工具
-        { role: 'assistant', content: '带工具', toolCalls: [{ id: 't1' }] },
-      ],
-      sourceSummary: '摘要',
-    });
-    const parsed = parseHandoffContent(raw, '/fake/path.json');
-    // 保留：user（有内容）与 assistant（带 toolCalls）；丢弃：缺 role、全空
-    assert.equal(parsed.seedMessages.length, 2);
-    assert.deepEqual(parsed.seedMessages.map(m => m.role), ['user', 'assistant']);
-  });
-
-  test('appendix 原样透出：摘要包的最近用户输入提醒块随包到达 runtime', () => {
-    const raw = JSON.stringify({
-      mode: 'summarized-nine-section',
-      sourceSummary: '摘要正文',
-      seedMessages: [{ role: 'system', content: '摘要正文', turn: 0 }],
-      appendix: { kind: 'recent-user-input', content: '用户最近输入原文' },
-    });
-    const parsed = parseHandoffContent(raw, '/fake/path.json');
-    assert.deepEqual(parsed.appendix, { kind: 'recent-user-input', content: '用户最近输入原文' });
-    // 骨架不受影响：仍只有一条摘要 seed
-    assert.equal(parsed.seedMessages.length, 1);
-  });
-
-  test('缺少 appendix 或内容为空时按无附录处理', () => {
-    const withoutAppendix = parseHandoffContent(JSON.stringify({ sourceSummary: '摘要' }), '/fake/path.json');
-    assert.equal(withoutAppendix.appendix, null);
-    const emptyAppendix = parseHandoffContent(JSON.stringify({
-      sourceSummary: '摘要',
-      appendix: { kind: 'recent-user-input', content: '   ' },
+  test('附录缺失时按无附录处理', () => {
+    const without = parseHandoffContent(JSON.stringify({
+      schemaVersion: 2,
+      content: { seedMessages: [] },
+      states: [],
+      identity: {},
     }), '/fake/path.json');
-    assert.equal(emptyAppendix.appendix, null);
+    assert.equal(without.content.appendix, undefined);
+  });
+
+  test('normalizeHandoffPackage 拒绝非对象输入', () => {
+    assert.throws(() => normalizeHandoffPackage(null), /must be a JSON object/);
+    assert.throws(() => normalizeHandoffPackage([]), /must be a JSON object/);
   });
 });

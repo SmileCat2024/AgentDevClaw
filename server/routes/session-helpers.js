@@ -24,6 +24,7 @@ import { removeOpenSession } from '../shared/open-sessions-tracker.js';
 import { createSessionHandoffHelpers } from './session-handoff-helpers.js';
 import { recordSidebarDiagnosticEvent } from '../shared/sidebar-diagnostics.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { normalizeHandoffPackage } from '../shared/handoff-payload.js';
 import { resolveNewSessionAgent } from '../shared/workspace-agents.js';
 import { supportsSessionRuntimeMode } from '../shared/coder-runtime-policy.js';
 import { getPhProject, getPhSessionGateInfo, resolvePhProjectDirectory } from './ph-projects.js';
@@ -182,8 +183,8 @@ async function findSessionSummary(agentId, sessionId) {
       if (!file.startsWith('handoff-') || !file.endsWith('.json')) continue;
       try {
         const raw = await fs.readFile(path.join(handoffsDir, file), 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed.sourceSessionId === sessionId && !parsed.stats?.synthetic) {
+        const parsed = normalizeHandoffPackage(JSON.parse(raw));
+        if (parsed.identity?.sourceSessionId === sessionId && !parsed.bookkeeping?.stats?.synthetic) {
           return parsed;
         }
       } catch {}
@@ -200,8 +201,8 @@ async function findSessionSummaryPath(agentId, sessionId) {
       if (!file.startsWith('handoff-') || !file.endsWith('.json')) continue;
       try {
         const raw = await fs.readFile(path.join(handoffsDir, file), 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed.sourceSessionId === sessionId && !parsed.stats?.synthetic) {
+        const parsed = normalizeHandoffPackage(JSON.parse(raw));
+        if (parsed.identity?.sourceSessionId === sessionId && !parsed.bookkeeping?.stats?.synthetic) {
           return path.join(handoffsDir, file);
         }
       } catch {}

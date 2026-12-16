@@ -12,8 +12,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Agent, CoreLifecycle, HandoffSeedFeature } from '@agentdevjs/core';
-import { prepareContinuityImportStates } from '../server/context-continuity/feature-continuity.js';
+import { Agent, CONTINUITY_PACKAGE_SCHEMA_VERSION, CoreLifecycle, HandoffSeedFeature } from '@agentdevjs/core';
+import { buildHandoffSeedConfig } from '../server/shared/handoff-payload.js';
+// 模块副作用：向框架协议注册表登记 Claw 的 todo protocol adapter
+import '../server/context-continuity/feature-continuity.js';
 import { AgentDevFeature } from '../local-features/dist/agent-dev/src/index.js';
 
 const PROBE_PROTOCOL = 'claw.adr-0074-probe.v1';
@@ -21,6 +23,19 @@ const TODO_PROTOCOL = 'claw.todo-continuity.v1';
 
 function makeLLM() {
   return { modelName: 'stub', async chat() { return { content: 'ok' }; } };
+}
+
+function makePackage({ packageId, sourceSessionId, mode, seedMessages = [] }) {
+  return {
+    schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+    content: { seedMessages },
+    states: [],
+    identity: {
+      ...(packageId ? { packageId } : {}),
+      ...(sourceSessionId ? { sourceSessionId } : {}),
+      ...(mode ? { mode } : {}),
+    },
+  };
 }
 
 function contents(context) {
@@ -90,23 +105,16 @@ describe('ADR-0074 Claw 侧构造序列回归', () => {
     const events = [];
     const feature = new BaseProbeFeature(events);
     const agent = makeProbeAgent(feature);
-    agent.use(new HandoffSeedFeature({
-      handoff: {
-        packageId: 'pkg-order',
-        sourceSessionId: 'source-order',
-        mode: 'trim-transcript-with-summary',
-        seedMessages: [{ role: 'user', content: 'SEED_PAYLOAD', turn: 2 }],
-      },
-    }));
-
-    const prepared = prepareContinuityImportStates(agent, {
-      states: [{ featureName: 'base-probe', protocol: PROBE_PROTOCOL, state: { marker: 'from-source' } }],
-    }, { sourceSessionId: 'source-order' });
-    assert.equal(prepared.length, 1);
+    agent.use(new HandoffSeedFeature(buildHandoffSeedConfig(makePackage({
+      packageId: 'pkg-order',
+      sourceSessionId: 'source-order',
+      mode: 'trim-transcript-with-summary',
+      seedMessages: [{ role: 'user', content: 'SEED_PAYLOAD', turn: 2 }],
+    }))));
 
     await agent.constructContext({
       continuity: {
-        states: prepared,
+        states: [{ featureName: 'base-probe', protocol: PROBE_PROTOCOL, state: { marker: 'from-source' } }],
         sourceSessionId: 'source-order',
         mode: 'trim-transcript-with-summary',
       },
@@ -164,13 +172,10 @@ describe('ADR-0074 Claw 侧构造序列回归', () => {
     const branchAgent = makeProbeAgent(branchFeature);
     await branchAgent.restoreSessionSnapshot(snapshot);
 
-    const prepared = prepareContinuityImportStates(branchAgent, {
-      states: [{ featureName: 'base-probe', protocol: PROBE_PROTOCOL, state: { marker: 'branch-live' } }],
-    }, { sourceSessionId: 'branch-source' });
     await branchAgent.constructContext({
       continuity: {
         kind: 'branch-import',
-        states: prepared,
+        states: [{ featureName: 'base-probe', protocol: PROBE_PROTOCOL, state: { marker: 'branch-live' } }],
         sourceSessionId: 'branch-source',
         mode: 'branch',
       },
@@ -190,12 +195,10 @@ describe('ADR-0074 Claw 侧构造序列回归', () => {
   it('回退：基座不重建、内容不重复不丢失', async () => {
     const feature = new BaseProbeFeature();
     const agent = makeProbeAgent(feature);
-    agent.use(new HandoffSeedFeature({
-      handoff: {
-        packageId: 'pkg-rollback',
-        seedMessages: [{ role: 'user', content: 'SEED_ROLLBACK' }],
-      },
-    }));
+    agent.use(new HandoffSeedFeature(buildHandoffSeedConfig(makePackage({
+      packageId: 'pkg-rollback',
+      seedMessages: [{ role: 'user', content: 'SEED_ROLLBACK' }],
+    }))));
 
     await agent.constructContext();
     await agent.onCall('first');
@@ -228,19 +231,15 @@ describe('ADR-0074 Claw 侧构造序列回归', () => {
     const agent = new Agent({ name: 'todo-probe', maxTurns: 1, llm: makeLLM() });
     agent.use(todoFeature);
 
-    const prepared = prepareContinuityImportStates(agent, {
-      states: [{
-        featureName: 'todo',
-        protocol: TODO_PROTOCOL,
-        state: { tasks: [{ id: '1', subject: 'carry me', status: 'in_progress' }], counter: 1 },
-      }],
-    }, { sourceSessionId: 'session-source' });
-    assert.equal(prepared.length, 1);
-    assert.equal(prepared[0].state.metadata.importedBy, 'claw-continuity');
-    assert.equal(prepared[0].state.metadata.sourceSessionId, 'session-source');
-
     await agent.constructContext({
-      continuity: { states: prepared, sourceSessionId: 'session-source' },
+      continuity: {
+        states: [{
+          featureName: 'todo',
+          protocol: TODO_PROTOCOL,
+          state: { tasks: [{ id: '1', subject: 'carry me', status: 'in_progress' }], counter: 1 },
+        }],
+        sourceSessionId: 'session-source',
+      },
     });
     assert.equal(restored.tasks[0].subject, 'carry me');
     assert.equal(restored.metadata.importedBy, 'claw-continuity');

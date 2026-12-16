@@ -30,7 +30,6 @@ const { createSessionHelpers } = await import('../server/routes/session-helpers.
 const { setupSessionRoutes } = await import('../server/routes/session.js');
 const { readWorkspaceState, writeWorkspaceState } = await import('../server/routes/workspace.js');
 const { readSessionIndex } = await import('../server/shared/session-access.js');
-const { HANDOFF_SCHEMA_VERSION } = await import('@agentdevjs/core');
 
 const AGENT_ID = 'programming-helper';
 
@@ -198,14 +197,16 @@ function writeHandoff(sourceSessionId, sourceTitle) {
   mkdirSync(dir, { recursive: true });
   const handoffId = `handoff-${sourceSessionId}`;
   writeFileSync(join(dir, `${handoffId}.json`), JSON.stringify({
-    schemaVersion: HANDOFF_SCHEMA_VERSION,
-    handoffId,
-    createdAt: new Date().toISOString(),
-    sourceAgentId: AGENT_ID,
-    sourceSessionId,
-    mode: 'trim-transcript',
-    sourceRecord: { title: sourceTitle, sessionType: 'main' },
-    stats: { synthetic: true },
+    schemaVersion: 2,
+    content: { seedMessages: [] },
+    states: [],
+    identity: { packageId: handoffId, sourceSessionId, mode: 'trim-transcript' },
+    bookkeeping: {
+      createdAt: new Date().toISOString(),
+      sourceAgentId: AGENT_ID,
+      sourceRecord: { title: sourceTitle, sessionType: 'main' },
+      stats: { synthetic: true },
+    },
   }), 'utf8');
   return join(dir, `${handoffId}.json`);
 }

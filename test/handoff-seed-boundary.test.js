@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fsp } from 'node:fs';
 
+import { CONTINUITY_PACKAGE_SCHEMA_VERSION } from '@agentdevjs/core';
 import {
   exportHistoryOnlyHandoffPackage,
   writeTrimWithSummaryHandoffPackage,
@@ -69,21 +70,25 @@ describe('writeTrimWithSummaryHandoffPackage seedBoundary passthrough', () => {
       sessionPath,
       sessionSnapshot: { runtime: { context: { messages: [] }, featureStates: [] } },
       seed: {
-        seedMessages,
-        meta: {
+        schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+        content: {
+          seedMessages,
+          seedBoundary: {
+            seedMessageCount: 8,
+            appendedInjection: [{ kind: 'summary', messageIndex: 7 }],
+          },
+        },
+        states: [],
+        identity: { mode: 'trim-transcript-with-summary' },
+        bookkeeping: {
           compilerVersion: 'trim-transcript-with-summary-v1',
           seedKind: 'message-replay',
-          mode: 'trim-transcript-with-summary',
           trimPolicy: {},
           trimStats: {},
         },
-        seedBoundary: {
-          seedMessageCount: 8,
-          appendedInjection: [{ kind: 'summary', messageIndex: 7 }],
-        },
       },
     });
-    assert.deepEqual(handoff.seedBoundary, {
+    assert.deepEqual(handoff.content.seedBoundary, {
       seedMessageCount: 8,
       appendedInjection: [{ kind: 'summary', messageIndex: 7 }],
     });
@@ -98,13 +103,15 @@ describe('writeTrimWithSummaryHandoffPackage seedBoundary passthrough', () => {
       sessionPath,
       sessionSnapshot: { runtime: { context: { messages: [] }, featureStates: [] } },
       seed: {
-        seedMessages: conversationMessages(6),
-        meta: { mode: 'trim-transcript-with-summary' },
-        // 无 seedBoundary（marker 双落盘之前的框架产物形态）
+        schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+        content: { seedMessages: conversationMessages(6) },
+        states: [],
+        identity: { mode: 'trim-transcript-with-summary' },
+        // 无 seedBoundary：形状校验按缺失处理，不捏造边界
       },
     });
-    assert.equal('seedBoundary' in handoff, false);
-    assert.equal(handoff.schemaVersion, 1);
+    assert.equal('seedBoundary' in handoff.content, false);
+    assert.equal(handoff.schemaVersion, CONTINUITY_PACKAGE_SCHEMA_VERSION);
   });
 });
 
@@ -117,14 +124,14 @@ describe('exportHistoryOnlyHandoffPackage self-consistent declaration', () => {
       sessionId: 'sess-c',
       sessionPath,
     });
-    assert.ok(handoff.seedMessages.length > 0, 'trim policy should retain messages');
-    assert.deepEqual(handoff.seedBoundary, {
-      seedMessageCount: handoff.seedMessages.length,
-      appendedInjection: [{ kind: 'trim-notice', messageIndex: handoff.seedMessages.length - 1 }],
+    assert.ok(handoff.content.seedMessages.length > 0, 'trim policy should retain messages');
+    assert.deepEqual(handoff.content.seedBoundary, {
+      seedMessageCount: handoff.content.seedMessages.length,
+      appendedInjection: [{ kind: 'trim-notice', messageIndex: handoff.content.seedMessages.length - 1 }],
     });
     // 尾部注入项确实是注解消息（system）
-    const [injection] = handoff.seedBoundary.appendedInjection;
-    assert.equal(handoff.seedMessages[injection.messageIndex].role, 'system');
+    const [injection] = handoff.content.seedBoundary.appendedInjection;
+    assert.equal(handoff.content.seedMessages[injection.messageIndex].role, 'system');
   });
 });
 
@@ -143,8 +150,8 @@ describe('legacy package compatibility & shape normalization', () => {
     }), 'utf8');
 
     const { handoff } = await readHandoffPackage({ userDataRoot: base, agentId: 'programming-helper', handoffId });
-    assert.equal(handoff.handoffId, handoffId);
-    assert.equal('seedBoundary' in handoff, false);
+    assert.equal(handoff.identity.packageId, handoffId);
+    assert.equal('seedBoundary' in handoff.content, false);
   });
 
   test('normalizeSeedBoundary rejects malformed shapes as missing', () => {

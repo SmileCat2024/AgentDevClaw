@@ -44,7 +44,7 @@ import { resolveAgentRuntimePlan } from '../server/feature-runtime/resolver.js';
 import { provisionRuntimeEnvironment } from '../server/feature-runtime/provisioner.js';
 import { mountResolvedFeatures } from '../server/feature-runtime/loader.js';
 import { getRegisteredAgent } from '../server/feature-runtime/agent-registry.js';
-import { prepareContinuityImportStates } from '../server/context-continuity/feature-continuity.js';
+import { buildHandoffSeedConfig } from '../server/shared/handoff-payload.js';
 import { SUMMARY_TUNE_MAX_TOKENS, SUMMARY_TUNED_IDLE_MS } from '../server/context-continuity/inprocess-summary.js';
 import { executePlainCallWithRotation, newPlainSessionId } from './plain-agent-rotation.js';
 import { mountPlainAgentBase } from './plain-agent-base.js';
@@ -394,9 +394,9 @@ async function main() {
 
     // 接力 successor：handoff seed 由框架构造步骤安放，continuity feature 状态
     // 在框架构造序列中先于基座导入。
-    if (handoff && (handoff.seedMessages?.length || handoff.sourceSummary)) {
-      agent.use(new HandoffSeedFeature({ handoff }));
-      console.error(`[PlainAgent] ✓ 已挂载 handoff seed (source=${handoff.sourceSessionId})`);
+    if (handoff && (handoff.content?.seedMessages?.length || handoff.content?.sourceSummary)) {
+      agent.use(new HandoffSeedFeature(buildHandoffSeedConfig(handoff)));
+      console.error(`[PlainAgent] ✓ 已挂载 handoff seed (source=${handoff.identity?.sourceSessionId})`);
     }
 
     // 连接 ViewerWorker（被监视；失败降级为 headless 继续）
@@ -419,26 +419,21 @@ async function main() {
       } catch {
         console.error(`[PlainAgent] 会话 ${sessionId} 不存在，将新建`);
       }
-    } else if (handoff?.featureContinuity?.states?.length) {
+    } else if (handoff?.states?.length) {
       // 与 prebuilt runtime 的 handoff 接线一致：状态导入与基座/种子在同一
-      // 构造事务内由框架排序（状态导入先于基座）；protocol adapter 在交给
-      // 框架前由 prepareContinuityImportStates 规范化。
+      // 构造事务内由框架排序（状态导入先于基座）；descriptor 校验与 protocol
+      // adapter 由框架按注册表执行（continuity 协议层已下沉框架）。
       try {
-        const sourceSessionId = handoff.sourceSessionId;
-        const preparedStates = prepareContinuityImportStates(agent, handoff.featureContinuity, {
-          sourceSessionId,
+        const sourceSessionId = handoff.identity?.sourceSessionId;
+        await agent.constructContext({
+          continuity: {
+            states: handoff.states,
+            ...(sourceSessionId ? { sourceSessionId } : {}),
+            ...(handoff.identity?.mode ? { mode: handoff.identity.mode } : {}),
+          },
         });
-        if (preparedStates.length > 0) {
-          await agent.constructContext({
-            continuity: {
-              states: preparedStates,
-              ...(sourceSessionId ? { sourceSessionId } : {}),
-              ...(handoff.mode ? { mode: handoff.mode } : {}),
-            },
-          });
-          await agent.saveSession(roundSessionId, sessionStore);
-          console.error(`[PlainAgent] ✓ 已导入 continuity feature state: ${preparedStates.map((state) => state.featureName).join(', ')}`);
-        }
+        await agent.saveSession(roundSessionId, sessionStore);
+        console.error(`[PlainAgent] ✓ 已导入 continuity feature state: ${handoff.states.map((state) => state.featureName).join(', ')}`);
       } catch (err) {
         console.warn(`[PlainAgent] continuity feature state 导入失败: ${err instanceof Error ? err.message : String(err)}`);
       }

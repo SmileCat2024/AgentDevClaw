@@ -199,12 +199,17 @@ async function writeCorpus(root) {
     sessionsByAgent,
     handoffs: {
       'h-1': {
-        seedKind: 'trim+seed',
-        seedMessages: [
-          { role: 'user', turn: 1, content: 'seed line needle' },
-          { role: 'assistant', turn: 1, content: 'seed answer needle' },
-        ],
-        seedBoundary: { seedMessageCount: 2, appendedInjection: [] },
+        schemaVersion: 2,
+        content: {
+          seedMessages: [
+            { role: 'user', turn: 1, content: 'seed line needle' },
+            { role: 'assistant', turn: 1, content: 'seed answer needle' },
+          ],
+          seedBoundary: { seedMessageCount: 2, appendedInjection: [] },
+        },
+        states: [],
+        identity: {},
+        bookkeeping: { seedKind: 'trim+seed' },
       },
     },
     agentIds: ['a', 'b'],

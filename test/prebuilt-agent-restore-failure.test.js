@@ -170,10 +170,10 @@ function handoffPathFor(name) {
 function writeContinuityHandoff(name, marker) {
   const path = handoffPathFor(name);
   writeFileSync(path, JSON.stringify({
-    sourceSessionId: 'shared-good',
-    featureContinuity: {
-      states: [{ featureName: PROBE_FEATURE_NAME, protocol: PROBE_PROTOCOL, state: { marker } }],
-    },
+    schemaVersion: 2,
+    content: { seedMessages: [] },
+    states: [{ featureName: PROBE_FEATURE_NAME, protocol: PROBE_PROTOCOL, state: { marker } }],
+    identity: { sourceSessionId: 'shared-good', mode: 'trim-transcript' },
   }), 'utf8');
   return path;
 }

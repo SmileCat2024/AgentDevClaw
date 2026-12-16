@@ -29,6 +29,7 @@ import {
   getPrebuiltSessionFilePath, normalizeSessionMetadata,
 } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { normalizeHandoffPackage } from '../shared/handoff-payload.js';
 import { recordSidebarDiagnosticEvent } from '../shared/sidebar-diagnostics.js';
 import { resolveSessionModelInfo } from './model-config.js';
 import {
@@ -63,13 +64,15 @@ async function buildSessionSummaryMap(agentId) {
       if (!file.startsWith('handoff-') || !file.endsWith('.json')) continue;
       try {
         const raw = await fs.readFile(path.join(handoffsDir, file), 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed.sourceSessionId && !parsed.stats?.synthetic) {
-          const existing = map.get(parsed.sourceSessionId);
-          const thisCreatedAt = parsed.createdAt || '';
+        const parsed = normalizeHandoffPackage(JSON.parse(raw));
+        const sourceSessionId = parsed.identity?.sourceSessionId;
+        const bookkeeping = parsed.bookkeeping && typeof parsed.bookkeeping === 'object' ? parsed.bookkeeping : {};
+        if (sourceSessionId && !bookkeeping.stats?.synthetic) {
+          const existing = map.get(sourceSessionId);
+          const thisCreatedAt = bookkeeping.createdAt || '';
           if (!existing || thisCreatedAt > (existing.createdAt || '')) {
-            map.set(parsed.sourceSessionId, {
-              sessionTitle: cleanSessionText(parsed.compactOutput?.sessionTitle),
+            map.set(sourceSessionId, {
+              sessionTitle: cleanSessionText(bookkeeping.sessionTitle),
               createdAt: thisCreatedAt,
             });
           }

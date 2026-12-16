@@ -32,12 +32,18 @@ import { createSessionHandoffHelpers } from '../server/routes/session-handoff-he
 function makeHandoffFile(root, { sessionType = 'coder', mode = 'trim-transcript' }) {
   const handoff = {
     schemaVersion: HANDOFF_SCHEMA_VERSION,
-    handoffId: 'hh-t007-1',
-    sourceAgentId: 'programming-helper',
-    sourceSessionId: 'src-sess-1',
-    sourceRecord: { title: '修复登录', goal: 'G', sessionType },
-    mode,
-    createdAt: '2026-08-26T00:00:00.000Z',
+    content: { seedMessages: [] },
+    states: [],
+    identity: {
+      packageId: 'hh-t007-1',
+      sourceSessionId: 'src-sess-1',
+      mode,
+    },
+    bookkeeping: {
+      sourceAgentId: 'programming-helper',
+      sourceRecord: { title: '修复登录', goal: 'G', sessionType },
+      createdAt: '2026-08-26T00:00:00.000Z',
+    },
   };
   const handoffPath = path.join(root, 'handoff.json');
   writeFileSync(handoffPath, JSON.stringify(handoff), 'utf8');
@@ -111,12 +117,18 @@ describe('T007 S1/S2: successor Session 继承 coder 身份（会话侧）', () 
       // 来源 Session 回读决定——绝不在此处猜测成 coder 或 main。
       const handoff = {
         schemaVersion: HANDOFF_SCHEMA_VERSION,
-        handoffId: 'hh-t007-legacy',
-        sourceAgentId: 'programming-helper',
-        sourceSessionId: 'src-sess-1',
-        sourceRecord: { title: '旧会话' },
-        mode: 'trim-transcript',
-        createdAt: '2026-01-01T00:00:00.000Z',
+        content: { seedMessages: [] },
+        states: [],
+        identity: {
+          packageId: 'hh-t007-legacy',
+          sourceSessionId: 'src-sess-1',
+          mode: 'trim-transcript',
+        },
+        bookkeeping: {
+          sourceAgentId: 'programming-helper',
+          sourceRecord: { title: '旧会话' },
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
       };
       const handoffPath = path.join(root, 'handoff.json');
       writeFileSync(handoffPath, JSON.stringify(handoff), 'utf8');

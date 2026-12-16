@@ -178,8 +178,13 @@ describe('2.2 落盘形态读取方等价性', () => {
         sessionPath,
         policy: {},
       });
-      // 剥离每次调用必然不同的字段后比较
-      const { handoffId: _h, createdAt: _c, sourceSessionPath: _p, ...rest } = handoff;
+      // 剥离每次调用必然不同的字段后比较（identity.packageId / bookkeeping.createdAt / sourceSessionPath）
+      const rest = JSON.parse(JSON.stringify(handoff));
+      if (rest.identity) delete rest.identity.packageId;
+      if (rest.bookkeeping) {
+        delete rest.bookkeeping.createdAt;
+        delete rest.bookkeeping.sourceSessionPath;
+      }
       return rest;
     };
     const fromNew = await run(v22Path);
@@ -199,8 +204,8 @@ describe('2.2 落盘形态读取方等价性', () => {
     };
     assert.deepEqual(stripClocks(fromNew), stripClocks(fromOld));
     // 时间投影走通：trim 统计结构一致（消息数、保留数）
-    assert.deepEqual(fromNew.stats, fromOld.stats);
-    assert.equal(fromNew.stats.originalMessageCount, 3);
+    assert.deepEqual(fromNew.bookkeeping.stats, fromOld.bookkeeping.stats);
+    assert.equal(fromNew.bookkeeping.stats.originalMessageCount, 3);
   });
 
   it('inprocess-summary 消息提取：2.2 解码产物与 2.1 原文一致（含 reasoning）', async () => {

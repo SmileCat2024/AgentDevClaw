@@ -72,7 +72,7 @@ import { getContextHandoffFilePath } from '../context-continuity/handoff-package
 import { withSessionOperation } from '../shared/session-operation.js';
 import { readWorkspaceResourcePolicies } from './workspace-settings.js';
 import { readSessionSnapshotFile, decodeSessionSnapshotRaw } from '../shared/session-file-reader.js';
-import { FileSessionStore } from '@agentdevjs/core';
+import { CONTINUITY_PACKAGE_SCHEMA_VERSION, FileSessionStore } from '@agentdevjs/core';
 import { getThreadIntegration, isSuccessionGateFailure } from '../thread-control/thread-integration.js';
 import { getThreadControl } from '../thread-control/thread-controller.js';
 import { createManualHandoffOperations } from '../thread-control/manual-handoff-operations.js';
@@ -976,9 +976,13 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
     if (hasFeatureContinuity(branchContinuity)) {
       branchHandoffPath = getContextHandoffFilePath(USER_DATA_ROOT, agentId, `branch-${newSessionId}`);
       await fs.writeFile(branchHandoffPath, `${JSON.stringify({
-        mode: 'branch',
-        sourceSessionId,
-        featureContinuity: branchContinuity,
+        schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+        content: { seedMessages: [] },
+        states: branchContinuity,
+        identity: {
+          sourceSessionId,
+          mode: 'branch',
+        },
       }, null, 2)}\n`, 'utf8');
     }
 
@@ -1162,13 +1166,16 @@ app.get('/protoclaw/session_summary', async (req, res, next) => {
       res.status(404).json({ error: 'No summary found for this session' });
       return;
     }
+    const handoffBookkeeping = handoff.bookkeeping && typeof handoff.bookkeeping === 'object'
+      ? handoff.bookkeeping
+      : {};
     res.json({
       sessionId,
-      summaryText: handoff.sourceSummary || handoff.summaryArtifact?.summaryText || '',
-      sessionTitle: handoff.compactOutput?.sessionTitle || '',
-      importantFiles: handoff.compactOutput?.importantFiles || [],
-      importantSkills: handoff.compactOutput?.importantSkills || [],
-      createdAt: handoff.createdAt || null,
+      summaryText: handoff.content?.sourceSummary || handoffBookkeeping.summaryArtifact?.summaryText || '',
+      sessionTitle: handoffBookkeeping.sessionTitle || '',
+      importantFiles: handoff.content?.importantFiles || [],
+      importantSkills: handoff.content?.importantSkills || [],
+      createdAt: handoffBookkeeping.createdAt || null,
     });
   } catch (error) {
     next(error);
@@ -1850,11 +1857,11 @@ app.post('/protoclaw/context_handoffs/compacted_resume', express.json(), async (
     // 服务端归档原会话
     let didArchive = false;
     let archiveError = '';
-    if (archiveOriginal && result?.handoff?.sourceSessionId) {
-      const archiveAgentId = preferredAgentId || result.handoff.sourceAgentId;
+    if (archiveOriginal && result?.handoff?.identity?.sourceSessionId) {
+      const archiveAgentId = preferredAgentId || result.handoff.bookkeeping?.sourceAgentId;
       if (archiveAgentId) {
         try {
-          await archivePrebuiltSession(archiveAgentId, result.handoff.sourceSessionId, true);
+          await archivePrebuiltSession(archiveAgentId, result.handoff.identity.sourceSessionId, true);
           didArchive = true;
         } catch (err) {
           archiveError = err instanceof Error ? err.message : String(err);

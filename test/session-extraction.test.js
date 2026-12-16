@@ -244,10 +244,14 @@ describe('compacted resume identity continuity', () => {
     const handoffPath = path.join(os.tmpdir(), `handoff-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
     await fs.writeFile(handoffPath, JSON.stringify({
       schemaVersion: HANDOFF_SCHEMA_VERSION,
-      sourceAgentId: 'programming-helper',
-      sourceSessionId: 'source',
-      sourceRecord: { sessionType: 'coder' },
-      stats: { synthetic: true },
+      content: { seedMessages: [] },
+      states: [],
+      identity: { sourceSessionId: 'source', mode: 'trim-transcript' },
+      bookkeeping: {
+        sourceAgentId: 'programming-helper',
+        sourceRecord: { sessionType: 'coder' },
+        stats: { synthetic: true },
+      },
     }));
     try {
       const result = await helpers.createCompactedResumeFromHandoff({

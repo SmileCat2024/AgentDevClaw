@@ -15,7 +15,6 @@ import os from 'os';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import { DebugHub, FileSessionStore, HandoffSeedFeature } from '@agentdevjs/core';
 import { setTimeout as sleep } from 'timers/promises';
-import { prepareContinuityImportStates } from '../server/context-continuity/feature-continuity.js';
 import { mountUserConfiguredFeatures } from '../server/feature-runtime/user-mount.js';
 import { resolveStartupModelLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
 import { buildCallUsageEvents, reportUsageEvent } from './usage-report.js';
@@ -75,7 +74,7 @@ function loadRuntimeHandoff() {
   if (payloadText) {
     return {
       source: HANDOFF_PAYLOAD_ENV,
-      handoff: parseHandoffContent(payloadText, HANDOFF_PAYLOAD_ENV, { rawTextFallback: true }),
+      handoff: parseHandoffContent(payloadText, HANDOFF_PAYLOAD_ENV),
     };
   }
 
@@ -1019,7 +1018,7 @@ SessionLifecycle.prototype.start = async function () {
     }
   }
 
-  if (this.runtimeHandoff?.handoff && (this.runtimeHandoff.handoff.sourceSummary || this.runtimeHandoff.handoff.seedMessages?.length)) {
+  if (this.runtimeHandoff?.handoff && (this.runtimeHandoff.handoff.content?.sourceSummary || this.runtimeHandoff.handoff.content?.seedMessages?.length)) {
     // 框架标准 handoff seed feature（原 Claw context-handoff-seed 已下沉，见 docs/tickets/008）。
     // 包的 appendix（如纯摘要档附带的用户最近输入）走框架既有 appendix 通道：
     // 以 system reminder 注入在 seed 之后，不计入 seed 账目、不占 turn 编号空间。
@@ -1167,28 +1166,20 @@ SessionLifecycle.prototype.start = async function () {
     // 原条件（仅未 loadSession 时导入，避免覆盖已恢复快照中的会话自有状态）。
     // restoreFailed 时不导入：导入成功后的显式 saveSession 同样会覆盖原快照。
     const handoff = this.runtimeHandoff?.handoff;
-    const handoffMode = handoff?.mode;
+    const handoffIdentity = handoff?.identity && typeof handoff.identity === 'object' ? handoff.identity : {};
+    const handoffStates = Array.isArray(handoff?.states) ? handoff.states : [];
+    const handoffMode = handoffIdentity.mode;
     const shouldImportContinuity = !this.restoreFailed
-      && handoff?.featureContinuity
+      && handoffStates.length > 0
       && (!sessionLoaded || handoffMode === 'branch');
 
     // 新会话（含接续）：框架持有构造顺序（系统提示词 → 状态导入 → 基座 → 种子），
     // 构造完成后落盘一次。接续的状态导入与基座在同一构造事务内，保证导入先于基座。
     if (!this.restoreFailed && !sessionLoaded) {
-      const sourceSessionId = handoff?.sourceSessionId;
-      const preparedStates = shouldImportContinuity
-        ? prepareContinuityImportStates(this.agent, handoff.featureContinuity, {
-            sourceSessionId,
-            origin: {
-              kind: 'continuity-import',
-              ...(sourceSessionId ? { sourceSessionId } : {}),
-              ...(handoffMode ? { mode: handoffMode } : {}),
-            },
-          })
-        : [];
+      const sourceSessionId = handoffIdentity.sourceSessionId;
       const continuity = shouldImportContinuity
         ? {
-            states: preparedStates,
+            states: handoffStates,
             ...(sourceSessionId ? { sourceSessionId } : {}),
             ...(handoffMode ? { mode: handoffMode } : {}),
           }
@@ -1214,8 +1205,8 @@ SessionLifecycle.prototype.start = async function () {
         try {
           await this.agent.saveSession(this.sessionId, sessionStore);
           console.log('[ProtoClaw Runtime] ✓ 新会话 context 已构造并落盘');
-          if (preparedStates.length > 0) {
-            console.log(`[ProtoClaw Runtime] ✓ 已导入 continuity feature state (continuity-import): ${preparedStates.map((state) => state.featureName).join(', ')}`);
+          if (handoffStates.length > 0) {
+            console.log(`[ProtoClaw Runtime] ✓ 已导入 continuity feature state (continuity-import): ${handoffStates.map((state) => state.featureName).join(', ')}`);
             // branch 注入文件一次性消费（正确性要求，非清理美化）：不删除的话，
             // 分支会话重启会再次按 branch-import 导入，把分支自己的当前选择
             // 覆盖回创建时刻的源值。接续 handoff 文件保持既有生命周期，不在此删。
@@ -1238,39 +1229,28 @@ SessionLifecycle.prototype.start = async function () {
       // 分支是快照恢复 + 状态导入（branch-import），不重建基座。
       if (sessionLoaded) {
         try {
-          const sourceSessionId = handoff.sourceSessionId;
-          const origin = {
-            kind: 'branch-import',
-            ...(sourceSessionId ? { sourceSessionId } : {}),
-            // handoff 形态透传：feature 的 restoreState 按 turn 编号空间是否
-            // 连续区分恢复语义（trim 系/branch live；summary 系降级前身标注，
-            // 见 conversation-annotations）。
-            ...(handoffMode ? { mode: handoffMode } : {}),
-          };
-          const preparedStates = prepareContinuityImportStates(this.agent, handoff.featureContinuity, {
-            sourceSessionId,
-            origin,
-          });
+          const sourceSessionId = handoffIdentity.sourceSessionId;
           await this.agent.constructContext({
             continuity: {
               kind: 'branch-import',
-              states: preparedStates,
+              states: handoffStates,
               ...(sourceSessionId ? { sourceSessionId } : {}),
+              // handoff 形态透传：feature 的 restoreState 按 turn 编号空间是否
+              // 连续区分恢复语义（trim 系/branch live；summary 系降级前身标注，
+              // 见 conversation-annotations）。
               ...(handoffMode ? { mode: handoffMode } : {}),
             },
           });
-          if (preparedStates.length > 0) {
-            await this.agent.saveSession(this.sessionId, sessionStore);
-            console.log(`[ProtoClaw Runtime] ✓ 已导入 continuity feature state (branch-import): ${preparedStates.map((state) => state.featureName).join(', ')}`);
-            // branch 注入文件一次性消费（正确性要求，非清理美化）：不删除的话，
-            // 分支会话重启会再次按 branch-import 导入，把分支自己的当前选择
-            // 覆盖回创建时刻的源值。接续 handoff 文件保持既有生命周期，不在此删。
-            if (handoffMode === 'branch' && this.runtimeHandoff.source) {
-              try {
-                rmSync(this.runtimeHandoff.source, { force: true });
-              } catch (error) {
-                console.warn('[ProtoClaw Runtime] branch 注入文件删除失败:', error instanceof Error ? error.message : String(error));
-              }
+          await this.agent.saveSession(this.sessionId, sessionStore);
+          console.log(`[ProtoClaw Runtime] ✓ 已导入 continuity feature state (branch-import): ${handoffStates.map((state) => state.featureName).join(', ')}`);
+          // branch 注入文件一次性消费（正确性要求，非清理美化）：不删除的话，
+          // 分支会话重启会再次按 branch-import 导入，把分支自己的当前选择
+          // 覆盖回创建时刻的源值。接续 handoff 文件保持既有生命周期，不在此删。
+          if (handoffMode === 'branch' && this.runtimeHandoff.source) {
+            try {
+              rmSync(this.runtimeHandoff.source, { force: true });
+            } catch (error) {
+              console.warn('[ProtoClaw Runtime] branch 注入文件删除失败:', error instanceof Error ? error.message : String(error));
             }
           }
         } catch (error) {

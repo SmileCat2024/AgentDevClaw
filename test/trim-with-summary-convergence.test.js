@@ -57,35 +57,34 @@ describe('runTrimTranscriptWithSummary', () => {
       role: 'system', source: 'skill', tag: { kind: 'skill-activation', skill: 'slash-only' }, content: 'SLASH-DOC',
     });
     const seed = await runWith(snapshot, { policy: { keepRecentSkillInvokes: 1 } });
-    assert.deepEqual(seed.importantSkills, ['slash-only']);
-    assert.deepEqual(seed.meta.appendedSummary.importantSkills, ['slash-only']);
-    assert.ok(seed.seedMessages.some(m => m.content === 'SLASH-DOC' && m.tag.skill === 'slash-only'));
+    assert.deepEqual(seed.content.importantSkills, ['slash-only']);
+    assert.ok(seed.content.seedMessages.some(m => m.content === 'SLASH-DOC' && m.tag.skill === 'slash-only'));
   });
   it('produces a SuccessorSeed with framework combination semantics', async () => {
     const seed = await runWith(buildSnapshot());
 
-    assert.equal(seed.meta.mode, 'trim-transcript-with-summary');
-    assert.equal(seed.meta.summaryText, 'MOCK_TRIM_APPENDED_SUMMARY');
-    assert.equal(seed.meta.compilerVersion, 'trim-transcript-v1');
+    assert.equal(seed.identity.mode, 'trim-transcript-with-summary');
+    assert.equal(seed.content.sourceSummary, 'MOCK_TRIM_APPENDED_SUMMARY');
+    assert.equal(seed.bookkeeping.compilerVersion, 'trim-transcript-v1');
 
     // 摘要 seed 消息追加在 seedMessages 末尾
-    const last = seed.seedMessages[seed.seedMessages.length - 1];
+    const last = seed.content.seedMessages[seed.content.seedMessages.length - 1];
     assert.equal(last.role, 'system');
     assert.ok(last.content.includes('MOCK_TRIM_APPENDED_SUMMARY'));
 
     // trim 裁剪语义保留：无裸 tool 消息，折叠 note 存在
-    assert.ok(seed.seedMessages.every((m) => m.role !== 'tool'));
-    assert.ok(seed.seedMessages.some((m) => String(m.content || '').includes('[Folded tool activity]')));
+    assert.ok(seed.content.seedMessages.every((m) => m.role !== 'tool'));
+    assert.ok(seed.content.seedMessages.some((m) => String(m.content || '').includes('[Folded tool activity]')));
 
     // policy 由框架归一化（trimPolicy 权威）
-    assert.equal(typeof seed.meta.trimPolicy.foldedToolNoteRole, 'string');
-    assert.ok(seed.meta.trimStats);
-    assert.ok(Number.isFinite(seed.meta.trimStats.foldedToolCallCount));
+    assert.equal(typeof seed.bookkeeping.trimPolicy.foldedToolNoteRole, 'string');
+    assert.ok(seed.bookkeeping.trimStats);
+    assert.ok(Number.isFinite(seed.bookkeeping.trimStats.foldedToolCallCount));
   });
 
   it('forwards decorate-only policy keys through the framework trim policy', async () => {
     const seed = await runWith(buildSnapshot(), { policy: { preserveToolNames: ['todo'] } });
-    assert.ok(seed.meta.trimPolicy.preserveToolNames.includes('todo'));
+    assert.ok(seed.bookkeeping.trimPolicy.preserveToolNames.includes('todo'));
   });
 
   it('rejects empty message snapshots before touching the LLM', async () => {
@@ -129,7 +128,7 @@ describe('runTrimTranscriptWithSummary', () => {
     };
     const seed = await runWith(buildSnapshot(), { llm: firstCallHangs, maxAttempts: 2, timeoutMs: 20 });
 
-    assert.equal(seed.meta.summaryText, 'RETRY_SUMMARY');
+    assert.equal(seed.content.sourceSummary, 'RETRY_SUMMARY');
     assert.equal(abortedFlags.length, 2);
     assert.equal(abortedFlags[0], true, 'first attempt should be aborted by its own deadline');
     assert.equal(abortedFlags[1], false, 'second attempt should get a fresh deadline');
@@ -184,7 +183,7 @@ describe('writeTrimWithSummaryHandoffPackage', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
-  it('persists the SuccessorSeed in handoff JSON v1 shape consumed by compacted resume', async () => {
+  it('persists the ContinuityPackage content/states/identity/bookkeeping consumed by compacted resume', async () => {
     const snapshot = buildSnapshot();
     const seed = await runWith(snapshot);
     const { handoff, handoffPath } = await writeTrimWithSummaryHandoffPackage({
@@ -197,26 +196,24 @@ describe('writeTrimWithSummaryHandoffPackage', () => {
       seed,
     });
 
-    assert.equal(handoff.mode, 'trim-transcript-with-summary');
-    assert.equal(handoff.compilerVersion, 'trim-transcript-v1');
-    assert.equal(handoff.seedKind, 'message-replay');
-    assert.equal(handoff.sourceAgentId, 'agent-a-1');
-    assert.equal(handoff.sourceRecord.sessionType, 'coder');
-    assert.equal(handoff.appendedSummary.summaryText, 'MOCK_TRIM_APPENDED_SUMMARY');
-    assert.equal(handoff.appendedSummary.sessionTitle, '');
-    assert.deepEqual(handoff.appendedSummary.importantFiles, seed.importantFiles);
-    assert.deepEqual(handoff.appendedSummary.importantSkills, seed.importantSkills);
-    assert.deepEqual(handoff.appendedSummary.fileRanges, seed.fileRanges);
-    assert.deepEqual(handoff.policy, seed.meta.trimPolicy);
-    assert.deepEqual(handoff.stats, seed.meta.trimStats);
-    assert.deepEqual(handoff.seedMessages, seed.seedMessages);
-    assert.ok(handoff.sourceSummary.includes('Goal: G'));
-    assert.ok(Array.isArray(handoff.featureContinuity.states));
+    assert.equal(handoff.identity.mode, 'trim-transcript-with-summary');
+    assert.equal(handoff.bookkeeping.compilerVersion, 'trim-transcript-v1');
+    assert.equal(handoff.bookkeeping.seedKind, 'message-replay');
+    assert.equal(handoff.bookkeeping.sourceAgentId, 'agent-a-1');
+    assert.equal(handoff.bookkeeping.sourceRecord.sessionType, 'coder');
+    assert.equal(handoff.content.sourceSummary, 'MOCK_TRIM_APPENDED_SUMMARY');
+    assert.deepEqual(handoff.content.importantFiles, seed.content.importantFiles);
+    assert.deepEqual(handoff.content.importantSkills, seed.content.importantSkills);
+    assert.deepEqual(handoff.content.fileRanges, seed.content.fileRanges);
+    assert.deepEqual(handoff.bookkeeping.policy, seed.bookkeeping.trimPolicy);
+    assert.deepEqual(handoff.bookkeeping.stats, seed.bookkeeping.trimStats);
+    assert.deepEqual(handoff.content.seedMessages, seed.content.seedMessages);
+    assert.ok(Array.isArray(handoff.states));
 
     // 落盘文件可读回且 schemaVersion 一致
     const raw = JSON.parse(await fs.readFile(handoffPath, 'utf8'));
-    assert.equal(raw.handoffId, handoff.handoffId);
+    assert.equal(raw.identity.packageId, handoff.identity.packageId);
     assert.equal(raw.schemaVersion, handoff.schemaVersion);
-    assert.ok(raw.seedMessages.length > 0);
+    assert.ok(raw.content.seedMessages.length > 0);
   });
 });

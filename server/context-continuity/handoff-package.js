@@ -2,8 +2,8 @@ import path from 'path';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import {
+  CONTINUITY_PACKAGE_SCHEMA_VERSION,
   DEFAULT_EXPORT_POLICY,
-  HANDOFF_SCHEMA_VERSION,
   HANDOFF_COMPILER_VERSION,
   normalizeExportPolicy,
   buildTrimmedSeedMessages,
@@ -12,6 +12,7 @@ import {
   applyContinuityToolPolicy,
   exportFeatureContinuity,
 } from './feature-continuity.js';
+import { normalizeHandoffPackage } from '../shared/handoff-payload.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 
 // Trim 策略引擎（DEFAULT_EXPORT_POLICY / normalizeExportPolicy / buildTrimmedSeedMessages）
@@ -189,7 +190,7 @@ export async function exportHistoryOnlyHandoffPackage({
 }) {
   // 会话文件经统一助手解码展开（2.2 起落盘形态差量化），再读消息与时间投影
   const sessionSnapshot = await readSessionSnapshotFile(path.resolve(String(sessionPath || '').trim()));
-  const featureContinuity = exportFeatureContinuity(sessionSnapshot, { mode: 'trim-transcript' });
+  const states = exportFeatureContinuity(sessionSnapshot, { mode: 'trim-transcript' });
   const rawMessages = Array.isArray(sessionSnapshot?.runtime?.context?.messages)
     ? sessionSnapshot.runtime.context.messages
     : [];
@@ -215,29 +216,35 @@ export async function exportHistoryOnlyHandoffPackage({
   const sourceSummary = buildCompactOverview(sourceRecord);
 
   const handoff = {
-    schemaVersion: HANDOFF_SCHEMA_VERSION,
-    handoffId,
-    createdAt,
-    compilerVersion: HANDOFF_COMPILER_VERSION,
-    seedKind: 'message-replay',
-    mode: 'trim-transcript',
-    sourceAgentId: sanitizeFragment(agentId),
-    sourceSessionId: sanitizeFragment(sessionId),
-    sourceSessionPath: path.resolve(String(sessionPath || '').trim()),
-    sourceRecord: buildSourceRecord(sourceRecord),
-    policy,
-    stats,
-    featureContinuity,
-    sourceSummary,
-    seedMessages,
-    // seed 边界声明（ADR-0024 PR-3 marker 双落盘之协议层）：本入口的产物
-    // 在 Claw 侧本地构建，账目自洽——总量即 seedMessages.length，trim
-    // 注解是唯一追加注入项（尾部，见上方 push）。
-    seedBoundary: {
-      seedMessageCount: seedMessages.length,
-      appendedInjection: seedMessages.length > 0
-        ? [{ kind: 'trim-notice', messageIndex: seedMessages.length - 1 }]
-        : [],
+    schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+    content: {
+      seedMessages,
+      // seed 边界声明（ADR-0024 PR-3 marker 双落盘之协议层）：本入口的产物
+      // 在 Claw 侧本地构建，账目自洽——总量即 seedMessages.length，trim
+      // 注解是唯一追加注入项（尾部，见上方 push）。
+      seedBoundary: {
+        seedMessageCount: seedMessages.length,
+        appendedInjection: seedMessages.length > 0
+          ? [{ kind: 'trim-notice', messageIndex: seedMessages.length - 1 }]
+          : [],
+      },
+      sourceSummary,
+    },
+    states,
+    identity: {
+      packageId: handoffId,
+      sourceSessionId: sanitizeFragment(sessionId),
+      mode: 'trim-transcript',
+    },
+    bookkeeping: {
+      createdAt,
+      compilerVersion: HANDOFF_COMPILER_VERSION,
+      seedKind: 'message-replay',
+      sourceAgentId: sanitizeFragment(agentId),
+      sourceSessionPath: path.resolve(String(sessionPath || '').trim()),
+      sourceRecord: buildSourceRecord(sourceRecord),
+      policy,
+      stats,
     },
   };
 
@@ -252,31 +259,13 @@ export async function exportHistoryOnlyHandoffPackage({
 }
 
 /**
- * SuccessorSeed → handoff 字段提取（写侧唯一权威）。
+ * 落盘框架 trim-transcript-with-summary 组合变换的产物（ContinuityPackage）。
  *
- * 落盘写侧（writeTrimWithSummaryHandoffPackage）与 plain 进程内接力
- * （组装 HandoffSeedPayload）共用同一条回退链：appendedSummary 优先、
- * seed 顶层兜底。框架 payload 增字段只改这里，消费方不再平行手拼。
- */
-export function buildTrimWithSummarySeedFields(seed) {
-  const meta = seed?.meta ?? {};
-  const appended = meta.appendedSummary ?? {};
-  return {
-    seedMessages: Array.isArray(seed?.seedMessages) ? seed.seedMessages : [],
-    summaryText: appended.summaryText ?? meta.summaryText ?? '',
-    importantFiles: appended.importantFiles ?? seed.importantFiles ?? [],
-    importantSkills: appended.importantSkills ?? seed.importantSkills ?? [],
-    fileRanges: appended.fileRanges ?? seed.fileRanges ?? {},
-  };
-}
-
-/**
- * 落盘框架 trim-transcript-with-summary 组合变换的产物（SuccessorSeed）。
- *
- * 组合语义（裁剪 + 摘要追加）由框架 TrimTranscriptWithSummaryTransformation
- * 产出；本函数只做 Claw 落盘格式化（handoff JSON v1），字段与
- * exportHistoryOnlyHandoffPackage 保持同构，消费方（compacted resume、
- * HandoffSeedFeature）不感知差异。
+ * 组合变换（裁剪 + 摘要追加）直接产出框架规范接续包（content 已含
+ * seedMessages / seedBoundary / sourceSummary / importantFiles / importantSkills /
+ * fileRanges，states 为自声明 continuity 的 feature 状态）。本函数只做 Claw
+ * 落盘装配：补 identity（packageId、源会话 id）与宿主 bookkeeping（审计与
+ * 簿记），写入 context-handoffs 目录。
  */
 export async function writeTrimWithSummaryHandoffPackage({
   userDataRoot,
@@ -284,40 +273,38 @@ export async function writeTrimWithSummaryHandoffPackage({
   sessionId,
   sessionPath,
   sourceRecord = {},
-  sessionSnapshot,
   seed,
 }) {
-  const seedFields = buildTrimWithSummarySeedFields(seed);
-  const meta = seed?.meta ?? {};
-  // 变换产物顶层的 seedBoundary 声明（框架 TrimTranscriptWithSummary /
-  // TrimTranscript 已实现，ADR-0024 PR-3）：形状规整后透传落盘。旧框架
-  // 产物无该字段时保持缺省不写（schemaVersion 不动，旧包兼容）。
-  const seedBoundary = normalizeSeedBoundary(seed?.seedBoundary);
+  const seedBookkeeping = seed?.bookkeeping && typeof seed.bookkeeping === 'object'
+    ? seed.bookkeeping
+    : {};
+  const seedIdentity = seed?.identity && typeof seed.identity === 'object'
+    ? seed.identity
+    : {};
   const handoffId = `handoff-${Date.now()}-${randomUUID().slice(0, 8)}`;
 
   const handoff = {
-    schemaVersion: HANDOFF_SCHEMA_VERSION,
-    handoffId,
-    createdAt: new Date().toISOString(),
-    compilerVersion: meta.compilerVersion || HANDOFF_COMPILER_VERSION,
-    seedKind: meta.seedKind || 'message-replay',
-    mode: meta.mode || 'trim-transcript-with-summary',
-    sourceAgentId: sanitizeFragment(agentId),
-    sourceSessionId: sanitizeFragment(sessionId),
-    sourceSessionPath: path.resolve(String(sessionPath || '').trim()),
-    sourceRecord: buildSourceRecord(sourceRecord),
-    policy: meta.trimPolicy ?? {},
-    stats: meta.trimStats ?? {},
-    featureContinuity: exportFeatureContinuity(sessionSnapshot, { mode: 'trim-transcript' }),
-    sourceSummary: buildCompactOverview(sourceRecord),
-    seedMessages: seedFields.seedMessages,
-    ...(seedBoundary ? { seedBoundary } : {}),
-    appendedSummary: {
-      summaryText: seedFields.summaryText,
-      importantFiles: seedFields.importantFiles,
-      importantSkills: seedFields.importantSkills,
-      sessionTitle: '',
-      fileRanges: seedFields.fileRanges,
+    schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+    content: seed?.content && typeof seed.content === 'object'
+      ? seed.content
+      : { seedMessages: [] },
+    states: Array.isArray(seed?.states) ? seed.states : [],
+    identity: {
+      ...seedIdentity,
+      packageId: handoffId,
+      sourceSessionId: sanitizeFragment(sessionId),
+      mode: seedIdentity.mode || 'trim-transcript-with-summary',
+    },
+    bookkeeping: {
+      ...seedBookkeeping,
+      createdAt: new Date().toISOString(),
+      compilerVersion: seedBookkeeping.compilerVersion || HANDOFF_COMPILER_VERSION,
+      seedKind: seedBookkeeping.seedKind || 'message-replay',
+      sourceAgentId: sanitizeFragment(agentId),
+      sourceSessionPath: path.resolve(String(sessionPath || '').trim()),
+      sourceRecord: buildSourceRecord(sourceRecord),
+      policy: seedBookkeeping.trimPolicy ?? seedBookkeeping.policy ?? {},
+      stats: seedBookkeeping.trimStats ?? seedBookkeeping.stats ?? {},
     },
   };
 
@@ -335,13 +322,16 @@ export async function readHandoffPackage({ userDataRoot, agentId, handoffId, han
   const resolvedPath = handoffPath
     ? path.resolve(String(handoffPath || '').trim())
     : getContextHandoffFilePath(userDataRoot, agentId, handoffId);
-  const handoff = await readJson(resolvedPath);
-  if (handoff?.schemaVersion !== HANDOFF_SCHEMA_VERSION) {
-    const error = new Error(`Unsupported handoff schema version: ${handoff?.schemaVersion ?? 'unknown'}`);
-    error.statusCode = 400;
+  const raw = await readJson(resolvedPath);
+  let handoff;
+  try {
+    handoff = normalizeHandoffPackage(raw);
+  } catch (error) {
+    const wrapped = new Error(error instanceof Error ? error.message : String(error));
+    wrapped.statusCode = 400;
     // T002：接力材料校验失败的稳定错误 code——失败收敛按此记录阶段
-    error.code = 'handoff_invalid';
-    throw error;
+    wrapped.code = 'handoff_invalid';
+    throw wrapped;
   }
   return {
     handoff,

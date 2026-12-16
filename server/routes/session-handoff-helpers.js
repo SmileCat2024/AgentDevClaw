@@ -134,7 +134,7 @@ export function createSessionHandoffHelpers(deps) {
         sessionSnapshot,
         seed,
       });
-      const summaryChars = seed?.meta?.summaryText?.length ?? 0;
+      const summaryChars = seed?.content?.sourceSummary?.length ?? 0;
       console.log(`[trim_with_summary] combined handoff written (${summaryChars} chars summary) for session=${sessionId}`);
       await setSessionHasSummary(ownerAgentId, sessionId, true);
       return result;
@@ -175,8 +175,12 @@ export function createSessionHandoffHelpers(deps) {
       handoffPath,
     });
     trace?.mark('handoff_loaded');
-    const sourceAgentId = cleanSessionText(handoff?.sourceAgentId);
-    const sourceSessionId = cleanSessionText(handoff?.sourceSessionId);
+    const bookkeeping = handoff?.bookkeeping && typeof handoff.bookkeeping === 'object' ? handoff.bookkeeping : {};
+    const sourceRecord = bookkeeping.sourceRecord && typeof bookkeeping.sourceRecord === 'object'
+      ? bookkeeping.sourceRecord
+      : {};
+    const sourceAgentId = cleanSessionText(bookkeeping.sourceAgentId);
+    const sourceSessionId = cleanSessionText(handoff?.identity?.sourceSessionId);
 
     if (!sourceAgentId || !sourceSessionId) {
       const error = new Error('Invalid handoff package: sourceAgentId/sourceSessionId is required');
@@ -193,31 +197,31 @@ export function createSessionHandoffHelpers(deps) {
     }
 
     const agent = await requirePrebuiltAgentForRuntime(sourceAgentId);
-    if (!handoff?.stats?.synthetic) {
+    if (!bookkeeping.stats?.synthetic) {
       await requirePrebuiltSessionRecord(agent.id, sourceSessionId);
     }
 
     // 接续创建的新 Session 继承来源标题，不附加任何前缀（ADR-0041 决策 4）：
     // 接续只是更换承载内容的 Session，不代表用户换了正在处理的事项，对话名称
     // 不应因此改变。标题来源状态由 createPrebuiltSession 按来源继承。
-    const sourceTitle = cleanSessionText(handoff?.sourceRecord?.title);
+    const sourceTitle = cleanSessionText(sourceRecord?.title);
 
     const session = await createPrebuiltSession(agent.id, {
       sourceSessionId,
       // 新 handoff 自带身份；createPrebuiltSession 仍会从 sourceSessionId
       // 回读旧 handoff 对应的 Session，兼容没有该字段的历史 handoff。
-      sessionType: cleanSessionText(handoff?.sourceRecord?.sessionType) || undefined,
+      sessionType: cleanSessionText(sourceRecord?.sessionType) || undefined,
       goal: goal || undefined,
       title: sourceTitle || undefined,
       metadata: {
         resumeMode: 'compacted',
         sourceAgentId,
         sourceSessionId,
-        handoffId: cleanSessionText(handoff?.handoffId) || cleanSessionText(handoffId),
+        handoffId: cleanSessionText(handoff?.identity?.packageId) || cleanSessionText(handoffId),
         handoffPath: resolvedHandoffPath,
-        handoffCreatedAt: cleanSessionText(handoff?.createdAt),
-        handoffMode: cleanSessionText(handoff?.mode),
-        handoffSummaryKind: cleanSessionText(handoff?.summaryShape),
+        handoffCreatedAt: cleanSessionText(bookkeeping.createdAt),
+        handoffMode: cleanSessionText(handoff?.identity?.mode),
+        handoffSummaryKind: cleanSessionText(bookkeeping.summaryShape),
       },
     });
     trace?.mark('target_session_created', { targetSessionId: session.id });
@@ -279,7 +283,7 @@ export function createSessionHandoffHelpers(deps) {
     });
     trace?.mark('handoff_exported');
     const handoffPath = cleanSessionText(exportResult?.handoffPath);
-    const handoffId = cleanSessionText(exportResult?.handoff?.handoffId);
+    const handoffId = cleanSessionText(exportResult?.handoff?.identity?.packageId);
     // adaptive 档的试探定档结果（tier / ratio）随产物带给接力编排：sessionChain
     // 的 endKind 要记实际档位，审计才能区分 adaptive 究竟走了哪条路径
     // （trim-summary / summary），见 createCompactedResumeFromHandoff 的
@@ -333,7 +337,7 @@ export function createSessionHandoffHelpers(deps) {
 
     return createCompactedResumeFromHandoff({
       preferredAgentId: ownerAgentId,
-      handoffId: cleanSessionText(handoffResult?.handoff?.handoffId),
+      handoffId: cleanSessionText(handoffResult?.handoff?.identity?.packageId),
       handoffPath: cleanSessionText(handoffResult?.handoffPath),
       startRuntime,
     });

@@ -33,6 +33,7 @@ import {
 import { sanitizeSessionFragment } from '../shared/string-helpers.js';
 import { USER_DATA_ROOT } from '../shared/constants.js';
 import { getContextHandoffsRoot } from '../context-continuity/handoff-package.js';
+import { normalizeHandoffPackage } from '../shared/handoff-payload.js';
 import { getManagedRuntimeKey } from '../shared/agent-access.js';
 import { releaseRuntimeState } from '../runtime-call-envelope.js';
 import { removeOpenSession } from '../shared/open-sessions-tracker.js';
@@ -113,14 +114,14 @@ export function createThreadDeleteResources({
       const filePath = path.join(dirPath, entry.name);
       let handoff;
       try {
-        handoff = JSON.parse(await fsp.readFile(filePath, 'utf8'));
+        handoff = normalizeHandoffPackage(JSON.parse(await fsp.readFile(filePath, 'utf8')));
       } catch {
-        continue; // 不可解析的文件不属于可识别的 handoff 范围，不动
+        continue; // 不可解析 / 不符合接续包 schema 的文件不属于可识别的 handoff 范围，不动
       }
-      const sourceSession = cleanText(handoff?.sourceSessionId);
+      const sourceSession = cleanText(handoff?.identity?.sourceSessionId);
       if (sourceSession && memberSet.has(sourceSession)) {
         await fsp.rm(filePath, { force: true });
-        removed.push({ handoffId: cleanText(handoff?.handoffId) || entry.name });
+        removed.push({ handoffId: cleanText(handoff?.identity?.packageId) || entry.name });
       }
     }
     return { removed };

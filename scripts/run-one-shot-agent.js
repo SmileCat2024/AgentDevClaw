@@ -26,7 +26,7 @@ import { resolveAgentModelLLM, modelPresetResolver } from '../server/model-prese
 import { attachSessionEventOutput, emitFatalSessionError } from './headless-session-renderer.js';
 import { WORKSPACE_SESSION_AGENT_IDS, resolveUserDataDir } from '../server/shared/constants.js';
 import { registerSessionBundleAgentsFromScan, resolveSessionStoreDir } from '../server/shared/session-storage.js';
-import { parseHandoffContent } from '../server/shared/handoff-payload.js';
+import { buildHandoffSeedConfig, parseHandoffContent } from '../server/shared/handoff-payload.js';
 import { resolveWorkspaceAgent, resolveWorkspaceAgentClass, workspaceAgentDisplayName } from '../server/shared/workspace-agents.js';
 import { resolveSessionRuntimeDirectory } from '../server/shared/session-project.js';
 
@@ -53,7 +53,7 @@ function loadRuntimeHandoff() {
   if (payloadText) {
     return {
       source: HANDOFF_PAYLOAD_ENV,
-      handoff: parseHandoffContent(payloadText, HANDOFF_PAYLOAD_ENV, { rawTextFallback: true }),
+      handoff: parseHandoffContent(payloadText, HANDOFF_PAYLOAD_ENV),
     };
   }
 
@@ -239,10 +239,8 @@ async function main() {
   // 框架标准 handoff seed feature（原 Claw context-handoff-seed 已下沉，见 docs/tickets/008）
 
   // Only mount handoff seed if handoff data exists
-  if (runtimeHandoff?.handoff && (runtimeHandoff.handoff.sourceSummary || runtimeHandoff.handoff.seedMessages?.length)) {
-    agent.use(new HandoffSeedFeature({
-      handoff: runtimeHandoff.handoff,
-    }));
+  if (runtimeHandoff?.handoff && (runtimeHandoff.handoff.content?.sourceSummary || runtimeHandoff.handoff.content?.seedMessages?.length)) {
+    agent.use(new HandoffSeedFeature(buildHandoffSeedConfig(runtimeHandoff.handoff)));
     console.error(`[OneShot] 已挂载 handoff seed (${runtimeHandoff.source})`);
   }
 

@@ -220,9 +220,14 @@ describe('对账：登记（文件缺失）', () => {
     const handoffDir = join(DATA_ROOT, 'context-handoffs', AGENT);
     mkdirSync(handoffDir, { recursive: true });
     writeFileSync(join(handoffDir, 'handoff-steady.json'), JSON.stringify({
-      sourceSessionId: steadyId,
-      createdAt: '2026-01-02T00:00:00.000Z',
-      compactOutput: { sessionTitle: 'Steady compact' },
+      schemaVersion: 2,
+      content: { seedMessages: [] },
+      states: [],
+      identity: { sourceSessionId: steadyId },
+      bookkeeping: {
+        createdAt: '2026-01-02T00:00:00.000Z',
+        sessionTitle: 'Steady compact',
+      },
     }), 'utf8');
     await writeSessionIndex(AGENT, {
       revision: 17,
@@ -255,9 +260,14 @@ describe('对账：登记（文件缺失）', () => {
     const handoffDir = join(DATA_ROOT, 'context-handoffs', AGENT);
     mkdirSync(handoffDir, { recursive: true });
     writeFileSync(join(handoffDir, 'handoff-mixed.json'), JSON.stringify({
-      sourceSessionId: pendingId,
-      createdAt: '2026-01-03T00:00:00.000Z',
-      compactOutput: { sessionTitle: 'Mixed compact' },
+      schemaVersion: 2,
+      content: { seedMessages: [] },
+      states: [],
+      identity: { sourceSessionId: pendingId },
+      bookkeeping: {
+        createdAt: '2026-01-03T00:00:00.000Z',
+        sessionTitle: 'Mixed compact',
+      },
     }), 'utf8');
     // 待修记录：文件指纹过期（保存后通知丢失）→ 需要重新派生。
     await writeSessionIndex(AGENT, {

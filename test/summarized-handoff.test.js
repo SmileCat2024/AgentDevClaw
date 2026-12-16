@@ -253,9 +253,9 @@ describe('summarized-handoff pure functions', () => {
           appendixContent: '以下是用户此前在这项任务中说过的话（按时间顺序）：\n1. 先别动配置层',
         });
         const onDisk = JSON.parse(await readFile(handoffPath, 'utf8'));
-        assert.equal(onDisk.seedMessages.length, 1, 'seed skeleton stays a single summary message');
-        assert.equal(onDisk.appendix.kind, 'recent-user-input');
-        assert.ok(onDisk.appendix.content.includes('先别动配置层'));
+        assert.equal(onDisk.content.seedMessages.length, 1, 'seed skeleton stays a single summary message');
+        assert.equal(onDisk.content.appendix.kind, 'recent-user-input');
+        assert.ok(onDisk.content.appendix.content.includes('先别动配置层'));
       } finally {
         await rm(root, { recursive: true, force: true });
       }
@@ -270,7 +270,7 @@ describe('summarized-handoff pure functions', () => {
           sessionId: 'session-1',
           summaryText: '摘要正文',
         });
-        assert.equal(handoff.appendix, undefined);
+        assert.equal(handoff.content.appendix, undefined);
       } finally {
         await rm(root, { recursive: true, force: true });
       }
