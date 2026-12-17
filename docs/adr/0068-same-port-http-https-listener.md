@@ -54,17 +54,19 @@ Claw 的 Web 入口只有明文 HTTP（默认 14200）。浏览器只在安全�
 - 有效性用 `tls.createSecureContext` 校验（同时抓住「不是证书」「不是私钥」「两者不匹配」），并检查有效期：已过期、尚未生效都明确失败；30 天内过期只告警。日志只出现路径与摘要，不写密钥。
 - 失败一律**拒绝启动**，不跳过 HTTPS 继续跑明文：显式开启却静默降级，等于把「以为加密」的错误状态交付给用户。
 
-### 4. 会话 Cookie 按入口分名，两套登录态互不覆盖
+### 4. 会话 Cookie 按浏览器侧协议分名，两套登录态互不覆盖
 
 | 入口 | Cookie 名 | 属性 |
 |---|---|---|
-| 明文 HTTP（含经反向代理终止 TLS 的既有部署） | `claw_session` | `HttpOnly; SameSite=Lax; Path=/`（`Secure` 仍按既有转发头/`req.secure` 判定） |
-| 直连内置 HTTPS 入口（TLS 终止在本进程） | `__Host-claw_session` | `Secure; HttpOnly; SameSite=Lax; Path=/`（无 `Domain`） |
+| HTTP 入口（浏览器到站点这一跳是明文） | `claw_session` | `HttpOnly; SameSite=Lax; Path=/` |
+| HTTPS 入口（直连内置 TLS，或反向代理终止 TLS） | `__Host-claw_session` | `Secure; HttpOnly; SameSite=Lax; Path=/`（无 `Domain`） |
 
-- 「哪个入口」只看**实际连接**：`req.socket.encrypted`。转发头由任意客户端自带，用它决定读哪个 Cookie 等于把会话隔离交给调用方声明。
-- 两个名字各自独立：明文入口不读 HTTPS 专用会话，HTTPS 入口也不读明文会话。两边的登录、退出、过期只作用于自己那份，共用服务端会话表也不会让对方掉线。
-- 经反向代理终止 TLS 的部署继续用 `claw_session`，行为不变（本就是 HTTPS，Secure 属性来自既有 `x-forwarded-proto` 判定）。
-- 远程连接器提取远程会话时两种名字都接受：目标是直连内置 HTTPS 时拿到的是 `__Host-claw_session`，原样回带即可。
+- 「哪个入口」按**浏览器到站点这一跳的协议**判定：`X-Forwarded-Proto` 的首个值为 `https` 即 HTTPS 入口、为 `http` 即明文入口；没有该转发头时按实际连接（直连 TLS / 明文）判定。两种代理形态都要照顾：代理终止 TLS 后明文连本进程（转发头是唯一协议信息），以及代理以 TLS 连本进程而浏览器仍是明文（连接是 TLS 但浏览器是 http，发 Secure Cookie 会被浏览器拒收）。Cookie 名与 `Secure` 属性共用这一个判定，不会出现名字与属性错位。
+- 转发头由客户端自带，但这里只影响「用哪个 Cookie 名」，两个名字对应同一份会话表与同等权限，伪造转发头换不来任何额外访问能力。直连 TLS 的**同源判定**（第 5 节）仍只看实际连接事实。
+- 两个名字各自独立：HTTP 入口不读 HTTPS 专用会话，HTTPS 入口也不读明文会话。两边的登录、退出、过期只作用于自己那份，共用服务端会话表也不会让对方掉线。
+- 共用一个名字会出事：Cookie 的 `Secure` 是每个 Cookie 自身的属性，浏览器不允许明文来源用同名 Cookie 覆盖已存在的 Secure Cookie（同源判定按 scheme + host + port，Cookie 却只按 host 作用域）。同一主机同时有 HTTP 与 HTTPS 入口（含反向代理部署）时，先经 HTTPS 登录就会留下 Secure 的 `claw_session`，之后 HTTP 入口登录的 `Set-Cookie` 被浏览器丢弃，表现为反复 401、反复要求登录。
+- 反向代理终止 TLS 的部署在这条修订（2026-12-18）前使用 `claw_session`，修订后改用 `__Host-claw_session`，升级后需在 HTTPS 入口重新登录一次。
+- 远程连接器提取远程会话时两种名字都接受，原样回带即可。
 
 ### 5. 直连 HTTPS 的同源判定只看连接事实
 

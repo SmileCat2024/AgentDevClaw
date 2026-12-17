@@ -11,9 +11,9 @@ import { createClawLogger } from '../shared/claw-logger.js';
 // 为该连接的出站请求统一附加；cookie 失效（远程重启 / 过期）时自动重登录一次。
 // 未配置密码的连接直通，行为与从前完全一致。
 //
-// 目标若直连内置 HTTPS 入口，签发的是独立的 `__Host-claw_session`（见
-// server/auth.js 的会话 Cookie 说明），因此提取时两种名字都接受，用到哪个就
-// 原样回带哪个。
+// 目标的 HTTPS 入口（直连内置 HTTPS 或反向代理终止 TLS）签发的是独立的
+// `__Host-claw_session`（见 server/auth.js 的会话 Cookie 说明），因此提取时
+// 两种名字都接受，用到哪个就原样回带哪个。
 
 export const REMOTE_SESSION_COOKIE = SESSION_COOKIE_NAME;
 const ACCEPTED_SESSION_COOKIES = new Set([SESSION_COOKIE_NAME, SECURE_SESSION_COOKIE_NAME]);

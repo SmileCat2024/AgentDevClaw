@@ -923,6 +923,31 @@ describe('same-port HTTPS entry under access protection', () => {
     assert.equal(plainWrite.status, 200);
   });
 
+  it('follows the browser-facing scheme when a proxy connects over TLS on behalf of an HTTP browser', async () => {
+    const { port, certPem } = fixture;
+    // 代理以 TLS 连本进程，但浏览器侧是明文 HTTP：转发头优先于 TCP 事实，否则
+    // 签发的 Secure Cookie 在 http 页面上会被浏览器丢弃。
+    const login = await request(https, {
+      port, path: '/protoclaw/auth/login', method: 'POST', ca: certPem,
+      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'http' },
+      body: JSON.stringify({ password: PASSWORD }),
+    });
+    assert.equal(login.status, 200);
+    const issued = cookiesOf(login)[0];
+    assert.match(issued, /^claw_session=[a-f0-9]{64};/);
+    assert.doesNotMatch(issued, /Secure/);
+
+    const piece = cookieValue(login);
+    assert.equal((await request(https, {
+      port, path: '/api/protected', ca: certPem,
+      headers: { cookie: piece, 'x-forwarded-proto': 'http' },
+    })).status, 200);
+    assert.equal((await request(https, {
+      port, path: '/api/protected', ca: certPem,
+      headers: { cookie: piece },
+    })).status, 401, 'without the forwarded header a TLS connection reads the secure cookie name');
+  });
+
   it('enforces access protection on both speech entries of the shared port', async () => {
     const { port, certPem, speechPath, token } = fixture;
     const secureUrl = `wss://127.0.0.1:${port}${speechPath}`;

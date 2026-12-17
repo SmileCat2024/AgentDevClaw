@@ -51,7 +51,7 @@ Windows x64 自解压安装器内嵌一个带校验和的 Zstandard 帧，帧内
 - **开启**：证书配置在端口预检之后、任何资源就位之前解析（[server/boot/https-config.js](../../server/boot/https-config.js)）。开关取值不可识别、证书缺失/不匹配/已过期都让启动明确失败，不会「跳过 HTTPS 继续跑明文」。证书来自 `CLAW_HTTPS_CERT_FILE`/`CLAW_HTTPS_KEY_FILE`（成对），否则使用数据根 `tls/` 下按需生成的自签名证书（只生成一次，长期复用）。
 - **能力边界**：TLS 只协商 HTTP/1.1（ALPN）；不创建 HTTP/2 server，明文 h2c 前导由原生解析器以 400 拒绝——**拒绝的是请求，不建立 h2 会话**。分流前阶段有 30s 空闲上限（连接建立后不发首字节即断开）。不自动跳转、不发 HSTS、无明文降级。
 - **就绪判据不变**：仍是「监听器触发 `listening`」，`/protoclaw/health` 的 `appPort` 仍是 `PORT`（两种协议同一个端口），响应形状不变。桌面探测（`X-Claw-Desktop-Probe: 1` + 回环 + `Host` 为 `127.0.0.1:<端口>`）对明文与 TLS 连接分别成立。
-- **会话边界**：直连 TLS 连接签发独立的 `__Host-claw_session`（Secure），明文入口沿用 `claw_session`，两边登录态互不覆盖；远程连接器同时接受两种名字。
+- **会话边界**：HTTPS 入口（直连 TLS 或反向代理终止 TLS，按浏览器侧协议判定）签发独立的 `__Host-claw_session`（Secure），HTTP 入口沿用 `claw_session`，两边登录态互不覆盖；远程连接器同时接受两种名字。
 
 `npm run pack:desktop` 在发布树内合并 `server.js` 及可静态解析的依赖，再用随包 Node 验证服务就绪、首屏响应和有序退出。框架包、网络代理依赖、Docker 和可选原生依赖保留为独立模块；动态发现的 Agent 与插件仍按原路径加载。合包只作用于桌面发布树，源码启动仍直接加载仓库里的 `server.js`。
 

@@ -56,7 +56,7 @@ CLAW_HTTPS_ENABLED=1
 - 开关取值：开启写 `1/true/yes/on`，关闭写 `0/false/no/off`（或删除该变量）。其他非空值会让启动**明确失败**（避免「以为加密了、其实是明文」）。证书缺失、不匹配或已过期同样拒绝启动，不会静默退回明文。
 - 自签名证书不等于客户端信任：桌面浏览器会提示不安全，手机是否「点继续就能录音」**未在真机验证**。正式使用请配置受信证书。
 - 换证时机：只有在证书确实需要更换时才动手（比如机器换网段后客户端报主机名不匹配、或证书临近过期）。换证要**同时删除** `tls/claw-self-signed.crt` 与 `tls/claw-self-signed.key` 再启动，让 Claw 重新生成；客户端此前为该证书建立的信任会随之失效，需要重新确认一次。只删一个文件不会触发重生成，启动会直接报错。
-- 访问保护开启后，两个入口**各自登录**（独立的会话 Cookie）：`https://` 一侧用 Secure 的 `__Host-claw_session`，`http://` 一侧沿用 `claw_session`，互不覆盖。
+- 访问保护开启后，两个入口**各自登录**（独立的会话 Cookie）：HTTPS 入口（直连或反向代理终止 TLS）用 Secure 的 `__Host-claw_session`，HTTP 入口沿用 `claw_session`，互不覆盖。反向代理部署按 `X-Forwarded-Proto` 判定浏览器侧协议，需透传真实值（见下文反向代理配置）。
 
 > 同端口对外开放后，远端既能用 HTTPS 也能用 HTTP 访问这同一个端口。**只放行这一个 TCP 端口挡不住其中的明文流量**——协议是在连接建立后分流的。
 >
@@ -81,6 +81,8 @@ proxy_set_header Host $host;
 proxy_set_header X-Forwarded-Host $host;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
+
+`X-Forwarded-Proto` 要填 `$scheme`（浏览器实际使用的协议）。把它固定写成 `https` 会让 HTTP 入口的登录响应带上 `Secure` Cookie，浏览器在明文页面上不会保存这份 Cookie，表现为登录后仍然反复 401。
 
 若代理会改写 Host 且无法调整，可设置环境变量 `AGENTDEV_TRUSTED_ORIGINS`（逗号分隔的完整来源，如 `https://claw.example.com`）显式放行。服务端拒绝时会输出 `[auth] CSRF origin rejected` 日志并附上被拒来源与站点主机，便于定位代理配置。
 

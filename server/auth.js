@@ -222,30 +222,47 @@ function clearLoginFailures(req) {
   loginFailures.delete(requestIp(req));
 }
 
-function isSecureRequest(req) {
-  return req.secure === true || cleanText(req.headers['x-forwarded-proto']).split(',')[0] === 'https';
+/**
+ * 浏览器到站点这一跳是否为 HTTPS。会话 Cookie 名与 Secure 属性都由它决定，
+ * 两者必须同源判定，否则会出现「名字判为明文入口、属性却带 Secure」的错位。
+ *
+ * 判定来源只有两个，按是否存在反向代理区分：
+ * - 代理声明了 `X-Forwarded-Proto`：取首个值（多级代理链上它是浏览器侧协议）。
+ *   代理终止 TLS、以明文连本进程时，这是唯一能说明浏览器侧协议的信息；代理以
+ *   TLS 连本进程、浏览器仍是明文时，它同样比本进程看到的连接更接近事实（此时
+ *   若按连接发 Secure Cookie，浏览器会拒收）。
+ * - 没有代理声明时，连接本身就是浏览器这一跳（直连同端口 HTTP / HTTPS）。
+ *   用 socket 的加密标记而不是 `req.secure`：WebSocket upgrade 不经过 Express，
+ *   `req.secure` 只在 Express 处理过请求时才定义。
+ */
+function isBrowserHttps(req) {
+  const forwarded = cleanText(req.headers['x-forwarded-proto']).split(',')[0].trim().toLowerCase();
+  if (forwarded === 'https') return true;
+  if (forwarded === 'http') return false;
+  return req.socket?.encrypted === true;
 }
 
 /**
  * 这条连接是否走内置同端口 HTTPS 监听（TLS 直接终止在本进程）。
- * 只看 TCP 记录，不看 X-Forwarded-Proto：任意客户端都能自带转发头，用它决定
- * 「读哪个 Cookie」等于把会话隔离交给调用方声明。反向代理终止 TLS 的既有部署
- * 仍按传输事实（req.secure / 转发头）走历史 Cookie 名。
+ * 仅用于直连 TLS 的同源校验：转发头由任意客户端自带，不能凭它放宽同源判定。
  */
 function isDirectTlsRequest(req) {
   return req.socket?.encrypted === true;
 }
 
-/** 会话 Cookie 名按入口区分：内置 HTTPS 用独立名字，其余沿用历史名字。 */
+/**
+ * 会话 Cookie 名按浏览器侧协议区分：HTTPS 入口用 `__Host-` 独立名字，HTTP 入口
+ * 沿用历史名字。两个入口共用名字会出事：Cookie 的 Secure 是每个 Cookie 自己的
+ * 属性，浏览器不允许明文来源用同名 Cookie 覆盖已存在的 Secure Cookie，在同一主机
+ * 上先经 HTTPS（含反向代理终止 TLS）登录后，HTTP 入口的 `Set-Cookie` 被浏览器
+ * 丢弃，于是反复 401 / 要求登录。名字分开后两份登录态互不挤占。
+ */
 function sessionCookieName(req) {
-  if (isDirectTlsRequest(req)) return SECURE_SESSION_COOKIE_NAME;
-  return SESSION_COOKIE_NAME;
+  return isBrowserHttps(req) ? SECURE_SESSION_COOKIE_NAME : SESSION_COOKIE_NAME;
 }
 
 function sessionCookieAttributes(req) {
-  // 直连 TLS 时端点只有 https，Cookie 直接加 Secure；经反向代理终止 TLS 的部署
-  // 保持历史行为（由转发头决定是否 Secure），不改变既有反代语义。
-  return isSecureRequest(req) ? '; Secure' : '';
+  return isBrowserHttps(req) ? '; Secure' : '';
 }
 
 function setSessionCookie(res, id, req) {
