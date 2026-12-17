@@ -3,7 +3,9 @@
 :host {
   display: block;
   min-width: 0;
-  margin-block: 12px;
+  /* Block rhythm: paragraph 16 < inside-block 20 < around-block 24. Symmetric,
+     so the gap to the prose is the same above and below the block. */
+  margin-block: 24px;
 }
 
 .rich-ui {

@@ -5061,28 +5061,47 @@ function Diagram({
   const direction = node.direction ?? "horizontal";
   const vertical = direction === "vertical";
   return /* @__PURE__ */ jsxs6("figure", { className: "ru-diagram", "data-direction": direction, children: [
-    /* @__PURE__ */ jsx6("ol", { children: node.steps.map((step, index) => /* @__PURE__ */ jsxs6(
-      "li",
-      {
-        "data-depth": step.depth ?? 0,
-        "data-tone": step.tone ?? "default",
-        children: [
-          index > 0 && (vertical ? /* @__PURE__ */ jsxs6("span", { className: "ru-diagram-edge", children: [
-            /* @__PURE__ */ jsx6(ArrowRight, { size: 14, "aria-hidden": "true" }),
-            step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector })
-          ] }) : /* @__PURE__ */ jsxs6("span", { className: "ru-diagram-link", children: [
-            step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector }),
-            /* @__PURE__ */ jsx6(ArrowRight, { size: 15, "aria-hidden": "true" })
-          ] })),
-          /* @__PURE__ */ jsxs6("div", { className: "ru-diagram-card", children: [
-            /* @__PURE__ */ jsx6("span", { className: "ru-diagram-index", children: index + 1 }),
-            /* @__PURE__ */ jsx6("strong", { children: step.label }),
-            step.detail && /* @__PURE__ */ jsx6("span", { children: step.detail })
-          ] })
-        ]
-      },
-      step.id
-    )) }),
+    /* @__PURE__ */ jsx6("ol", { children: node.steps.map(
+      (step, index) => vertical ? /* @__PURE__ */ jsxs6(
+        "li",
+        {
+          "data-depth": step.depth ?? 0,
+          "data-tone": step.tone ?? "default",
+          children: [
+            index > 0 && /* @__PURE__ */ jsxs6("div", { className: "ru-step-edge", children: [
+              step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector }),
+              /* @__PURE__ */ jsx6(ArrowDown, { size: 12, "aria-hidden": "true" })
+            ] }),
+            /* @__PURE__ */ jsxs6("div", { className: "ru-step-row", children: [
+              /* @__PURE__ */ jsx6("span", { className: "ru-step-index", children: index + 1 }),
+              /* @__PURE__ */ jsxs6("div", { className: "ru-step-body", children: [
+                /* @__PURE__ */ jsx6("strong", { children: step.label }),
+                step.detail && /* @__PURE__ */ jsx6("span", { className: "ru-step-detail", children: step.detail })
+              ] })
+            ] })
+          ]
+        },
+        step.id
+      ) : /* @__PURE__ */ jsxs6(
+        "li",
+        {
+          "data-depth": step.depth ?? 0,
+          "data-tone": step.tone ?? "default",
+          children: [
+            index > 0 && /* @__PURE__ */ jsxs6("span", { className: "ru-diagram-link", children: [
+              step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector }),
+              /* @__PURE__ */ jsx6(ArrowRight, { size: 15, "aria-hidden": "true" })
+            ] }),
+            /* @__PURE__ */ jsxs6("div", { className: "ru-diagram-card", children: [
+              /* @__PURE__ */ jsx6("span", { className: "ru-diagram-index", children: index + 1 }),
+              /* @__PURE__ */ jsx6("strong", { children: step.label }),
+              step.detail && /* @__PURE__ */ jsx6("span", { children: step.detail })
+            ] })
+          ]
+        },
+        step.id
+      )
+    ) }),
     (caption ?? node.caption) && /* @__PURE__ */ jsx6("figcaption", { children: caption ?? node.caption })
   ] });
 }
@@ -6166,8 +6185,8 @@ function SortableTable({
   );
   if (rows.length === 0)
     return /* @__PURE__ */ jsx10("p", { className: "ru-empty", children: node.empty ?? "No data" });
-  const table = /* @__PURE__ */ jsx10(TableFrame, { label: node.caption ?? "Table", children: /* @__PURE__ */ jsxs10("table", { children: [
-    node.caption && /* @__PURE__ */ jsx10("caption", { children: node.caption }),
+  const caption = node.caption;
+  const table = /* @__PURE__ */ jsx10(TableFrame, { label: caption ?? "Table", children: /* @__PURE__ */ jsxs10("table", { "aria-label": caption, children: [
     /* @__PURE__ */ jsx10("thead", { children: /* @__PURE__ */ jsx10("tr", { children: node.columns.map((column, index) => {
       const active = sort?.key === column.key;
       const align = column.align ?? (column.format === "status" || column.format === "progress" ? "left" : numeric2[index] ? "right" : "left");
@@ -6261,8 +6280,14 @@ function SortableTable({
       ) })
     ] })
   ] }) });
-  if (!node.filterable) return table;
+  const title = caption && /* @__PURE__ */ jsx10("div", { className: "ru-table-title", children: caption });
+  if (!node.filterable)
+    return title ? /* @__PURE__ */ jsxs10("div", { className: "ru-table-block", children: [
+      title,
+      table
+    ] }) : table;
   return /* @__PURE__ */ jsxs10("div", { className: "ru-table-block", children: [
+    title,
     /* @__PURE__ */ jsxs10("div", { className: "ru-table-toolbar", children: [
       /* @__PURE__ */ jsxs10("label", { className: "ru-table-filter", children: [
         /* @__PURE__ */ jsx10(Search, { size: 14, "aria-hidden": "true" }),
@@ -7406,7 +7431,7 @@ body[data-ds-dark-theme] .rich-ui {
   color: var(--ru-danger);
 }
 .ru-stat-hint {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ru-faint);
 }
 
@@ -7543,11 +7568,11 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-callout {
   display: flex;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   background: var(--ru-surface);
   border: 1px solid transparent;
   border-radius: 11px;
-  font-size: 13.5px;
+  font-size: 14px;
   line-height: 1.6;
   color: var(--ru-ink-soft);
 }
@@ -7635,7 +7660,7 @@ body[data-ds-dark-theme] .rich-ui {
   display: block;
   margin-top: 4px;
   text-align: right;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--ru-muted);
   pointer-events: none;
@@ -7679,7 +7704,7 @@ body[data-ds-dark-theme] .rich-ui {
   border: 0;
   background: transparent;
   padding: 7px 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ru-ink);
 }
 /* Focus belongs to the composite search field, not its inner input. */
@@ -7690,7 +7715,7 @@ body[data-ds-dark-theme] .rich-ui {
   flex-shrink: 0;
 }
 .ru-table-count {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ru-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -7715,30 +7740,35 @@ body[data-ds-dark-theme] .rich-ui {
 .rich-ui table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
 }
-.rich-ui caption {
-  caption-side: top;
-  text-align: left;
-  padding: 10px 14px;
-  font-size: 12px;
-  color: var(--ru-muted);
+/* The caption sits above the card as its own heading line, not inside the
+   border: two grey small-text rows read as one cut sentence, not a title. */
+.ru-table-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--ru-ink);
 }
 .rich-ui th {
   position: sticky;
   top: 0;
   z-index: 2;
-  font-weight: 550;
-  color: var(--ru-muted);
-  font-size: 11.5px;
-  letter-spacing: 0.02em;
-  background: var(--ru-surface);
+  font-weight: 600;
+  color: color-mix(in srgb, var(--ru-muted) 50%, var(--ru-ink) 50%);
+  font-size: 13px;
+  letter-spacing: 0;
+  /* One step lighter than the card: the header reads as a band without
+     cutting the card in two. Opaque so sticky headers cover scrolling rows. */
+  background: color-mix(in srgb, var(--ru-surface) 40%, var(--ru-bg));
+  border-bottom: 1px solid var(--ru-border-strong);
 }
 .rich-ui th,
 .rich-ui td {
   border-bottom: 1px solid var(--ru-border);
-  padding: 10px 14px;
+  padding: 11px 16px;
   vertical-align: middle;
 }
 .rich-ui td {
@@ -7775,7 +7805,7 @@ body[data-ds-dark-theme] .rich-ui {
 }
 .rich-ui th:first-child,
 .rich-ui td:first-child {
-  padding-left: 14px;
+  padding-left: 16px;
 }
 .ru-th-button {
   display: inline-flex;
@@ -7787,7 +7817,7 @@ body[data-ds-dark-theme] .rich-ui {
   padding: 0;
   font: inherit;
   color: inherit;
-  font-weight: 550;
+  font-weight: 600;
 }
 .ru-th-button:hover {
   color: var(--ru-ink);
@@ -8070,53 +8100,54 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-diagram li {
   display: flex;
   align-items: center;
-  gap: 8px;
+  /* Spacing between a card and its connector lives on the connector, so it
+     is the same on both sides. */
+  gap: 0;
   min-width: 0;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
 }
+/* Connector: label and arrow on one line, centred on the card's middle. */
 .ru-diagram-link {
   display: inline-flex;
-  flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   color: var(--ru-faint);
-  padding: 0 2px;
+  margin: 0 6px;
   flex-shrink: 0;
 }
 .ru-diagram-link em {
   font-style: normal;
-  font-size: 10px;
-  line-height: 1.3;
-  color: var(--ru-faint);
-  max-width: 96px;
-  text-align: center;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ru-muted);
+  white-space: nowrap;
 }
 .ru-diagram-card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 10px 12px;
+  gap: 3px;
+  padding: 12px 14px;
   border: 1px solid var(--ru-border);
-  border-radius: 11px;
+  border-radius: 12px;
   background: var(--ru-bg);
   min-width: 128px;
   max-width: 240px;
 }
 .ru-diagram-index {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ru-faint);
   font-variant-numeric: tabular-nums;
 }
 .ru-diagram-card strong {
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--ru-ink);
 }
 .ru-diagram-card > span:last-child:not(.ru-diagram-index) {
-  font-size: 11.5px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.5;
   color: var(--ru-muted);
 }
 .ru-diagram li[data-tone="success"] .ru-diagram-card {
@@ -8141,37 +8172,128 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-diagram li[data-depth="2"] {
   margin-left: 36px;
 }
+
+/* Vertical is a step sequence, so it renders as a timeline: numbered circles
+   joined by one line, title and detail to the right. It shares .ru-diagram
+   with the horizontal flow, so the horizontal alignment and depth indent are
+   reset here; any gap or margin between items breaks the line. */
 .ru-diagram[data-direction="vertical"] ol {
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
+  gap: 0;
 }
 .ru-diagram[data-direction="vertical"] li {
   flex-direction: column;
   align-items: stretch;
+  gap: 0;
   margin-bottom: 0;
+  margin-left: 0;
 }
-.ru-diagram[data-direction="vertical"] .ru-diagram-card {
-  max-width: none;
-  margin-bottom: 8px;
+/* The line is drawn in two parts: on the connector row (every step, because
+   the last step is also reached through a connector) and below the circle on
+   the step row (not on the last step, so nothing pokes out under the last
+   circle). Circles are opaque and sit above the line. */
+.ru-diagram[data-direction="vertical"] .ru-step-edge,
+.ru-diagram[data-direction="vertical"] .ru-step-row {
+  position: relative;
 }
-.ru-diagram-edge {
+.ru-diagram[data-direction="vertical"] .ru-step-edge::before,
+.ru-diagram[data-direction="vertical"] li:not(:last-child) .ru-step-row::before {
+  content: "";
+  position: absolute;
+  left: 13.5px;
+  width: 1px;
+  background: var(--ru-border-strong);
+}
+.ru-diagram[data-direction="vertical"] .ru-step-edge::before {
+  top: 0;
+  bottom: 0;
+}
+.ru-diagram[data-direction="vertical"] li:not(:last-child) .ru-step-row::before {
+  top: 28px;
+  bottom: 0;
+}
+/* The connector is the transition from the previous step to this one: the
+   same space above (to the previous title) and below (to the circle). */
+.ru-step-edge {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-height: 26px;
-  padding-left: 6px;
-  color: var(--ru-faint);
-  font-size: 10.5px;
+  gap: 6px;
+  padding: 7px 0 13px 42px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ru-muted);
 }
-.ru-diagram-edge svg {
-  transform: rotate(90deg);
+.ru-step-edge svg {
   flex-shrink: 0;
+  color: var(--ru-faint);
 }
-.ru-diagram-edge em {
+.ru-step-edge em {
   font-style: normal;
 }
+.ru-step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.ru-step-index {
+  flex: 0 0 28px;
+  position: relative;
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--ru-bg);
+  border: 1px solid var(--ru-border-strong);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ru-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ru-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 2px 0 0;
+  min-width: 0;
+}
+.ru-step-body strong {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ru-ink);
+}
+.ru-step-detail {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ru-muted);
+}
+/* A tone marks the step, not a card: only the circle takes the colour. */
+.ru-diagram[data-direction="vertical"] li[data-tone="success"] .ru-step-index {
+  border-color: color-mix(in srgb, var(--ru-success) 55%, var(--ru-border));
+  color: var(--ru-success);
+  background: var(--ru-success-soft);
+}
+.ru-diagram[data-direction="vertical"] li[data-tone="warning"] .ru-step-index {
+  border-color: color-mix(in srgb, var(--ru-warning) 55%, var(--ru-border));
+  color: var(--ru-warning);
+  background: var(--ru-warning-soft);
+}
+.ru-diagram[data-direction="vertical"] li[data-tone="danger"] .ru-step-index {
+  border-color: color-mix(in srgb, var(--ru-danger) 55%, var(--ru-border));
+  color: var(--ru-danger);
+  background: var(--ru-danger-soft);
+}
+.ru-diagram[data-direction="vertical"] li[data-tone="info"] .ru-step-index {
+  border-color: color-mix(in srgb, var(--ru-info) 55%, var(--ru-border));
+  color: var(--ru-info);
+  background: var(--ru-info-soft);
+}
 .ru-diagram figcaption {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ru-faint);
   margin-top: 2px;
 }
@@ -8868,7 +8990,7 @@ body[data-ds-dark-theme] .rich-ui {
   .ru-diagram-link {
     flex-direction: row;
     justify-content: flex-start;
-    padding: 2px 0;
+    margin: 0 0 2px;
   }
   .ru-diagram-link svg {
     transform: rotate(90deg);
@@ -8879,28 +9001,27 @@ body[data-ds-dark-theme] .rich-ui {
   }
   .rich-ui th,
   .rich-ui td {
-    padding: 7px 6px;
-    font-size: 12px;
+    padding: 8px 10px;
+    font-size: 13px;
   }
   .rich-ui th {
-    font-size: 10.5px;
-    letter-spacing: 0.01em;
+    font-size: 12px;
   }
   .rich-ui th:first-child,
   .rich-ui td:first-child {
-    padding-left: 8px;
+    padding-left: 10px;
   }
   .rich-ui td .ru-status-pill {
     padding: 3px 6px;
     gap: 4px;
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .rich-ui td .ru-status-pill i {
     display: none;
   }
   .ru-table-progress output {
     min-width: 28px;
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .ru-th-button svg {
     display: none;
@@ -8915,7 +9036,7 @@ body[data-ds-dark-theme] .rich-ui {
     position: static;
     white-space: nowrap;
     overflow-wrap: normal;
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .ru-table-filter {
     max-width: none;
@@ -8943,7 +9064,7 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-table-bar {
   flex: 1 1 auto;
   min-width: 56px;
-  height: 6px;
+  height: 5px;
   border-radius: 999px;
   background: var(--ru-surface-2);
   overflow: hidden;
@@ -8970,7 +9091,7 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-table-progress output {
   min-width: 34px;
   text-align: right;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--ru-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -10022,7 +10143,9 @@ var claw_theme_default = `/* Applied inside the block's shadow tree. Host theme 
 :host {
   display: block;
   min-width: 0;
-  margin-block: 12px;
+  /* Block rhythm: paragraph 16 < inside-block 20 < around-block 24. Symmetric,
+     so the gap to the prose is the same above and below the block. */
+  margin-block: 24px;
 }
 
 .rich-ui {

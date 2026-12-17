@@ -148,10 +148,12 @@ export function SortableTable({
   );
   if (rows.length === 0)
     return <p className="ru-empty">{node.empty ?? "No data"}</p>;
+  const caption = node.caption;
   const table = (
-    <TableFrame label={node.caption ?? "Table"}>
-      <table>
-        {node.caption && <caption>{node.caption}</caption>}
+    <TableFrame label={caption ?? "Table"}>
+      {/* The caption is rendered above the card (see title below) rather than as a
+          <caption> inside the border; aria-label keeps the table's accessible name. */}
+      <table aria-label={caption}>
         <thead>
           <tr>
             {node.columns.map((column, index) => {
@@ -282,9 +284,19 @@ export function SortableTable({
       </table>
     </TableFrame>
   );
-  if (!node.filterable) return table;
+  const title = caption && <div className="ru-table-title">{caption}</div>;
+  if (!node.filterable)
+    return title ? (
+      <div className="ru-table-block">
+        {title}
+        {table}
+      </div>
+    ) : (
+      table
+    );
   return (
     <div className="ru-table-block">
+      {title}
       <div className="ru-table-toolbar">
         <label className="ru-table-filter">
           <Search size={14} aria-hidden="true" />
