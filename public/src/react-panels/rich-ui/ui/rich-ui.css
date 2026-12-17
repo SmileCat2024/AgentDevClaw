@@ -1828,10 +1828,12 @@ body[data-ds-dark-theme] .rich-ui {
   color: var(--ru-info);
   background: var(--ru-info-soft);
 }
+/* 14px from the last row or step. The list items carry no bottom margin, so
+   the caption's own margin is the only gap. */
 .ru-diagram figcaption {
   font-size: 12px;
   color: var(--ru-faint);
-  margin-top: 2px;
+  margin-top: 14px;
 }
 
 /* Images ------------------------------------------------------------------ */
