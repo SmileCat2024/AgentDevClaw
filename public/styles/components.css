@@ -997,6 +997,13 @@ body[data-theme="light"] .md-frontmatter {
 .markdown-body hr {
   margin: 0 0 1rem !important;
 }
+/* 富文本UI 块（<claw-rich-ui>）的外边距只能在这里声明：base.css 的 `* { margin: 0 }`
+   是外层文档的普通声明，按 Shadow DOM 层叠规则会压过块内 :host 的同名规则。
+   段落 16 < 块内 20 < 块外 24，上下对称；首尾子元素仍受上面 :first-child/:last-child 约束。 */
+claw-rich-ui {
+  display: block;
+  margin-block: 24px;
+}
 .markdown-body ul,
 .markdown-body ol {
   padding-left: 1.45rem;

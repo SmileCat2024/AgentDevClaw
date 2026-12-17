@@ -47,7 +47,7 @@ import {
 } from "./blocks/Metrics";
 import { SortableTable } from "./blocks/Table";
 import { Layers } from "./blocks/Layers";
-import { InputField } from "./blocks/Field";
+import { InputField, SelectField } from "./blocks/Field";
 import { Audio, Video } from "./blocks/Media";
 import "./rich-ui.css";
 
@@ -449,27 +449,12 @@ export function RichResponse({ spec, persistenceKey }: RichResponseProps) {
           );
         case "select":
           return (
-            <label key={key} className="ru-field">
-              <span>{n.label}</span>
-              <select
-                aria-label={n.label ?? n.stateKey}
-                value={n.options.findIndex(
-                  (option) => option.value === state[n.stateKey],
-                )}
-                onChange={(event) =>
-                  update(
-                    n.stateKey,
-                    n.options[Number(event.target.value)]?.value ?? null,
-                  )
-                }
-              >
-                {n.options.map((option, index) => (
-                  <option key={index} value={index}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SelectField
+              key={key}
+              node={n}
+              value={state[n.stateKey]}
+              onCommit={(value) => update(n.stateKey, value)}
+            />
           );
         case "slider":
           return (

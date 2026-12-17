@@ -4,7 +4,10 @@
   display: block;
   min-width: 0;
   /* Block rhythm: paragraph 16 < inside-block 20 < around-block 24. Symmetric,
-     so the gap to the prose is the same above and below the block. */
+     so the gap to the prose is the same above and below the block.
+     Claw's own stylesheet resets `* { margin: 0 }`; an outer normal declaration
+     beats this :host rule, so components.css declares the same value for
+     claw-rich-ui. Keep the two in step. */
   margin-block: 24px;
 }
 
@@ -89,3 +92,128 @@
   background: var(--ru-surface);
 }
 .ru-media-audio > :is(audio, .ru-media-fallback) { height: 48px; min-height: 0; }
+
+/* ── Claw recipes, copied into the shadow tree ─────────────────────────────
+   Claw's stylesheets do not reach inside the block, so a control that Claw
+   already has is brought over property for property rather than redrawn
+   (design-system.md: reuse the recipe; the recipe is the whole property set).
+   When layout.css or components.css changes one, change it here too. */
+
+/* Segmented control and tabs: layout.css `.usage-info-segment`. The fieldset
+   and tablist are only layout shells; the options row carries the look. */
+.ru-segmented {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: 0;
+}
+.ru-segmented .ru-choice-options,
+.ru-tabs {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.ru-segmented .ru-choice-options > label,
+.ru-tabs button {
+  border: none;
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text-secondary);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ru-segmented .ru-choice-options > label:hover,
+.ru-segmented .ru-choice-options > label:has(input:checked),
+.ru-tabs button:hover,
+.ru-tabs [aria-selected="true"] {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: none;
+}
+:host-context(body[data-theme="light"]) .ru-segmented .ru-choice-options,
+:host-context(body[data-theme="light"]) .ru-tabs {
+  border-color: rgba(0, 0, 0, 0.08);
+  background: rgba(0, 0, 0, 0.025);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+:host-context(body[data-theme="light"]) .ru-segmented .ru-choice-options > label:hover,
+:host-context(body[data-theme="light"]) .ru-segmented .ru-choice-options > label:has(input:checked),
+:host-context(body[data-theme="light"]) .ru-tabs button:hover,
+:host-context(body[data-theme="light"]) .ru-tabs [aria-selected="true"] {
+  background: #fff;
+}
+
+/* Select trigger: components.css `.claw-select-trigger`. The panel is portalled
+   to document.body by SelectField and takes Claw's rules directly. The trigger
+   rules sit under .ru-field because rich-ui.css resets every button to
+   `font: inherit; color: inherit` at (0,1,1); at one class they would lose to
+   it and take the field label's size and colour. */
+.ru-field .claw-select {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+.ru-field .claw-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.15s;
+  box-sizing: border-box;
+}
+.ru-field .claw-select-trigger:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+.ru-field .claw-select-trigger:focus,
+.ru-field .claw-select-trigger:focus-visible {
+  border-color: rgba(99, 145, 255, 0.5);
+  box-shadow: 0 0 0 3px rgba(99, 145, 255, 0.12);
+}
+.claw-select-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.claw-select-chevron {
+  flex-shrink: 0;
+  opacity: 0.5;
+  transition: transform 0.2s, opacity 0.15s;
+}
+.ru-field .claw-select-trigger:hover .claw-select-chevron {
+  opacity: 0.8;
+}
+.ru-field .claw-select.open .claw-select-chevron {
+  transform: rotate(180deg);
+  opacity: 0.8;
+}
+:host-context(body[data-theme="light"]) .ru-field .claw-select-trigger {
+  border-color: #d0d5dd;
+  background: #fff;
+}
+:host-context(body[data-theme="light"]) .ru-field .claw-select-trigger:hover {
+  border-color: #b0b6c0;
+}
+:host-context(body[data-theme="light"]) .ru-field .claw-select-trigger:focus,
+:host-context(body[data-theme="light"]) .ru-field .claw-select-trigger:focus-visible {
+  border-color: #6391ff;
+  box-shadow: 0 0 0 3px rgba(99, 145, 255, 0.1);
+}

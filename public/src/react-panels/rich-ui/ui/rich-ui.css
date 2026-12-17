@@ -561,8 +561,7 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-field > span {
   font-weight: 500;
 }
-.ru-field input:not([type="range"]),
-.ru-field select {
+.ru-field input:not([type="range"]) {
   width: 100%;
   min-height: 40px;
   background: var(--ru-bg);
@@ -572,8 +571,7 @@ body[data-ds-dark-theme] .rich-ui {
   color: var(--ru-ink);
   transition: border-color 120ms ease;
 }
-.ru-field input:not([type="range"]):focus,
-.ru-field select:focus {
+.ru-field input:not([type="range"]):focus {
   border-color: var(--ru-accent);
   outline: none;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ru-accent) 18%, transparent);
@@ -1565,24 +1563,75 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-diagram {
   margin: 0;
   min-width: 0;
+  position: relative;
 }
-.ru-diagram ol {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+/* Horizontal flow: a hidden measuring copy the browser wraps at the real
+   width, and the visible serpentine rows planned from those measurements. */
+.ru-diagram-measure,
+.ru-diagram-rows {
   display: flex;
   flex-wrap: wrap;
   align-items: stretch;
   gap: 0;
 }
-.ru-diagram li {
+.ru-diagram-measure {
+  position: absolute;
+  inset: 0 0 auto 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.ru-diagram-rows {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+.ru-diagram-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+}
+/* Odd lines read right to left; the DOM order is the step order. The item is
+   reversed too, so its connector lands between its card and the step before. */
+.ru-diagram-row[data-reverse="true"],
+.ru-diagram-row[data-reverse="true"] .ru-diagram-item {
+  flex-direction: row-reverse;
+}
+/* The turn between lines: a drop under the last card of the line above,
+   carrying the connector label of the first step in the line below. */
+.ru-diagram-turn {
+  position: relative;
+  height: 30px;
+}
+.ru-diagram-turn svg {
+  position: absolute;
+  left: var(--ru-turn-x);
+  top: 7px;
+  transform: translateX(-50%);
+  color: var(--ru-faint);
+}
+.ru-diagram-turn em {
+  position: absolute;
+  top: 9px;
+  font-style: normal;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ru-muted);
+  white-space: nowrap;
+}
+.ru-diagram-turn[data-side="right"] em {
+  left: calc(var(--ru-turn-x) + 8px);
+}
+.ru-diagram-turn[data-side="left"] em {
+  right: calc(100% - var(--ru-turn-x) + 8px);
+}
+.ru-diagram-item {
   display: flex;
   align-items: center;
   /* Spacing between a card and its connector lives on the connector, so it
      is the same on both sides. */
   gap: 0;
   min-width: 0;
-  margin-bottom: 12px;
 }
 /* Connector: label and arrow on one line, centred on the card's middle. */
 .ru-diagram-link {
@@ -1603,6 +1652,7 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-diagram-card {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 3px;
   padding: 12px 14px;
   border: 1px solid var(--ru-border);
@@ -1610,6 +1660,7 @@ body[data-ds-dark-theme] .rich-ui {
   background: var(--ru-bg);
   min-width: 128px;
   max-width: 240px;
+  align-self: stretch;
 }
 .ru-diagram-index {
   font-size: 12px;
@@ -1628,45 +1679,51 @@ body[data-ds-dark-theme] .rich-ui {
   line-height: 1.5;
   color: var(--ru-muted);
 }
-.ru-diagram li[data-tone="success"] .ru-diagram-card {
+.ru-diagram-item[data-tone="success"] .ru-diagram-card {
   border-color: color-mix(in srgb, var(--ru-success) 40%, var(--ru-border));
   background: var(--ru-success-soft);
 }
-.ru-diagram li[data-tone="warning"] .ru-diagram-card {
+.ru-diagram-item[data-tone="warning"] .ru-diagram-card {
   border-color: color-mix(in srgb, var(--ru-warning) 40%, var(--ru-border));
   background: var(--ru-warning-soft);
 }
-.ru-diagram li[data-tone="danger"] .ru-diagram-card {
+.ru-diagram-item[data-tone="danger"] .ru-diagram-card {
   border-color: color-mix(in srgb, var(--ru-danger) 40%, var(--ru-border));
   background: var(--ru-danger-soft);
 }
-.ru-diagram li[data-tone="info"] .ru-diagram-card {
+.ru-diagram-item[data-tone="info"] .ru-diagram-card {
   border-color: color-mix(in srgb, var(--ru-info) 40%, var(--ru-border));
   background: var(--ru-info-soft);
 }
-.ru-diagram li[data-depth="1"] {
+.ru-diagram-item[data-depth="1"] {
   margin-left: 18px;
 }
-.ru-diagram li[data-depth="2"] {
+.ru-diagram-item[data-depth="2"] {
   margin-left: 36px;
 }
 
 /* Vertical is a step sequence, so it renders as a timeline: numbered circles
    joined by one line, title and detail to the right. It shares .ru-diagram
-   with the horizontal flow, so the horizontal alignment and depth indent are
-   reset here; any gap or margin between items breaks the line. */
+   with the horizontal flow but owns its list: any gap or margin between
+   items breaks the line. */
 .ru-diagram[data-direction="vertical"] ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: stretch;
   gap: 0;
 }
 .ru-diagram[data-direction="vertical"] li {
+  display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 0;
   margin-bottom: 0;
   margin-left: 0;
+  min-width: 0;
 }
 /* The line is drawn in two parts: on the connector row (every step, because
    the last step is also reached through a connector) and below the circle on
@@ -1735,11 +1792,12 @@ body[data-ds-dark-theme] .rich-ui {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 2px 0 0;
+  /* Pads the 15px title line to the 28px circle's middle. */
+  padding: 3px 0 0;
   min-width: 0;
 }
 .ru-step-body strong {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.45;
   color: var(--ru-ink);
@@ -2457,26 +2515,6 @@ body[data-ds-dark-theme] .rich-ui {
   .ru-row code {
     overflow-wrap: anywhere;
   }
-  .ru-diagram ol {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .ru-diagram li {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .ru-diagram-link {
-    flex-direction: row;
-    justify-content: flex-start;
-    margin: 0 0 2px;
-  }
-  .ru-diagram-link svg {
-    transform: rotate(90deg);
-  }
-  .ru-diagram-card {
-    max-width: none;
-    flex: 1;
-  }
   .rich-ui th,
   .rich-ui td {
     padding: 8px 10px;
@@ -2631,17 +2669,17 @@ button.ru-inline-entity:hover {
 }
 .ru-layer {
   border: 1px solid var(--ru-border);
-  border-radius: 15px;
+  border-radius: 12px;
   background: var(--ru-bg);
-  padding: 14px 16px;
+  padding: 16px;
   min-width: 0;
 }
 .ru-layer[data-depth="1"] {
-  border-radius: 13px;
+  border-radius: 10px;
   background: var(--ru-surface);
 }
 .ru-layer[data-depth="2"] {
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--ru-surface-2);
 }
 .ru-layer-head {
@@ -2652,24 +2690,24 @@ button.ru-inline-entity:hover {
 }
 .ru-layer-head > svg {
   flex: none;
-  margin-top: 2px;
+  margin-top: 3px;
   color: var(--ru-muted);
 }
 .ru-layer-labels {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
 }
 .ru-layer-labels strong {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--ru-ink);
 }
 .ru-layer-detail {
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.5;
   color: var(--ru-muted);
 }
 .ru-layer-inner {
@@ -2681,38 +2719,46 @@ button.ru-inline-entity:hover {
 .ru-layers-arrow {
   display: flex;
   justify-content: center;
-  padding: 7px 0;
+  padding: 6px 0;
   color: var(--ru-faint);
 }
+/* Members sit flush with the title and read from the left. A centred group
+   under a left-aligned title floats, and centre-aligned text has no edge. */
 .ru-layer-items {
   list-style: none;
   margin: 12px 0 0;
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 8px;
 }
 .ru-layer-items li {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  min-width: 92px;
-  padding: 10px 12px;
+  gap: 2px 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 14px;
   border: 1px solid var(--ru-border);
-  border-radius: 11px;
-  background: var(--ru-bg);
-  font-size: 12.5px;
-  line-height: 1.3;
-  color: var(--ru-ink-soft);
-  text-align: center;
+  border-radius: 8px;
+  background: var(--ru-surface);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ru-ink);
+  text-align: left;
 }
 .ru-layer-items li svg {
+  flex: none;
   color: var(--ru-muted);
 }
 .ru-layer-items li small {
-  font-size: 11px;
+  flex-basis: 100%;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
   color: var(--ru-muted);
 }
 .ru-layer-items li[data-tone="success"] svg {
@@ -2726,7 +2772,7 @@ button.ru-inline-entity:hover {
 }
 .ru-layers figcaption {
   margin-top: 10px;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--ru-muted);
 }
 

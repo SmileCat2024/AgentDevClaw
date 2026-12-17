@@ -1,5 +1,5 @@
-import React from "react";
-import { ArrowDown, ArrowRight } from "lucide-react";
+import React, { useLayoutEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowLeft, ArrowRight } from "lucide-react";
 import type {
   DiagramNode,
   ProgressNode,
@@ -128,6 +128,204 @@ export function Status({ node }: { node: StatusNode }) {
  * Horizontal renders cards joined by labelled arrows; vertical is a step sequence and
  * renders as a timeline. In both, a step's connector is the transition that leads to it,
  * so it is drawn before the step it names. */
+type MeasuredStep = { index: number; card: number; full: number };
+type RowPlan = {
+  steps: MeasuredStep[];
+  /** Space before the first card, so the row starts under the row above. */
+  inset: number;
+  reverse: boolean;
+  /** Centre of the last card in the row above: where the turn lands. */
+  turnFrom: number | null;
+};
+
+/** Splits the steps into lines the way a wrapping flex line would, then offsets
+ *  each line so its first card sits under the previous line's last card. That
+ *  makes the turn between lines one straight vertical connector. */
+function planRows(steps: MeasuredStep[], width: number): RowPlan[] {
+  const lines: MeasuredStep[][] = [];
+  let line: MeasuredStep[] = [];
+  let used = 0;
+  for (const step of steps) {
+    const need = line.length ? step.full : step.card;
+    if (line.length && used + need > width + 0.5) {
+      lines.push(line);
+      line = [];
+      used = 0;
+    }
+    used += line.length ? step.full : step.card;
+    line.push(step);
+  }
+  if (line.length) lines.push(line);
+
+  let turnFrom: number | null = null;
+  let reverse = false;
+  return lines.map((stepsInLine) => {
+    const first = stepsInLine[0].card;
+    const last = stepsInLine[stepsInLine.length - 1].card;
+    const lineWidth = stepsInLine.reduce(
+      (sum, step, position) => sum + (position ? step.full : step.card),
+      0,
+    );
+    const inset =
+      turnFrom === null
+        ? 0
+        : Math.max(
+            0,
+            reverse ? width - (turnFrom + first / 2) : turnFrom - first / 2,
+          );
+    const start = reverse ? width - inset : inset;
+    const end = reverse ? start - lineWidth : start + lineWidth;
+    const plan = { steps: stepsInLine, inset, reverse, turnFrom };
+    turnFrom = reverse ? end + last / 2 : end - last / 2;
+    reverse = !reverse;
+    return plan;
+  });
+}
+
+function FlowCard({ step, index }: { step: DiagramNode["steps"][number]; index: number }) {
+  return (
+    <div className="ru-diagram-card">
+      <span className="ru-diagram-index">{index + 1}</span>
+      <strong>{step.label}</strong>
+      {step.detail && <span>{step.detail}</span>}
+    </div>
+  );
+}
+
+/** Horizontal flow. Card widths follow their text, so line membership comes
+ *  from measuring a hidden copy the browser wraps at the real width; the
+ *  visible copy is then laid out as a serpentine: odd lines run right to left,
+ *  and the turn drops from the end of one line onto the start of the next. */
+function HorizontalFlow({ node }: { node: DiagramNode }) {
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [plan, setPlan] = useState<{ rows: RowPlan[]; width: number } | null>(
+    null,
+  );
+
+  useLayoutEffect(() => {
+    const container = measureRef.current;
+    if (!container) return;
+    const measure = () => {
+      // Claw scales the chat body with CSS zoom. Rect values come back zoomed,
+      // while computed margins and the padding set from this plan are in
+      // layout pixels, so every rect is divided by the zoom factor first.
+      const scale = container.clientWidth
+        ? container.getBoundingClientRect().width / container.clientWidth
+        : 1;
+      const width = container.clientWidth;
+      const steps: MeasuredStep[] = Array.from(
+        container.querySelectorAll<HTMLElement>(":scope > .ru-diagram-item"),
+      ).map((item, index) => {
+        // A depth indent takes horizontal room too, so it counts as width.
+        const indent = parseFloat(getComputedStyle(item).marginLeft);
+        const card =
+          item
+            .querySelector(".ru-diagram-card")
+            ?.getBoundingClientRect().width ?? 0;
+        return {
+          index,
+          full: item.getBoundingClientRect().width / scale + indent,
+          card: card / scale + indent,
+        };
+      });
+      setPlan({ rows: planRows(steps, width), width });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [node]);
+
+  const stepAt = (item: MeasuredStep) => node.steps[item.index];
+  return (
+    <>
+      <div className="ru-diagram-measure" ref={measureRef} aria-hidden="true">
+        {node.steps.map((step, index) => (
+          <div
+            key={step.id}
+            className="ru-diagram-item"
+            data-depth={step.depth ?? 0}
+            data-tone={step.tone ?? "default"}
+          >
+            {index > 0 && (
+              <span className="ru-diagram-link">
+                {step.connector && <em>{step.connector}</em>}
+                <ArrowRight size={15} aria-hidden="true" />
+              </span>
+            )}
+            <FlowCard step={step} index={index} />
+          </div>
+        ))}
+      </div>
+      {plan && (
+        <div className="ru-diagram-rows" role="list">
+          {plan.rows.map((row, position) => (
+            <React.Fragment key={position}>
+              {position > 0 && row.turnFrom !== null && (
+                <div
+                  className="ru-diagram-turn"
+                  role="presentation"
+                  data-side={
+                    row.turnFrom > plan.width / 2 ? "left" : "right"
+                  }
+                  style={
+                    { "--ru-turn-x": `${row.turnFrom}px` } as React.CSSProperties
+                  }
+                >
+                  <ArrowDown size={15} aria-hidden="true" />
+                  {stepAt(row.steps[0]).connector && (
+                    <em>{stepAt(row.steps[0]).connector}</em>
+                  )}
+                </div>
+              )}
+              <div
+                className="ru-diagram-row"
+                role="presentation"
+                data-reverse={row.reverse ? "true" : undefined}
+                style={
+                  row.reverse
+                    ? { paddingRight: row.inset }
+                    : { paddingLeft: row.inset }
+                }
+              >
+                {row.steps.map((item, column) => {
+                  const step = stepAt(item);
+                  return (
+                    <div
+                      key={step.id}
+                      className="ru-diagram-item"
+                      role="listitem"
+                      data-depth={step.depth ?? 0}
+                      data-tone={step.tone ?? "default"}
+                    >
+                      {column > 0 && (
+                        <span className="ru-diagram-link">
+                          {row.reverse ? (
+                            <>
+                              <ArrowLeft size={15} aria-hidden="true" />
+                              {step.connector && <em>{step.connector}</em>}
+                            </>
+                          ) : (
+                            <>
+                              {step.connector && <em>{step.connector}</em>}
+                              <ArrowRight size={15} aria-hidden="true" />
+                            </>
+                          )}
+                        </span>
+                      )}
+                      <FlowCard step={step} index={item.index} />
+                    </div>
+                  );
+                })}
+              </div>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 export function Diagram({
   node,
   caption,
@@ -139,9 +337,9 @@ export function Diagram({
   const vertical = direction === "vertical";
   return (
     <figure className="ru-diagram" data-direction={direction}>
-      <ol>
-        {node.steps.map((step, index) =>
-          vertical ? (
+      {vertical ? (
+        <ol>
+          {node.steps.map((step, index) => (
             <li
               key={step.id}
               data-depth={step.depth ?? 0}
@@ -163,27 +361,11 @@ export function Diagram({
                 </div>
               </div>
             </li>
-          ) : (
-            <li
-              key={step.id}
-              data-depth={step.depth ?? 0}
-              data-tone={step.tone ?? "default"}
-            >
-              {index > 0 && (
-                <span className="ru-diagram-link">
-                  {step.connector && <em>{step.connector}</em>}
-                  <ArrowRight size={15} aria-hidden="true" />
-                </span>
-              )}
-              <div className="ru-diagram-card">
-                <span className="ru-diagram-index">{index + 1}</span>
-                <strong>{step.label}</strong>
-                {step.detail && <span>{step.detail}</span>}
-              </div>
-            </li>
-          ),
-        )}
-      </ol>
+          ))}
+        </ol>
+      ) : (
+        <HorizontalFlow node={node} />
+      )}
       {(caption ?? node.caption) && (
         <figcaption>{caption ?? node.caption}</figcaption>
       )}

@@ -23,7 +23,7 @@ SOFTWARE.
 */
 
 // public/src/react-panels/rich-ui/index.tsx
-import React13 from "../shared/react.js?v=^19.3.1";
+import React14 from "../shared/react.js?v=^19.3.1";
 import { createRoot } from "../shared/react-dom-client.js?v=^19.3.1";
 import { flushSync } from "../shared/react-dom.js?v=^19.3.1";
 
@@ -1063,7 +1063,7 @@ function parseRichSpec(input) {
 }
 
 // public/src/react-panels/rich-ui/ui/RichResponse.tsx
-import React12, { useId as useId5, useRef as useRef6, useState as useState10 } from "../shared/react.js?v=^19.3.1";
+import React13, { useId as useId5, useRef as useRef7, useState as useState11 } from "../shared/react.js?v=^19.3.1";
 
 // node_modules/lucide-react/dist/esm/createLucideIcon.mjs
 import { forwardRef as forwardRef2, createElement as createElement3 } from "../shared/react.js?v=^19.3.1";
@@ -4807,7 +4807,10 @@ function Inline({ text, entities, onEntity }) {
 }
 
 // public/src/react-panels/rich-ui/ui/EntityDetails.tsx
-import { useEffect as useEffect3, useId as useId2, useState as useState4 } from "../shared/react.js?v=^19.3.1";
+import { useEffect as useEffect3, useId as useId2, useState as useState5 } from "../shared/react.js?v=^19.3.1";
+
+// public/src/react-panels/rich-ui/ui/blocks/Metrics.tsx
+import React5, { useLayoutEffect as useLayoutEffect2, useRef as useRef2, useState as useState4 } from "../shared/react.js?v=^19.3.1";
 
 // public/src/react-panels/rich-ui/ui/icons.ts
 var icons = {
@@ -4976,7 +4979,7 @@ function resolveIcon(name) {
 }
 
 // public/src/react-panels/rich-ui/ui/blocks/Metrics.tsx
-import { jsx as jsx6, jsxs as jsxs6 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
+import { Fragment as Fragment2, jsx as jsx6, jsxs as jsxs6 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 function formatNumber(value) {
   if (!Number.isFinite(value)) return "\u2014";
   const magnitude = Math.abs(value);
@@ -5054,6 +5057,145 @@ function Status({ node }) {
     node.label
   ] });
 }
+function planRows(steps, width) {
+  const lines = [];
+  let line = [];
+  let used = 0;
+  for (const step of steps) {
+    const need = line.length ? step.full : step.card;
+    if (line.length && used + need > width + 0.5) {
+      lines.push(line);
+      line = [];
+      used = 0;
+    }
+    used += line.length ? step.full : step.card;
+    line.push(step);
+  }
+  if (line.length) lines.push(line);
+  let turnFrom = null;
+  let reverse = false;
+  return lines.map((stepsInLine) => {
+    const first = stepsInLine[0].card;
+    const last = stepsInLine[stepsInLine.length - 1].card;
+    const lineWidth = stepsInLine.reduce(
+      (sum, step, position) => sum + (position ? step.full : step.card),
+      0
+    );
+    const inset = turnFrom === null ? 0 : Math.max(
+      0,
+      reverse ? width - (turnFrom + first / 2) : turnFrom - first / 2
+    );
+    const start = reverse ? width - inset : inset;
+    const end = reverse ? start - lineWidth : start + lineWidth;
+    const plan = { steps: stepsInLine, inset, reverse, turnFrom };
+    turnFrom = reverse ? end + last / 2 : end - last / 2;
+    reverse = !reverse;
+    return plan;
+  });
+}
+function FlowCard({ step, index }) {
+  return /* @__PURE__ */ jsxs6("div", { className: "ru-diagram-card", children: [
+    /* @__PURE__ */ jsx6("span", { className: "ru-diagram-index", children: index + 1 }),
+    /* @__PURE__ */ jsx6("strong", { children: step.label }),
+    step.detail && /* @__PURE__ */ jsx6("span", { children: step.detail })
+  ] });
+}
+function HorizontalFlow({ node }) {
+  const measureRef = useRef2(null);
+  const [plan, setPlan] = useState4(
+    null
+  );
+  useLayoutEffect2(() => {
+    const container = measureRef.current;
+    if (!container) return;
+    const measure = () => {
+      const scale = container.clientWidth ? container.getBoundingClientRect().width / container.clientWidth : 1;
+      const width = container.clientWidth;
+      const steps = Array.from(
+        container.querySelectorAll(":scope > .ru-diagram-item")
+      ).map((item, index) => {
+        const indent = parseFloat(getComputedStyle(item).marginLeft);
+        const card = item.querySelector(".ru-diagram-card")?.getBoundingClientRect().width ?? 0;
+        return {
+          index,
+          full: item.getBoundingClientRect().width / scale + indent,
+          card: card / scale + indent
+        };
+      });
+      setPlan({ rows: planRows(steps, width), width });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [node]);
+  const stepAt = (item) => node.steps[item.index];
+  return /* @__PURE__ */ jsxs6(Fragment2, { children: [
+    /* @__PURE__ */ jsx6("div", { className: "ru-diagram-measure", ref: measureRef, "aria-hidden": "true", children: node.steps.map((step, index) => /* @__PURE__ */ jsxs6(
+      "div",
+      {
+        className: "ru-diagram-item",
+        "data-depth": step.depth ?? 0,
+        "data-tone": step.tone ?? "default",
+        children: [
+          index > 0 && /* @__PURE__ */ jsxs6("span", { className: "ru-diagram-link", children: [
+            step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector }),
+            /* @__PURE__ */ jsx6(ArrowRight, { size: 15, "aria-hidden": "true" })
+          ] }),
+          /* @__PURE__ */ jsx6(FlowCard, { step, index })
+        ]
+      },
+      step.id
+    )) }),
+    plan && /* @__PURE__ */ jsx6("div", { className: "ru-diagram-rows", role: "list", children: plan.rows.map((row, position) => /* @__PURE__ */ jsxs6(React5.Fragment, { children: [
+      position > 0 && row.turnFrom !== null && /* @__PURE__ */ jsxs6(
+        "div",
+        {
+          className: "ru-diagram-turn",
+          role: "presentation",
+          "data-side": row.turnFrom > plan.width / 2 ? "left" : "right",
+          style: { "--ru-turn-x": `${row.turnFrom}px` },
+          children: [
+            /* @__PURE__ */ jsx6(ArrowDown, { size: 15, "aria-hidden": "true" }),
+            stepAt(row.steps[0]).connector && /* @__PURE__ */ jsx6("em", { children: stepAt(row.steps[0]).connector })
+          ]
+        }
+      ),
+      /* @__PURE__ */ jsx6(
+        "div",
+        {
+          className: "ru-diagram-row",
+          role: "presentation",
+          "data-reverse": row.reverse ? "true" : void 0,
+          style: row.reverse ? { paddingRight: row.inset } : { paddingLeft: row.inset },
+          children: row.steps.map((item, column) => {
+            const step = stepAt(item);
+            return /* @__PURE__ */ jsxs6(
+              "div",
+              {
+                className: "ru-diagram-item",
+                role: "listitem",
+                "data-depth": step.depth ?? 0,
+                "data-tone": step.tone ?? "default",
+                children: [
+                  column > 0 && /* @__PURE__ */ jsx6("span", { className: "ru-diagram-link", children: row.reverse ? /* @__PURE__ */ jsxs6(Fragment2, { children: [
+                    /* @__PURE__ */ jsx6(ArrowLeft, { size: 15, "aria-hidden": "true" }),
+                    step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector })
+                  ] }) : /* @__PURE__ */ jsxs6(Fragment2, { children: [
+                    step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector }),
+                    /* @__PURE__ */ jsx6(ArrowRight, { size: 15, "aria-hidden": "true" })
+                  ] }) }),
+                  /* @__PURE__ */ jsx6(FlowCard, { step, index: item.index })
+                ]
+              },
+              step.id
+            );
+          })
+        }
+      )
+    ] }, position)) })
+  ] });
+}
 function Diagram({
   node,
   caption
@@ -5061,53 +5203,33 @@ function Diagram({
   const direction = node.direction ?? "horizontal";
   const vertical = direction === "vertical";
   return /* @__PURE__ */ jsxs6("figure", { className: "ru-diagram", "data-direction": direction, children: [
-    /* @__PURE__ */ jsx6("ol", { children: node.steps.map(
-      (step, index) => vertical ? /* @__PURE__ */ jsxs6(
-        "li",
-        {
-          "data-depth": step.depth ?? 0,
-          "data-tone": step.tone ?? "default",
-          children: [
-            index > 0 && /* @__PURE__ */ jsxs6("div", { className: "ru-step-edge", children: [
-              step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector }),
-              /* @__PURE__ */ jsx6(ArrowDown, { size: 12, "aria-hidden": "true" })
-            ] }),
-            /* @__PURE__ */ jsxs6("div", { className: "ru-step-row", children: [
-              /* @__PURE__ */ jsx6("span", { className: "ru-step-index", children: index + 1 }),
-              /* @__PURE__ */ jsxs6("div", { className: "ru-step-body", children: [
-                /* @__PURE__ */ jsx6("strong", { children: step.label }),
-                step.detail && /* @__PURE__ */ jsx6("span", { className: "ru-step-detail", children: step.detail })
-              ] })
-            ] })
-          ]
-        },
-        step.id
-      ) : /* @__PURE__ */ jsxs6(
-        "li",
-        {
-          "data-depth": step.depth ?? 0,
-          "data-tone": step.tone ?? "default",
-          children: [
-            index > 0 && /* @__PURE__ */ jsxs6("span", { className: "ru-diagram-link", children: [
-              step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector }),
-              /* @__PURE__ */ jsx6(ArrowRight, { size: 15, "aria-hidden": "true" })
-            ] }),
-            /* @__PURE__ */ jsxs6("div", { className: "ru-diagram-card", children: [
-              /* @__PURE__ */ jsx6("span", { className: "ru-diagram-index", children: index + 1 }),
+    vertical ? /* @__PURE__ */ jsx6("ol", { children: node.steps.map((step, index) => /* @__PURE__ */ jsxs6(
+      "li",
+      {
+        "data-depth": step.depth ?? 0,
+        "data-tone": step.tone ?? "default",
+        children: [
+          index > 0 && /* @__PURE__ */ jsxs6("div", { className: "ru-step-edge", children: [
+            step.connector && /* @__PURE__ */ jsx6("em", { children: step.connector }),
+            /* @__PURE__ */ jsx6(ArrowDown, { size: 12, "aria-hidden": "true" })
+          ] }),
+          /* @__PURE__ */ jsxs6("div", { className: "ru-step-row", children: [
+            /* @__PURE__ */ jsx6("span", { className: "ru-step-index", children: index + 1 }),
+            /* @__PURE__ */ jsxs6("div", { className: "ru-step-body", children: [
               /* @__PURE__ */ jsx6("strong", { children: step.label }),
-              step.detail && /* @__PURE__ */ jsx6("span", { children: step.detail })
+              step.detail && /* @__PURE__ */ jsx6("span", { className: "ru-step-detail", children: step.detail })
             ] })
-          ]
-        },
-        step.id
-      )
-    ) }),
+          ] })
+        ]
+      },
+      step.id
+    )) }) : /* @__PURE__ */ jsx6(HorizontalFlow, { node }),
     (caption ?? node.caption) && /* @__PURE__ */ jsx6("figcaption", { children: caption ?? node.caption })
   ] });
 }
 
 // public/src/react-panels/rich-ui/ui/EntityDetails.tsx
-import { Fragment as Fragment2, jsx as jsx7, jsxs as jsxs7 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
+import { Fragment as Fragment3, jsx as jsx7, jsxs as jsxs7 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 function EntityDetails({
   entity,
   entities,
@@ -5115,7 +5237,7 @@ function EntityDetails({
   titleId,
   titleRef
 }) {
-  const [rawPage, setPage] = useState4(0);
+  const [rawPage, setPage] = useState5(0);
   const fallbackId = useId2();
   const id = titleId ?? fallbackId;
   useEffect3(() => setPage(0), [entity.id]);
@@ -5135,7 +5257,7 @@ function EntityDetails({
   const first = page * perPage;
   const visible = images.slice(first, first + perPage);
   const related = (entity.related ?? []).map((entry) => entities.find((candidate) => candidate.id === entry)).filter((entry) => Boolean(entry));
-  return /* @__PURE__ */ jsxs7(Fragment2, { children: [
+  return /* @__PURE__ */ jsxs7(Fragment3, { children: [
     single && images.length > 0 && /* @__PURE__ */ jsx7(InlineGallery, { images, label: entity.title }),
     !single && images.length > 0 && /* @__PURE__ */ jsxs7(
       "div",
@@ -5279,8 +5401,8 @@ function EntityDetails({
 }
 
 // public/src/react-panels/rich-ui/ui/blocks/Chart.tsx
-import { useEffect as useEffect4, useId as useId3, useRef as useRef2, useState as useState5 } from "../shared/react.js?v=^19.3.1";
-import { Fragment as Fragment3, jsx as jsx8, jsxs as jsxs8 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
+import { useEffect as useEffect4, useId as useId3, useRef as useRef3, useState as useState6 } from "../shared/react.js?v=^19.3.1";
+import { Fragment as Fragment4, jsx as jsx8, jsxs as jsxs8 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 var COLORS = [
   "var(--ru-chart-1)",
   "var(--ru-chart-2)",
@@ -5290,7 +5412,7 @@ var COLORS = [
   "var(--ru-chart-6)"
 ];
 function useContainerWidth(ref) {
-  const [width, setWidth] = useState5(0);
+  const [width, setWidth] = useState6(0);
   useEffect4(() => {
     const element = ref.current;
     if (!element) return;
@@ -5373,10 +5495,10 @@ function Chart({
   node,
   state
 }) {
-  const shell = useRef2(null);
+  const shell = useRef3(null);
   const measured = useContainerWidth(shell);
   const gradient = useId3().replace(/:/g, "");
-  const [hover, setHover] = useState5(null);
+  const [hover, setHover] = useState6(null);
   const W = measured > 0 ? Math.min(680, Math.max(280, Math.round(measured))) : 680;
   const narrow = W < 520;
   const H = narrow ? 236 : 254;
@@ -5426,7 +5548,7 @@ function Chart({
           centerX: W / 2,
           centerY: H / 2 - 6
         }
-      ) : /* @__PURE__ */ jsxs8(Fragment3, { children: [
+      ) : /* @__PURE__ */ jsxs8(Fragment4, { children: [
         ticks.map((tick) => /* @__PURE__ */ jsxs8("g", { children: [
           /* @__PURE__ */ jsx8(
             "line",
@@ -5499,7 +5621,7 @@ function Chart({
             (point, index) => `${index === 0 ? "M" : "L"} ${point.px} ${point.py}`
           ).join(" ");
           return /* @__PURE__ */ jsxs8("g", { children: [
-            node.kind === "area" && /* @__PURE__ */ jsxs8(Fragment3, { children: [
+            node.kind === "area" && /* @__PURE__ */ jsxs8(Fragment4, { children: [
               /* @__PURE__ */ jsx8("defs", { children: /* @__PURE__ */ jsxs8(
                 "linearGradient",
                 {
@@ -5690,7 +5812,7 @@ function Scatter({
   M
 }) {
   const points = node.points ?? [];
-  const [hover, setHover] = useState5(null);
+  const [hover, setHover] = useState6(null);
   const xs = points.map((point) => point.x);
   const ys = points.map((point) => point.y);
   let xLo = Math.min(...xs);
@@ -5887,7 +6009,7 @@ function formatTick(value) {
 }
 
 // public/src/react-panels/rich-ui/ui/blocks/CodeBlock.tsx
-import React7, { useEffect as useEffect5, useRef as useRef3, useState as useState6 } from "../shared/react.js?v=^19.3.1";
+import React8, { useEffect as useEffect5, useRef as useRef4, useState as useState7 } from "../shared/react.js?v=^19.3.1";
 import { jsx as jsx9, jsxs as jsxs9 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 var KEYWORDS = {
   js: new Set(
@@ -6025,8 +6147,8 @@ function CodeBlock({
   title,
   lineNumbers
 }) {
-  const [copied, setCopied] = useState6("idle");
-  const timer = useRef3();
+  const [copied, setCopied] = useState7("idle");
+  const timer = useRef4();
   const languageKey = (language ?? "").toLowerCase();
   const lang = ALIASES[languageKey] ?? languageKey;
   const label = LABELS[lang] ?? (language ? language : "Code");
@@ -6068,14 +6190,14 @@ function CodeBlock({
     /* @__PURE__ */ jsx9("pre", { children: /* @__PURE__ */ jsx9("code", { children: lines.map((line, index) => /* @__PURE__ */ jsxs9("span", { className: "ru-code-line", children: [
       gutter && /* @__PURE__ */ jsx9("span", { className: "ru-code-number", "aria-hidden": "true", children: index + 1 }),
       /* @__PURE__ */ jsx9("span", { className: "ru-code-text", children: line.length === 0 ? "\xA0" : line.map(
-        (token, position) => token.kind ? /* @__PURE__ */ jsx9("span", { className: `ru-tok-${token.kind}`, children: token.text }, position) : /* @__PURE__ */ jsx9(React7.Fragment, { children: token.text }, position)
+        (token, position) => token.kind ? /* @__PURE__ */ jsx9("span", { className: `ru-tok-${token.kind}`, children: token.text }, position) : /* @__PURE__ */ jsx9(React8.Fragment, { children: token.text }, position)
       ) })
     ] }, index)) }) })
   ] });
 }
 
 // public/src/react-panels/rich-ui/ui/blocks/Table.tsx
-import { useEffect as useEffect6, useMemo as useMemo2, useRef as useRef4, useState as useState7 } from "../shared/react.js?v=^19.3.1";
+import { useEffect as useEffect6, useMemo as useMemo2, useRef as useRef5, useState as useState8 } from "../shared/react.js?v=^19.3.1";
 import { jsx as jsx10, jsxs as jsxs10 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 function percentOf(column, value) {
   const max = column.max ?? 100;
@@ -6107,8 +6229,8 @@ function TableFrame({
   label,
   children
 }) {
-  const scroller = useRef4(null);
-  const [more, setMore] = useState7(false);
+  const scroller = useRef5(null);
+  const [more, setMore] = useState8(false);
   useEffect6(() => {
     const element = scroller.current;
     if (!element) return;
@@ -6148,8 +6270,8 @@ function SortableTable({
   node,
   state
 }) {
-  const [sort, setSort] = useState7(null);
-  const [query, setQuery] = useState7("");
+  const [sort, setSort] = useState8(null);
+  const [query, setQuery] = useState8("");
   const rows = useMemo2(
     () => node.rows.map(
       (row) => node.columns.map((column) => {
@@ -6313,7 +6435,7 @@ function SortableTable({
 }
 
 // public/src/react-panels/rich-ui/ui/blocks/Layers.tsx
-import React9 from "../shared/react.js?v=^19.3.1";
+import React10 from "../shared/react.js?v=^19.3.1";
 import { jsx as jsx11, jsxs as jsxs11 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 function LayerCard({ layer, depth }) {
   const Glyph = layer.icon ? resolveIcon(layer.icon) : void 0;
@@ -6339,7 +6461,7 @@ function LayerCard({ layer, depth }) {
             item.detail ? /* @__PURE__ */ jsx11("small", { children: item.detail }) : null
           ] }, item.label);
         }) }) : null,
-        layer.layers?.length ? /* @__PURE__ */ jsx11("div", { className: "ru-layer-inner", children: layer.layers.map((child, index) => /* @__PURE__ */ jsxs11(React9.Fragment, { children: [
+        layer.layers?.length ? /* @__PURE__ */ jsx11("div", { className: "ru-layer-inner", children: layer.layers.map((child, index) => /* @__PURE__ */ jsxs11(React10.Fragment, { children: [
           index > 0 ? /* @__PURE__ */ jsx11("span", { className: "ru-layer-arrow", "aria-hidden": "true", children: /* @__PURE__ */ jsx11(ArrowDown, { size: 14 }) }) : null,
           /* @__PURE__ */ jsx11(LayerCard, { layer: child, depth: depth + 1 })
         ] }, `${child.title}-${index}`)) }) : null
@@ -6349,7 +6471,7 @@ function LayerCard({ layer, depth }) {
 }
 function Layers({ node }) {
   return /* @__PURE__ */ jsxs11("figure", { className: "ru-layers", children: [
-    /* @__PURE__ */ jsx11("div", { className: "ru-layers-stack", children: node.layers.map((layer, index) => /* @__PURE__ */ jsxs11(React9.Fragment, { children: [
+    /* @__PURE__ */ jsx11("div", { className: "ru-layers-stack", children: node.layers.map((layer, index) => /* @__PURE__ */ jsxs11(React10.Fragment, { children: [
       index > 0 ? /* @__PURE__ */ jsx11("span", { className: "ru-layers-arrow", "aria-hidden": "true", children: /* @__PURE__ */ jsx11(ArrowDown, { size: 16 }) }) : null,
       /* @__PURE__ */ jsx11(LayerCard, { layer, depth: 0 })
     ] }, `${layer.title}-${index}`)) }),
@@ -6358,9 +6480,149 @@ function Layers({ node }) {
 }
 
 // public/src/react-panels/rich-ui/ui/blocks/Field.tsx
-import { useEffect as useEffect7, useId as useId4, useRef as useRef5, useState as useState8 } from "../shared/react.js?v=^19.3.1";
+import {
+  useCallback,
+  useEffect as useEffect7,
+  useId as useId4,
+  useLayoutEffect as useLayoutEffect3,
+  useRef as useRef6,
+  useState as useState9
+} from "../shared/react.js?v=^19.3.1";
+import { createPortal } from "../shared/react-dom.js?v=^19.3.1";
 import { jsx as jsx12, jsxs as jsxs12 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 var NUMBER_LIMIT = "1,000,000,000,000";
+function SelectChevron() {
+  return /* @__PURE__ */ jsx12(
+    "svg",
+    {
+      className: "claw-select-chevron",
+      width: "12",
+      height: "12",
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "2.5",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": "true",
+      children: /* @__PURE__ */ jsx12("polyline", { points: "6 9 12 15 18 9" })
+    }
+  );
+}
+function SelectField({
+  node,
+  value,
+  onCommit
+}) {
+  const labelId = useId4();
+  const listId = useId4();
+  const triggerRef = useRef6(null);
+  const panelRef = useRef6(null);
+  const [open, setOpen] = useState9(false);
+  const [placement, setPlacement] = useState9(null);
+  const selectedIndex = node.options.findIndex(
+    (option) => option.value === value
+  );
+  const selectedLabel = node.options[selectedIndex]?.label ?? "";
+  useLayoutEffect3(() => {
+    if (!open || !triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const panelHeight = panelRef.current?.offsetHeight ?? 0;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    setPlacement({
+      left: rect.left,
+      minWidth: Math.max(rect.width, 180),
+      top: panelHeight > spaceBelow && rect.top > spaceBelow ? rect.top - panelHeight - 4 : rect.bottom + 4
+    });
+  }, [open]);
+  const close = useCallback(() => setOpen(false), []);
+  useEffect7(() => {
+    if (!open) return;
+    const onDocumentClick = (event) => {
+      const path = event.composedPath();
+      if (path.includes(triggerRef.current) || path.includes(panelRef.current)) {
+        return;
+      }
+      close();
+    };
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      close();
+      triggerRef.current?.focus();
+    };
+    const onScroll = (event) => {
+      if (panelRef.current?.contains(event.target)) return;
+      close();
+    };
+    const timer = window.setTimeout(() => {
+      document.addEventListener("click", onDocumentClick);
+      document.addEventListener("keydown", onKeyDown);
+      document.addEventListener("scroll", onScroll, true);
+      window.addEventListener("resize", close);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("click", onDocumentClick);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open, close]);
+  const choose = (option) => {
+    onCommit(option);
+    close();
+    triggerRef.current?.focus();
+  };
+  return /* @__PURE__ */ jsxs12("div", { className: "ru-field", children: [
+    /* @__PURE__ */ jsx12("span", { id: labelId, children: node.label }),
+    /* @__PURE__ */ jsx12("div", { className: `claw-select${open ? " open" : ""}`, children: /* @__PURE__ */ jsxs12(
+      "button",
+      {
+        ref: triggerRef,
+        type: "button",
+        className: "claw-select-trigger",
+        "aria-labelledby": `${labelId} ${labelId}-value`,
+        "aria-haspopup": "listbox",
+        "aria-expanded": open,
+        "aria-controls": open ? listId : void 0,
+        onClick: () => setOpen((current) => !current),
+        children: [
+          /* @__PURE__ */ jsx12("span", { className: "claw-select-label", id: `${labelId}-value`, children: selectedLabel }),
+          /* @__PURE__ */ jsx12(SelectChevron, {})
+        ]
+      }
+    ) }),
+    open && createPortal(
+      /* @__PURE__ */ jsx12(
+        "div",
+        {
+          ref: panelRef,
+          id: listId,
+          className: "claw-select-panel visible",
+          role: "listbox",
+          "aria-labelledby": labelId,
+          style: {
+            left: placement?.left,
+            top: placement?.top,
+            minWidth: placement?.minWidth
+          },
+          children: /* @__PURE__ */ jsx12("div", { className: "claw-select-panel-inner", children: node.options.map((option, index) => /* @__PURE__ */ jsx12(
+            "div",
+            {
+              role: "option",
+              "aria-selected": index === selectedIndex,
+              className: `claw-select-item${index === selectedIndex ? " active" : ""}`,
+              onClick: () => choose(option.value),
+              children: option.label
+            },
+            index
+          )) })
+        }
+      ),
+      document.body
+    )
+  ] });
+}
 function InputField({
   node,
   value,
@@ -6368,9 +6630,9 @@ function InputField({
 }) {
   const errorId = useId4();
   const inputType = node.inputType ?? "text";
-  const [draft, setDraft] = useState8(() => String(value ?? ""));
-  const [error, setError] = useState8("");
-  const focused = useRef5(false);
+  const [draft, setDraft] = useState9(() => String(value ?? ""));
+  const [error, setError] = useState9("");
+  const focused = useRef6(false);
   useEffect7(() => {
     if (!focused.current) setDraft(String(value ?? ""));
   }, [value]);
@@ -6434,7 +6696,7 @@ function InputField({
 }
 
 // public/src/react-panels/rich-ui/ui/blocks/Media.tsx
-import { useState as useState9 } from "../shared/react.js?v=^19.3.1";
+import { useState as useState10 } from "../shared/react.js?v=^19.3.1";
 import { jsx as jsx13, jsxs as jsxs13 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
 function Caption({ title, caption }) {
   if (!title && !caption) return null;
@@ -6461,7 +6723,7 @@ function Unavailable({
   ] });
 }
 function Video({ node }) {
-  const [failedSrc, setFailedSrc] = useState9();
+  const [failedSrc, setFailedSrc] = useState10();
   const label = node.title ?? node.caption ?? "Video";
   if (failedSrc === node.src)
     return /* @__PURE__ */ jsx13(
@@ -6491,7 +6753,7 @@ function Video({ node }) {
   ] });
 }
 function Audio({ node }) {
-  const [failedSrc, setFailedSrc] = useState9();
+  const [failedSrc, setFailedSrc] = useState10();
   const label = node.title ?? node.caption ?? "Audio";
   if (failedSrc === node.src)
     return /* @__PURE__ */ jsx13(
@@ -7083,8 +7345,7 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-field > span {
   font-weight: 500;
 }
-.ru-field input:not([type="range"]),
-.ru-field select {
+.ru-field input:not([type="range"]) {
   width: 100%;
   min-height: 40px;
   background: var(--ru-bg);
@@ -7094,8 +7355,7 @@ body[data-ds-dark-theme] .rich-ui {
   color: var(--ru-ink);
   transition: border-color 120ms ease;
 }
-.ru-field input:not([type="range"]):focus,
-.ru-field select:focus {
+.ru-field input:not([type="range"]):focus {
   border-color: var(--ru-accent);
   outline: none;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ru-accent) 18%, transparent);
@@ -8087,24 +8347,75 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-diagram {
   margin: 0;
   min-width: 0;
+  position: relative;
 }
-.ru-diagram ol {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+/* Horizontal flow: a hidden measuring copy the browser wraps at the real
+   width, and the visible serpentine rows planned from those measurements. */
+.ru-diagram-measure,
+.ru-diagram-rows {
   display: flex;
   flex-wrap: wrap;
   align-items: stretch;
   gap: 0;
 }
-.ru-diagram li {
+.ru-diagram-measure {
+  position: absolute;
+  inset: 0 0 auto 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.ru-diagram-rows {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+.ru-diagram-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
+}
+/* Odd lines read right to left; the DOM order is the step order. The item is
+   reversed too, so its connector lands between its card and the step before. */
+.ru-diagram-row[data-reverse="true"],
+.ru-diagram-row[data-reverse="true"] .ru-diagram-item {
+  flex-direction: row-reverse;
+}
+/* The turn between lines: a drop under the last card of the line above,
+   carrying the connector label of the first step in the line below. */
+.ru-diagram-turn {
+  position: relative;
+  height: 30px;
+}
+.ru-diagram-turn svg {
+  position: absolute;
+  left: var(--ru-turn-x);
+  top: 7px;
+  transform: translateX(-50%);
+  color: var(--ru-faint);
+}
+.ru-diagram-turn em {
+  position: absolute;
+  top: 9px;
+  font-style: normal;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ru-muted);
+  white-space: nowrap;
+}
+.ru-diagram-turn[data-side="right"] em {
+  left: calc(var(--ru-turn-x) + 8px);
+}
+.ru-diagram-turn[data-side="left"] em {
+  right: calc(100% - var(--ru-turn-x) + 8px);
+}
+.ru-diagram-item {
   display: flex;
   align-items: center;
   /* Spacing between a card and its connector lives on the connector, so it
      is the same on both sides. */
   gap: 0;
   min-width: 0;
-  margin-bottom: 12px;
 }
 /* Connector: label and arrow on one line, centred on the card's middle. */
 .ru-diagram-link {
@@ -8125,6 +8436,7 @@ body[data-ds-dark-theme] .rich-ui {
 .ru-diagram-card {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 3px;
   padding: 12px 14px;
   border: 1px solid var(--ru-border);
@@ -8132,6 +8444,7 @@ body[data-ds-dark-theme] .rich-ui {
   background: var(--ru-bg);
   min-width: 128px;
   max-width: 240px;
+  align-self: stretch;
 }
 .ru-diagram-index {
   font-size: 12px;
@@ -8150,45 +8463,51 @@ body[data-ds-dark-theme] .rich-ui {
   line-height: 1.5;
   color: var(--ru-muted);
 }
-.ru-diagram li[data-tone="success"] .ru-diagram-card {
+.ru-diagram-item[data-tone="success"] .ru-diagram-card {
   border-color: color-mix(in srgb, var(--ru-success) 40%, var(--ru-border));
   background: var(--ru-success-soft);
 }
-.ru-diagram li[data-tone="warning"] .ru-diagram-card {
+.ru-diagram-item[data-tone="warning"] .ru-diagram-card {
   border-color: color-mix(in srgb, var(--ru-warning) 40%, var(--ru-border));
   background: var(--ru-warning-soft);
 }
-.ru-diagram li[data-tone="danger"] .ru-diagram-card {
+.ru-diagram-item[data-tone="danger"] .ru-diagram-card {
   border-color: color-mix(in srgb, var(--ru-danger) 40%, var(--ru-border));
   background: var(--ru-danger-soft);
 }
-.ru-diagram li[data-tone="info"] .ru-diagram-card {
+.ru-diagram-item[data-tone="info"] .ru-diagram-card {
   border-color: color-mix(in srgb, var(--ru-info) 40%, var(--ru-border));
   background: var(--ru-info-soft);
 }
-.ru-diagram li[data-depth="1"] {
+.ru-diagram-item[data-depth="1"] {
   margin-left: 18px;
 }
-.ru-diagram li[data-depth="2"] {
+.ru-diagram-item[data-depth="2"] {
   margin-left: 36px;
 }
 
 /* Vertical is a step sequence, so it renders as a timeline: numbered circles
    joined by one line, title and detail to the right. It shares .ru-diagram
-   with the horizontal flow, so the horizontal alignment and depth indent are
-   reset here; any gap or margin between items breaks the line. */
+   with the horizontal flow but owns its list: any gap or margin between
+   items breaks the line. */
 .ru-diagram[data-direction="vertical"] ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
   flex-direction: column;
   flex-wrap: nowrap;
   align-items: stretch;
   gap: 0;
 }
 .ru-diagram[data-direction="vertical"] li {
+  display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 0;
   margin-bottom: 0;
   margin-left: 0;
+  min-width: 0;
 }
 /* The line is drawn in two parts: on the connector row (every step, because
    the last step is also reached through a connector) and below the circle on
@@ -8257,11 +8576,12 @@ body[data-ds-dark-theme] .rich-ui {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 2px 0 0;
+  /* Pads the 15px title line to the 28px circle's middle. */
+  padding: 3px 0 0;
   min-width: 0;
 }
 .ru-step-body strong {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.45;
   color: var(--ru-ink);
@@ -8979,26 +9299,6 @@ body[data-ds-dark-theme] .rich-ui {
   .ru-row code {
     overflow-wrap: anywhere;
   }
-  .ru-diagram ol {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .ru-diagram li {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .ru-diagram-link {
-    flex-direction: row;
-    justify-content: flex-start;
-    margin: 0 0 2px;
-  }
-  .ru-diagram-link svg {
-    transform: rotate(90deg);
-  }
-  .ru-diagram-card {
-    max-width: none;
-    flex: 1;
-  }
   .rich-ui th,
   .rich-ui td {
     padding: 8px 10px;
@@ -9153,17 +9453,17 @@ button.ru-inline-entity:hover {
 }
 .ru-layer {
   border: 1px solid var(--ru-border);
-  border-radius: 15px;
+  border-radius: 12px;
   background: var(--ru-bg);
-  padding: 14px 16px;
+  padding: 16px;
   min-width: 0;
 }
 .ru-layer[data-depth="1"] {
-  border-radius: 13px;
+  border-radius: 10px;
   background: var(--ru-surface);
 }
 .ru-layer[data-depth="2"] {
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--ru-surface-2);
 }
 .ru-layer-head {
@@ -9174,24 +9474,24 @@ button.ru-inline-entity:hover {
 }
 .ru-layer-head > svg {
   flex: none;
-  margin-top: 2px;
+  margin-top: 3px;
   color: var(--ru-muted);
 }
 .ru-layer-labels {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
 }
 .ru-layer-labels strong {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--ru-ink);
 }
 .ru-layer-detail {
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.5;
   color: var(--ru-muted);
 }
 .ru-layer-inner {
@@ -9203,38 +9503,46 @@ button.ru-inline-entity:hover {
 .ru-layers-arrow {
   display: flex;
   justify-content: center;
-  padding: 7px 0;
+  padding: 6px 0;
   color: var(--ru-faint);
 }
+/* Members sit flush with the title and read from the left. A centred group
+   under a left-aligned title floats, and centre-aligned text has no edge. */
 .ru-layer-items {
   list-style: none;
   margin: 12px 0 0;
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 8px;
 }
 .ru-layer-items li {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  min-width: 92px;
-  padding: 10px 12px;
+  gap: 2px 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 14px;
   border: 1px solid var(--ru-border);
-  border-radius: 11px;
-  background: var(--ru-bg);
-  font-size: 12.5px;
-  line-height: 1.3;
-  color: var(--ru-ink-soft);
-  text-align: center;
+  border-radius: 8px;
+  background: var(--ru-surface);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ru-ink);
+  text-align: left;
 }
 .ru-layer-items li svg {
+  flex: none;
   color: var(--ru-muted);
 }
 .ru-layer-items li small {
-  font-size: 11px;
+  flex-basis: 100%;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
   color: var(--ru-muted);
 }
 .ru-layer-items li[data-tone="success"] svg {
@@ -9248,7 +9556,7 @@ button.ru-inline-entity:hover {
 }
 .ru-layers figcaption {
   margin-top: 10px;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--ru-muted);
 }
 
@@ -9666,20 +9974,20 @@ function TabsBlock({
   ] });
 }
 function RichResponse({ spec, persistenceKey }) {
-  const [state, setInteractiveState] = useState10(
+  const [state, setInteractiveState] = useState11(
     () => loadPersistedState(spec, persistenceKey)
   );
-  const domains = React12.useMemo(() => collectStateDomains(spec), [spec]);
-  const [selected, setSelected] = useState10(null);
-  const [notice, setNotice] = useState10("");
-  const closePanel = React12.useCallback(() => setSelected(null), []);
+  const domains = React13.useMemo(() => collectStateDomains(spec), [spec]);
+  const [selected, setSelected] = useState11(null);
+  const [notice, setNotice] = useState11("");
+  const closePanel = React13.useCallback(() => setSelected(null), []);
   const update = (key2, value) => {
     const next = { ...state, [key2]: value };
     setInteractiveState(next);
     savePersistedState(spec, persistenceKey, next);
   };
   const ev = (expr) => evaluate(expr, state);
-  const openEntity = React12.useCallback(
+  const openEntity = React13.useCallback(
     (id) => {
       const entity2 = spec.entities?.find((entry) => entry.id === id);
       if (entity2) setSelected(id);
@@ -9889,23 +10197,15 @@ function RichResponse({ spec, persistenceKey }) {
             key2
           );
         case "select":
-          return /* @__PURE__ */ jsxs14("label", { className: "ru-field", children: [
-            /* @__PURE__ */ jsx14("span", { children: n.label }),
-            /* @__PURE__ */ jsx14(
-              "select",
-              {
-                "aria-label": n.label ?? n.stateKey,
-                value: n.options.findIndex(
-                  (option) => option.value === state[n.stateKey]
-                ),
-                onChange: (event) => update(
-                  n.stateKey,
-                  n.options[Number(event.target.value)]?.value ?? null
-                ),
-                children: n.options.map((option, index) => /* @__PURE__ */ jsx14("option", { value: index, children: option.label }, index))
-              }
-            )
-          ] }, key2);
+          return /* @__PURE__ */ jsx14(
+            SelectField,
+            {
+              node: n,
+              value: state[n.stateKey],
+              onCommit: (value) => update(n.stateKey, value)
+            },
+            key2
+          );
         case "slider":
           return /* @__PURE__ */ jsxs14("label", { className: "ru-field ru-slider", children: [
             /* @__PURE__ */ jsxs14("span", { children: [
@@ -9959,7 +10259,7 @@ function RichResponse({ spec, persistenceKey }) {
           return (
             // The two branches are separate subtrees, so a node at the same
             // position must not inherit the other branch's local UI state.
-            /* @__PURE__ */ jsx14(React12.Fragment, { children: (branch === "then" ? n.children : n.elseChildren ?? []).map(
+            /* @__PURE__ */ jsx14(React13.Fragment, { children: (branch === "then" ? n.children : n.elseChildren ?? []).map(
               render
             ) }, `${String(key2)}:${branch}`)
           );
@@ -10059,7 +10359,7 @@ function RichResponse({ spec, persistenceKey }) {
   );
 }
 function Carousel({ children }) {
-  const ref = useRef6(null);
+  const ref = useRef7(null);
   const move = (direction) => {
     const track = ref.current;
     if (!track) return;
@@ -10103,10 +10403,10 @@ function EntityPanel({
   onClose,
   onSelect
 }) {
-  const dialog = useRef6(null);
-  const close = useRef6(null);
+  const dialog = useRef7(null);
+  const close = useRef7(null);
   const title = useId5();
-  React12.useLayoutEffect(() => {
+  React13.useLayoutEffect(() => {
     const node = dialog.current;
     node.showModal();
     close.current?.focus({ preventScroll: true });
@@ -10138,98 +10438,7 @@ function EntityPanel({
 }
 
 // public/src/react-panels/rich-ui/claw-theme.css
-var claw_theme_default = `/* Applied inside the block's shadow tree. Host theme variables cross it; the
-   Markdown reset and Rich UI's widget rules do not cross in either direction. */
-:host {
-  display: block;
-  min-width: 0;
-  /* Block rhythm: paragraph 16 < inside-block 20 < around-block 24. Symmetric,
-     so the gap to the prose is the same above and below the block. */
-  margin-block: 24px;
-}
-
-.rich-ui {
-  --ru-bg: var(--panel-bg);
-  --ru-surface: var(--bg-secondary);
-  --ru-surface-2: var(--active-bg);
-  --ru-elevated: var(--input-card-bg);
-  --ru-ink: var(--text-primary);
-  --ru-ink-soft: var(--text-primary);
-  --ru-muted: var(--text-secondary);
-  --ru-faint: var(--text-secondary);
-  --ru-caption-ink: var(--text-secondary);
-  --ru-border: var(--border-color);
-  --ru-border-strong: color-mix(in srgb, var(--text-secondary) 45%, var(--border-color));
-  --ru-grid: var(--border-color);
-  --ru-accent: var(--code-accent);
-  --ru-accent-ink: var(--bg-color);
-  --ru-accent-soft: var(--accent-bg);
-  --ru-success: color-mix(in srgb, var(--success-color) 70%, var(--text-primary));
-  --ru-warning: color-mix(in srgb, var(--warning-color) 65%, var(--text-primary));
-  --ru-danger: color-mix(in srgb, var(--error-color) 75%, var(--text-primary));
-  --ru-info: var(--code-accent);
-  --ru-success-soft: color-mix(in srgb, var(--ru-success) 12%, var(--ru-bg));
-  --ru-warning-soft: color-mix(in srgb, var(--ru-warning) 12%, var(--ru-bg));
-  --ru-danger-soft: color-mix(in srgb, var(--ru-danger) 12%, var(--ru-bg));
-  --ru-info-soft: var(--accent-bg);
-  --ru-chart-1: var(--code-accent);
-  --ru-chart-2: var(--ru-success);
-  --ru-chart-3: var(--accent-text);
-  --ru-chart-4: var(--ru-warning);
-  --ru-chart-5: var(--ru-danger);
-  --ru-chart-6: var(--file-ref-text);
-  --ru-code-bg: var(--input-card-bg);
-  --ru-code-ink: var(--text-primary);
-  --ru-code-keyword: var(--accent-text);
-  --ru-code-string: var(--ru-success);
-  --ru-code-number: var(--file-ref-text);
-  --ru-code-comment: var(--text-secondary);
-  --ru-code-literal: var(--code-accent);
-  --ru-code-function: var(--accent-text);
-  --ru-code-type: var(--code-accent);
-  --ru-radius: 12px;
-  --ru-shadow: 0 4px 16px var(--shadow-color);
-  color-scheme: dark;
-  font-size: 14px;
-  letter-spacing: normal;
-}
-:host-context(body[data-theme="light"]) .rich-ui { color-scheme: light; }
-.rich-ui .ru-detail {
-  width: min(560px, calc(100% - 32px));
-  height: auto;
-  max-height: 85dvh;
-  padding: 0;
-  margin: auto;
-  border: 1px solid var(--ru-border);
-  border-radius: 20px;
-  box-shadow: var(--ru-shadow);
-}
-.ru-detail::backdrop { background: var(--shadow-strong); }
-.ru-detail-top button {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  border: 0;
-  background: var(--hover-bg);
-}
-.ru-detail-top button:hover { background: var(--active-bg); }
-
-/* Keep a media box in the flow before bytes arrive and on failure. A delayed
-   image above the reader must not displace the current message. */
-.ru-image > :is(img, .ru-image-fallback),
-.ru-media:not(.ru-media-audio) > :is(video, .ru-media-fallback) {
-  width: 100%;
-  height: auto;
-  min-height: 0;
-  max-height: 360px;
-  aspect-ratio: 16 / 9;
-  object-fit: contain;
-  background: var(--ru-surface);
-}
-.ru-media-audio > :is(audio, .ru-media-fallback) { height: 48px; min-height: 0; }
-`;
+var claw_theme_default = '/* Applied inside the block\'s shadow tree. Host theme variables cross it; the\n   Markdown reset and Rich UI\'s widget rules do not cross in either direction. */\n:host {\n  display: block;\n  min-width: 0;\n  /* Block rhythm: paragraph 16 < inside-block 20 < around-block 24. Symmetric,\n     so the gap to the prose is the same above and below the block.\n     Claw\'s own stylesheet resets `* { margin: 0 }`; an outer normal declaration\n     beats this :host rule, so components.css declares the same value for\n     claw-rich-ui. Keep the two in step. */\n  margin-block: 24px;\n}\n\n.rich-ui {\n  --ru-bg: var(--panel-bg);\n  --ru-surface: var(--bg-secondary);\n  --ru-surface-2: var(--active-bg);\n  --ru-elevated: var(--input-card-bg);\n  --ru-ink: var(--text-primary);\n  --ru-ink-soft: var(--text-primary);\n  --ru-muted: var(--text-secondary);\n  --ru-faint: var(--text-secondary);\n  --ru-caption-ink: var(--text-secondary);\n  --ru-border: var(--border-color);\n  --ru-border-strong: color-mix(in srgb, var(--text-secondary) 45%, var(--border-color));\n  --ru-grid: var(--border-color);\n  --ru-accent: var(--code-accent);\n  --ru-accent-ink: var(--bg-color);\n  --ru-accent-soft: var(--accent-bg);\n  --ru-success: color-mix(in srgb, var(--success-color) 70%, var(--text-primary));\n  --ru-warning: color-mix(in srgb, var(--warning-color) 65%, var(--text-primary));\n  --ru-danger: color-mix(in srgb, var(--error-color) 75%, var(--text-primary));\n  --ru-info: var(--code-accent);\n  --ru-success-soft: color-mix(in srgb, var(--ru-success) 12%, var(--ru-bg));\n  --ru-warning-soft: color-mix(in srgb, var(--ru-warning) 12%, var(--ru-bg));\n  --ru-danger-soft: color-mix(in srgb, var(--ru-danger) 12%, var(--ru-bg));\n  --ru-info-soft: var(--accent-bg);\n  --ru-chart-1: var(--code-accent);\n  --ru-chart-2: var(--ru-success);\n  --ru-chart-3: var(--accent-text);\n  --ru-chart-4: var(--ru-warning);\n  --ru-chart-5: var(--ru-danger);\n  --ru-chart-6: var(--file-ref-text);\n  --ru-code-bg: var(--input-card-bg);\n  --ru-code-ink: var(--text-primary);\n  --ru-code-keyword: var(--accent-text);\n  --ru-code-string: var(--ru-success);\n  --ru-code-number: var(--file-ref-text);\n  --ru-code-comment: var(--text-secondary);\n  --ru-code-literal: var(--code-accent);\n  --ru-code-function: var(--accent-text);\n  --ru-code-type: var(--code-accent);\n  --ru-radius: 12px;\n  --ru-shadow: 0 4px 16px var(--shadow-color);\n  color-scheme: dark;\n  font-size: 14px;\n  letter-spacing: normal;\n}\n:host-context(body[data-theme="light"]) .rich-ui { color-scheme: light; }\n.rich-ui .ru-detail {\n  width: min(560px, calc(100% - 32px));\n  height: auto;\n  max-height: 85dvh;\n  padding: 0;\n  margin: auto;\n  border: 1px solid var(--ru-border);\n  border-radius: 20px;\n  box-shadow: var(--ru-shadow);\n}\n.ru-detail::backdrop { background: var(--shadow-strong); }\n.ru-detail-top button {\n  display: grid;\n  place-items: center;\n  width: 32px;\n  height: 32px;\n  border-radius: 999px;\n  border: 0;\n  background: var(--hover-bg);\n}\n.ru-detail-top button:hover { background: var(--active-bg); }\n\n/* Keep a media box in the flow before bytes arrive and on failure. A delayed\n   image above the reader must not displace the current message. */\n.ru-image > :is(img, .ru-image-fallback),\n.ru-media:not(.ru-media-audio) > :is(video, .ru-media-fallback) {\n  width: 100%;\n  height: auto;\n  min-height: 0;\n  max-height: 360px;\n  aspect-ratio: 16 / 9;\n  object-fit: contain;\n  background: var(--ru-surface);\n}\n.ru-media-audio > :is(audio, .ru-media-fallback) { height: 48px; min-height: 0; }\n\n/* \u2500\u2500 Claw recipes, copied into the shadow tree \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   Claw\'s stylesheets do not reach inside the block, so a control that Claw\n   already has is brought over property for property rather than redrawn\n   (design-system.md: reuse the recipe; the recipe is the whole property set).\n   When layout.css or components.css changes one, change it here too. */\n\n/* Segmented control and tabs: layout.css `.usage-info-segment`. The fieldset\n   and tablist are only layout shells; the options row carries the look. */\n.ru-segmented {\n  padding: 0;\n  border: 0;\n  background: transparent;\n  gap: 0;\n}\n.ru-segmented .ru-choice-options,\n.ru-tabs {\n  display: inline-flex;\n  padding: 3px;\n  gap: 2px;\n  border-radius: 10px;\n  background: rgba(255, 255, 255, 0.05);\n  border: 1px solid rgba(255, 255, 255, 0.07);\n  -webkit-backdrop-filter: blur(8px);\n  backdrop-filter: blur(8px);\n}\n.ru-segmented .ru-choice-options > label,\n.ru-tabs button {\n  border: none;\n  border-radius: 8px;\n  padding: 8px 10px;\n  color: var(--text-secondary);\n  background: transparent;\n  font-size: 12px;\n  font-weight: 600;\n}\n.ru-segmented .ru-choice-options > label:hover,\n.ru-segmented .ru-choice-options > label:has(input:checked),\n.ru-tabs button:hover,\n.ru-tabs [aria-selected="true"] {\n  color: var(--text-primary);\n  background: rgba(255, 255, 255, 0.09);\n  box-shadow: none;\n}\n:host-context(body[data-theme="light"]) .ru-segmented .ru-choice-options,\n:host-context(body[data-theme="light"]) .ru-tabs {\n  border-color: rgba(0, 0, 0, 0.08);\n  background: rgba(0, 0, 0, 0.025);\n  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.4);\n}\n:host-context(body[data-theme="light"]) .ru-segmented .ru-choice-options > label:hover,\n:host-context(body[data-theme="light"]) .ru-segmented .ru-choice-options > label:has(input:checked),\n:host-context(body[data-theme="light"]) .ru-tabs button:hover,\n:host-context(body[data-theme="light"]) .ru-tabs [aria-selected="true"] {\n  background: #fff;\n}\n\n/* Select trigger: components.css `.claw-select-trigger`. The panel is portalled\n   to document.body by SelectField and takes Claw\'s rules directly. The trigger\n   rules sit under .ru-field because rich-ui.css resets every button to\n   `font: inherit; color: inherit` at (0,1,1); at one class they would lose to\n   it and take the field label\'s size and colour. */\n.ru-field .claw-select {\n  position: relative;\n  display: block;\n  width: 100%;\n}\n.ru-field .claw-select-trigger {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  padding: 10px 14px;\n  border-radius: 10px;\n  border: 1px solid rgba(255, 255, 255, 0.1);\n  background: rgba(255, 255, 255, 0.04);\n  color: var(--text-primary);\n  font-size: 14px;\n  font-family: inherit;\n  cursor: pointer;\n  outline: none;\n  transition: border-color 0.2s, box-shadow 0.2s, background 0.15s;\n  box-sizing: border-box;\n}\n.ru-field .claw-select-trigger:hover {\n  border-color: rgba(255, 255, 255, 0.18);\n}\n.ru-field .claw-select-trigger:focus,\n.ru-field .claw-select-trigger:focus-visible {\n  border-color: rgba(99, 145, 255, 0.5);\n  box-shadow: 0 0 0 3px rgba(99, 145, 255, 0.12);\n}\n.claw-select-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  text-align: left;\n}\n.claw-select-chevron {\n  flex-shrink: 0;\n  opacity: 0.5;\n  transition: transform 0.2s, opacity 0.15s;\n}\n.ru-field .claw-select-trigger:hover .claw-select-chevron {\n  opacity: 0.8;\n}\n.ru-field .claw-select.open .claw-select-chevron {\n  transform: rotate(180deg);\n  opacity: 0.8;\n}\n:host-context(body[data-theme="light"]) .ru-field .claw-select-trigger {\n  border-color: #d0d5dd;\n  background: #fff;\n}\n:host-context(body[data-theme="light"]) .ru-field .claw-select-trigger:hover {\n  border-color: #b0b6c0;\n}\n:host-context(body[data-theme="light"]) .ru-field .claw-select-trigger:focus,\n:host-context(body[data-theme="light"]) .ru-field .claw-select-trigger:focus-visible {\n  border-color: #6391ff;\n  box-shadow: 0 0 0 3px rgba(99, 145, 255, 0.1);\n}\n';
 
 // public/src/react-panels/rich-ui/index.tsx
 import { jsx as jsx15 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
@@ -10252,7 +10461,7 @@ if (!customElements.get(tag)) customElements.define(tag, class extends HTMLEleme
     });
   }
 });
-var SourceFallback = class extends React13.Component {
+var SourceFallback = class extends React14.Component {
   state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
