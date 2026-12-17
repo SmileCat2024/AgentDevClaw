@@ -66,6 +66,23 @@ try {
   });
   assert.equal(edited, '# Title\n\nChanged');
 
+  // 行内公式走真实 KaTeX：摘出在 marked 之前，LaTeX 里的 * 与 _ 不得被当 Markdown；
+  // 货币符号经 renderMarkdown 与 enhanceMathInElement 两步后仍是普通文本。
+  const mathProbe = await page.evaluate(async () => {
+    const { renderMarkdown, enhanceMathInElement } = await import('/src/modules/markdown-utils.js');
+    const host = document.createElement('div');
+    host.className = 'markdown-body';
+    document.body.appendChild(host);
+    host.innerHTML = renderMarkdown('a $x*y*z$ b \\(c_1\\) c \\[d^2\\] cost $5 and $10 `<em>`');
+    const before = host.querySelectorAll('.katex').length;
+    enhanceMathInElement(host);
+    const tex = Array.from(host.querySelectorAll('.katex annotation')).map((el) => el.textContent);
+    return { before, after: host.querySelectorAll('.katex').length, tex, em: host.querySelectorAll('em').length,
+      fallback: host.querySelectorAll('.math-render-fallback').length, katexError: host.querySelectorAll('.katex-error').length,
+      currency: host.textContent.includes('$5 and $10') };
+  });
+  assert.deepEqual(mathProbe, { before: 3, after: 3, tex: ['x*y*z', 'c_1', 'd^2'], em: 0, fallback: 0, katexError: 0, currency: true });
+
   const label = 'CrewAI / LangChain 内存持续增长问题讨论';
   await page.evaluate((label) => {
     const markdown = `[${label}](https://example.com) [\`src/main.js\`](./src/main.js:12)`;
@@ -112,7 +129,7 @@ try {
   await page.setViewportSize({ width: 320, height: 700 });
   assert.ok(await link.evaluate((el) => el.getClientRects().length > 1));
   assert.deepEqual(errors, []);
-  console.log('PASS: delayed Markdown first paint, real KaTeX/highlight rendering, safe HTML, clipboard actions, block editing and chat links');
+  console.log('PASS: delayed Markdown first paint, real KaTeX/highlight rendering (display and inline math), safe HTML, clipboard actions, block editing and chat links');
 } finally {
   release();
   if (browser) await browser.close();

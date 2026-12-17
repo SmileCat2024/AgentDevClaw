@@ -69,7 +69,8 @@ renderer.code = function(code, langArg) {
 };
 renderer.html = function(token) {
   const raw = String(token?.raw || '');
-  if (/^<claw-display-math\s+data-token="claw-display-math-\d+">$/.test(raw) || raw === '</claw-display-math>') return raw;
+  // 公式占位标签由 extractMathBlocks 生成、renderMarkdown 回填，形状固定（前后缀必须一致）
+  if (/^<claw-(display|inline)-math\s+data-token="claw-\1-math-\d+">$/.test(raw) || /^<\/claw-(display|inline)-math>$/.test(raw)) return raw;
   if (/^<claw-guide-img data-token="guide-img-\d+">(?:<\/claw-guide-img>)?$/.test(raw) || raw === '</claw-guide-img>') return raw;
   if (/^<claw-guide-callout data-token="guide-callout-\d+">(?:<\/claw-guide-callout>)?$/.test(raw) || raw === '</claw-guide-callout>') return raw;
   if (/^<claw-guide-imgrow data-token="guide-imgrow-\d+">(?:<\/claw-guide-imgrow>)?$/.test(raw) || raw === '</claw-guide-imgrow>') return raw;
@@ -77,55 +78,84 @@ renderer.html = function(token) {
 };
 marked.setOptions({ renderer, breaks: true });
 
-export function extractDisplayMathBlocks(text) {
-  const source = String(text ?? '');
-  const segments = source.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
-  const blocks = [];
-  let index = 0;
+// ── 公式摘出：在 marked 之前把公式换成占位标签，渲染后回填 KaTeX ──────
+//
+// 四种定界符对齐主流 AI 对话产品：$$…$$ 与 \[…\] 是块级，$…$ 与 \(…\) 是行内。
+// 必须先于 marked 摘出：marked 会把 \( \) \[ \] 的反斜杠当转义吃掉、把公式里的
+// * 和 _ 当强调、把 \\ 折成 \——行内公式经过 marked 就不再是原来的 LaTeX。
+//
+// $ 的配对约束对齐 Pandoc / remark-math，用来区分公式与货币符号：
+//   - 开 $ 后不能紧跟空白，闭 $ 前不能是空白，内容非空（"$ x $" 不是公式）
+//   - 闭 $ 后不能紧跟数字（"花 $5 剩 $10" 不会配成公式）
+//   - 一对 $ 不跨空行（不跨段落）；\(...\) 同样不跨空行
+// 代码不受影响：围栏代码块整段跳过，行内代码（反引号）区域跳过。
+// 未闭合的定界符按普通文本保留（流式输出中途的状态），不影响同段其他公式。
+// 缩进代码块（4 空格）不识别：模型输出都用围栏，不值得为此加一套缩进解析。
+const FENCE_SPLIT = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/;
+const INLINE_CODE_SPLIT = /(`+)(?:(?!\n\n)[\s\S])*?\1(?!`)/g;
+const MATH_DELIMITER = /\\\[|\\\(|\$\$|\$/g;
 
-  const transformSegment = (segment) => {
+export function extractMathBlocks(text) {
+  const source = String(text ?? '');
+  const blocks = [];
+  const markdown = source.split(FENCE_SPLIT).map((segment) => {
+    if (!segment) return '';
+    if (segment.startsWith('```') || segment.startsWith('~~~')) return segment;
     let output = '';
     let cursor = 0;
-
-    while (cursor < segment.length) {
-      const start = segment.indexOf('$$', cursor);
-      if (start === -1) {
-        output += segment.slice(cursor);
-        break;
-      }
-
-      if (start > 0 && segment[start - 1] === '\\') {
-        output += segment.slice(cursor, start + 2);
-        cursor = start + 2;
-        continue;
-      }
-
-      const end = segment.indexOf('$$', start + 2);
-      if (end === -1) {
-        output += segment.slice(cursor);
-        break;
-      }
-
-      const latex = segment.slice(start + 2, end).trim();
-      const token = `claw-display-math-${index++}`;
-      blocks.push({ token, latex });
-      output += segment.slice(cursor, start);
-      output += `\n\n<claw-display-math data-token="${token}"></claw-display-math>\n\n`;
-      cursor = end + 2;
+    for (const code of segment.matchAll(INLINE_CODE_SPLIT)) {
+      output += extractFromPlain(segment.slice(cursor, code.index)) + code[0];
+      cursor = code.index + code[0].length;
     }
-
-    return output;
-  };
-
-  const markdown = segments.map((segment) => {
-    if (!segment) return '';
-    if (segment.startsWith('```') || segment.startsWith('~~~')) {
-      return segment;
-    }
-    return transformSegment(segment);
+    return output + extractFromPlain(segment.slice(cursor));
   }).join('');
-
   return { markdown, blocks };
+
+  /** 在不含代码的文本片段里按出现顺序摘出公式；返回替换后的文本。 */
+  function extractFromPlain(plain) {
+    let output = '';
+    let cursor = 0;
+    const search = new RegExp(MATH_DELIMITER.source, 'g');
+    for (let match = search.exec(plain); match; match = search.exec(plain)) {
+      if (match.index < cursor) continue;
+      if (plain[match.index - 1] === '\\') continue; // \$ 转义，不是定界符
+      const paired = pairDelimiter(plain, match.index, match[0]);
+      if (!paired) continue; // 未闭合：定界符留在原文里，继续找下一个
+      const display = match[0] === '$$' || match[0] === '\\[';
+      const token = `claw-${display ? 'display' : 'inline'}-math-${blocks.length}`;
+      blocks.push({ token, latex: paired.latex, display });
+      output += plain.slice(cursor, match.index);
+      output += display
+        ? `\n\n<claw-display-math data-token="${token}"></claw-display-math>\n\n`
+        : `<claw-inline-math data-token="${token}"></claw-inline-math>`;
+      cursor = paired.end;
+      search.lastIndex = cursor;
+    }
+    return output + plain.slice(cursor);
+  }
+
+  /** 从 index 处的定界符找配对的闭合，返回 { latex, end }；不配对返回 null。 */
+  function pairDelimiter(plain, index, opener) {
+    if (opener === '$$' || opener === '\\[') {
+      const close = plain.indexOf(opener === '$$' ? '$$' : '\\]', index + 2);
+      const latex = close === -1 ? '' : plain.slice(index + 2, close).trim();
+      return latex ? { latex, end: close + 2 } : null;
+    }
+    if (opener === '\\(') {
+      const close = plain.indexOf('\\)', index + 2);
+      const latex = close === -1 ? '' : plain.slice(index + 2, close).trim();
+      return latex && !latex.includes('\n\n') ? { latex, end: close + 2 } : null;
+    }
+    // 单个 $：Pandoc 配对规则。闭 $ 不合法时整对作废，这个 $ 之后按新的开 $ 候选评估。
+    if (/\s/.test(plain[index + 1] ?? '')) return null;
+    for (let candidate = plain.indexOf('$', index + 1); candidate !== -1; candidate = plain.indexOf('$', candidate + 1)) {
+      const latex = plain.slice(index + 1, candidate).trim();
+      if (!latex || latex.includes('\n\n')) return null;
+      if (/\s/.test(plain[candidate - 1]) || /\d/.test(plain[candidate + 1] ?? '')) return null;
+      return { latex, end: candidate + 1 };
+    }
+    return null;
+  }
 }
 
 // ── YAML frontmatter（SKILL.md 等文档开头的元数据）────────────────
@@ -231,17 +261,18 @@ export function renderFrontmatterValue(value) {
   return marked.parseInline(value);
 }
 
-export function renderDisplayMathLatex(latex) {
+/** 单条 LaTeX → KaTeX HTML。KaTeX 未就绪或渲染失败时回退为转义原文，保留可判别的标记。 */
+export function renderMathLatex(latex, displayMode = true) {
   if (window.katex?.renderToString) {
     try {
       return window.katex.renderToString(latex, {
-        displayMode: true,
+        displayMode,
         throwOnError: false,
         strict: 'ignore',
         output: 'htmlAndMathml',
       });
     } catch (error) {
-      console.warn('Display math render failed:', error);
+      console.warn('Math render failed:', error);
     }
   }
   return `<span class="math-render-fallback">${escapeHtml(latex)}</span>`;
@@ -354,7 +385,7 @@ export function renderMarkdown(text, options = {}) {
   // name/description 被并成一个大标题（SKILL.md 阅读页的典型表现）。
   const frontmatter = splitMarkdownFrontmatter(text);
   const source = frontmatter ? frontmatter.body : text;
-  const { markdown, blocks } = extractDisplayMathBlocks(source);
+  const { markdown, blocks } = extractMathBlocks(source);
   let html;
   if (options.fileLinks === true || options.renderFence) {
     const localRenderer = new marked.Renderer();
@@ -373,8 +404,13 @@ export function renderMarkdown(text, options = {}) {
   } else {
     html = marked.parse(markdown);
   }
-  blocks.forEach(({ token, latex }) => {
-    const rendered = `<div class="katex-display-block">${renderDisplayMathLatex(latex)}</div>`;
+  blocks.forEach(({ token, latex, display }) => {
+    if (!display) {
+      // 行内公式夹在段落文本中间，marked 原样放行占位标签，直接按字符串回填
+      html = html.replaceAll(`<claw-inline-math data-token="${token}"></claw-inline-math>`, renderMathLatex(latex, false));
+      return;
+    }
+    const rendered = `<div class="katex-display-block">${renderMathLatex(latex, true)}</div>`;
     const tagPattern = new RegExp(`<claw-display-math\\s+data-token="${token}"><\\/claw-display-math>`, 'g');
     const wrappedTagPattern = new RegExp(`<p><claw-display-math\\s+data-token="${token}"><\\/claw-display-math><\\/p>`, 'g');
     html = html.replace(wrappedTagPattern, rendered);
@@ -668,6 +704,9 @@ function initMarkdownTableBleedObserver() {
   }).observe(chat);
 }
 
+// KaTeX auto-render 兜底，只给未经 renderMarkdown 的内容处理 $$…$$、\[…\]、\(…\)。
+// $…$ 不在这里处理：合法的行内公式已由 extractMathBlocks 在 marked 之前摘出，
+// 留到这里的 $ 都是货币符号之类的普通文本，按公式渲染反而出错。
 function enhanceMathInElement(root) {
   if (!root || typeof window.renderMathInElement !== 'function') {
     return;
@@ -686,7 +725,6 @@ function enhanceMathInElement(root) {
         delimiters: [
           { left: '$$', right: '$$', display: true },
           { left: '\\[', right: '\\]', display: true },
-          { left: '$', right: '$', display: false },
           { left: '\\(', right: '\\)', display: false },
         ],
         throwOnError: false,

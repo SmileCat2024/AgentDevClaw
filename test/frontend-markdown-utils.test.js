@@ -29,7 +29,7 @@ describe('HTML escaping', () => {
   }
 });
 
-describe('display math extraction', () => {
+describe('math extraction', () => {
   const cases = [
     ['single', '$$x^2$$', ['x^2']],
     ['multiple', '$$a$$ and $$b$$', ['a', 'b']],
@@ -39,25 +39,45 @@ describe('display math extraction', () => {
     ['tilde fence', '~~~\n$$notmath$$\n~~~', []],
     ['unclosed', '$$ unclosed math', []], ['escaped opening', '\\$$x$$', []],
     ['mixed code and math', '```js\nconst x = 1;\n```\n\n$$y = mx + b$$\n\ntext', ['y = mx + b']],
+    ['bracket display', '\\[E = mc^2\\]', ['E = mc^2']],
+    ['paren inline', '\\(a + b\\)', ['a + b']],
+    ['dollar inline', 'a $x^2$ b', ['x^2']],
+    ['dollar inline keeps markdown-sensitive latex', '$a*b*c$ and $a\\\\b$', ['a*b*c', 'a\\\\b']],
+    ['mixed delimiters', '$$a$$ \\[b\\] \\(c\\) $d$', ['a', 'b', 'c', 'd']],
+    ['unclosed paren', '\\( unclosed', []], ['unclosed bracket', '\\[ unclosed', []],
+    ['currency is not math', 'cost $5 and $10 total', []],
+    ['spaced dollars are not math', '$ x $ stays', []],
+    ['dollar not across blank line', '$a\n\nb$ stays', []],
+    ['paren not across blank line', '\\(a\n\nb\\) stays', []],
+    ['inline code is skipped', '`$x$` and `$$y$$` and `\\(z\\)` stay', []],
+    ['unclosed opener does not block later math', '$$ unclosed then $x^2$', ['x^2']],
   ];
   for (const [name, input, expected] of cases) {
-    it(name, async () => withMarkdown(({ extractDisplayMathBlocks }) => {
-      const result = extractDisplayMathBlocks(input);
+    it(name, async () => withMarkdown(({ extractMathBlocks }) => {
+      const result = extractMathBlocks(input);
       assert.deepEqual(result.blocks.map((block) => block.latex), expected);
       assert.equal(new Set(result.blocks.map((block) => block.token)).size, expected.length);
       if (!expected.length) assert.equal(result.markdown, String(input ?? ''));
       for (const block of result.blocks) {
-        assert.match(block.token, /^claw-display-math-\d+$/);
+        assert.match(block.token, /^claw-(display|inline)-math-\d+$/);
         assert.ok(result.markdown.includes(`data-token="${block.token}"`));
       }
       if (name === 'mixed code and math') assert.ok(result.markdown.includes('const x = 1;'));
     }));
   }
-  it('preserves surrounding text and replaces only the math delimiter region', async () => withMarkdown(({ extractDisplayMathBlocks }) => {
-    const result = extractDisplayMathBlocks('before $$x$$ after');
+  it('preserves surrounding text and replaces only the math delimiter region', async () => withMarkdown(({ extractMathBlocks }) => {
+    const result = extractMathBlocks('before $$x$$ after');
     assert.ok(result.markdown.startsWith('before '));
     assert.ok(result.markdown.endsWith(' after'));
     assert.ok(!result.markdown.includes('$$x$$'));
+  }));
+  it('marks display for $$ and \\[ and inline for $ and \\(', async () => withMarkdown(({ extractMathBlocks }) => {
+    const { blocks, markdown } = extractMathBlocks('$$a$$ \\[b\\] \\(c\\) $d$');
+    assert.deepEqual(blocks.map((block) => block.display), [true, true, false, false]);
+    for (const block of blocks) {
+      const tag = block.display ? 'claw-display-math' : 'claw-inline-math';
+      assert.ok(markdown.includes(`<${tag} data-token="${block.token}"></${tag}>`));
+    }
   }));
 });
 
@@ -83,12 +103,15 @@ describe('Markdown rendering', () => {
     assert.match(renderMarkdown('[windows](D:/repo/main.js:9)', { fileLinks: true }), /data-file-path="D:\/repo\/main\.js" data-file-line="9"/);
   }));
   it('replaces math placeholders with safe fallback markup without KaTeX', async () => withMarkdown(({ renderMarkdown }) => {
-    const html = renderMarkdown('$$<unsafe>$$ mid $$b$$');
+    const html = renderMarkdown('$$<unsafe>$$ mid $$b$$ and $<inline>$');
     assert.ok(html.includes('math-render-fallback'));
     assert.ok(html.includes('&lt;unsafe&gt;'));
+    assert.ok(html.includes('&lt;inline&gt;'));
     assert.ok(html.includes('>b<'));
     assert.ok(!html.includes('<unsafe>'));
+    assert.ok(!html.includes('<inline>'));
     assert.ok(!html.includes('<claw-display-math'));
+    assert.ok(!html.includes('<claw-inline-math'));
   }));
   for (const value of ['', null, undefined]) {
     it(`empty input ${String(value)}`, async () => withMarkdown(({ renderMarkdown }) => assert.equal(renderMarkdown(value), '')));
@@ -101,6 +124,21 @@ describe('Markdown rendering', () => {
     assert.equal(calls[0].options.displayMode, true);
     window.katex.renderToString = () => { throw new Error('bad formula'); };
     assert.ok(renderMarkdown('$$<unsafe>$$').includes('&lt;unsafe&gt;'));
+  }));
+  it('hands inline math to KaTeX intact instead of letting marked mangle it', async () => withMarkdown(({ renderMarkdown }) => {
+    const calls = [];
+    window.katex = { renderToString(latex, options) { calls.push({ latex, options }); return `<span class="katex" data-latex="${latex}"></span>`; } };
+    const html = renderMarkdown('a $x*y*z$ and $a\\\\b$ and \\(c_1 + d_2\\) end');
+    assert.deepEqual(calls.map((call) => call.latex), ['x*y*z', 'a\\\\b', 'c_1 + d_2']);
+    assert.ok(calls.every((call) => call.options.displayMode === false));
+    assert.ok(!html.includes('<em>'));
+    assert.ok(!html.includes('<claw-inline-math'));
+    assert.match(html, /^<p>a <span class="katex" data-latex="x\*y\*z"><\/span> and /);
+    assert.ok(html.endsWith('</span> end</p>\n'));
+  }));
+  it('leaves currency amounts as plain text', async () => withMarkdown(({ renderMarkdown }) => {
+    window.katex = { renderToString: () => { throw new Error('must not be called'); } };
+    assert.equal(renderMarkdown('cost $5 and $10 total'), '<p>cost $5 and $10 total</p>\n');
   }));
   it('uses safe renderer hooks for code, HTML and table actions', async () => withMarkdown(({ renderMarkdown }) => {
     const html = renderMarkdown('`<tag>`\n\n```js\nconst x = "<";\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>');
