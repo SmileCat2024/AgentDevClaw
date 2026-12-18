@@ -82,6 +82,25 @@ describe('application config paths', () => {
   });
 });
 
+describe('AGENTDEV_DATA_DIR 框架数据目录约定', () => {
+  it('加载 constants 后进程环境里的 AGENTDEV_DATA_DIR 与 Claw 数据根一致', () => {
+    assert.equal(process.env.AGENTDEV_DATA_DIR, resolveUserDataDir());
+  });
+
+  it('子进程未设置环境变量时，constants 会把数据根写入环境', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const constantsUrl = new URL('../server/shared/constants.js', import.meta.url).href;
+    const env = { ...process.env };
+    delete env.AGENTDEV_DATA_DIR;
+    const out = execFileSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `const m = await import(${JSON.stringify(constantsUrl)}); process.stdout.write(process.env.AGENTDEV_DATA_DIR === m.USER_DATA_ROOT ? 'ok' : 'mismatch');`,
+    ], { env, encoding: 'utf8' });
+    assert.equal(out, 'ok');
+  });
+});
+
 describe('resolveInstanceUdsPath', () => {
   const legacyPipe = process.platform === 'win32' ? '\\\\.\\pipe\\agentdev-viewer' : '/tmp/agentdev-viewer.sock';
 

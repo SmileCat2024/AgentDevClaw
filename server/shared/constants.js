@@ -45,6 +45,12 @@ export function resolveInstanceUdsPath(env = process.env) {
 }
 
 export const USER_DATA_ROOT = resolveUserDataDir();
+// 框架数据目录约定：AGENTDEV_DATA_DIR 是框架约定的数据目录入口（全局技能目录等
+// 路径按它解析），Claw 作为宿主遵从该约定——未显式设置时把解析出的数据根写入
+// 进程环境，使运行在 Claw 进程内的 feature 与它派生的子进程继承同一数据根。
+if (typeof process.env.AGENTDEV_DATA_DIR !== 'string' || process.env.AGENTDEV_DATA_DIR.trim() === '') {
+  process.env.AGENTDEV_DATA_DIR = USER_DATA_ROOT;
+}
 export const REMOTE_CONNECTIONS_CONFIG_PATH = path.join(USER_DATA_ROOT, 'remote-connections.json');
 // Application-owned writable settings share the existing Claw user data root.
 export const APP_CONFIG_ROOT = USER_DATA_ROOT;
