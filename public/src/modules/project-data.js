@@ -36,6 +36,7 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 import { getWorkspaceSessions } from './session-ui.js';
 import { allAgents, setAllAgents } from './agent-store-state.js';
 import { buildWorkspaceProjectKey } from './assembly-data.js';
+import { creativeWorkshopProjects } from './workshop-projects.js';
 
 /**
  * Stable descending sort comparator for sessions and projects.
@@ -245,16 +246,29 @@ export function getPathLeaf(value) {
  * 纯函数：输入是 wire child 条目（buildChildRuntimeEntry 归一后）+ 宿主
  * workspace_sessions 的 sessionId→目录映射（大小写校正），输出分组身份。
  *
- * 归属规则：projectId 非空 = 项目会话 → 独立项目身份组（projectKey
- * 'prj:<id>'，不带 projectDir——项目组不是目录操作入口）；否则按目录分组
- * （sessionDirMap 校正后的目录）。openDirectory 是文件环境：项目会话的
- * openDirectory 只是创建时记录，绝不能用来分组（否则 A/B 混进同路径
- * 目录 D 的组）。显示名不参与身份比较（契约：侧栏组键）。
+ * 归属规则：projectId 非空 = PH 项目会话 → 独立项目身份组（projectKey
+ * 'prj:<id>'，不带 projectDir——项目组不是目录操作入口）；创意工坊会话按
+ * 工坊项目分（workshopProjectId → 'cwp:<id>'，直属对话归「默认」组，键
+ * 'cwp:'），不以目录分组；其余按目录分组（sessionDirMap 校正后的目录）。
+ * openDirectory 是文件环境：项目会话的 openDirectory 只是创建时记录，绝不
+ * 能用来分组（否则 A/B 混进同路径目录 D 的组）。显示名不参与身份比较
+ * （契约：侧栏组键）。
  */
 export function resolveSidebarChildProjectGroup(entry, sessionDirMap) {
+  const zh = getCurrentLanguage() === 'zh';
+  const workshopProjectId = String(entry?.workshopProjectId || '').trim();
+  if (workshopProjectId) {
+    const entity = (creativeWorkshopProjects.projects || [])
+      .find((project) => project.id === workshopProjectId);
+    return {
+      projectKey: 'cwp:' + workshopProjectId,
+      projectName: entity?.name || (zh ? '项目名称不可用' : 'Project name unavailable'),
+      projectDir: '',
+      projectId: '',
+    };
+  }
   const projectId = String(entry?.projectId || '').trim();
   if (projectId) {
-    const zh = getCurrentLanguage() === 'zh';
     const entity = (phProjectEntities.projects || [])
       .find((project) => project.id === projectId);
     return {
@@ -262,6 +276,14 @@ export function resolveSidebarChildProjectGroup(entry, sessionDirMap) {
       projectName: entity?.name || (zh ? '项目名称不可用' : 'Project name unavailable'),
       projectDir: '',
       projectId,
+    };
+  }
+  if (String(entry?.ownerId || '').trim() === 'creative-workshop') {
+    return {
+      projectKey: 'cwp:',
+      projectName: zh ? '默认' : 'Default',
+      projectDir: '',
+      projectId: '',
     };
   }
   let dir = String(entry?.openDirectory || '').trim();

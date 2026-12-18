@@ -297,7 +297,8 @@ export function createConnectedAgentsQuery(deps) {
               || thread.sessionIds.includes(runtime.selectedSessionId))))).map(async thread => {
           const meta = await readWorkspaceSessionMeta(thread.agentId, thread.headSessionId);
           return { ...thread, headSessionTitle: meta.active_workspace_session_title || thread.title,
-            headProjectId: meta.project_id || '', headProjectDir: meta.open_directory || '' };
+            headProjectId: meta.project_id || '', headProjectDir: meta.open_directory || '',
+            headWorkshopProjectId: meta.workshop_project_id || '' };
         })),
         workspace_data: {},
         workspace_state: { forms: {}, openDirectory: '', updatedAt: null },
@@ -309,6 +310,7 @@ export function createConnectedAgentsQuery(deps) {
         active_workspace_session_dir: sessionMeta.active_workspace_session_dir || '',
         // 归属身份透传（ticket 044）：'' = 目录会话；非空 = 项目归属。
         active_workspace_session_project_id: sessionMeta.active_workspace_session_project_id || '',
+        active_workspace_session_workshop_project_id: sessionMeta.active_workspace_session_workshop_project_id || '',
         status: 'stopped',
         source: 'prebuilt',
         parent_id: null,
@@ -365,6 +367,7 @@ export function createConnectedAgentsQuery(deps) {
           // 归属身份透传（ticket 044）：'' = 目录会话；非空 = 项目归属，
           // 前端侧栏据此把项目会话与同路径目录会话分组隔离。
           project_id: runtimeMeta.project_id || '',
+          workshop_project_id: runtimeMeta.workshop_project_id || '',
           source_session_id: runtimeMeta.source_session_id || '',
           connection_info: runtimeAgent.connectionInfo || 'viewer://127.0.0.1:2026',
           pid: runtimeAgent.pid || managedRuntime.process?.pid || null,
@@ -467,6 +470,9 @@ export function createConnectedAgentsQuery(deps) {
         project_id: exposeAsSeparateAssemblyRuntime
           ? ''
           : (childWorkspaceMeta?.project_id || ''),
+        workshop_project_id: exposeAsSeparateAssemblyRuntime
+          ? ''
+          : (childWorkspaceMeta?.workshop_project_id || ''),
         source_session_id: exposeAsSeparateAssemblyRuntime ? '' : (childWorkspaceMeta?.source_session_id || ''),
         connection_info: runtimeAgent.connectionInfo || 'viewer://127.0.0.1:2026',
         pid: runtimeAgent.pid || null,
@@ -509,6 +515,7 @@ export function createConnectedAgentsQuery(deps) {
             active_workspace_display_name: meta.active_workspace_display_name,
             active_workspace_session_dir: meta.open_directory || '',
             active_workspace_session_project_id: meta.project_id || '',
+            active_workspace_session_workshop_project_id: meta.workshop_project_id || '',
           });
           managed.workspace_sessions = { ...managed.workspace_sessions, activeSessionId: status.selectedSessionId };
         }

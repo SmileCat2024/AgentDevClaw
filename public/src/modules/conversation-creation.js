@@ -9,13 +9,13 @@ import { beginChatLoadingSession, clearChatLoadingSession } from './chat-loading
 import { requestSwitch } from './runtime-switch-host.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
 
-export function beginConversationCreation({ agentId, kind, sourceSessionId, projectId, openDirectory, title,
-  operation, epoch = _navigationGuardEpoch }) {
+export function beginConversationCreation({ agentId, kind, sourceSessionId, projectId, workshopProjectId,
+  openDirectory, title, operation, epoch = _navigationGuardEpoch }) {
   const from = currentRuntimeAgentId;
   const ownsView = () => epoch === _navigationGuardEpoch && (!from || currentRuntimeAgentId === from);
   const { operationId } = operation || beginSidebarOperation({
     type: 'create', kind, phase: kind === 'branch' ? 'generating' : 'committing', agentId,
-    sourceSessionId, sourceRuntimeId: from, projectId, projectDir: openDirectory,
+    sourceSessionId, sourceRuntimeId: from, projectId, workshopProjectId, projectDir: openDirectory,
     projectName: getPathLeaf(openDirectory || ''), title,
   });
 
@@ -49,8 +49,8 @@ export function beginConversationCreation({ agentId, kind, sourceSessionId, proj
     const session = result.session || result.sessionDelta?.upsert?.find(item => item.id === sessionId);
     const threadId = result.target?.threadId ?? result.threadId ?? undefined;
     updateSidebarOperation(operationId, { phase: 'target-starting', targetSessionId: sessionId,
-      ...(session ? { projectId: session.projectId || '', projectDir: session.openDirectory || '',
-        projectName: getPathLeaf(session.openDirectory || '') } : {}),
+      ...(session ? { projectId: session.projectId || '', workshopProjectId: session.workshopProjectId || '',
+        projectDir: session.openDirectory || '', projectName: getPathLeaf(session.openDirectory || '') } : {}),
       title: result.branchTitle || session?.title || title, serverRevision: result.revision });
     applySessionMutationDelta(agentId, result);
     // Install completion before any optional view work. A committed creation

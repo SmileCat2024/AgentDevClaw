@@ -57,6 +57,7 @@ async function opened(state, check) {
     runWorkspaceAction: action => createWorkspaceSessionRequest({ fetch }).openPrebuiltWorkspaceSession(agent.id, action),
   } }, async c => {
     const mod = await c.load('public/src/modules/workshop-home.js');
+    const workshopProjects = await c.load('public/src/modules/workshop-projects.js');
     const render = () => mod.renderWorkshopHome(agent, sessions, {
       escapeHtml: state.escape || String, getSessionShortTime: () => '', renderSessionArchivedBadge: () => '',
     });
@@ -66,7 +67,7 @@ async function opened(state, check) {
     await settle();
     render();
     await settle();
-    await check({ render, run, state, sent, root, asked, stored, actions, created, wrote, copied, settle, setLanguage: i18n.setCurrentLanguage });
+    await check({ render, run, state, sent, root, asked, stored, actions, created, wrote, copied, settle, workshopProjects, setLanguage: i18n.setCurrentLanguage });
     // 进了项目页就会去读作品：等这次读取回来，再拆掉页面给它的全局对象。
     await settle();
     await settle();
@@ -175,7 +176,7 @@ test('首页有下载和工作空间设置入口；项目页的目录菜单只�
   assert.match(page, /<p class="cw-empty cw-empty-works">No works yet\.[^]*?<div class="cw-heading"><b>Chats/, '作品的位置在对话上面');
 }));
 
-test('新建项目：输入名称后创建并进入这个项目的页面；名称已被占用或叫「默认」时说明原因、不创建；取消不创建', () => opened({ ready: true, errors: ['Name already in use.', 'Name already in use.'] }, async ({ render, run, state, created }) => {
+test('新建项目：输入名称后创建并进入这个项目的页面；名称已被占用或叫「默认」时说明原因、不创建；取消不创建', () => opened({ ready: true, errors: ['Name already in use.', 'Name already in use.'] }, async ({ render, run, state, created, workshopProjects }) => {
   state.answer = null;
   await run('add');
   assert.deepEqual(created, [], '取消不创建');
@@ -184,6 +185,8 @@ test('新建项目：输入名称后创建并进入这个项目的页面；名�
   state.answer = '  Reels Two  ';
   await run('add');
   assert.deepEqual(created, ['Reels Two'], '去掉首尾空格后创建');
+  assert.ok(workshopProjects.creativeWorkshopProjects.projects.some((item) => item.name === 'Reels Two'),
+    '新建项目进入共享项目列表，侧栏分组随之可用');
   const page = render();
   assert.match(page, /<h1 class="cw-name">Reels Two<\/h1>/, '创建后进入这个项目');
   assert.match(page, /No conversations yet/);

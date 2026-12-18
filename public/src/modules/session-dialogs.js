@@ -222,7 +222,8 @@ async function createBranch({ agentId, sessionId, cutMsgIndexEnd, snapshotRevisi
   const rollback = archiveAfter ? markSessionArchivedForMutation(agentId, sessionId, 'branch') : null;
   const operation = rollback?.operationId ? getSidebarOperation(rollback.operationId) : null;
   const options = { kind: 'branch', agentId, sourceSessionId: sessionId, projectId: source?.projectId || '',
-    openDirectory: source?.openDirectory || '', title: source?.title || '', operation, epoch };
+    workshopProjectId: source?.workshopProjectId || '', openDirectory: source?.openDirectory || '',
+    title: source?.title || '', operation, epoch };
   const creation = remote ? null : beginConversationCreation(options);
   const { operationId } = creation || operation || beginSidebarOperation({ ...options, type: 'create', phase: 'generating',
     sourceRuntimeId: oldRuntimeId, projectDir: options.openDirectory, projectName: getPathLeaf(options.openDirectory) });

@@ -34,7 +34,9 @@ const ROW_CONTAINER_SELECTOR = '.agent-group-items, .sidebar-root-app, .agent-ru
 /** 行身份；不是行的节点返回 null（按无身份节点处理：每次整节点替换）。 */
 function rowKey(node) {
   if (!(node instanceof Element)) return null;
-  if (node.classList.contains('agent-runtime-project-group')) return `project:${node.dataset.projectKey || ''}`;
+  if (node.classList.contains('agent-runtime-project-group')) {
+    return `project:${node.dataset.projectOwner || ''}:${node.dataset.projectKey || ''}`;
+  }
   const item = node.classList.contains('agent-item') ? node : node.firstElementChild;
   return item?.classList.contains('agent-item') ? `agent:${item.dataset.agentId || ''}` : null;
 }

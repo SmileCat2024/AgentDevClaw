@@ -355,6 +355,10 @@ function createMockServer(override) {
       sendJson(res, { projects: [] });
       return;
     }
+    if (pathname === '/protoclaw/creative_workshop/projects') {
+      sendJson(res, { ok: true, projects: [] });
+      return;
+    }
     // ── 首页 Dashboard 的三个数据面（modules/home-dashboard.js）──
     // 首页由启动链预载（sidebar-render 的 preloadHome）并在 rail「plan」面板
     // 同页求值，所以两轮都会请求它们；缺 mock 时 404 会让首页卡片空着、往

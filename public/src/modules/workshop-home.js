@@ -2,6 +2,11 @@ import { invoke } from './transport.js';
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { fullPath, showWork } from './workshop-works.js';
+import {
+  creativeWorkshopProjects,
+  ensureCreativeWorkshopProjectsLoaded,
+  upsertCreativeWorkshopProject,
+} from './workshop-projects.js';
 
 // The workshop's home has two levels, the same as what a person has on disk:
 // the workshop holds projects, a project holds chats and what it made. Chats
@@ -13,7 +18,6 @@ const ID = 'creative-workshop';
 // null = the home page, '' = the Default project. Keeping them apart is what
 // makes the Default card open like any other card.
 let page = null;
-let projects = null;
 let failure = '';
 let busy = false;
 // Card → { source, at }: whether the card has a cover picture (the one a person
@@ -42,7 +46,7 @@ const refresh = () => { if (current()) window.renderCurrentMainView(); };
 const text = (zh, en) => getCurrentLanguage() === 'zh' ? zh : en;
 const defaultName = () => text('默认', 'Default');
 const baseDir = agent => agent.workspace_state?.forms?.['startup-form']?.work_dir || '';
-const project = id => projects?.find(item => item.id === id);
+const project = id => creativeWorkshopProjects.projects?.find(item => item.id === id);
 // A chat runs in its project's folder, else in the workshop's.
 const directory = (agent, id = page) => project(id)?.defaultDirectory || baseDir(agent);
 // The workshop's routes. A file is asked for by an entry's id in the records.
@@ -72,9 +76,8 @@ async function load() {
   busy = true;
   failure = '';
   try {
-    const result = await request('projects');
-    if (!Array.isArray(result.projects)) throw new Error(text('项目列表无效', 'Invalid projects'));
-    projects = result.projects;
+    const projects = await ensureCreativeWorkshopProjectsLoaded(true);
+    if (!Array.isArray(projects)) throw new Error(text('项目列表无效', 'Invalid projects'));
     if (page !== null && page !== '' && !project(page)) page = null;
   } catch (e) { failure = e.message; }
   finally { busy = false; refresh(); }
@@ -150,9 +153,9 @@ async function run(el) {
     if (op === 'add') {
       const name = window.prompt(text('新建项目 · 输入项目名称', 'New project name'))?.trim();
       if (!name) return;
-      if (name === defaultName() || projects.some(p => p.name === name)) throw new Error(text('名称已使用，请换一个名称。', 'Name already in use.'));
+      if (name === defaultName() || (creativeWorkshopProjects.projects || []).some(p => p.name === name)) throw new Error(text('名称已使用，请换一个名称。', 'Name already in use.'));
       const result = await request('project_create', { name });
-      projects.push(result.project);
+      upsertCreativeWorkshopProject(result.project);
       page = result.project.id;
       return;
     }
@@ -193,7 +196,7 @@ async function run(el) {
       if (!target) await saveBase(agent, path);
       else {
         const result = await request('project_directory', { projectId: target, defaultDirectory: path });
-        projects = projects.map(p => p.id === target ? result.project : p);
+        upsertCreativeWorkshopProject(result.project);
       }
       // The card stands for another folder now: what it showed was read for the old one.
       recorded.delete(target);
@@ -248,7 +251,7 @@ const MADE = { export: ['导出', 'Export'], render: ['成片', 'Film'], still: 
 // The workshop's home: every project as a card, and what belongs to no project
 // in particular — downloading engines and the workshop's settings — at hand.
 function renderHome(agent, sessions, { escapeHtml: esc, getSessionShortTime: time }) {
-  const items = [{ id: '', name: defaultName() }, ...projects];
+  const items = [{ id: '', name: defaultName() }, ...(creativeWorkshopProjects.projects || [])];
   void loadCovers(items);
   const cards = items.map(item => {
     const own = item.id && project(item.id).defaultDirectory;
@@ -367,6 +370,7 @@ function renderProject(agent, sessions, { escapeHtml: esc, getSessionShortTime: 
 }
 
 export function renderWorkshopHome(agent, sessions, view) {
+  const projects = creativeWorkshopProjects.projects;
   if (!projects && !busy && !failure) void load();
   if (!projects) return `<div class="cw-home">${failure ? view.escapeHtml(failure) + button('retry', text('重试', 'Retry')) : text('加载项目…', 'Loading projects…')}</div>`;
   return page === null ? renderHome(agent, sessions, view) : renderProject(agent, sessions, view);

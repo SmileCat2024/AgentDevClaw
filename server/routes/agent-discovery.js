@@ -342,6 +342,7 @@ export function createAgentDiscoveryModule(ctx) {
           active_workspace_display_name: noSessionDisplayName,
           active_workspace_session_dir: '',
           active_workspace_session_project_id: '',
+          active_workspace_session_workshop_project_id: '',
         },
       };
     }
@@ -354,6 +355,7 @@ export function createAgentDiscoveryModule(ctx) {
     let formId = cleanSessionText(matched?.formId);
     let openDirectory = cleanSessionText(matched?.openDirectory);
     let projectId = cleanSessionText(matched?.projectId);
+    let workshopProjectId = cleanSessionText(matched?.workshopProjectId);
 
     if (!matched) {
       try {
@@ -366,6 +368,7 @@ export function createAgentDiscoveryModule(ctx) {
         formId = cleanSessionText(record?.formId);
         openDirectory = cleanSessionText(record?.openDirectory);
         projectId = cleanSessionText(record?.projectId);
+        workshopProjectId = cleanSessionText(record?.workshopProjectId);
       } catch {}
     }
 
@@ -399,6 +402,7 @@ export function createAgentDiscoveryModule(ctx) {
         // 归属身份透传（ticket 044）：'' = 目录会话；非空 = 项目会话归属。
         // open_directory 只描述文件环境，消费方不得以目录推断归属。
         active_workspace_session_project_id: projectId,
+        active_workspace_session_workshop_project_id: workshopProjectId,
       },
     };
   }
@@ -413,6 +417,7 @@ export function createAgentDiscoveryModule(ctx) {
       active_workspace_display_name: '',
       open_directory: '',
       project_id: '',
+      workshop_project_id: '',
     };
     if (!selectedSessionId) return emptyMeta;
 

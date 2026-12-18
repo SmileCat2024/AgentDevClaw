@@ -260,6 +260,8 @@ export const THREAD_BASE_ENDPOINTS = [
   /^\/protoclaw\/remote_catalog$/,
   // 项目清单与快照同批并行发出（首屏不再等已连接列表）：带 agentId 查询串。
   /^\/protoclaw\/ph_project\/projects(\?|$)/,
+  // 创意工坊项目清单同样随首屏快照并行加载（侧栏按项目分组解析名称）。
+  /^\/protoclaw\/creative_workshop\/projects(\?|$)/,
   /^\/protoclaw\/app_info$/,
   /^\/protoclaw\/auth\/status$/,
   /^\/protoclaw\/invoke(\?|$)/,

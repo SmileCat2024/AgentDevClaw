@@ -161,6 +161,7 @@ export function buildSyntheticRuntimeEntry(prebuiltAgent) {
     contextMenuEnabled: true,
     openDirectory: String(prebuiltAgent.active_workspace_session_dir || '').trim(),
     projectId: String(prebuiltAgent.active_workspace_session_project_id || '').trim(),
+    workshopProjectId: String(prebuiltAgent.active_workspace_session_workshop_project_id || '').trim(),
     createdAt: prebuiltAgent.created_at || null,
   };
 }
@@ -196,6 +197,8 @@ function buildChildRuntimeEntry(runtimeAgent) {
     // 归属身份（ticket 044）：项目会话带非空 projectId，分组走项目身份
     // （resolveSidebarChildProjectGroup），openDirectory 不再参与其分组。
     projectId: String(runtimeAgent.project_id || runtimeAgent.projectId || '').trim(),
+    // 创意工坊项目归属（与 PH projectId 平行）：侧栏按工坊项目分组。
+    workshopProjectId: String(runtimeAgent.workshop_project_id || runtimeAgent.workshopProjectId || '').trim(),
     sourceSessionId: String(runtimeAgent.source_session_id || '').trim(),
   };
 }
@@ -324,6 +327,10 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     const entryTodoColor = sessionTodoMap.get(String(entry.sessionId || '').trim());
     entry.todo = entryTodoColor !== undefined;
     entry.todoColor = entryTodoColor || '';
+    if (!entry.workshopProjectId) {
+      const sessionWorkshopProjectId = String(session?.workshopProjectId || '').trim();
+      if (sessionWorkshopProjectId) entry.workshopProjectId = sessionWorkshopProjectId;
+    }
     if (!entry.projectDir && !entry.projectKey) {
       // 分组身份统一经 resolveSidebarChildProjectGroup（project-data.js，
       // ticket 044）：项目会话（projectId）走独立项目身份组，目录会话按
@@ -498,6 +505,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       addEntry(cached?.entry
         ? {
           ...cached.entry,
+          workshopProjectId: String(thread.headWorkshopProjectId || cached.entry.workshopProjectId || '').trim(),
           status: 'disconnected',
           transitionPending: true,
           handoffInProgress,
@@ -513,6 +521,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
           source: 'thread-relay',
           contextMenuEnabled: false,
           projectId: String(thread.headProjectId || '').trim(),
+          workshopProjectId: String(thread.headWorkshopProjectId || '').trim(),
           openDirectory: String(thread.headProjectDir || '').trim(),
           threadId,
           transitionPending: true,
@@ -571,6 +580,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
         pendingOperation: true,
         sidebarOperation: operation,
         projectId: operation.projectId,
+        workshopProjectId: operation.workshopProjectId,
         projectDir: operation.projectDir,
         projectName: operation.projectName,
         createdAt: new Date(operation.startedAt).toISOString(),
@@ -595,6 +605,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       pendingOperation: true,
       sidebarOperation: operation,
       projectId: operation.projectId,
+      workshopProjectId: operation.workshopProjectId,
       projectDir: operation.projectDir,
       projectName: operation.projectName,
       createdAt: new Date(operation.startedAt).toISOString(),

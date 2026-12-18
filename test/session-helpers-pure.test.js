@@ -698,8 +698,22 @@ describe('sessionRecordToWorkspaceMeta', () => {
       active_workspace_display_name: '',
       open_directory: 'D:\\code\\AgentDevClaw',
       project_id: '',
+      workshop_project_id: '',
       source_session_id: '',
     });
+  });
+
+  it('carries the creative-workshop project identity separately from the PH project id', () => {
+    const meta = sessionRecordToWorkspaceMeta({
+      id: 'session-cw',
+      title: 'Poster',
+      agentName: '',
+      formId: '',
+      openDirectory: 'D:\\art',
+      workshopProjectId: 'cwp_aaaaaaaaaaaa',
+    });
+    assert.equal(meta.project_id, '');
+    assert.equal(meta.workshop_project_id, 'cwp_aaaaaaaaaaaa');
   });
 
   it('does not treat a branch of a compacted session as that ancestor\'s successor', () => {
@@ -784,6 +798,23 @@ describe('buildChildRuntimeAgent', () => {
     // 无 meta 时名称退化为 viewer 注册名，身份字段仍齐全
     assert.equal(projected.name, '智能编码空间');
     assert.equal(projected.runtime_session_id, 'agent-vw-7f3');
+  });
+
+  it('projects the creative-workshop project identity for sidebar grouping', () => {
+    const projected = buildChildRuntimeAgent(viewerAgent, {
+      agentId: 'creative-workshop',
+      sessionId: 'session-cw',
+      sessionMeta: {
+        active_workspace_session_id: 'session-cw',
+        active_workspace_session_title: 'Poster chat',
+        open_directory: 'D:\\art',
+        project_id: '',
+        workshop_project_id: 'cwp_aaaaaaaaaaaa',
+      },
+    });
+    assert.equal(projected.sidebar_entry_id, 'creative-workshop');
+    assert.equal(projected.project_id, '');
+    assert.equal(projected.workshop_project_id, 'cwp_aaaaaaaaaaaa');
   });
 
   it('falls back through the name chain to the viewer id', () => {

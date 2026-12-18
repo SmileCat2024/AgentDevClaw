@@ -691,6 +691,7 @@ async function submitTrimPage() {
         sourceSessionId: sessionId,
         sourceRuntimeId: _oldRuntimeId || '',
         projectId: sourceSession?.projectId || '',
+        workshopProjectId: sourceSession?.workshopProjectId || '',
         projectDir: sourceSession?.openDirectory || '',
         projectName: getPathLeaf(sourceSession?.openDirectory || ''),
         title: sourceSession?.title || '',

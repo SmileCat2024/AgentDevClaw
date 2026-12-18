@@ -90,6 +90,7 @@ function beginSessionReplacementMutation(agentId, sessionId, kind = 'summary', o
     sourceSessionId: sessionId,
     sourceRuntimeId: options.sourceRuntimeId || getRuntimeId(sourceRuntime) || '',
     projectId: String(options.projectId || session?.projectId || '').trim(),
+    workshopProjectId: String(options.workshopProjectId || session?.workshopProjectId || '').trim(),
     projectDir,
     projectName: options.projectName || (projectDir ? getPathLeaf(projectDir) : ''),
     title: session?.title || '',

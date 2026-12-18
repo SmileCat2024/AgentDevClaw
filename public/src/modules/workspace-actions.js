@@ -503,6 +503,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       sourceSessionId: action.sessionId,
       sourceRuntimeId: currentRuntimeAgentId || '',
       projectId: sourceSession?.projectId || '',
+      workshopProjectId: sourceSession?.workshopProjectId || '',
       projectDir: sourceSession?.openDirectory || '',
       projectName: getPathLeaf(sourceSession?.openDirectory || ''),
       title: sourceSession?.title || '',
@@ -652,6 +653,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           sourceSessionId: action.sessionId,
           sourceRuntimeId: _csOldRuntimeId || '',
           projectId: _csSourceSession?.projectId || '',
+          workshopProjectId: _csSourceSession?.workshopProjectId || '',
           projectDir: _csSourceSession?.openDirectory || '',
           projectName: getPathLeaf(_csSourceSession?.openDirectory || ''),
           title: _csSourceSession?.title || '',
@@ -1126,6 +1128,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         const creation = creating ? beginConversationCreation({
           agentId: activeAgent.id, kind: 'create', sourceSessionId: sessionAction.sessionId || '',
           projectId: origin?.projectId || sessionAction.projectId || '',
+          workshopProjectId: origin?.workshopProjectId || sessionAction.workshopProjectId || '',
           openDirectory: origin?.openDirectory || sessionAction.openDirectory || '',
           title: action.agentName || action.featureName || '',
         }) : null;
@@ -1140,6 +1143,8 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           // 项目新对话的乐观身份来自动作携带的显式 projectId（045）；
           // 打开/接续类从已知会话记录取归属（045/044）。
           projectId: knownTargetSession?.projectId || sourceSession?.projectId || String(action.projectId || '').trim(),
+          workshopProjectId: knownTargetSession?.workshopProjectId || sourceSession?.workshopProjectId
+            || sessionAction.workshopProjectId || '',
           projectDir: knownTargetSession?.openDirectory || action.openDirectory || sourceSession?.openDirectory || '',
           projectName: getPathLeaf(knownTargetSession?.openDirectory || action.openDirectory || sourceSession?.openDirectory || ''),
           title: knownTargetSession?.title || action.agentName || action.featureName || '',

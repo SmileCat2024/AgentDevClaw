@@ -754,7 +754,9 @@ test('删除动作：agent 只删断连条目、feature 走仓库端点、projec
         { method: 'DELETE', url: '/api/agents/orphan' },
         { method: 'GET', url: '/api/agents' },
         { method: 'GET', url: '/protoclaw/ph_project/projects?agentId=programming-helper' },
+        { method: 'GET', url: '/protoclaw/creative_workshop/projects' },
       ],
+      '刷新只附带与快照同批的视图与项目清单请求',
     );
 
     // feature：确认 → POST feature_repository/delete，收尾关菜单并重渲主视图
