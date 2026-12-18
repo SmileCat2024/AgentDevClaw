@@ -441,8 +441,12 @@ export function updateThreadHeaderIndicator() {
   const isHead = active?.sessionId === thread?.headSessionId && selected?.awaitingBaseline !== true;
 
   // 接续对用户不可感知：正常工作态（非交接窗口）不显示任何线程指示器；
-  // 顶栏只保留交接窗口内的「上下文接力中…」一个提示。
-  if (!manual && (isHead || thread?.archived || thread?.status === 'closed') && !_handoffActive(thread)) {
+  // 顶栏只保留交接窗口内的「上下文接力中…」一个提示。等待新正文基线期间
+  // 同样静默（旧正文照常可读），读取失败才保留提示。
+  const silentLoading = manual === 'loading'
+    || (!manual && selected && !isHead && !selected.failed);
+  if (silentLoading
+    || (!manual && (isHead || thread?.archived || thread?.status === 'closed') && !_handoffActive(thread))) {
     if (el) el.remove();
     return;
   }
@@ -461,7 +465,6 @@ export function updateThreadHeaderIndicator() {
       accepted: ['上下文接续中…', 'Relaying context…'],
       unconfirmed: ['接续结果尚未确认', 'Handoff outcome not confirmed'],
       paused: ['结果尚未确认 · 再次操作可查询', 'Outcome unconfirmed · try again to check'],
-      loading: ['正在加载新内容…', 'Loading new content…'],
       failed: ['接续失败', 'Handoff failed'],
       interrupted: ['接续因服务重启中断', 'Handoff interrupted by service restart'],
     };
@@ -470,11 +473,10 @@ export function updateThreadHeaderIndicator() {
     el.textContent = label[isZh ? 0 : 1];
     el.title = el.textContent;
   } else if (selected && !isHead) {
+    // 加载窗口已在上方静默；走到这里只可能是新正文读取失败。
     el.className = 'thread-header-indicator relaying';
     el.onclick = null;
-    el.textContent = selected.failed
-      ? (isZh ? '新内容读取失败 · 保留上一代' : 'Could not load new content · showing previous session')
-      : (isZh ? '正在加载新内容…' : 'Loading new content…');
+    el.textContent = isZh ? '新内容读取失败 · 保留上一代' : 'Could not load new content · showing previous session';
     el.title = el.textContent;
   } else if (isHead) {
     el.className = 'thread-header-indicator relaying';

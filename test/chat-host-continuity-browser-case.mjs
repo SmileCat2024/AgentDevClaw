@@ -240,7 +240,8 @@ export async function checkChatHostContinuity(browser, url, fixture) {
     await page.evaluate(() => { void window.refreshThreads(true); });
     await lifecycleRefresh();
     await Promise.all([bodyRead, sidebarRead]);
-    await page.locator('#thread-header-indicator.relaying').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#thread-header-indicator').count(), 0,
+      'loading the successor baseline shows no header badge');
     await shown(oldText).waitFor({ state: 'visible' });
     await checkEditing(composing);
     assert.ok(fixture.reads.sidebar > 0, 'sidebar read must be held during publication');

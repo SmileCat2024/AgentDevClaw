@@ -225,7 +225,7 @@ test('manual feedback is immediate and reconciles only against the same operatio
   await new Promise(setImmediate);
   traffic.shift().resolve(operation('committed'));
   assert.equal((await first).session.id, 'b');
-  assert.match(x.indicator.textContent, /Loading new content|正在加载新内容/);
+  assert.equal(x.indicator.textContent, '', 'loading the new baseline shows no header badge');
 }));
 
 test('an acknowledged operation with unavailable status pauses and resumes with GET, never a new POST', () => fixture(async (x) => {
@@ -309,7 +309,7 @@ test('a settled handoff is shown to the visit that observed it; a later visit ad
   unconfirmed.resolve(operation('committed', 'op-b'));
   await new Promise(setImmediate);
   assert.equal(client.readManualHandoff(third).phase, 'committed');
-  assert.match(x.indicator.textContent, /Loading new content|正在加载新内容/);
+  assert.equal(x.indicator.textContent, '', 'loading the new baseline shows no header badge');
 
   // An operation still in flight is adopted by whichever visit opens the thread, without a request.
   const inFlight = Promise.withResolvers();
@@ -330,7 +330,7 @@ test('a settled handoff is shown to the visit that observed it; a later visit ad
   pollInterval.resolve();
   assert.equal((await running).session.id, 'b');
   assert.equal(client.readManualHandoff(fourth).phase, 'committed');
-  assert.match(x.indicator.textContent, /Loading new content|正在加载新内容/);
+  assert.equal(x.indicator.textContent, '', 'loading the new baseline shows no header badge');
 }));
 
 test('manual commit invalidates the selected read without SSE or sidebar', () => fixture(async (x) => {
