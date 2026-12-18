@@ -79,7 +79,7 @@ export class AgentStudioAgent extends BasicAgent {
     // agentdev-feature-guide / agentdev-feature-packaging）随 AgentStudioFeature 构建产物携带，
     // 由框架按"feature source 同级 skills/ 目录"约定经 collectFeatureSkills 自动投递；
     // workspaceDir/.agentdev/skills（Studio 项目目录）可追加或同名覆盖。
-    // feature-setup.json 的 skill 配置（scanAgentdevDir/scanClaudeDir/extraDirs 等）可覆盖默认值。
+    // feature-setup.json 的 skill 配置（scanGlobalDir/scanAgentdevDir/scanAgentsDir/scanClaudeDir/scanCodexDir/extraDirs 等）可覆盖默认值。
     this.use(new SkillFeature(
       systemFeatureConfig.skill && typeof systemFeatureConfig.skill === 'object'
         ? systemFeatureConfig.skill

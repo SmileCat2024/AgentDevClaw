@@ -240,8 +240,9 @@ export const staticFeatureManifest = [
   },
   {
     // SkillFeature：invoke_skill 工具 + skills 上下文注入，默认扫描
-    // workspaceDir/.agentdev/skills。feature-setup.json 中的 skill 配置
-    // （scanAgentdevDir/scanClaudeDir/extraDirs 等）会覆盖默认值。
+    // workspaceDir/.agentdev/skills 与 .agents/skills，以及数据目录下的全局
+    // skills/。feature-setup.json 中的 skill 配置（scanGlobalDir/scanAgentdevDir/
+    // scanAgentsDir/scanClaudeDir/scanCodexDir/extraDirs 等）会覆盖默认值。
     name: 'skill',
     create: ({ merged }) => new SkillFeature(
       merged.skill && typeof merged.skill === 'object' ? merged.skill : undefined,
