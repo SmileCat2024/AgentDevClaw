@@ -404,7 +404,6 @@
 | `modules/session-list-render.js` | 5 | 5 |
 | `modules/slash-commands.js` | 5 | 5 |
 | `modules/chat-viewport.js` | 4 | 4 |
-| `modules/files-scenes.js` | 4 | 0 |
 | `modules/model-settings.js` | 4 | 4 |
 | `modules/ph-project-actions.js` | 4 | 3 |
 | `modules/session-view-state.js` | 4 | 4 |

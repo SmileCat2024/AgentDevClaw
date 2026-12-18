@@ -2,7 +2,8 @@
 
 状态：已实施（2026-12-10，实施记录见文末）
 
-修订：[ADR-0060](0060-ui-instance-lifecycle-and-state-ownership.md) 决策 4 与决策 6 中「当前面板」一项。实例登记、浮动坐标、内容地址的归属与恢复编排不变。
+修订：[ADR-0060](0060-ui-instance-lifecycle-and-state-ownership.md) 决策 4 与决策 6 中「当前面板」一项。实例登记、浮动坐标的归属与恢复编排不变。
+2026-12-18 追加：内容地址通道随文件面板固定页签撤除（见 [ADR-0060](0060-ui-instance-lifecycle-and-state-ownership.md) 修订）。
 
 ## 背景
 
@@ -76,7 +77,7 @@ ADR-0060 把右栏的「当前面板」放进每个工作空间一份的布局�
 `public/src/modules/panel-layout-state.js` 是右栏布局状态的唯一持有者：页面
 记录、当前页面、宽度值、对账。它不依赖面板宿主与布局存储模块——呈现动作与镜像
 写入经注入进来（与 `panel-layout-store` 的 provider 注入同一做法），避免 import 环。
-`panel-layout-store` 只保留实例登记、浮动坐标、内容地址的存储与恢复，外加 `openPage`
+`panel-layout-store` 只保留实例登记、浮动坐标的存储与恢复，外加 `openPage`（内容地址通道已于 2026-12-18 撤除）
 镜像的读写。
 
 ## 后果

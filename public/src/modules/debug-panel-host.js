@@ -62,7 +62,6 @@ import {
   notifyRegistryChanged,
   setLayoutOpenPage,
   setOpenPageListener,
-  getRecordedAddress,
 } from './panel-layout-store.js';
 
 const { featurePanel, featurePanelTitle, featurePanelBody } = domRefs;
@@ -149,19 +148,13 @@ function runAfterPanelOpenFrame(callback) {
 //
 // 声明了 binding 的容器面板（见 panel-instance-identity.js）由壳层登记
 // 实例：实例的身份 = 单元 + 归属范围，键由壳层在创建时确定、存活期间不变，
-// 面板上下文里的 instanceKey / keepAlive / pinned / visible 都由壳层给出。
-// pin 面板经 scenes.overlayContext 只回答「这次显示哪个对话」（identity +
-// pinned，固定页签额外给 scope）。保活实例只存在于登记表：暂存、接回、卸载
-// 各只有一个实现。实例节点从创建到销毁都挂在实例层（#feature-panel-instance-
-// layer，与 body 在同一 grid 单格重叠）下不搬动——搬动含 iframe 的父节点
-// 会让 iframe 重载；暂存 = 原地 visibility:hidden（ADR-0060 决策 1/2）。
-// 未声明的面板只有「在位容器」一个变量（谁占着共用 body），离开即卸载，
-// 不承担保活；其 overlayContext 即便返回 instanceKey / keepAlive 也被忽略：
-//   - overlayContext(base) → 覆盖字段（identity / panelTitle 等 + 面板域
-//     自有字段），null/缺席 = 无现场形态（默认）
-//   - renderStrip(stripEl) → 自绘头部现场页签条（宿主只提供槽位）
-//   - activateDefault() → rail 图标点击时的「回默认现场」接管，返回
-//     false = 走常规开关
+// 面板上下文里的 instanceKey / keepAlive / visible 都由壳层给出。归属范围
+// 分工作空间级（保活）与对话级跟随（不保活）。保活实例只存在于登记表：
+// 暂存、接回、卸载各只有一个实现。实例节点从创建到销毁都挂在实例层
+// （#feature-panel-instance-layer，与 body 在同一 grid 单格重叠）下不搬动——
+// 搬动含 iframe 的父节点会让 iframe 重载；暂存 = 原地 visibility:hidden
+// （ADR-0060 决策 1/2）。未声明的面板只有「在位容器」一个变量（谁占着共用
+// body），离开即卸载，不承担保活。
 // onContextUpdate(node, context) 的去重由壳层负责：原地重渲染时上下文逐键
 // 与上次下发比较，没有实际变化就不回调（轮询噪声不进面板）。保证回调的场
 // 合：上下文实际变化（接续换代）、可见性翻转（context.visible，隐藏先隐藏
@@ -188,13 +181,12 @@ let mountedContainer = null;
 // 同时承载在位与暂存实例（stashed 标记区分），挂载、暂存、接回、卸载各只
 // 有一个实现——不再有「当前挂载变量 + 另一张保活表」的两套结构。
 //
-// 记录形状（R1）：{ panelId, binding, scope, keepAlive, instanceKey, address,
+// 记录形状（R1）：{ panelId, binding, scope, keepAlive, instanceKey,
 // node, bodyEl, settingsKey, unmount, stashed, visible, lastContext }。scope 是归属
 // 范围的事实对象（level / agentId / threadId / sessionId，取不到时为 null——
-// 临时实例）。address 是面板域报告的内容地址（ADR-0060 决策 5，null = 无现场），
-// 对账时写进布局记录、创建实例时经上下文回传做恢复输入。node 是壳层用来显隐、
-// 移除的包装元素（从创建到销毁留在实例层不搬动）；bodyEl 是面板回调拿到的节点
-//（隔离时为 node 的 shadow root，否则就是 node 本身）——四个回调必须拿到同一个。
+// 临时实例）。node 是壳层用来显隐、移除的包装元素（从创建到销毁留在实例层
+// 不搬动）；bodyEl 是面板回调拿到的节点（隔离时为 node 的 shadow root，否则
+// 就是 node 本身）——四个回调必须拿到同一个。
 // visible / lastContext 服务可见性通知（ADR-0060 决策 2）。
 const panelInstances = new Map(); // `${panelId}::${instanceKey}` → 实例记录
 
@@ -285,7 +277,7 @@ function notifyInstanceVisibility(entry, visible) {
   panel.onContextUpdate(entry.bodyEl, { ...entry.lastContext, visible });
 }
 
-/** 上下文逐键比较：原始值用 ===，函数（setAddress）视作稳定通道，对象走 JSON。 */
+/** 上下文逐键比较：原始值用 ===，函数视作稳定通道，对象走 JSON。 */
 function isSamePanelContext(a, b) {
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;
@@ -367,7 +359,7 @@ function leaveInPlaceContent(reason) {
 // ── 布局记录的登记表侧能力（panel-layout-store 的 provider）────────
 // 布局模块（存储与恢复编排）经这组函数读取登记表事实、按记录重建实例；
 // 注入方向见 panel-layout-store.js 文件头（本模块 import 它，反向能力注入，
-// 避免 import 环）。登记表每次实质变化（创建/固定/销毁）都通知重建。
+// 避免 import 环）。登记表每次实质变化（创建/销毁）都通知重建。
 
 /** 保活实例清单（布局记录只收 keepAlive 且有归属范围的实例；跟随不进记录）。 */
 function listAliveInstances() {
@@ -378,7 +370,6 @@ function listAliveInstances() {
       panelId: entry.panelId,
       scope: { ...entry.scope },
       instanceKey: entry.instanceKey,
-      address: entry.address ?? null,
     });
   }
   return result;
@@ -421,18 +412,16 @@ function findEntryByInstanceKey(instanceKey) {
  * 不因恢复路径而漂移。创建为隐藏形态（不占共用 body、不影响显示状态——
  * 记录面板是当前打开面板时在位实例已由 restoreActivePanel 先行创建，这里
  * 只会以隐藏形态重建），mount 上下文 visible 与传入一致（默认 false）。
- * address（决策 5）：记录里的内容地址，经上下文 address 下发为恢复输入。
  */
-function createInstanceFromRecord(panelId, scope, { visible = false, address = null } = {}) {
+function createInstanceFromRecord(panelId, scope, { visible = false } = {}) {
   const panel = window.ClawPanels.get(panelId);
   if (!panel || !isBindingDeclared(panel) || typeof panel.mountBody !== 'function') return null;
   const instanceKey = instanceKeyOf(panelId, scope);
   if (!instanceKey) return null;
-  const baseContext = pluginPanelContext(panelId, { skipOverlay: true });
+  const baseContext = pluginPanelContext(panelId);
   const plan = {
     scope: { ...scope },
     identity: scope.level === 'conversation' ? { agentId: scope.agentId, sessionId: scope.sessionId } : null,
-    pinned: scope.level === 'conversation',
     keepAlive: true,
     instanceKey,
     settingsKey: baseContext.settingsKey ?? null,
@@ -449,7 +438,6 @@ function createInstanceFromRecord(panelId, scope, { visible = false, address = n
     scope: { ...scope },
     keepAlive: true,
     instanceKey,
-    address: address ?? null,
     node,
     bodyEl,
     settingsKey: plan.settingsKey,
@@ -538,48 +526,9 @@ function unmountContainerPanel(reason) {
   delete featurePanelBody.dataset.panel;
 }
 
-/**
- * 显式释放该面板的某个实例（面板域关闭现场时调用）：按同一实例的事实判定
- * （R4）在暂存与在位记录里找目标，精确卸载一次，不影响其他实例。返回是否
- * 找到了该实例。
- */
-export function releaseSceneInstance(panelId, scope) {
-  if (!panelId || !scope) return false;
-  const mounted = findMountedInstanceEntry(panelId);
-  if (mounted && isSameInstanceScope(mounted.scope, scope)) {
-    destroyRegisteredEntry(mounted, 'release-scene');
-    return true;
-  }
-  for (const entry of panelInstances.values()) {
-    if (entry.panelId !== panelId || !entry.stashed) continue;
-    if (!isSameInstanceScope(entry.scope, scope)) continue;
-    destroyRegisteredEntry(entry, 'release-scene');
-    return true;
-  }
-  return false;
-}
-
-/**
- * 把该面板的在位实例原地转为保活（用户点「固定」时面板域调用）：节点不
- * 重建，React DOM 与内部状态原样保留；scope 与在位实例不是同一对话时拒绝
- * （返回 false）。实例键在创建时已按归属范围定死，转正只改寿命标记。
- */
-export function adoptSceneInstance(panelId, scope) {
-  if (!panelId || !scope) return false;
-  const mounted = findMountedInstanceEntry(panelId);
-  if (!mounted || !isSameInstanceScope(mounted.scope, scope)) return false;
-  mounted.keepAlive = true;
-  notifyRegistryChanged(); // 转正（跟随 → 保活）→ 布局记录收进该实例
-  return true;
-}
-
-function pluginPanelContext(panelId, { skipOverlay = false } = {}) {
+function pluginPanelContext(panelId) {
   const spec = window.ClawHost?.panels.getSettingsBinding?.(panelId);
-  if (!spec) {
-    const minimal = { panelId };
-    if (skipOverlay) return minimal;
-    return mergePanelOverlay(minimal, panelId);
-  }
+  if (!spec) return { panelId };
   const agentId = window.getCurrentHostAgentRecord?.()?.id || window.focusedAgentId;
   const runtimeId = window.currentRuntimeAgentId;
   // 执行绑定断开不代表离开对话，设置请求不能在此期间降到工作空间作用域。
@@ -608,42 +557,13 @@ function pluginPanelContext(panelId, { skipOverlay = false } = {}) {
     },
     pluginRequestUrl: bind,
   };
-  if (skipOverlay) return context;
-  return mergePanelOverlay(context, panelId);
-}
-
-/**
- * 未声明面板的 overlay 合流：面板域自有字段（identity / panelTitle 等）
- * 覆盖进上下文。instanceKey / keepAlive 不再合流——实例键与寿命自本步起
- * 由壳层按归属范围计算（ADR-0059 §4），未声明面板即便在 overlay 里返回
- * 这两个字段也一律忽略。
- */
-function mergePanelOverlay(context, panelId) {
-  const overlay = window.ClawPanels.get(panelId)?.scenes?.overlayContext?.(context);
-  if (!overlay) return context;
-  const { instanceKey: _ignoredKey, keepAlive: _ignoredKeep, ...rest } = overlay;
-  return { ...context, ...rest };
+  return context;
 }
 
 // ── 实例登记的渲染编排（ADR-0059 §4）─────────────────────────────
 // 身份由壳层计算（R3）：工作空间级取当前工作空间（保活）；对话级跟随取
-// 当前对话（不保活）；pin 面板的 overlayContext 只回答「这次显示哪个对话」
-// （identity + pinned，固定页签额外给面板自己登记的 scope），overlay 返回
-// 的 instanceKey / keepAlive 一律忽略。取不到归属范围时挂临时实例（R6）：
-// 键用保留形式 @pending；临时实例不参与保活暂存，离开即卸载，范围出现后
-// 按新实例处理。
-
-/** 面板 overlay 给的固定范围 defensively 归一；形状不对视为未给（回退跟随）。 */
-function normalizeConversationScope(raw) {
-  if (!raw || typeof raw !== 'object' || raw.level !== 'conversation') return null;
-  if (typeof raw.agentId !== 'string' || !raw.agentId) return null;
-  return {
-    level: 'conversation',
-    agentId: raw.agentId,
-    threadId: typeof raw.threadId === 'string' ? raw.threadId : '',
-    sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : '',
-  };
-}
+// 当前对话（不保活）。取不到归属范围时挂临时实例（R6）：键用保留形式
+// @pending；临时实例不参与保活暂存，离开即卸载，范围出现后按新实例处理。
 
 /**
  * 计算本次渲染的实例计划：归属范围、面板可见身份、寿命标记与实例键。
@@ -657,45 +577,16 @@ function resolveInstancePlan(panel, panelId, baseContext) {
     return {
       scope,
       identity: null, // 工作空间级实例的上下文不含 identity
-      pinned: false,
       keepAlive: true,
       instanceKey: scope ? instanceKeyOf(panelId, scope) : `${panelId}@pending`,
       settingsKey,
     };
   }
-  if (binding.pin && typeof panel.scenes?.overlayContext === 'function') {
-    const overlay = panel.scenes.overlayContext(baseContext) || {};
-    const pinned = overlay.pinned === true;
-    const scope = pinned ? normalizeConversationScope(overlay.scope) : currentConversationScope();
-    if (pinned && !scope) {
-      // 固定页签没给出可用范围：按跟随处理（与 pin:false 同口径）
-      const fallback = currentConversationScope();
-      return {
-        scope: fallback,
-        identity: overlay.identity
-          || (fallback ? { agentId: fallback.agentId, sessionId: fallback.sessionId } : null),
-        pinned: false,
-        keepAlive: false,
-        instanceKey: fallback ? instanceKeyOf(panelId, fallback) : `${panelId}@pending`,
-        settingsKey,
-      };
-    }
-    return {
-      scope,
-      identity: overlay.identity
-        || (scope ? { agentId: scope.agentId, sessionId: scope.sessionId } : null),
-      pinned,
-      keepAlive: pinned,
-      instanceKey: scope ? instanceKeyOf(panelId, scope) : `${panelId}@pending`,
-      settingsKey,
-    };
-  }
-  // 对话级跟随（含 pin:false 声明——不进 overlay 协议，忽略固定信息）
+  // 对话级跟随：只留当前对话的实例
   const scope = currentConversationScope();
   return {
     scope,
     identity: scope ? { agentId: scope.agentId, sessionId: scope.sessionId } : null,
-    pinned: false,
     keepAlive: false,
     instanceKey: scope ? instanceKeyOf(panelId, scope) : `${panelId}@pending`,
     settingsKey,
@@ -703,47 +594,15 @@ function resolveInstancePlan(panel, panelId, baseContext) {
 }
 
 /**
- * 实例条目的地址更新（上下文 setAddress 的落点，ADR-0060 决策 5）：地址是
- * 请求形状的普通对象（ADR-0057），壳层只校验可序列化、不解释内容。null =
- * 清除（面板回到无可恢复现场）。非法或不可序列化 warn 忽略；同值报告合并
- * 成一次登记表通知。
- */
-function setInstanceAddress(entry, next) {
-  if (next === null) {
-    if (entry.address === null) return;
-    entry.address = null;
-    notifyRegistryChanged(); // 地址变化 → 布局记录同步
-    return;
-  }
-  if (!next || typeof next !== 'object' || Array.isArray(next)) {
-    console.warn(`[panel:${entry.panelId}] setAddress 忽略非法地址（须为普通对象或 null）`);
-    return;
-  }
-  let json;
-  try { json = JSON.stringify(next); } catch (err) {
-    console.warn(`[panel:${entry.panelId}] setAddress 忽略不可序列化的地址`, err);
-    return;
-  }
-  if (entry.address !== null && JSON.stringify(entry.address) === json) return; // 同值合并
-  entry.address = JSON.parse(json); // 存结构化副本，序列化两次换后续比较的稳定性
-  notifyRegistryChanged();
-}
-
-/**
- * 面板上下文：形状与旧机制一致，instanceKey / keepAlive / pinned / visible
- * 都由壳层给出（visible 见 notifyInstanceVisibility，创建时恒为 true）。
- * address 是恢复输入（按记录创建时为记录里的地址，否则 null），setAddress
- * 是面板域的报告通道——只进登记表实例的上下文，未声明面板不给。
+ * 面板上下文：instanceKey / keepAlive / visible 都由壳层给出（visible 见
+ * notifyInstanceVisibility，创建时恒为 true）。
  */
 function buildInstanceContext(baseContext, plan, entry) {
   const context = {
     ...baseContext,
     instanceKey: entry.instanceKey,
     keepAlive: plan.keepAlive,
-    pinned: plan.pinned,
     visible: entry.visible ?? true,
-    address: entry.address ?? null,
-    setAddress: (next) => setInstanceAddress(entry, next),
   };
   if (plan.identity) context.identity = plan.identity;
   return context;
@@ -769,9 +628,6 @@ function createInstanceEntry(panel, panelId, plan, baseContext) {
     scope: plan.scope ? { ...plan.scope } : null,
     keepAlive: plan.keepAlive,
     instanceKey: plan.instanceKey,
-    // 恢复输入：记录里已有本实例的地址（如刷新后的固定页签首次显示）就下发，
-    // 否则 null（面板按无现场初始化）
-    address: getRecordedAddress(plan.instanceKey),
     node,
     bodyEl, // 面板回调拿到的节点：与 mountBody 收到的一致（隔离时是 shadow root）
     settingsKey: plan.settingsKey,
@@ -810,7 +666,7 @@ function renderRegisteredInstance(panel, panelId, context) {
     featurePanel.classList.add('body-ready');
     const contextForUpdate = buildInstanceContext(context, plan, mounted);
     // 无可见性翻转时，上下文没有实际变化就不多回调（可见性通知的契约）。
-    // identity / pinned 每次重建但内容稳定，逐键比较（对象走 JSON）。
+    // identity 每次重建但内容稳定，逐键比较（对象走 JSON）。
     if (!mounted.lastContext || !isSamePanelContext(contextForUpdate, mounted.lastContext)) {
       mounted.lastContext = contextForUpdate;
       panel.onContextUpdate?.(mounted.bodyEl, contextForUpdate);
@@ -822,7 +678,7 @@ function renderRegisteredInstance(panel, panelId, context) {
   if (stashed) {
     unstashRegisteredEntry(stashed); // 先显示
     syncRecordedScope(stashed, plan.scope);
-    // 接回 = 可见性翻转 true + 可能的上下文推进（固定页签的 head 接续），
+    // 接回 = 可见性翻转 true + 可能的上下文推进（线程接续换代），
     // 合并成一次回调（先显示再通知）。
     const contextForUpdate = { ...buildInstanceContext(context, plan, stashed), visible: true };
     stashed.visible = true;
@@ -949,8 +805,6 @@ export function renderFeaturePanel(options = {}) {
     featurePanel.classList.remove('body-ready');
     document.querySelector('.main-content')?.classList.remove('panel-open');
     featurePanelTitle.textContent = t('panel_structure');
-    const closedStrip = document.getElementById('feature-panel-scenes');
-    if (closedStrip) closedStrip.innerHTML = '';
     featurePanelBody.innerHTML = wrapPanelContent(window.getFeaturePanelEmptyHtml()); // 桥接期：定义于 app-core
     document.querySelectorAll('.rail-button[data-panel]').forEach(button => button.classList.remove('active'));
     // 清理可能残留的 Feature 详情弹窗 portal
@@ -977,18 +831,9 @@ export function renderFeaturePanel(options = {}) {
     featurePanel.style.setProperty('--feature-panel-width', getFeaturePanelWidth() + 'px');
   }
   const isContainerPanel = typeof panel.mountBody === 'function';
-  // 声明 binding 的面板：overlay 在实例计划内部消费，基础上下文不再合并
-  const panelContext = isContainerPanel
-    ? pluginPanelContext(panelId, { skipOverlay: isBindingDeclared(panel) })
-    : null;
+  const panelContext = isContainerPanel ? pluginPanelContext(panelId) : null;
   featurePanelTitle.textContent = panelContext?.panelTitle
     ?? (typeof panel.title === 'function' ? panel.title() : panel.title);
-  // 现场页签槽位：声明 scenes.renderStrip 的面板自绘内容，其余面板清空
-  const scenesStrip = document.getElementById('feature-panel-scenes');
-  if (scenesStrip) {
-    if (isContainerPanel && panel.scenes?.renderStrip) panel.scenes.renderStrip(scenesStrip);
-    else scenesStrip.innerHTML = '';
-  }
   document.querySelectorAll('.rail-button[data-panel]').forEach(button => {
     button.classList.toggle('active', button.dataset.panel === activeFeaturePanel);
   });
@@ -1159,10 +1004,13 @@ export async function openPanelRequest(request) {
   const agentId = window.getCurrentHostAgentRecord?.()?.id || window.focusedAgentId;
   const available = window.ClawPanels.getAvailable({ agentId, surface: 'chat' }).some((item) => item.id === panel.id);
   if (!available || panel.stub) return fail('panel_unavailable');
-  const scene = panel.scenes?.selectForNavigation;
-  if (scene) {
-    try { if (scene(request) !== true) return fail('no_scene'); }
-    catch (error) { console.error(`[panel:${panel.id}] selectForNavigation failed`, error); return fail('panel_error'); }
+  // 对话级面板只服务当前视图会话（跟随）：请求指向别的对话时没有可落的现场
+  if (resolveBinding(panel).level === 'conversation') {
+    const view = window.getCurrentSessionViewIdentity?.();
+    if (!view || view.agentId !== request.identity.agentId
+        || String(view.sessionId || '') !== request.identity.sessionId) {
+      return fail('no_scene');
+    }
   }
   if (pendingPanelRequest) {
     pendingPanelRequest.resolve(fail('superseded'));
@@ -1172,7 +1020,7 @@ export async function openPanelRequest(request) {
   let expectedScope = null;
   let expectedInstanceKey = '';
   if (registeredPanel) {
-    const plan = resolveInstancePlan(panel, panel.id, pluginPanelContext(panel.id, { skipOverlay: true }));
+    const plan = resolveInstancePlan(panel, panel.id, pluginPanelContext(panel.id));
     expectedScope = plan.scope;
     expectedInstanceKey = plan.instanceKey;
   }
@@ -1336,8 +1184,6 @@ function createRailButton(panel) {
     ? '<span class="rail-badge" id="rail-' + panel.id + '-badge"></span>'
     : '');
   btn.addEventListener('click', () => {
-    // scenes 面板可接管图标点击（如「回到默认现场」）；返回 false 走常规开关
-    if (panel.scenes?.activateDefault?.()) return;
     toggleFeaturePanel(panel.id);
   });
   return btn;
@@ -1460,8 +1306,7 @@ if (window.ClawHost && typeof window.ClawHost.onPluginLoadSettled === 'function'
 // openPanelRequest 不上桥：唯一调用方 chat-renderer 直接 import，没有经 window 取用的
 // 消费方。桥键新增须伴随 classic 消费方（桥债 ratchet，
 // test/kernel-bridge-debt-gate.test.js），出现时再随消费方登记。
-// toggleFeaturePanel 的位置只经具名 import 消费（files-scenes 的面板切换与
-// 本模块内部调用），不上桥。
+// toggleFeaturePanel 的位置只经具名 import 消费（本模块内部调用），不上桥。
 // ── 右栏布局状态的注入（ADR-0067 §4.2）─────────────────────────────
 // 状态模块不 import 面板宿主与布局存储（否则成环）：呈现动作、镜像写出、
 // 种子回调由这里在模块相注入。时序与本文件其他顶层语句一致（模块求值相），

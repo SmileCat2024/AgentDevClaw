@@ -283,14 +283,13 @@
   }
 
   // ── 归属级别声明（ADR-0059）─────────────────────────────────────
-  // binding = { level, pin }，回答「面板实例属于谁」；与 manifest ui.panels[]
+  // binding = { level }，回答「面板实例属于谁」；与 manifest ui.panels[]
   // 的 scope（装配建议，回答「哪里能用」）是两个维度，字段名因此不能沿用 scope。
   //   - { level: 'workspace' }                 工作空间级：每个工作空间一个实例，与对话无关
-  //   - { level: 'conversation' }              对话级、跟随：只留当前对话的实例（pin 缺省 false）
-  //   - { level: 'conversation', pin: true }   对话级、可固定：被固定的对话各留一个实例
+  //   - { level: 'conversation' }              对话级、跟随：只留当前对话的实例
   // 不写即未声明，按「对话级、跟随」对待；global 是预留档（ADR-0059 §8），暂不开放声明。
   // 返回三态：undefined = 未声明（沿用缺省语义，注册表不落 binding 键）；
-  // null = 非法声明；对象 = 归一化结果（workspace 恒 pin:false，pin 只在对话级有意义）。
+  // null = 非法声明；对象 = 归一化结果。
   // 调用方按入参来源区分处理：register（模块作者自己的声明）非法即抛 TypeError；
   // declarePanel（服务端已校验的下发数据）非法丢弃并告警，不让一条坏声明拖垮整批懒声明。
   function normalizeBinding(raw) {
@@ -298,8 +297,7 @@
     if (typeof raw !== 'object' || Array.isArray(raw)) return null;
     const level = typeof raw.level === 'string' ? raw.level.trim() : '';
     if (level !== 'workspace' && level !== 'conversation') return null;
-    if (raw.pin !== undefined && typeof raw.pin !== 'boolean') return null;
-    return { level, pin: level === 'conversation' ? raw.pin === true : false };
+    return { level };
   }
 
   function matches(values, actual) {
@@ -415,7 +413,7 @@
     // modules 声明非法直接抛错：这是模块作者自己的声明，静默丢弃会掩盖笔误。
     const moduleBinding = normalizeBinding(panel.binding);
     if (moduleBinding === null) {
-      throw new TypeError(`Panel "${panelId}" has an invalid binding (expected { level: 'workspace' | 'conversation', pin?: boolean })`);
+      throw new TypeError(`Panel "${panelId}" has an invalid binding (expected { level: 'workspace' | 'conversation' })`);
     }
     // 装载路径把模块登记过的面板定义记下来：运行期新登记的占位要采纳它
     // （见 adoptLoadedImplementation）。校验已全部通过，坏定义不会进入这张表。

@@ -7,9 +7,6 @@
  * @typedef {object} PanelContext
  * @property {Identity} [identity]
  * @property {string} [instanceKey]
- * @property {boolean} [pinned]
- * @property {unknown} [address] Saved content address restored by the panel (ADR-0060).
- * @property {(next: unknown) => void} [setAddress] Report the current content address to the host.
  */
 /** @typedef {{target: {path: string}, params?: {line?: number}}} NavigationRequest */
 /**

@@ -8,19 +8,17 @@
  *     "presentation": { "<panelId>": { "visible": false, "order": 2 } },   // sparse：缺省 = 默认呈现
  *     "panelPrefs":    { "<panelId>": { "<key>": <json> } }                 // 面板自管 KV，值不解释
  *     "layout":        { "openPage": { "page": "<页面键>", "panel": "<panelId>" | null } | null,
- *                       "instances": { "<实例键>": { panelId, scope, float?, address? } } }
+ *                       "instances": { "<实例键>": { panelId, scope, float? } } }
  *   }
  *
  * - 呈现配置：右栏面板显隐与排序，宿主声明方（rail 自定义弹窗），整块覆写。
  * - 面板偏好：每页条数一类的高频轻调整，作者声明方（host.panelPrefs），按
  *   panelId 整块覆写，键值语义宿主不解释。
  * - 布局记录：刷新种子（`openPage` = 本空间最后到达的页面及该页面当时打开的
- *   面板，ADR-0067）+ 保活实例登记（含浮动坐标与内容地址），编排层
- *   （panel-layout-store）整节覆写；address 形状壳层不解释（面板域以
- *   setAddress 报告、按记录地址恢复），这里只做体积与条目数上限。实例键 =
- *   panel-instance-identity 的 instanceKeyOf(panelId, scope)，键与 scope 都
- *   不含路径分隔符。旧的 `activePanel` 字段已退役：读写都丢弃（ADR-0067 不对
- *   旧值做折算——读取时先校验，旧字段到不了前端）。
+ *   面板，ADR-0067）+ 保活实例登记（含浮动坐标），编排层（panel-layout-store）
+ *   整节覆写。实例键 = panel-instance-identity 的 instanceKeyOf(panelId, scope)，
+ *   键与 scope 都不含路径分隔符。旧的 `activePanel` 字段已退役：读写都丢弃
+ *   （ADR-0067 不对旧值做折算——读取时先校验，旧字段到不了前端）。
  * - 身份域 = 全部可聚焦工作空间（含无 featureMounts 的 home/memo 等，与
  *   memo-app 等路由同惯例：按需懒建 workspace 目录）；路径安全由
  *   sanitizeSessionFragment 等价校验保证（危险字符 400，不拼进文件路径）。
@@ -98,10 +96,6 @@ export function sanitizePanelPrefs(raw) {
 // 实例条目数上限：布局是壳层内部状态，正常数量远低于此；超限说明客户端
 // 状态异常（或被篡改），丢弃多余条目而不是把无界数据写进用户文件。
 const LAYOUT_MAX_INSTANCES = 200;
-// 单个 address（内容地址，形状壳层不解释）的 JSON 体积上限。文件面板的
-// 地址按整份页签结构计（几十个页签的现场），32768 字符给出充分裕量；超限
-// 条目的 address 静默丢弃并随 PUT 响应回写，前端据此告警。
-const LAYOUT_MAX_ADDRESS_JSON = 32768;
 
 /** 合法片段：非空字符串且不含路径分隔符（实例键 / panelId / 组件 id 同规则）。 */
 function isSafeFragment(value) {
@@ -118,8 +112,7 @@ function emptyLayout() {
 
 /**
  * 布局记录校验，形态对齐 sanitizePresentation / sanitizePanelPrefs：非法
- * 字段剔除、非法条目整条丢弃、损坏按空处理，不抛错。address 原样保留
- * （壳层不解释）但限制体积；超出条目数上限的整条丢弃。
+ * 字段剔除、非法条目整条丢弃、损坏按空处理，不抛错。超出条目数上限的整条丢弃。
  */
 export function sanitizeLayout(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyLayout();
@@ -157,13 +150,6 @@ export function sanitizeLayout(raw) {
       && isSafeFragment(float.component)
       && Number.isFinite(float.left) && Number.isFinite(float.top)) {
       item.float = { component: float.component, left: float.left, top: float.top };
-    }
-    if (entry.address !== undefined) {
-      let addressJson;
-      try { addressJson = JSON.stringify(entry.address); } catch { addressJson = undefined; }
-      if (addressJson !== undefined && addressJson.length <= LAYOUT_MAX_ADDRESS_JSON) {
-        item.address = entry.address;
-      }
     }
     clean.instances[instanceKey] = item;
   }

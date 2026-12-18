@@ -39,7 +39,6 @@ import { createRoot } from 'react-dom/client';
 import cssText from './style.css';
 import { FileTypeIcon, FolderCloseIcon, FolderOpenIcon, ZoomInIcon, ZoomOutIcon } from './icons.tsx';
 import type { Identity, PanelContext, SceneContextSource } from './scene-context.js';
-import { buildSceneAddress, parseSceneAddress } from './scene-address.ts';
 import type { ReactNode } from 'react';
 import { FILE_REF_MIME, normalizeFileReference } from '../../modules/file-reference-format.js';
 
@@ -760,7 +759,6 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   }, [sceneContextSource]);
   const [identity, setIdentity] = useState<Identity>(() => readIdentity(panelContext.identity));
   activeIdentityRef.current = identity;
-  const followsCurrentSession = !panelContext.pinned;
   const [tree, setTree] = useState<Record<string, TreeNode>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
   const [files, setFiles] = useState<Record<string, FileTab>>({});
@@ -913,7 +911,6 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
 
   // 会话身份变化：事件驱动（session-view-state 广播），无轮询。
   useEffect(() => {
-    if (!followsCurrentSession) return;
     const onViewChanged = (event: Event) => {
       const detail = (event as CustomEvent).detail as { identity?: { agentId?: string; sessionId?: string } } | undefined;
       const next = readIdentity(detail?.identity ?? null);
@@ -922,7 +919,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     };
     window.addEventListener('claw:session-view-changed', onViewChanged);
     return () => window.removeEventListener('claw:session-view-changed', onViewChanged);
-  }, [followsCurrentSession]);
+  }, []);
 
   // 在途请求的身份守卫：现场面板以宿主下发的 context.identity 为准；
   // 无上下文身份（异常形态）退回全局当前会话。
@@ -1006,60 +1003,20 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       setViewScales(cached.viewScales ?? {});
       nextPaneId.current = cached.nextPaneId;
     } else {
-      // 挂载初始化（key 尚为 null）且壳层下发了记录地址：按地址重建页签/
-      // 分栏结构，文件按路径重读（地址只在实例创建那一刻是恢复输入，后续
-      // 会话切换仍走默认复位）。解析失败回退默认单栏形态。
-      const restored = stateKeyRef.current === null ? parseSceneAddress(panelContext.address) : null;
-      if (restored) {
-        setTree(identity.agentId && identity.sessionId ? { '': { loading: true } } : {});
-        setExpanded(new Set(['']));
-        const restoredFiles: Record<string, FileTab> = Object.fromEntries(restored.filePaths.map(path => [path, {
-          path, name: path.split('/').pop() || path, preview: { state: 'loading' }, readToken: Symbol(),
-        }]));
-        setFiles(restoredFiles);
-        setPanes(restored.panes);
-        setActivePaneId(restored.activePaneId);
-        setSplitRatio(restored.splitRatio);
-        setSplitDirection(restored.splitDirection);
-        setViewScales({});
-        nextPaneId.current = restored.panes.length + 1;
-        for (const [path, tab] of Object.entries(restoredFiles)) void readFileTab(path, tab.readToken!);
-      } else {
-        setTree(identity.agentId && identity.sessionId ? { '': { loading: true } } : {});
-        setExpanded(new Set(['']));
-        setFiles({});
-        setPanes([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
-        setActivePaneId(1);
-        setSplitRatio(0.5);
-        setSplitDirection('horizontal');
-        setViewScales({});
-        nextPaneId.current = 2;
-      }
+      setTree(identity.agentId && identity.sessionId ? { '': { loading: true } } : {});
+      setExpanded(new Set(['']));
+      setFiles({});
+      setPanes([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
+      setActivePaneId(1);
+      setSplitRatio(0.5);
+      setSplitDirection('horizontal');
+      setViewScales({});
+      nextPaneId.current = 2;
     }
     stateKeyRef.current = identityKey;
     setSceneReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identityKey]);
-
-  // 内容地址报告（ADR-0060 决策 5）：结构变化（页签/分栏/激活/分栏比例方向）
-  // 后防抖 200ms 报告给壳层，写进布局记录；无文件页签的形态报告 null 清除。
-  // 防抖吸收拖 divider 调比例的高频中间态；连续同值由壳层合并。
-  const addressReportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    const report = contextRef.current.setAddress;
-    if (typeof report !== 'function') return;
-    if (addressReportTimer.current !== null) clearTimeout(addressReportTimer.current);
-    addressReportTimer.current = setTimeout(() => {
-      addressReportTimer.current = null;
-      contextRef.current.setAddress?.(buildSceneAddress(panes, activePaneId, splitRatio, splitDirection));
-    }, 200);
-    return () => {
-      if (addressReportTimer.current !== null) {
-        clearTimeout(addressReportTimer.current);
-        addressReportTimer.current = null;
-      }
-    };
-  }, [panes, activePaneId, splitRatio, splitDirection]);
 
   const loadDirectory = useCallback(async (directory: string) => {
     if (!identity.agentId || !identity.sessionId) return;

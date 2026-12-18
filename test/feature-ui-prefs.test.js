@@ -3,7 +3,7 @@
  *
  * 覆盖：
  * 1. sanitize* — sparse 形态校验（非法 panelId / 非法字段剔除，值原样保留）
- * 2. sanitizeLayout — 布局记录校验（openPage / instances / scope / float / address 上限）
+ * 2. sanitizeLayout — 布局记录校验（openPage / instances / scope / float）
  * 3. readUiPrefs — 文件缺失 / 损坏降级、正常读取（root 注入隔离）
  * 4. 路由 — GET / PUT presentation / PUT panel-prefs / PUT layout 的行为与错误码
  *    （makeHttpApp + 内存 Map IO 注入，不触碰真实用户数据目录）
@@ -97,7 +97,7 @@ describe('sanitizePanelPrefs', () => {
 // ── sanitizeLayout（ADR-0060 决策 6 的布局记录） ──────────────────
 
 describe('sanitizeLayout', () => {
-  it('保留合法形态：openPage、instances（panelId/scope/float/address）', () => {
+  it('保留合法形态：openPage、instances（panelId/scope/float），旧 address 字段被丢弃', () => {
     const clean = sanitizeLayout({
       openPage: { page: 'thread:ph:t1', panel: 'files' },
       instances: {
@@ -120,7 +120,6 @@ describe('sanitizeLayout', () => {
           panelId: 'files',
           scope: { level: 'workspace', agentId: 'ph' },
           float: { component: 'cat', left: 120.5, top: 80 },
-          address: { type: 'open-file', target: { path: 'a.txt' } },
         },
         'files@thread:ph:t1': {
           panelId: 'files',
@@ -128,6 +127,7 @@ describe('sanitizeLayout', () => {
         },
       },
     });
+    assert.equal('address' in clean.instances['files@ws:ph'], false, 'address 通道已移除，旧字段被丢弃');
   });
 
   it('openPage：合法 page 与合法 panel 保留；panel 非法或缺失置 null', () => {
@@ -190,25 +190,6 @@ describe('sanitizeLayout', () => {
     assert.equal(clean.instances.k2.float, undefined);
     assert.equal(clean.instances.k3.float, undefined);
     assert.deepEqual(clean.instances.k4.float, { component: 'c', left: 1.25, top: 2.5 });
-  });
-
-  it('address 超体积上限丢弃（32768 字符），恰好压线保留', () => {
-    // JSON.stringify({ blob }) 的固定开销是 11 个字符（{"blob":"…"）
-    const tooBig = { blob: 'x'.repeat(32768 - 11 + 1) };
-    const atLimit = { blob: 'x'.repeat(32768 - 11) };
-    assert.equal(JSON.stringify(tooBig).length, 32769);
-    assert.equal(JSON.stringify(atLimit).length, 32768);
-    const clean = sanitizeLayout({
-      openPage: null,
-      instances: {
-        'k1': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: tooBig },
-        'k2': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: atLimit },
-        'k3': { panelId: 'p', scope: { level: 'workspace', agentId: 'ph' }, address: { ok: true } },
-      },
-    });
-    assert.equal(clean.instances.k1.address, undefined);
-    assert.deepEqual(clean.instances.k2.address, atLimit);
-    assert.deepEqual(clean.instances.k3.address, { ok: true });
   });
 
   it('损坏与非对象输入按空处理；条目数超上限截断', () => {
@@ -361,7 +342,6 @@ describe('feature-ui-prefs routes', () => {
                 panelId: 'files',
                 scope: { level: 'workspace', agentId: 'layout-test' },
                 float: { component: 'cat', left: 10, top: 20 },
-                address: { type: 'open-file', target: { path: 'a.txt' } },
               },
               'bad/key': { panelId: 'x', scope: { level: 'workspace', agentId: 'layout-test' } },
             },

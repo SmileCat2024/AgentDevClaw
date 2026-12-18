@@ -179,7 +179,6 @@ import { loadLogs, renderLogsPanel } from './modules/debug-logs.js';
 import { loadMcpInfo, renderMcpPanel } from './modules/debug-mcp.js';
 import { renderPreflightPanel } from './modules/debug-preflight.js';
 import { renderFeaturePanel, syncRailButtons } from './modules/debug-panel-host.js';
-import { filesSceneCapability } from './modules/files-scenes.js';
 import { createSceneContextSource } from './react-panels/workspace-files/scene-context.js';
 import { openSettings, renderSettingsOverlay } from './modules/model-settings.js';
 import { closeGeneralSettings, openGeneralSettings } from './modules/general-settings.js';
@@ -1636,9 +1635,8 @@ let _filesPanelMountId = 0;
 const _filesPanelMounts = new WeakMap();
 registerFeaturePanel('files', {
   when: { agentIds: ['programming-helper', 'creative-workshop'], surfaces: ['chat'] },
-  // ADR-0059：对话级、可固定——被固定的对话各留一个实例（接续不重挂），
-  // 当前对话跟随（面板内部页签见 files-scenes.js）
-  binding: { level: 'conversation', pin: true },
+  // ADR-0059：对话级跟随——实例身份按当前对话线程算，接续不重挂
+  binding: { level: 'conversation' },
   opens: ['file'],
   onNavigate(host, request) { _filesPanelMounts.get(host)?.navigate(request); },
   title: () => '文件',
@@ -1646,7 +1644,6 @@ registerFeaturePanel('files', {
   description: { zh: '浏览当前会话工作目录', en: 'Browse the current session directory' },
   icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>',
   order: 5,
-  scenes: filesSceneCapability,
   mountBody(host, context = {}) {
     let active = true;
     let sceneContext = context;

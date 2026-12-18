@@ -381,7 +381,7 @@ describe('composePanelDeclarations', async () => {
     assert.deepEqual(declarations[0].meta, { react: 'bundled', isolation: 'legacy', when: { agentIds: ['programming-helper'] } });
   });
 
-  it('binding 三种合法形状各自归一化下发（ADR-0059）', async () => {
+  it('binding 合法形状归一化下发，旧 pin 字段被忽略（ADR-0059）', async () => {
     const made = makePluginTgz({
       packageName: 'binding-plugin',
       version: '1.0.0',
@@ -408,12 +408,12 @@ describe('composePanelDeclarations', async () => {
 
     assert.deepEqual(warnings, []);
     const meta = new Map(declarations.map((d) => [d.panelId, d.meta]));
-    // 工作空间级：每个工作空间一个实例，与对话无关；pin 只在对话级有意义，恒归一为 false
-    assert.deepEqual(meta.get('ws-panel').binding, { level: 'workspace', pin: false });
-    // 对话级、跟随：pin 缺省 false
-    assert.deepEqual(meta.get('follow-panel').binding, { level: 'conversation', pin: false });
-    // 对话级、可固定：被固定的对话各留一个实例
-    assert.deepEqual(meta.get('pinned-panel').binding, { level: 'conversation', pin: true });
+    // 工作空间级：每个工作空间一个实例，与对话无关
+    assert.deepEqual(meta.get('ws-panel').binding, { level: 'workspace' });
+    // 对话级、跟随：只留当前对话的实例
+    assert.deepEqual(meta.get('follow-panel').binding, { level: 'conversation' });
+    // 已移除的 pin 字段即使写在旧声明里也被忽略
+    assert.deepEqual(meta.get('pinned-panel').binding, { level: 'conversation' });
   });
 
   it('binding 非法形状返回 error：面板跳过下发并给出 warning（ADR-0059）', async () => {
@@ -425,7 +425,6 @@ describe('composePanelDeclarations', async () => {
         { id: 'global-panel', entry: 'index.js', binding: { level: 'global' } },
         { id: 'unknown-level-panel', entry: 'index.js', binding: { level: 'galaxy' } },
         { id: 'missing-level-panel', entry: 'index.js', binding: {} },
-        { id: 'bad-pin-panel', entry: 'index.js', binding: { level: 'conversation', pin: 'yes' } },
         { id: 'sanity-panel', entry: 'index.js' },
       ]),
     });
@@ -446,12 +445,11 @@ describe('composePanelDeclarations', async () => {
 
     // 非法面板整条跳过，合法面板不受影响
     assert.deepEqual(declarations.map((d) => d.panelId), ['sanity-panel']);
-    assert.equal(warnings.length, 5);
+    assert.equal(warnings.length, 4);
     assert.match(warnings[0], /面板 not-object-panel binding 非法（须为对象/);
     assert.match(warnings[1], /面板 global-panel binding level 非法（global 暂不开放/);
     assert.match(warnings[2], /面板 unknown-level-panel binding level 非法（galaxy/);
     assert.match(warnings[3], /面板 missing-level-panel binding level 非法（缺 level/);
-    assert.match(warnings[4], /面板 bad-pin-panel binding pin 非法（须为布尔值/);
   });
 
   it('默认装配源（global 层 $mount）→ 面板可见范围 = opt-in 身份集合（ADR-0046 2026-11-19 修订）', async () => {
