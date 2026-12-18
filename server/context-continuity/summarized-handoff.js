@@ -157,6 +157,10 @@ export async function writeSummarizedHandoffPackage({
   const createdAt = new Date().toISOString();
   const handoffId = `handoff-${Date.now()}-${randomUUID().slice(0, 8)}`;
   const summaryText = cleanMultilineText(rawSummaryText);
+  const rawSourceCallIndex = sourceSessionSnapshot?.runtime?.callIndex;
+  const sourceCallIndex = typeof rawSourceCallIndex === 'number' && Number.isFinite(rawSourceCallIndex)
+    ? rawSourceCallIndex
+    : undefined;
   if (!summaryText) {
     throw new Error('Summary text is required for summarized handoff');
   }
@@ -183,6 +187,7 @@ export async function writeSummarizedHandoffPackage({
       packageId: handoffId,
       sourceSessionId: sanitizeFragment(sessionId),
       mode: 'summarized-nine-section',
+      ...(sourceCallIndex !== undefined ? { sourceCallIndex } : {}),
     },
     bookkeeping: {
       createdAt,

@@ -1284,6 +1284,7 @@ export function normalizeSessionMetadata(raw = {}) {
     handoffId: cleanSessionText(raw.handoffId),
     handoffPath: cleanSessionText(raw.handoffPath),
     handoffCreatedAt: cleanSessionText(raw.handoffCreatedAt),
+    handoffMode: cleanSessionText(raw.handoffMode),
     handoffSummaryKind: cleanSessionText(raw.handoffSummaryKind),
     branchSourceSessionId: cleanSessionText(raw.branchSourceSessionId),
     branchCutMsgIndexEnd: Number.isInteger(raw.branchCutMsgIndexEnd) && raw.branchCutMsgIndexEnd >= 0

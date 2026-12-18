@@ -187,6 +187,10 @@ export async function exportHistoryOnlyHandoffPackage({
 }) {
   // 会话文件经统一助手解码展开（2.2 起落盘形态差量化），再读消息与时间投影
   const sessionSnapshot = await readSessionSnapshotFile(path.resolve(String(sessionPath || '').trim()));
+  const rawSourceCallIndex = sessionSnapshot?.runtime?.callIndex;
+  const sourceCallIndex = typeof rawSourceCallIndex === 'number' && Number.isFinite(rawSourceCallIndex)
+    ? rawSourceCallIndex
+    : undefined;
   const states = exportContinuityStates(sessionSnapshot, { mode: 'trim-transcript' });
   const rawMessages = Array.isArray(sessionSnapshot?.runtime?.context?.messages)
     ? sessionSnapshot.runtime.context.messages
@@ -232,6 +236,7 @@ export async function exportHistoryOnlyHandoffPackage({
       packageId: handoffId,
       sourceSessionId: sanitizeFragment(sessionId),
       mode: 'trim-transcript',
+      ...(sourceCallIndex !== undefined ? { sourceCallIndex } : {}),
     },
     bookkeeping: {
       createdAt,

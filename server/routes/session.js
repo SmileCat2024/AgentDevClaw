@@ -975,6 +975,11 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
     let branchHandoffPath = '';
     if (branchContinuity.length > 0) {
       branchHandoffPath = getContextHandoffFilePath(USER_DATA_ROOT, agentId, `branch-${newSessionId}`);
+      await fs.mkdir(path.dirname(branchHandoffPath), { recursive: true });
+      const rawBranchSourceCallIndex = sourceSnapshot?.runtime?.callIndex;
+      const branchSourceCallIndex = typeof rawBranchSourceCallIndex === 'number' && Number.isFinite(rawBranchSourceCallIndex)
+        ? rawBranchSourceCallIndex
+        : undefined;
       await fs.writeFile(branchHandoffPath, `${JSON.stringify({
         schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
         content: { seedMessages: [] },
@@ -982,6 +987,7 @@ app.post('/protoclaw/sessions/branch', express.json(), async (req, res, next) =>
         identity: {
           sourceSessionId,
           mode: 'branch',
+          ...(branchSourceCallIndex !== undefined ? { sourceCallIndex: branchSourceCallIndex } : {}),
         },
       }, null, 2)}\n`, 'utf8');
     }
