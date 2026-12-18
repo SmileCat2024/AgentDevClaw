@@ -9,12 +9,13 @@ const DEFAULT_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2022-11-28';
 
 export interface GitHubClientConfig {
-  token: string;
+  /** 静态 token，或每次请求时读取的提供者（供延迟到达的凭证使用）。 */
+  token: string | (() => string);
   apiBaseUrl?: string;
 }
 
 export class GitHubClient {
-  private readonly token: string;
+  private readonly token: string | (() => string);
   private readonly apiBase: string;
   private readonly graphqlUrl: string;
 
@@ -27,9 +28,13 @@ export class GitHubClient {
       : `${base}/graphql`;
   }
 
+  private currentToken(): string {
+    return typeof this.token === 'function' ? this.token() : this.token;
+  }
+
   private headers(extra?: Record<string, string>): Record<string, string> {
     return {
-      Authorization: `Bearer ${this.token}`,
+      Authorization: `Bearer ${this.currentToken()}`,
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': GITHUB_API_VERSION,
       ...extra,
