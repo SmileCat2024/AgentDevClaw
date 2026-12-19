@@ -303,7 +303,7 @@ export const phOpenSessionMoveDialog = async (sessionIds) => {
     '<div class="ph-move-note">' + (isZh
       ? '仅支持同目录内移动：默认项目 ↔ 项目；跨目录移动暂不支持。已打开的对话继续使用当前配置，新项目的配置在下次打开时生效。'
       : 'Same-directory moves only: directory chats ↔ projects. Cross-directory moves are not supported. Open conversations keep their current config; the new project\'s config applies on next open.') + '</div>',
-    '<div class="ph-new-project-error ph-move-error" hidden></div>',
+    '<div class="ph-move-error" hidden></div>',
     '</div>',
     '<div class="settings-actions">',
     '<button type="button" class="settings-btn settings-btn-secondary ph-move-cancel">' + (isZh ? '取消' : 'Cancel') + '</button>',
