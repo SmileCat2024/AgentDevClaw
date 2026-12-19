@@ -34,6 +34,7 @@ import {
 import { securityHeadersMiddleware } from './server/shared/security-headers.js';
 import { createServiceLifecycle } from './server/service-lifecycle.js';
 import { createManualStopService } from './server/manual-stop-service.js';
+import { requestHighPerformance } from './server/runtime-executor/windows-power-qos.js';
 import { ensureAppPortAvailable } from './server/boot/port-recovery.js';
 import { resolveHttpsListenerConfig } from './server/boot/https-config.js';
 import { createHttpsListener, closeAppListener } from './server/boot/https-listener.js';
@@ -1892,6 +1893,10 @@ async function main() {
     startup.record(name, startedAt);
     phaseStart = startup.now();
   };
+
+  // Windows 电源节流（EcoQoS）可能按系统策略把进程自动降速（实测同一份源码模块加载
+  // 230ms → 1200ms）。服务端是交互式服务：启动即请求高性能执行，避免 server 自身被节流。
+  requestHighPerformance(process.pid);
 
   // 启动前只检查端口。已有 listener 时明确报冲突并停止启动；当前实例
   // 无权判断对方归属，更不能请求对方关机或终止其进程树。
