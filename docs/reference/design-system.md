@@ -31,14 +31,15 @@
 | 次级按钮 | `.settings-btn-secondary`（layout.css 设置区段） | 同基座 + `rgba(255,255,255,0.06)` 半透明底，hover 0.10；light 主题 `#f0f0f0`/`#e4e4e4` | 取消、辅助动作 |
 | banner 按钮（PH） | `.ph-banner-btn`（components.css PH Banner 区段） | 高 36 / padding 0 18 / 13px/600 / radius 10 / 玻璃白底 | **只用于对话视图 PH banner 内**；`.secondary` 变体去底去影 |
 | 工作空间 hero 按钮 | `.workspace-action`（components.css workspace 区段） | radius 8 / padding 8×16 / 13px/500 / 半透明底 | 工作空间首页 hero 的动作钮，`.secondary` 弱化。与 `.ph-banner-btn` 是**并行的两族 banner 按钮**——按所在 surface 选族，不要互相照抄 |
-| 返回/关闭按钮 | `.feature-detail-close`（layout.css feature-detail 区段） | **32×32 / radius 999px 圆形 / 玻璃微底 / SVG 图标** | 弹窗与二级页的返回、关闭。**最高频违反项**：不要自造 `‹ 返回` 文字按钮或幽灵矩形按钮，先例遍布 feature-store、模型配置、MCP 网关等弹窗 |
+| 返回/关闭按钮 | `.feature-detail-close`（layout.css feature-detail 区段） | **32×32 / radius 999px 圆形 / 玻璃微底 / SVG 图标 / 内容由配方居中** | 弹窗与二级页的返回、关闭。**最高频违反项**：不要自造 `‹ 返回` 文字按钮或幽灵矩形按钮，先例遍布 feature-store、模型配置、MCP 网关等弹窗。图标在圆心是配方自己保证的（flex 居中、内边距 0），SVG 图标与文字字符都适用；调用处**不要**再用内联 `font-size` / `margin` 或局部覆盖去挪图标——全站按钮内边距为 0，块级图标放进没有居中声明的圆钮会贴左侧内缘、整体偏左 |
 | 悬浮动作按钮 | `.settings-fab`（components.css 设置区段） | 沿用主按钮蓝配方 + `position: absolute; right: 48px; bottom: 44px` | 设置弹窗右下角主动作。right 48 = 窗口 padding 24 + 内容 padding 24（对齐列表右缘，不是随手数字）；存在时内容区需预留 padding-bottom 防遮挡（配套 `:has()` 规则） |
 
 ### 2.2 容器
 
 | 配方 | 类名 / 位置 | 关键属性 | 用途与规则 |
 |---|---|---|---|
-| 设置弹窗 | `.feature-detail-window`（layout.css feature-detail 区段） | `min(100%, 720px)` / radius 20 / 玻璃三件套 + saturate(1.3) / padding 24 / 顶部径向光 | **全部设置类弹窗的统一壳**。更大规格用同配方改宽：IDE 风格 `.ph-settings-window`（1040×820）、auth 520、登录卡 400 |
+| 设置弹窗 | `.feature-detail-window`（layout.css feature-detail 区段） | `min(100%, 720px)` / radius 20 / 玻璃三件套 + saturate(1.3) / padding 24 / 顶部径向光 | **全部设置类弹窗的统一壳**。更大规格用同配方改宽：IDE 风格 `.ph-settings-window`（1040×820）、auth 520、登录卡 400。壳**不自带底部渐隐遮罩**：不透明色块叠在半透明玻璃上对不上色，恒显时还会压暗短表单的底部按钮；需要渐隐用下一行的配方。径向光的容器**铺满整个窗口**：这团光的半径是横向 480px、竖向 300px，到七成才透明，容器只要小于窗口，渐变就会在容器边被切断，留下直的分界（原写法 60% 宽、半个窗口高，矮弹窗在窗口中线有一条横线、在 60% 宽度处有一条竖线）。任何「渐变 + 容器裁切」的组合都按这条检查。 |
+| 滚动渐隐 | `[data-scroll-fade]`（layout.css feature-detail 区段「滚动渐隐」）+ `scroll-fade.js` 的 `attachScrollFade(el)` | `mask-image` 竖向线性渐变，`--scroll-fade-top` 12 / `--scroll-fade-bottom` 20；状态类 `is-overflow` / `at-scroll-start` / `at-scroll-end` | 滚动内容区「上下还有内容」的提示。**加在真正滚动的元素上，不是弹窗壳**（mask 会连壳的底色和圆角一起淡掉）。只让内容变透明、露出容器自身底色，深浅主题都无缝；内容不溢出时没有任何渐隐。横向同类先例：`.md-table-wrap`。**不要再用不透明渐变色块盖在滚动区底部** |
 | 工作空间 banner | `.ph-banner`（components.css PH Banner 区段） | radius 20 / padding 24×28 / 多层径向光 + 深底 / blur(16px) saturate(1.2) / title 20px/750 | 工作空间首页的头部横幅，规格大气（比设置弹窗内卡片大一号）；窄屏响应式降 padding（媒体查询随配方） |
 | 首页卡片 | `.workspace-launch-card`（components.css workspace 区段） | radius 20 / padding 24 / min-height 220 / 顶部 2px 高光线 / inset 顶光 | 工作空间首页功能卡；`.primary` 变体加蓝色径向光 |
 | 玻璃胶囊 | `.call-elapsed-capsule`（components.css 调用状态区段） | radius 999 / padding 4×11 / 13px/500 / 玻璃底 + saturate(1.3) / inset 1px 白描边 | 悬浮于滚动内容之上的状态胶囊（时长、计数类）；accent 变体叠靛蓝半透明。承载它的 `.input-meta-bar` 绝对定位在输入槽位上方，不撑高槽位；显隐不改变欢迎标题、输入卡及跟随按钮位置 |
