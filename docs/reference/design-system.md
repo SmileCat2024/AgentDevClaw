@@ -168,6 +168,7 @@ token 双主题成对定义（`:root` 深色 / `body[data-theme="light"]`），*
 6. **无通用工具类**：项目没有全局 `.hidden` 之类显隐工具类，显隐用成对声明（`.x.hidden { display: none }`，先例 `workspace-tabs-bar`）——单写 `.hidden` 类名没有规则命中。
 7. **flex item 宽度基准**：行布局（row）容器里的子项主轴宽度不再自动拉满，`min(Npx, 100%)` 类宽度上限依赖父级有显式宽度基准（如 `width: 100%`）——宽度异常先查父级 display 与宽度，不是改子级。
 8. **浅色主题特异度**：`body[data-theme="light"] .x` 是 0,2,1，会压过无界单类覆盖（0,1,0）——覆盖浅色规则必须带同样的 `body[data-theme="light"]` 前缀伴生选择器（§6.2 要求成对提供的机制原因）。
+9. **状态样式不要用 `[aria-expanded]` 等语义属性选择器**：展开/选中态用类表达（先例 `.ph-project-dropdown.open > .ph-wb-trigger`、`.ph-wb-more.is-menu-open`、`.ph-ep-icon-btn.is-menu-open`）。`aria-expanded` 属性照常同步给读屏器；但样式一旦引用它（含 `.x:has([aria-expanded="true"])` 写法），每次同步属性都会触发文档级样式重算——900 张会话卡规模实测多花约 15ms。
 
 ## 8. Do / Don't 速查
 

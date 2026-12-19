@@ -743,7 +743,10 @@ document.addEventListener('keydown', (e) => {
 let _phRowMenuAnchor = null;
 function _phCloseRowMenu() {
   document.getElementById('ph-wb-row-menu')?.remove();
-  if (_phRowMenuAnchor?.isConnected) _phRowMenuAnchor.setAttribute('aria-expanded', 'false');
+  if (_phRowMenuAnchor?.isConnected) {
+    _phRowMenuAnchor.setAttribute('aria-expanded', 'false');
+    _phRowMenuAnchor.classList.remove('is-menu-open');
+  }
   _phRowMenuAnchor = null;
 }
 function _phOpenRowMenu(btn) {
@@ -772,6 +775,7 @@ function _phOpenRowMenu(btn) {
   menu.innerHTML = items.join('');
   document.body.appendChild(menu);
   btn.setAttribute('aria-expanded', 'true');
+  btn.classList.add('is-menu-open');
   _phRowMenuAnchor = btn;
   const rect = btn.getBoundingClientRect();
   const panel = btn.closest('.ph-project-dropdown-menu')?.getBoundingClientRect() || rect;
@@ -1395,7 +1399,7 @@ export const phOpenManageProjectsDialog = async (options = {}) => {
         + '<button type="button" class="ph-ep-icon-btn" data-ep="rename-save" data-id="' + escapeHtml(p.id) + '" aria-label="' + (isZh ? '保存名称' : 'Save name') + '" title="' + (isZh ? '保存（Enter）' : 'Save (Enter)') + '">' + _PH_PJ_ICON.check + '</button>'
         + '<button type="button" class="ph-ep-icon-btn" data-ep="rename-cancel" aria-label="' + (isZh ? '取消重命名' : 'Cancel renaming') + '" title="' + (isZh ? '取消（Esc）' : 'Cancel (Esc)') + '">' + _PH_PJ_ICON.close + '</button></div>'
       : '<div class="ph-ep-row-tail"><div class="ph-ep-menu-anchor">'
-        + '<button type="button" class="ph-ep-icon-btn" data-ep="more" data-id="' + escapeHtml(p.id) + '" aria-label="' + (isZh ? '更多操作' : 'More actions') + '" aria-haspopup="menu" aria-expanded="' + (state.menuFor === p.id ? 'true' : 'false') + '">' + _PH_PJ_ICON.more + '</button></div></div>';
+        + '<button type="button" class="ph-ep-icon-btn' + (state.menuFor === p.id ? ' is-menu-open' : '') + '" data-ep="more" data-id="' + escapeHtml(p.id) + '" aria-label="' + (isZh ? '更多操作' : 'More actions') + '" aria-haspopup="menu" aria-expanded="' + (state.menuFor === p.id ? 'true' : 'false') + '">' + _PH_PJ_ICON.more + '</button></div></div>';
     return '<div class="ph-ep-row' + (p.archived ? ' is-archived' : '') + '">'
       + '<div class="ph-project-dropdown-avatar">' + _phPjInitial(p.name) + '</div>' + info + tail + '</div>';
   };

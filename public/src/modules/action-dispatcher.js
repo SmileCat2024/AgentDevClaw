@@ -19,6 +19,8 @@
  *
  * 不冒泡的事件（error 等）须经 bindEventType(type, { capture: true }) 绑定，
  * 且只派发给显式声明了 data-event 含该类型的元素（见 dispatch 内注释）。
+ * dblclick / keydown 同样只服务 data-event 声明——未声明 data-event 的
+ * data-action 是 click 语义，不得被这两类事件顺带触发（见 DECLARED_ONLY_EVENTS）。
  *
  * 接入：window.ClawFW.actions.register / registerMany / bindEventType。
  */
@@ -29,7 +31,11 @@ window.ClawFW = window.ClawFW || {};
   const owners = new Map();       // name -> owner（插件归属，卸载时按其精确摘除）
   const boundTypes = new Set();   // 已在 document 绑定监听的事件类型
   // 只派发给显式声明了 data-event 的元素的事件类型（理由见 dispatch 内注释）。
-  const DECLARED_ONLY_EVENTS = new Set(['focusout', 'error']);
+  // dblclick / keydown 也在列：未声明 data-event 的 data-action 元素只代表 click
+  // 语义，若也响应它们——快速双击会派三次（click ×2 + dblclick），toggle 类动作
+  // 表现成「连点两次关不掉」（先关再被 dblclick 打开）；聚焦按钮后按任意键
+  // （如 Tab）也会把它触发。
+  const DECLARED_ONLY_EVENTS = new Set(['focusout', 'error', 'dblclick', 'keydown']);
 
   function parseArgs(el) {
     const raw = el.getAttribute('data-args');
@@ -68,7 +74,8 @@ window.ClawFW = window.ClawFW || {};
         // 只服务显式声明了 data-event 含该类型的元素。未声明的元素若响应它们，
         // 事件会被派给祖先链上的任意动作：focusout 曾复现「渲染替换 DOM →
         // 焦点元素失焦 → 委托重入渲染」的循环（历史事故）；error 则会让加载
-        // 失败的缩略图触发外层的放大预览。
+        // 失败的缩略图触发外层的放大预览。dblclick / keydown 同属此列（理由见
+        // DECLARED_ONLY_EVENTS 定义处）。
         if (!declared && DECLARED_ONLY_EVENTS.has(event.type)) return false;
         if (event.type === 'keydown' && node.hasAttribute('data-key-activate')) {
           // 仅元素自身聚焦时激活：内部可聚焦子元素（如行内 button）的按键

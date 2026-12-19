@@ -30,6 +30,7 @@ function makeEl(ctx, name, attrs = {}, parent = null) {
     _attrs: attrs,
     parentNode: parent,
     getAttribute(key) { return key in this._attrs ? this._attrs[key] : null; },
+    hasAttribute(key) { return key in this._attrs; },
   };
   ctx[name] = el;
   return el;
@@ -210,5 +211,65 @@ describe('action-dispatcher 不冒泡事件（error）的派发守卫', () => {
     `);
     assert.equal(boundTypes.filter((type) => type === 'error').length, 1);
     assert.equal(boundCaptures.at(-1), true, 'error 不冒泡，冒泡阶段的监听收不到它');
+  });
+});
+
+describe('dblclick / keydown 只派发给 data-event 声明的元素', () => {
+  function typedEvent(ctx, target, name, type, key) {
+    let prevented = 0;
+    const event = { target, type, key, preventDefault() { prevented += 1; } };
+    ctx[name] = event;
+    return { event, wasPrevented: () => prevented };
+  }
+
+  it('未声明 data-event 的 data-action 元素不响应 dblclick（双击 toggle 不多触发第三次）', () => {
+    const { ctx } = makeSandbox();
+    ctx.run(`
+      globalThis.__hits = 0;
+      window.ClawFW.actions.register('sessions.toggleProjectDropdown', () => { globalThis.__hits += 1; });
+    `);
+    const el = makeEl(ctx, '__trigger', { 'data-action': 'sessions.toggleProjectDropdown' });
+    typedEvent(ctx, el, '__ev', 'dblclick');
+    assert.equal(ctx.run('window.ClawFW.actions.dispatch(__ev)'), false);
+    assert.equal(ctx.__hits, 0, '未声明 data-event 的元素只代表 click 语义');
+  });
+
+  it('未声明 data-event 的 data-action 元素不响应 keydown（聚焦按钮按 Tab 不误触发）', () => {
+    const { ctx } = makeSandbox();
+    ctx.run(`
+      globalThis.__hits = 0;
+      window.ClawFW.actions.register('sessions.toggleProjectDropdown', () => { globalThis.__hits += 1; });
+    `);
+    const el = makeEl(ctx, '__trigger', { 'data-action': 'sessions.toggleProjectDropdown' });
+    typedEvent(ctx, el, '__ev', 'keydown', 'Tab');
+    assert.equal(ctx.run('window.ClawFW.actions.dispatch(__ev)'), false);
+    assert.equal(ctx.__hits, 0);
+  });
+
+  it('声明 data-event="dblclick" 的元素照常收到 dblclick，且不受 click 派发', () => {
+    const { ctx } = makeSandbox();
+    ctx.run(`
+      globalThis.__hits = [];
+      window.ClawFW.actions.register('sessions.titleDblClick', () => { globalThis.__hits.push('dblclick'); });
+    `);
+    const el = makeEl(ctx, '__title', { 'data-action': 'sessions.titleDblClick', 'data-event': 'dblclick' });
+    typedEvent(ctx, el, '__evDbl', 'dblclick');
+    assert.equal(ctx.run('window.ClawFW.actions.dispatch(__evDbl)'), true);
+    typedEvent(ctx, el, '__evClick', 'click');
+    assert.equal(ctx.run('window.ClawFW.actions.dispatch(__evClick)'), false);
+    assert.equal(ctx.__hits.join(','), 'dblclick');
+  });
+
+  it('声明 data-event 含 keydown 的元素照旧响应 keydown，data-key-activate 的 Enter 仍阻止默认', () => {
+    const { ctx } = makeSandbox();
+    ctx.run(`
+      globalThis.__hits = [];
+      window.ClawFW.actions.register('phSessions.openTopic', () => { globalThis.__hits.push('key'); });
+    `);
+    const el = makeEl(ctx, '__item', { 'data-action': 'phSessions.openTopic', 'data-event': 'click keydown', 'data-key-activate': '' });
+    const { wasPrevented } = typedEvent(ctx, el, '__ev', 'keydown', 'Enter');
+    assert.equal(ctx.run('window.ClawFW.actions.dispatch(__ev)'), true);
+    assert.equal(ctx.__hits.length, 1);
+    assert.equal(wasPrevented(), 1, '激活键分发时 preventDefault（与原生 button 一致）');
   });
 });
