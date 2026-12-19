@@ -1204,9 +1204,10 @@ describe('git-panel 刷新链路稳定性', () => {
       assert.ok(!openMenuHtml.includes('<div class="git-file is-menu-active" data-gp-path="docs/说明.md"'), '其他文件行不高亮');
       const menu = ctx.__appendedBodyNodes.filter((node) => node.id === 'git-file-menu').at(-1);
       assert.ok(menu, '弹出文件右键菜单');
-      assert.match(menu.innerHTML, /data-gp-file-action="open"[^>]*>在文件面板中打开</, '第一项是在文件面板中打开');
-      assert.match(menu.innerHTML, /data-gp-file-action="copy-path"[^>]*>复制文件路径</, '第二项是复制文件路径');
-      assert.match(menu.innerHTML, /data-gp-file-action="copy-relative-path"[^>]*>复制文件相对路径</, '第三项是复制文件相对路径');
+      assert.match(menu.innerHTML, /data-gp-file-action="view-diff"[^>]*>查看变更</, '第一项是查看变更');
+      assert.match(menu.innerHTML, /data-gp-file-action="open"[^>]*>在文件面板中打开</, '第二项是在文件面板中打开');
+      assert.match(menu.innerHTML, /data-gp-file-action="copy-path"[^>]*>复制文件路径</, '第三项是复制文件路径');
+      assert.match(menu.innerHTML, /data-gp-file-action="copy-relative-path"[^>]*>复制文件相对路径</, '第四项是复制文件相对路径');
 
       const fireMenuClick = (action) => {
         const item = {
@@ -1228,13 +1229,116 @@ describe('git-panel 刷新链路稳定性', () => {
       await tick();
       assert.equal(copied.at(-1), 'src/staged.js', '复制文件相对路径写入 git 报告的仓库相对路径');
 
+      fireMenuClick('view-diff');
+      await tick();
+      assert.equal(opened.length, 1, '查看变更发起打开请求');
+      assert.equal(opened[0].type, 'file', '复用文件面板打开处理器');
+      assert.equal(opened[0].params?.diff?.dir, root, 'diff 描述携带仓库根');
+      assert.equal(opened[0].params?.diff?.path, 'src/staged.js', 'diff 描述携带仓库相对路径（工作区对 HEAD）');
+      assert.equal(opened[0].params?.diff?.from, undefined, '非改名文件不带 from');
+      assert.equal(opened[0].params?.diff?.commit, undefined, '工作区差异不带 commit');
+
       fireMenuClick('open');
       await tick();
-      assert.equal(opened.length, 1, '发起一次打开文件请求');
-      assert.equal(opened[0].type, 'file', '寻址文件面板打开处理器');
-      assert.equal(opened[0].identity.agentId, 'programming-helper', '携带当前会话工作空间身份');
-      assert.equal(opened[0].identity.sessionId, 'sess-1', '携带当前会话身份');
-      assert.equal(opened[0].target.path, 'src/staged.js', '文件面板按会话内相对路径打开（与文件树页签同一身份）');
+      assert.equal(opened.length, 2, '发起一次打开文件请求');
+      assert.equal(opened[1].type, 'file', '寻址文件面板打开处理器');
+      assert.equal(opened[1].identity.agentId, 'programming-helper', '携带当前会话工作空间身份');
+      assert.equal(opened[1].identity.sessionId, 'sess-1', '携带当前会话身份');
+      assert.equal(opened[1].target.path, 'src/staged.js', '文件面板按会话内相对路径打开（与文件树页签同一身份）');
+    } finally {
+      ctx.__disposeTimers();
+    }
+  });
+
+  it('查看变更：改名文件带 from，提交文件行点击带 commit 与 from', async () => {
+    const root = '/repo';
+    const commitHash = okGraph.commits[0].hash;
+    const fetchImpl = async (url) => {
+      const op = url.split('/').pop();
+      if (op === 'status') {
+        const base = okStatus(root);
+        return {
+          ok: true,
+          json: async () => ({
+            ...base,
+            root,
+            status: { ...base.status, files: [{ path: 'src/new.js', from: 'src/old.js', index: 'R', working_dir: ' ' }] },
+          }),
+        };
+      }
+      if (op === 'commit_files') {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            files: [{ path: 'src/new.js', from: 'src/old.js', added: 2, removed: 1 }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ graph: okGraph, branches: okBranches }[op]) };
+    };
+    const opened = [];
+    const ctx = await makeSandbox({
+      fetchImpl,
+      overrides: {
+        openPanelRequest: async (request) => { opened.push(request); return { ok: true }; },
+        getCurrentSessionViewIdentity: () => ({ agentId: 'programming-helper', sessionId: 'sess-1' }),
+      },
+    });
+    try {
+      ctx.__gitPanel.onOpen();
+      await tick(); await tick();
+      const html = ctx.__gitPanel.render();
+      assert.match(html, /class="git-file"[^>]*data-gp-path="src\/new\.js"[^>]*data-gp-from="src\/old\.js"/, '改名文件行携带旧路径');
+
+      const row = {
+        dataset: { gpPath: 'src/new.js', gpFrom: 'src/old.js' },
+        classList: { add() {}, remove() {} },
+      };
+      ctx.__fireBody('contextmenu', {
+        target: { closest: (sel) => (sel === '.git-file' ? row : null) },
+        clientX: 10, clientY: 10,
+        preventDefault() {},
+      });
+      const menu = ctx.__appendedBodyNodes.filter((node) => node.id === 'git-file-menu').at(-1);
+      assert.equal(menu.dataset.gpFrom, 'src/old.js', '菜单记住改名旧路径');
+      const item = {
+        dataset: { gpFileAction: 'view-diff' },
+        closest: (sel) => (sel === '#git-file-menu' ? menu : null),
+      };
+      ctx.__fireDocBody('click', {
+        preventDefault() {},
+        target: { closest: (sel) => (sel === '#git-file-menu [data-gp-file-action]' ? item : null) },
+      });
+      await tick();
+      assert.equal(opened.at(-1).params?.diff?.dir, root);
+      assert.equal(opened.at(-1).params?.diff?.path, 'src/new.js');
+      assert.equal(opened.at(-1).params?.diff?.from, 'src/old.js');
+      assert.equal(opened.at(-1).params?.diff?.commit, undefined);
+
+      // 展开提交文件清单 → 点击文件行 → 带 commit 与 from 打开 diff
+      const commitRow = { dataset: { gpCommit: commitHash } };
+      ctx.__fireBody('click', {
+        target: { closest: (sel) => (sel === '[data-gp-commit]' ? commitRow : null) },
+        preventDefault() {},
+      });
+      await tick(); await tick();
+      const withFiles = ctx.__gitPanel.render();
+      assert.match(withFiles, /class="git-commit-file"[^>]*data-gp-commit-file="src\/new\.js"[^>]*data-gp-commit-hash="a1b2c3d4e5f6"[^>]*data-gp-commit-from="src\/old\.js"/, '提交文件行携带 commit 与旧路径');
+      const commitFile = {
+        dataset: { gpCommitFile: 'src/new.js', gpCommitHash: commitHash, gpCommitFrom: 'src/old.js' },
+      };
+      const before = opened.length;
+      ctx.__fireBody('click', {
+        target: { closest: (sel) => (sel === '.git-commit-file' ? commitFile : null) },
+        preventDefault() {},
+      });
+      await tick();
+      assert.equal(opened.length, before + 1, '点击提交文件行打开变更');
+      assert.equal(opened.at(-1).params?.diff?.dir, root);
+      assert.equal(opened.at(-1).params?.diff?.path, 'src/new.js');
+      assert.equal(opened.at(-1).params?.diff?.from, 'src/old.js');
+      assert.equal(opened.at(-1).params?.diff?.commit, commitHash);
     } finally {
       ctx.__disposeTimers();
     }

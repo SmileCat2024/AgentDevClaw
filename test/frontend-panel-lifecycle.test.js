@@ -192,12 +192,24 @@ test('openPanelRequest 按类型打开并只投递一次到容器，且给出可
     c.window.ClawPanels.register('unavailable-file', { opens: ['other-file'], ...panel, when: { agentIds: ['different'], surfaces: ['chat'] }, title: 'Unavailable' });
     assert.deepEqual(await mod.openPanelRequest({ ...request, type: 'other-file' }), { ok: false, reason: 'panel_unavailable' });
     assert.deepEqual(await mod.openPanelRequest({ ...request, params: { line: 0 } }), { ok: false, reason: 'invalid_request' });
+    // params.diff：dir/path 必填、from/commit 可选且不可为空串
+    assert.deepEqual(await mod.openPanelRequest({ ...request, params: { diff: 'src/a.js' } }), { ok: false, reason: 'invalid_request' });
+    assert.deepEqual(await mod.openPanelRequest({ ...request, params: { diff: { dir: '/repo' } } }), { ok: false, reason: 'invalid_request' });
+    assert.deepEqual(await mod.openPanelRequest({ ...request, params: { diff: { dir: '/repo', path: 'src/a.js', commit: '' } } }), { ok: false, reason: 'invalid_request' });
     assert.deepEqual(await mod.openPanelRequest({ ...request, identity: { agentId: 'elsewhere', sessionId: 'other' } }), { ok: false, reason: 'no_scene' });
     assert.deepEqual(await mod.openPanelRequest(request), { ok: true, panelId: 'file-target' });
     mod.toggleFeaturePanel('file-target');
     assert.equal(calls.length, 1);
     assert.ok(calls[0].receivedNode, '容器引用应传给面板导航回调');
     assert.strictEqual(calls[0].request, request);
+
+    const diffRequest = {
+      ...request,
+      params: { diff: { dir: '/repo', path: 'src/a.js', from: 'src/old.js', commit: 'abc1234' } },
+    };
+    assert.deepEqual(await mod.openPanelRequest(diffRequest), { ok: true, panelId: 'file-target' });
+    assert.equal(calls.length, 2, '带合法 diff 描述的文件导航请求照常投递');
+    assert.strictEqual(calls[1].request, diffRequest);
   });
 });
 

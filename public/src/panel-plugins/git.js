@@ -707,7 +707,7 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
       '<button class="git-file-action is-danger" data-gp-action="discard" data-gp-file="' + esc(file.path) + '"' + (writable ? '' : ' disabled') + ' title="' + esc(zh('丢弃改动（不可恢复）', 'Discard changes (cannot be undone)')) + '">&#8634;</button>',
     ].join('');
     return [
-      '<div class="git-file' + (menuActive ? ' is-menu-active' : '') + '" data-gp-path="' + esc(file.path) + '" title="' + esc(path) + '">',
+      '<div class="git-file' + (menuActive ? ' is-menu-active' : '') + '" data-gp-path="' + esc(file.path) + '"' + (file.from ? ' data-gp-from="' + esc(file.from) + '"' : '') + ' title="' + esc(path) + '">',
       '<span class="git-file-icon">' + esc(icon.label) + '</span>',
       '<span class="git-file-name">' + esc(name) + '</span>',
       (dir ? '<span class="git-file-dir">' + esc(dir) + '</span>' : ''),
@@ -1346,8 +1346,8 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
     return [
       '<div class="git-commit-files"' + rowStyle + '>',
       cached.map((f) => [
-        '<div class="git-commit-file" title="' + esc(f.path) + '">',
-        '<span class="git-commit-file-path">' + esc(f.path) + '</span>',
+        '<div class="git-commit-file" role="button" tabindex="0" data-gp-commit-file="' + esc(f.path) + '" data-gp-commit-hash="' + esc(hash) + '"' + (f.from ? ' data-gp-commit-from="' + esc(f.from) + '"' : '') + ' title="' + esc(f.from ? f.from + ' → ' + f.path : f.path) + '">',
+        '<span class="git-commit-file-path">' + esc(f.from ? f.from + ' → ' + f.path : f.path) + '</span>',
         (f.added ? '<span class="git-num is-add">+' + f.added + '</span>' : ''),
         (f.removed ? '<span class="git-num is-del">-' + f.removed + '</span>' : ''),
         '</div>',
@@ -1535,6 +1535,7 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
 
   function renderFileMenu() {
     return [
+      '<div class="git-fm-item" data-gp-file-action="view-diff">' + esc(zh('查看变更', 'View changes')) + '</div>',
       '<div class="git-fm-item" data-gp-file-action="open">' + esc(zh('在文件面板中打开', 'Open in Files panel')) + '</div>',
       '<div class="git-fm-item" data-gp-file-action="copy-path">' + esc(zh('复制文件路径', 'Copy file path')) + '</div>',
       '<div class="git-fm-item" data-gp-file-action="copy-relative-path">' + esc(zh('复制文件相对路径', 'Copy relative path')) + '</div>',
@@ -1553,7 +1554,7 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
     if (menu && !menu.contains(e.target)) closeFileMenu();
   }
 
-  function openFileMenu(e, path, row) {
+  function openFileMenu(e, path, row, from) {
     closeBranchMenu();
     closeRepoMenu();
     closeFileMenu();
@@ -1564,6 +1565,7 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
     menu.id = 'git-file-menu';
     menu.className = 'git-repo-menu git-file-menu';
     menu.dataset.gpPath = path;
+    if (from) menu.dataset.gpFrom = from;
     menu.innerHTML = renderFileMenu();
     document.body.appendChild(menu);
     const viewportW = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
@@ -1633,13 +1635,49 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
     }
   }
 
+  /**
+   * 在文件面板打开 diff 页签。diff 描述交给文件面板/服务端独立取数：
+   * dir 是仓库根（仓库内相对路径的基准），commit 缺省 = 工作区对 HEAD，
+   * 提供 = 该提交相对父提交；from 是改名前的旧路径（git 识别改名的依据）。
+   */
+  async function openDiffInPanel(relPath, options = {}) {
+    const view = typeof window !== 'undefined' && typeof window.getCurrentSessionViewIdentity === 'function'
+      ? window.getCurrentSessionViewIdentity() : null;
+    const agentId = String(view?.agentId || '').trim();
+    const sessionId = String(view?.sessionId || '').trim();
+    if (!agentId || !sessionId) {
+      window.ClawToast?.show?.({
+        id: 'git-file-diff', status: 'error', autoDismiss: 3000,
+        title: zh('无法在文件面板中查看变更', 'Cannot view changes in Files panel'),
+      });
+      return;
+    }
+    const normalizedPath = toPosixPath(relPath);
+    const diff = { dir: repoRootForPaths(), path: normalizedPath };
+    const from = toPosixPath(options.from || '');
+    if (from) diff.from = from;
+    const commit = String(options.commit || '').trim();
+    if (commit) diff.commit = commit;
+    try {
+      const result = await openPanelRequest({
+        type: 'file',
+        identity: { agentId, sessionId },
+        target: { path: normalizedPath },
+        params: { diff },
+      });
+      if (result?.ok === false) console.warn('[GitPanel] open diff failed: ' + String(result.reason || ''));
+    } catch (e) {
+      console.warn('[GitPanel] open diff failed: ' + (e?.message || e));
+    }
+  }
+
   function onPanelBodyContextMenu(e) {
     const row = e.target.closest && e.target.closest('.git-file');
     if (!row) return;
     const path = row.dataset?.gpPath || '';
     if (!path) return;
     e.preventDefault();
-    openFileMenu(e, path, row);
+    openFileMenu(e, path, row, row.dataset?.gpFrom || '');
   }
 
   // 文件菜单项点击（菜单挂在 body 上，面板委托覆盖不到，独立监听）
@@ -1652,7 +1690,9 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
     const action = item.dataset?.gpFileAction || '';
     closeFileMenu();
     if (!path) return;
-    if (action === 'open') {
+    if (action === 'view-diff') {
+      void openDiffInPanel(path, { from: menu?.dataset?.gpFrom || '' });
+    } else if (action === 'open') {
       void openFileInPanel(path);
     } else if (action === 'copy-path') {
       void copyTextWithToast(absoluteFilePath(path), zh('已复制文件路径', 'File path copied'));
@@ -2062,6 +2102,15 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
 
   function onCommitRowKeydown(e) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    const commitFile = e.target.closest?.('.git-commit-file');
+    if (commitFile) {
+      e.preventDefault();
+      void openDiffInPanel(commitFile.dataset.gpCommitFile || '', {
+        commit: commitFile.dataset.gpCommitHash || '',
+        from: commitFile.dataset.gpCommitFrom || '',
+      });
+      return;
+    }
     const row = e.target.closest?.('[data-gp-commit]');
     if (!row || e.target.closest?.('[data-gp-copy-hash]')) return;
     e.preventDefault();
@@ -2094,6 +2143,16 @@ import { openPanelRequest } from '../modules/debug-panel-host.js';
 
     const btn = e.target.closest('[data-gp-action]');
     if (!btn) {
+      // 提交文件清单行：点击直接查看该提交中此文件的差异（不触发提交行折叠）
+      const commitFile = e.target.closest('.git-commit-file');
+      if (commitFile) {
+        e.preventDefault();
+        void openDiffInPanel(commitFile.dataset.gpCommitFile || '', {
+          commit: commitFile.dataset.gpCommitHash || '',
+          from: commitFile.dataset.gpCommitFrom || '',
+        });
+        return;
+      }
       const commitRow = e.target.closest('[data-gp-commit]');
       if (commitRow && !e.target.closest('.git-commit-files')) {
         e.preventDefault();

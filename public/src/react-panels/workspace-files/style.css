@@ -845,3 +845,273 @@ body[data-theme="light"] .wf-panel .gen-ui-surface-tab-item.is-drag-ready {
   .wf-dock-scrim,
   .wf-dock-card { animation: none; }
 }
+
+/* ── diff 页签 ─────────────────────────────────────────────
+   正文由 diff2html 渲染（vendor 全局样式已在 index.html 加载）。这里把它的
+   配色变量重映射到面板双主题 token、去掉文件头与边框，并把行号单元格改回
+   正常表格列：宽度撑满 max-content，由 .wf-diff-body 统一横/纵向滚动。 */
+
+.wf-tab-diff-icon {
+  width: 14px;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: #e6a23c;
+}
+
+body[data-theme="light"] .wf-tab-diff-icon {
+  color: #b26a00;
+}
+
+.wf-diff {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  --wf-diff-hunk-bg: #1b2430;
+  --wf-diff-hunk-fg: #8ab4f8;
+  --wf-diff-add-bg: rgba(46, 160, 67, 0.16);
+  --wf-diff-add-strong: rgba(46, 160, 67, 0.4);
+  --wf-diff-del-bg: rgba(248, 81, 73, 0.14);
+  --wf-diff-del-strong: rgba(248, 81, 73, 0.4);
+  --wf-diff-line: rgba(255, 255, 255, 0.08);
+  --wf-diff-muted: #8b8f98;
+  --wf-diff-add-fg: #3fb950;
+  --wf-diff-del-fg: #f85149;
+  --d2h-bg-color: transparent;
+  --d2h-border-color: var(--wf-diff-line);
+  --d2h-dim-color: var(--wf-diff-muted);
+  --d2h-line-border-color: var(--wf-diff-line);
+  --d2h-ins-bg-color: var(--wf-diff-add-bg);
+  --d2h-ins-border-color: transparent;
+  --d2h-ins-highlight-bg-color: var(--wf-diff-add-strong);
+  --d2h-ins-label-color: var(--wf-diff-add-fg);
+  --d2h-del-bg-color: var(--wf-diff-del-bg);
+  --d2h-del-border-color: transparent;
+  --d2h-del-highlight-bg-color: var(--wf-diff-del-strong);
+  --d2h-del-label-color: var(--wf-diff-del-fg);
+  --d2h-change-del-color: var(--wf-diff-del-bg);
+  --d2h-change-ins-color: var(--wf-diff-add-bg);
+  --d2h-info-bg-color: var(--wf-diff-hunk-bg);
+  --d2h-info-border-color: transparent;
+  --d2h-dark-color: #e6e8ee;
+  --d2h-dark-bg-color: transparent;
+  --d2h-dark-border-color: var(--wf-diff-line);
+  --d2h-dark-dim-color: var(--wf-diff-muted);
+  --d2h-dark-line-border-color: var(--wf-diff-line);
+  --d2h-dark-ins-bg-color: var(--wf-diff-add-bg);
+  --d2h-dark-ins-border-color: transparent;
+  --d2h-dark-ins-highlight-bg-color: var(--wf-diff-add-strong);
+  --d2h-dark-ins-label-color: var(--wf-diff-add-fg);
+  --d2h-dark-del-bg-color: var(--wf-diff-del-bg);
+  --d2h-dark-del-border-color: transparent;
+  --d2h-dark-del-highlight-bg-color: var(--wf-diff-del-strong);
+  --d2h-dark-del-label-color: var(--wf-diff-del-fg);
+  --d2h-dark-change-del-color: var(--wf-diff-del-bg);
+  --d2h-dark-change-ins-color: var(--wf-diff-add-bg);
+  --d2h-dark-info-bg-color: var(--wf-diff-hunk-bg);
+  --d2h-dark-info-border-color: transparent;
+}
+
+body[data-theme="light"] .wf-diff {
+  --wf-diff-hunk-bg: #e6eefc;
+  --wf-diff-hunk-fg: #2b5f9e;
+  --wf-diff-add-bg: #e6f4ea;
+  --wf-diff-add-strong: #b7e1c1;
+  --wf-diff-del-bg: #fdecea;
+  --wf-diff-del-strong: #f7c1c1;
+  --wf-diff-line: rgba(15, 23, 42, 0.08);
+  --wf-diff-muted: #667085;
+  --wf-diff-add-fg: #1a7f37;
+  --wf-diff-del-fg: #cf222e;
+  --d2h-dark-color: #1f2937;
+}
+
+.wf-diff-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px 6px;
+}
+
+.wf-diff-head-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wf-diff-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary, #e6e8ee);
+}
+
+.wf-diff-status {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--wf-diff-line);
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--wf-diff-muted);
+}
+
+.wf-diff-status.is-added { color: var(--wf-diff-add-fg); border-color: rgba(46, 160, 67, 0.45); }
+.wf-diff-status.is-deleted { color: var(--wf-diff-del-fg); border-color: rgba(248, 81, 73, 0.45); }
+.wf-diff-status.is-modified { color: #d29922; border-color: rgba(210, 153, 34, 0.45); }
+.wf-diff-status.is-renamed { color: #58a6ff; border-color: rgba(88, 166, 255, 0.45); }
+
+.wf-diff-counts {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-diff-add { color: var(--wf-diff-add-fg); }
+.wf-diff-del { color: var(--wf-diff-del-fg); }
+
+.wf-diff-action {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--wf-diff-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary, #aab4c0);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wf-diff-action:hover {
+  background: var(--hover-bg, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary, #fff);
+}
+
+/* 分布条：整条 = 文件全长，改动区间按位置与篇幅标出 */
+.wf-diff-bar {
+  position: relative;
+  flex: 0 0 auto;
+  height: 10px;
+  margin: 0 10px 6px;
+  border-radius: 4px;
+  background: var(--wf-diff-line);
+  overflow: hidden;
+}
+
+.wf-diff-bar-mark {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  min-width: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  cursor: pointer;
+  opacity: 0.9;
+}
+
+.wf-diff-bar-mark:hover { opacity: 1; filter: brightness(1.25); }
+.wf-diff-bar-mark.is-add { background: var(--wf-diff-add-fg); }
+.wf-diff-bar-mark.is-del { background: var(--wf-diff-del-fg); }
+.wf-diff-bar-mark.is-mixed { background: linear-gradient(90deg, var(--wf-diff-del-fg), var(--wf-diff-add-fg)); }
+
+.wf-diff-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+body[data-theme="light"] .wf-diff-body {
+  scrollbar-color: rgba(0, 0, 0, 0.22) transparent;
+}
+
+.wf-diff-truncated {
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wf-diff-html { min-width: 0; }
+.wf-diff-html .d2h-wrapper { background: transparent; color: inherit; text-align: left; }
+.wf-diff-html .d2h-file-wrapper { border: 0; border-radius: 0; margin: 0; background: transparent; }
+.wf-diff-html .d2h-file-header { display: none; }
+.wf-diff-html .d2h-file-diff,
+.wf-diff-html .d2h-code-wrapper { overflow: visible; }
+
+.wf-diff-html .d2h-diff-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  line-height: 19px;
+}
+
+.wf-diff-html .d2h-code-linenumber {
+  position: static;
+  display: table-cell;
+  width: 7em;
+  min-width: 0;
+  padding: 0 6px;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--wf-diff-line);
+  color: var(--wf-diff-muted);
+  font-size: 11px;
+  text-align: right;
+}
+
+.wf-diff-html .d2h-code-linenumber .line-num1,
+.wf-diff-html .d2h-code-linenumber .line-num2 {
+  width: 2.8em;
+  padding: 0 2px;
+}
+
+.wf-diff-html .d2h-code-line {
+  display: block;
+  width: auto;
+  padding: 0 12px 0 6px;
+}
+
+.wf-diff-html .d2h-code-line-ctn { width: auto; }
+.wf-diff-html .d2h-code-line-prefix { color: var(--wf-diff-muted); }
+.wf-diff-html .d2h-code-linenumber.d2h-info { color: var(--wf-diff-hunk-fg); }
+
+/* hunk 头吸顶：滚长 diff 时当前段标题始终可见 */
+.wf-diff-html .d2h-diff-table td.d2h-info {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--wf-diff-hunk-bg);
+  border-color: transparent;
+  color: var(--wf-diff-hunk-fg);
+}
+
+/* hunk 头可点击折叠（DOM 级显示切换，不改补丁数据；刷新后回到展开态） */
+.wf-diff-html .d2h-diff-table td.d2h-info {
+  cursor: pointer;
+  user-select: none;
+}
+
+.wf-diff-html .d2h-diff-table tr.wf-hunk-hidden { display: none; }
+
+.wf-diff-html .d2h-diff-table tr.wf-hunk-collapsed td.d2h-info .d2h-code-line::after {
+  content: "  … 已折叠";
+  color: var(--wf-diff-muted);
+  font-family: var(--wf-doc-font);
+  font-size: 11px;
+}

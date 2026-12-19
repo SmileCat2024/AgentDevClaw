@@ -992,11 +992,19 @@ function notifyPanelLifecycle(panelId, hookName) {
 
 export async function openPanelRequest(request) {
   const fail = (reason) => ({ ok: false, reason });
+  // params.diff（文件面板 diff 页签）：dir/path 必填，from/commit 可选；拒绝空串与非对象
+  const diff = request?.params?.diff;
+  const diffValid = diff == null || (typeof diff === 'object' && !Array.isArray(diff)
+      && typeof diff.dir === 'string' && diff.dir.trim() !== ''
+      && typeof diff.path === 'string' && diff.path.trim() !== ''
+      && (diff.from == null || (typeof diff.from === 'string' && diff.from.trim() !== ''))
+      && (diff.commit == null || (typeof diff.commit === 'string' && diff.commit.trim() !== '')));
   if (!request || typeof request !== 'object' || typeof request.type !== 'string' || !request.type.trim()
       || !request.identity || typeof request.identity.agentId !== 'string' || !request.identity.agentId.trim()
       || typeof request.identity.sessionId !== 'string' || !request.identity.sessionId.trim()
       || !request.target || typeof request.target.path !== 'string' || !request.target.path.trim()
-      || (request.params?.line != null && (!Number.isInteger(request.params.line) || request.params.line < 1))) {
+      || (request.params?.line != null && (!Number.isInteger(request.params.line) || request.params.line < 1))
+      || !diffValid) {
     return fail('invalid_request');
   }
   const panel = window.ClawPanels.getOpenHandler(request.type);

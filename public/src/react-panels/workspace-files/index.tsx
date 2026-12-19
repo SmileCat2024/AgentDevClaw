@@ -18,6 +18,10 @@
 // - 无任何轮询：会话身份经 claw:session-view-changed 事件感知；目录在
 //   面板打开与每次展开目录时读取（展开即取最新，无需手动刷新按钮）。
 // - 现场上下文与文件导航经本实例的 scene-context.js 交接；在 React 懒加载前开始接收。
+// - diff 页签：身份 = 基线（工作区对 HEAD / commit:<hash>）+ 仓库内相对路径，
+//   与普通文件页签（路径）互不覆盖；数据来自 /protoclaw/git/diff（仅本地），
+//   正文由全局 diff2html 渲染，含摘要头、横向变更分布条与「打开原文件」；
+//   切回页签时重读一次（不轮询），大 diff 可显式选择查看全文。
 // - 文件按类型渲染（对齐 DSH DocumentPreview 支持矩阵）：markdown 走全局
 //   renderMarkdown 管线；代码用全局 hljs 高亮 + 行号槽；图片走服务端 base64
 //   dataUrl；csv/tsv 表格化；html/htm 以沙箱 iframe（禁脚本）渲染源码；
@@ -33,7 +37,7 @@
 //   着色的 FileTypeIcon（代码/配置为全彩方章，其余为「页身 + 类型角标」）。
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
-  CSSProperties, DragEvent as ReactDragEvent, PointerEvent as ReactPointerEvent, RefObject,
+  CSSProperties, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, RefObject,
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import cssText from './style.css';
@@ -46,14 +50,38 @@ type Entry = { name: string; path: string; absolutePath?: string; kind: 'directo
 type TreeNode = { entries?: Entry[]; loading?: boolean; error?: string };
 type StreamedKind = 'pdf' | 'video' | 'audio' | 'office-pdf' | 'docx' | 'xlsx';
 type StreamedPreview = { [Kind in StreamedKind]: { state: Kind; url: string; mimeType: string } }[StreamedKind];
+type DiffDescriptor = { dir: string; path: string; from?: string; commit?: string };
+type DiffHunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; added: number; removed: number };
+type DiffData = {
+  path: string;
+  from?: string | null;
+  status: 'added' | 'modified' | 'deleted' | 'renamed' | 'unchanged' | string;
+  added: number;
+  removed: number;
+  binary: boolean;
+  truncated: boolean;
+  patch: string;
+  hunks: DiffHunk[];
+  totalLines: number;
+};
 type Preview =
   | { state: 'loading' }
   | { state: 'error'; message: string }
   | { state: 'text'; content: string }
   | { state: 'image'; dataUrl: string; mimeType: string }
+  | { state: 'diff'; diff: DiffData }
   | StreamedPreview;
 type LineNavigation = { line: number };
-type FileTab = { path: string; name: string; preview: Preview; readToken?: symbol; navigation?: LineNavigation; absolutePath?: string };
+type FileTab = {
+  path: string;
+  name: string;
+  preview: Preview;
+  readToken?: symbol;
+  navigation?: LineNavigation;
+  absolutePath?: string;
+  diffTarget?: DiffDescriptor;
+  diffFull?: boolean;
+};
 type Pane = { id: number; tabs: string[]; active: string }; // 页签 id：'tree' 或文件路径
 // center = 双 pane 时的落区形态：整个对方 pane 高亮，语义是移动页签而非再拆分。
 type SplitDirection = 'horizontal' | 'vertical'; // horizontal = 左右分栏，vertical = 上下分栏
@@ -73,6 +101,19 @@ type PanelSnapshot = {
 };
 
 const TREE_TAB = 'tree';
+const DIFF_TAB_PREFIX = 'diff:';
+const DIFF_STATUS_LABEL: Record<string, string> = {
+  added: '新增', modified: '修改', deleted: '删除', renamed: '重命名', unchanged: '未变更',
+};
+// 页签身份 = 基线 + 仓库内相对路径；与普通文件页签（路径）互不覆盖。
+function diffTabId(target: DiffDescriptor) {
+  const baseline = target.commit ? `commit:${target.commit}` : 'worktree';
+  return `${DIFF_TAB_PREFIX}${baseline}:${target.path}`;
+}
+function diffTabName(target: DiffDescriptor) {
+  const base = target.path.split('/').pop() || target.path;
+  return target.commit ? `${base} (${target.commit.slice(0, 7)})` : `${base} (变更)`;
+}
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown', '.mdx']);
 const HTML_EXTENSIONS = new Set(['.html', '.htm']);
 const CSV_EXTENSIONS = new Set(['.csv', '.tsv']);
@@ -115,6 +156,33 @@ function identityEquals(a: Identity, b: Identity) {
 
 function clampRatio(value: number) {
   return Math.min(0.8, Math.max(0.2, value));
+}
+
+/** diff 页签取数：git 域只读端点，按「仓库根 + 仓库内相对路径 + 基线」查询。 */
+async function fetchDiffFor(target: DiffDescriptor, full: boolean): Promise<DiffData> {
+  const response = await fetch('/protoclaw/git/diff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      dir: target.dir,
+      path: target.path,
+      ...(target.from ? { from: target.from } : {}),
+      ...(target.commit ? { commit: target.commit } : {}),
+      ...(full ? { full: true } : {}),
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(String(data?.error || `HTTP ${response.status}`));
+  return data as DiffData;
+}
+
+/** 仓库根 + 仓库内相对路径 → 可交给文件读取端点的绝对路径（按仓库根的分隔符风格拼接）。 */
+function joinDiffAbsolutePath(dir: string, relPath: string) {
+  const blankRoot = dir.replace(/[\\/]+$/, '');
+  const rel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!blankRoot) return '/' + rel;
+  const sep = blankRoot.includes('\\') && !blankRoot.includes('/') ? '\\' : '/';
+  return blankRoot + sep + rel.replace(/\//g, sep);
 }
 
 // pdf / video / audio 的预览地址：同源 raw 端点直连（页面 CSP default-src 'self'
@@ -641,16 +709,182 @@ function CodeView({ path, content, navigation, active }: {
   );
 }
 
-function FileView({ file, tabId, active, view, onScaleChange }: {
+type Diff2HtmlApi = { html?: (diff: string, options?: Record<string, unknown>) => string };
+
+function renderDiffHtml(patch: string, theme: 'light' | 'dark') {
+  const api = (window as unknown as { Diff2Html?: Diff2HtmlApi }).Diff2Html;
+  if (!api || typeof api.html !== 'function' || !patch) return '';
+  try {
+    return String(api.html(patch, {
+      drawFileList: false,
+      renderNothingWhenEmpty: false,
+      matching: 'lines',
+      diffStyle: 'word',
+      outputFormat: 'line-by-line',
+      colorScheme: theme,
+    }) ?? '');
+  } catch {
+    return '';
+  }
+}
+
+function readBodyTheme(): 'light' | 'dark' {
+  return typeof document !== 'undefined' && document.body?.dataset?.theme === 'light' ? 'light' : 'dark';
+}
+
+/** 跟随宿主 data-theme 切换（diff2html 输出带主题类，且高亮配色由外层 CSS 变量驱动） */
+function useBodyTheme(): 'light' | 'dark' {
+  const [theme, setTheme] = useState<'light' | 'dark'>(readBodyTheme);
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => setTheme(readBodyTheme()));
+    observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
+  return theme;
+}
+
+/** 变更分布条：整根条 = 文件全长的等比压缩，改动区间按位置与篇幅标出；点击跳 hunk。 */
+function DiffDistributionBar({ diff, onJump }: { diff: DiffData; onJump: (index: number) => void }) {
+  const hunks = diff.hunks;
+  if (hunks.length === 0) return null;
+  const useOld = diff.status === 'deleted';
+  const maxHunkEnd = hunks.reduce((max, hunk) => {
+    const start = useOld ? hunk.oldStart : hunk.newStart;
+    const span = Math.max(useOld ? hunk.oldLines : hunk.newLines, 1);
+    return Math.max(max, start + span - 1);
+  }, 0);
+  const total = Math.max(diff.totalLines, maxHunkEnd, 1);
+  return (
+    <div className="wf-diff-bar" role="group" aria-label="变更分布">
+      {hunks.map((hunk, index) => {
+        const start = Math.max(useOld ? hunk.oldStart : hunk.newStart, 1);
+        const span = Math.max(useOld ? hunk.oldLines : hunk.newLines, 1);
+        const left = Math.min(((start - 1) / total) * 100, 99.2);
+        const width = Math.max(Math.min((span / total) * 100, 100 - left), 0.8);
+        const kind = hunk.added > 0 && hunk.removed > 0 ? 'mixed' : hunk.added > 0 ? 'add' : 'del';
+        return (
+          <button
+            key={`${start}:${span}`}
+            type="button"
+            className={`wf-diff-bar-mark is-${kind}`}
+            style={{ left: `${left}%`, width: `${width}%` }}
+            title={`第 ${start} 行 · +${hunk.added} −${hunk.removed}`}
+            aria-label={`跳到第 ${start} 行附近的改动`}
+            onClick={() => onJump(index)}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+/** 内核 diff 视图：摘要头 + 分布条 + 统一 diff（diff2html 渲染）；目标是自己扫一眼整体。 */
+function DiffView({ file, diff, active, onOpenFile, onRequestFull }: {
+  file: FileTab;
+  diff: DiffData;
+  active: boolean;
+  onOpenFile: (line?: number) => void;
+  onRequestFull: () => void;
+}) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const theme = useBodyTheme();
+  const html = useMemo(() => renderDiffHtml(diff.patch, theme), [diff.patch, theme]);
+  const target = file.diffTarget;
+  const pathLabel = diff.from && diff.status === 'renamed' ? `${diff.from} → ${diff.path}` : diff.path;
+  const statusLabel = DIFF_STATUS_LABEL[diff.status] ?? diff.status;
+  const showCounts = !diff.binary && (diff.added > 0 || diff.removed > 0);
+  const canOpenSource = !!target && diff.status !== 'deleted';
+  const openLabel = target?.commit ? '打开当前文件' : '打开原文件';
+  const firstChangedLine = diff.hunks.length ? Math.max(diff.hunks[0].newStart, 1) : undefined;
+
+  // hunk 头点击折叠/展开当前段（只动已渲染 DOM 的行显示，不改补丁数据）
+  const toggleHunkAt = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const infoCell = target?.closest('td.d2h-info');
+    const headerRow = infoCell?.closest('tr');
+    const tbody = headerRow?.closest('tbody');
+    if (!headerRow || !tbody) return;
+    const collapsed = headerRow.classList.toggle('wf-hunk-collapsed');
+    let row = headerRow.nextElementSibling as HTMLElement | null;
+    while (row && !row.querySelector('td.d2h-info')) {
+      row.classList.toggle('wf-hunk-hidden', collapsed);
+      row = row.nextElementSibling as HTMLElement | null;
+    }
+  };
+
+  const jumpToHunk = (index: number) => {
+    const container = bodyRef.current;
+    if (!container) return;
+    const header = container.querySelectorAll<HTMLElement>('.wf-diff-html .d2h-code-linenumber.d2h-info')[index];
+    if (!header) return;
+    const row = header.closest('tr') ?? header;
+    const delta = row.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    // 吸顶的 hunk 头自身占位：滚到它下方一点，避免被自身盖住
+    container.scrollTo({ top: container.scrollTop + delta - 28, behavior: 'smooth' });
+  };
+
+  return (
+    <div className={`wf-diff${active ? ' is-active' : ''}`}>
+      <div className="wf-diff-head">
+        <div className="wf-diff-head-main">
+          <span className="wf-diff-path" title={pathLabel}>{pathLabel}</span>
+          <span className={`wf-diff-status is-${diff.status}`}>{statusLabel}</span>
+          {showCounts && (
+            <span className="wf-diff-counts">
+              {diff.added > 0 && <span className="wf-diff-add">+{diff.added}</span>}
+              {diff.removed > 0 && <span className="wf-diff-del">−{diff.removed}</span>}
+            </span>
+          )}
+        </div>
+        {canOpenSource && (
+          <button
+            type="button"
+            className="wf-diff-action"
+            title={openLabel}
+            onClick={() => onOpenFile(firstChangedLine)}
+          >{openLabel}</button>
+        )}
+      </div>
+      {!diff.binary && diff.hunks.length > 0 && <DiffDistributionBar diff={diff} onJump={jumpToHunk} />}
+      <div className="wf-diff-body" ref={bodyRef}>
+        {diff.status === 'unchanged' ? (
+          <div className="wf-empty">{target?.commit ? '该提交未改动此文件' : '文件没有变更（与 HEAD 一致）'}</div>
+        ) : diff.binary ? (
+          <div className="wf-empty">二进制文件已改变，无法显示文本差异</div>
+        ) : diff.truncated ? (
+          <div className="wf-empty wf-diff-truncated">
+            <span>变更较大（+{diff.added} −{diff.removed} 行），未展示差异内容</span>
+            {!file.diffFull && (
+              <button type="button" className="wf-diff-action" onClick={onRequestFull}>仍然查看全文</button>
+            )}
+          </div>
+        ) : html ? (
+          <div className="wf-diff-html" onClick={toggleHunkAt} dangerouslySetInnerHTML={{ __html: html }} />
+        ) : (
+          <div className="wf-empty">没有可显示的差异内容</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function FileView({ file, tabId, active, view, onScaleChange, onOpenDiffSource, onRequestFullDiff }: {
   file: FileTab;
   tabId: string;
   active: boolean;
   view: ViewScale;
   onScaleChange: (tabId: string, next: ViewScale) => void;
+  onOpenDiffSource: (line?: number) => void;
+  onRequestFullDiff: () => void;
 }) {
+  const isDiffTab = tabId.startsWith(DIFF_TAB_PREFIX);
   const preview = file.preview;
-  if (preview.state === 'loading') return <div className="wf-empty">正在读取文件…</div>;
-  if (preview.state === 'error') return <div className="wf-empty wf-error">无法打开文件：{preview.message}</div>;
+  if (preview.state === 'loading') return <div className="wf-empty">{isDiffTab ? '正在读取变更…' : '正在读取文件…'}</div>;
+  if (preview.state === 'error') return <div className="wf-empty wf-error">{isDiffTab ? '无法读取变更：' : '无法打开文件：'}{preview.message}</div>;
+  if (preview.state === 'diff') {
+    return <DiffView file={file} diff={preview.diff} active={active} onOpenFile={onOpenDiffSource} onRequestFull={onRequestFullDiff} />;
+  }
   if (preview.state === 'image') {
     return <ImageView file={file} tabId={tabId} view={view} onScaleChange={onScaleChange} />;
   }
@@ -724,7 +958,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   sceneContextSource: SceneContextSource;
 }) {
   const [panelContext, setPanelContext] = useState<PanelContext>(initialPanelContext);
-  const navigateRef = useRef<(request: { target: { path: string }; params?: { line?: number } }) => void>(() => {});
+  const navigateRef = useRef<(request: { target: { path: string }; params?: { line?: number; diff?: DiffDescriptor } }) => void>(() => {});
   const contextRef = useRef(panelContext);
   const activeIdentityRef = useRef<Identity>(readIdentity(panelContext.identity));
   contextRef.current = panelContext;
@@ -852,9 +1086,14 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
 
   const renderTab = (pane: Pane, tabId: string) => {
     const isTree = tabId === TREE_TAB;
+    const isDiff = tabId.startsWith(DIFF_TAB_PREFIX);
     const file = files[tabId];
     const isActive = pane.active === tabId;
     const label = isTree ? '文件树' : (file?.name ?? (tabId.split('/').pop() || tabId));
+    const target = file?.diffTarget;
+    const tabTitle = isTree ? '工作目录文件树' : isDiff
+      ? (target ? `${target.path}${target.commit ? ` · 提交 ${target.commit}` : ' · 工作区对 HEAD'}` : tabId)
+      : tabId;
     return (
       <div
         key={tabId}
@@ -874,11 +1113,15 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
           className="gen-ui-surface-tab"
           role="tab"
           aria-selected={isActive}
-          title={isTree ? '工作目录文件树' : tabId}
+          title={tabTitle}
         >
-          <span className="wf-tab-icon" aria-hidden="true">
-            {isTree ? <FolderCloseIcon size={14} /> : <FileTypeIcon path={label} size={14} />}
-          </span>
+          {isDiff
+            ? <span className="wf-tab-icon wf-tab-diff-icon" aria-hidden="true">±</span>
+            : (
+              <span className="wf-tab-icon" aria-hidden="true">
+                {isTree ? <FolderCloseIcon size={14} /> : <FileTypeIcon path={label} size={14} />}
+              </span>
+            )}
           <span className="wf-tab-label">{label}</span>
         </button>
         {!isTree && (
@@ -898,6 +1141,8 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   // null = 组件刚挂载、尚未恢复过状态：保证 remount（面板折叠再展开）也走缓存恢复分支。
   const stateKeyRef = useRef<string | null>(null);
   const [sceneReady, setSceneReady] = useState(false);
+  // 场景恢复计数：身份切换（含缓存恢复）后自增，触发激活页签的 diff 重读
+  const [sceneTick, setSceneTick] = useState(0);
 
   // 每次提交后把状态快照进会话缓存（值为不可变快照，存引用即可）。
   // 先于身份切换 effect 定义：切换渲染发生时，本 effect 仍以旧 key 保存旧状态。
@@ -982,6 +1227,103 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     });
   };
 
+  // diff 页签读取：与文件页签同一套令牌/身份守卫；切换或重开后的旧响应不得写回。
+  const readDiffTab = async (tabId: string, target: DiffDescriptor, readToken: symbol, full: boolean) => {
+    let preview: Preview;
+    try {
+      preview = { state: 'diff', diff: await fetchDiffFor(target, full) };
+    } catch (error) {
+      preview = { state: 'error', message: error instanceof Error ? error.message : String(error) };
+    }
+    if (!identityGuarded()) return;
+    setFiles(current => {
+      const tab = current[tabId];
+      if (tab?.readToken !== readToken) return current;
+      return { ...current, [tabId]: { ...tab, preview, readToken: undefined } };
+    });
+  };
+
+  /**
+   * 发起一次 diff 读取。keepSnapshot=true 时保留当前已显示的差异直到新结果
+   * 到达（切回页签/点击当前页签刷新），避免面板闪回「正在读取」。
+   */
+  const startDiffRead = (tabId: string, target: DiffDescriptor, full: boolean, keepSnapshot: boolean) => {
+    const readToken = Symbol();
+    setFiles(current => {
+      const tab = current[tabId];
+      if (!tab) return current;
+      return {
+        ...current,
+        [tabId]: {
+          ...tab,
+          readToken,
+          diffTarget: target,
+          diffFull: full,
+          preview: keepSnapshot && tab.preview.state === 'diff' ? tab.preview : { state: 'loading' },
+        },
+      };
+    });
+    void readDiffTab(tabId, target, readToken, full);
+  };
+
+  const openDiffTab = (rawTarget: DiffDescriptor) => {
+    if (!identity.agentId || !identity.sessionId) return;
+    const target: DiffDescriptor = {
+      dir: String(rawTarget.dir || '').trim(),
+      path: String(rawTarget.path || '').replace(/\\/g, '/'),
+      ...(rawTarget.from ? { from: String(rawTarget.from).replace(/\\/g, '/') } : {}),
+      ...(rawTarget.commit ? { commit: String(rawTarget.commit).trim() } : {}),
+    };
+    if (!target.dir || !target.path) return;
+    const tabId = diffTabId(target);
+    const targetPane = panes.find(pane => pane.tabs.includes(tabId))
+      ?? panes.find(pane => pane.id === activePaneId) ?? panes[0];
+    if (!targetPane) return;
+    const alreadyActive = targetPane.active === tabId;
+    setPanes(current => current.map(pane => pane.id === targetPane.id
+      ? { ...pane, tabs: pane.tabs.includes(tabId) ? pane.tabs : [...pane.tabs, tabId], active: tabId }
+      : pane));
+    setActivePaneId(targetPane.id);
+    setFiles(current => {
+      const prev = current[tabId];
+      if (prev?.diffTarget) {
+        return { ...current, [tabId]: { ...prev, path: target.path, diffTarget: target, name: diffTabName(target) } };
+      }
+      return {
+        ...current,
+        [tabId]: { path: target.path, name: diffTabName(target), preview: { state: 'loading' }, diffTarget: target },
+      };
+    });
+    // 页签本就处于激活态时 activeTabId 不变，靠上面的激活 effect 触发不到本次刷新
+    if (alreadyActive) startDiffRead(tabId, target, !!files[tabId]?.diffFull, true);
+  };
+
+  const requestFullDiff = (tabId: string) => {
+    const tab = files[tabId];
+    if (!tab?.diffTarget) return;
+    startDiffRead(tabId, tab.diffTarget, true, true);
+  };
+
+  const openDiffSource = (tabId: string, line?: number) => {
+    const tab = files[tabId];
+    const target = tab?.diffTarget;
+    if (!tab || !target) return;
+    const absPath = joinDiffAbsolutePath(target.dir, tab.path);
+    void openFile({ name: tab.path.split('/').pop() || tab.path, path: absPath, kind: 'file', supported: true }, line);
+  };
+
+  // 切回 diff 页签（含缓存恢复与首次打开）时重读一次；不轮询。
+  // sceneTick 仅在场景状态恢复后的那次渲染变化，保证恢复出来的页签用新一帧
+  // 的 files/panes 读取，而不是身份切换瞬间的旧闭包。
+  const activeTabId = panes.find(pane => pane.id === activePaneId)?.active ?? '';
+  useEffect(() => {
+    if (!sceneReady || !activeTabId.startsWith(DIFF_TAB_PREFIX)) return;
+    const tab = files[activeTabId];
+    if (!tab?.diffTarget) return;
+    startDiffRead(activeTabId, tab.diffTarget, !!tab.diffFull, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId, sceneReady, sceneTick]);
+
   // 身份切换：当前状态已由上面的快照 effect 存进旧 key；此处从缓存恢复
   // 新会话状态（无缓存则复位为初始单 pane 形态），并做 LRU 淘汰。
   useEffect(() => {
@@ -1015,6 +1357,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     }
     stateKeyRef.current = identityKey;
     setSceneReady(true);
+    setSceneTick(tick => tick + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identityKey]);
 
@@ -1064,6 +1407,11 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   };
 
   navigateRef.current = (request) => {
+    const diff = request.params?.diff;
+    if (diff && typeof diff === 'object' && typeof diff.dir === 'string' && typeof diff.path === 'string') {
+      openDiffTab(diff);
+      return;
+    }
     const path = request.target.path.replace(/\\/g, '/');
     const line = request.params?.line;
     const treeEntry: Entry = { name: path.split('/').pop() || path, path, kind: 'file', supported: true };
@@ -1077,8 +1425,16 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   }, [sceneContextSource, sceneReady]);
 
   const activateTab = (paneId: number, tabId: string) => {
-    setPanes(current => current.map(pane => pane.id === paneId && pane.active !== tabId ? { ...pane, active: tabId } : pane));
+    const pane = panes.find(item => item.id === paneId);
+    const wasActive = pane?.active === tabId;
+    setPanes(current => current.map(item => item.id === paneId && item.active !== tabId ? { ...item, active: tabId } : item));
     setActivePaneId(paneId);
+    // 切到别的页签由激活 effect 重读；点击当前已激活的 diff 页签时 activeTabId
+    // 不变，effect 不会触发，这里直接刷新一次
+    if (wasActive && tabId.startsWith(DIFF_TAB_PREFIX)) {
+      const tab = files[tabId];
+      if (tab?.diffTarget) startDiffRead(tabId, tab.diffTarget, !!tab.diffFull, true);
+    }
   };
 
   const closeTab = (paneId: number, tabId: string) => {
@@ -1475,7 +1831,17 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     }
     const file = files[tabId];
     if (!file) return <div className="wf-empty">页签已失效</div>;
-    return <FileView file={file} tabId={tabId} active={active} view={viewScales[tabId] ?? FIT_VIEW} onScaleChange={setViewScale} />;
+    return (
+      <FileView
+        file={file}
+        tabId={tabId}
+        active={active}
+        view={viewScales[tabId] ?? FIT_VIEW}
+        onScaleChange={setViewScale}
+        onOpenDiffSource={line => openDiffSource(tabId, line)}
+        onRequestFullDiff={() => requestFullDiff(tabId)}
+      />
+    );
   };
 
   return (

@@ -8,7 +8,8 @@
  * @property {Identity} [identity]
  * @property {string} [instanceKey]
  */
-/** @typedef {{target: {path: string}, params?: {line?: number}}} NavigationRequest */
+/** @typedef {{dir: string, path: string, from?: string, commit?: string}} DiffDescriptor */
+/** @typedef {{target: {path: string}, params?: {line?: number, diff?: DiffDescriptor}}} NavigationRequest */
 /**
  * @typedef {object} SceneContextSource
  * @property {(listener: (next: PanelContext) => void) => () => void} subscribe
