@@ -30,7 +30,7 @@
 import { escapeHtml, splitMarkdownFrontmatter } from './markdown-utils.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { formatWorkspaceDate } from './time-format-host.js';
-import { getCtxMenuItems } from './ctx-menu-items.js';
+import { getCtxMenuItems, dispatchCtxAction } from './ctx-menu-items.js';
 import { renderPhSessionItemHtml } from './session-list-render.js';
 import { phSessionUi } from './p2-bootstrap-ph-session.js';
 import { closeAgentContextMenu, closeCompactMenu, closeProjectContextMenu } from './context-menu.js';
@@ -684,6 +684,22 @@ export const phShowSessionCtxMenu = (event, button, agentId, sessionId, variant)
   closeCompactMenu();
   closeProjectContextMenu();
   showCtxMenu(rect.right, rect.bottom, items, { role: 'session', ns: agentId, id: sessionId, variant, sessionId });
+};
+
+/**
+ * 对话卡标题行的归档盒（data-action="sessions.toggleArchive"）：与右键菜单的
+ * 「归档 / 取消归档」走同一个分发函数，不另写一套归档逻辑。方向与菜单项同口径：
+ * 有线程时按线程状态走线程端点（归档 / 取消归档），无线程时交给会话归档入口
+ * （它自己按会话状态定方向）。
+ */
+export const phToggleSessionArchive = (agentId, sessionId, variant) => {
+  if (!agentId || !sessionId) return;
+  const thread = (typeof window.getThreadForSession === 'function')
+    ? window.getThreadForSession(agentId, sessionId) : null;
+  const action = thread
+    ? (thread.lifeState === 'archived' ? 'thread-unarchive' : 'thread-archive')
+    : 'archive-session';
+  dispatchCtxAction(action, { role: 'session', ns: agentId, id: sessionId, sessionId, variant: variant || 'main' });
 };
 
 // ── 话题看板动作（data-action="phSessions.openTopic"）──────────

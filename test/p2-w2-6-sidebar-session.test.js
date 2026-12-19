@@ -305,7 +305,6 @@ test('session-ui 渲染助手与排序偏好经 phSessionUi 适配面读取（�
     // 徽标按实时语言渲染（语言经 i18n-environment 桥读取）
     assert.equal(ui.renderSessionArchivedBadge({ archived: true }), '<span class="workspace-history-archived">已归档</span>');
     assert.equal(ui.renderSessionArchivedBadge({ archived: false }), '');
-    assert.equal(ui.renderSessionTodoBadge({ todo: true }), '<span class="workspace-history-todo">待办</span>');
     c.read('currentLanguage = "en"');
     assert.equal(ui.renderSessionArchivedBadge({ archived: true }), '<span class="workspace-history-archived">Archived</span>');
     c.read('currentLanguage = "zh"');

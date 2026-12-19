@@ -47,7 +47,6 @@ import {
   sortPhSessionsByMode,
   renderSessionResumeBadge,
   renderSessionArchivedBadge,
-  renderSessionTodoBadge,
   renderSessionTitleAiButton,
   renderSessionTokenBar,
   sessionTokenBarSig,
@@ -82,6 +81,7 @@ import {
   phOnSearchInput,
   phClearSearch,
   phShowSessionCtxMenu,
+  phToggleSessionArchive,
   getPhSurfaceViewProjectId,
   setPhSurfaceViewProjectId,
 } from './ph-session-list.js';
@@ -430,12 +430,26 @@ function phThreadArchiveCount(agentId, sessionId) {
   return Math.max(0, archiveCount);
 }
 
+// 智能编码空间对话卡上的线性图标（24 viewBox / 1.7 线宽，与工作栏图标同族）：
+// 大头针 = 待办（针头单独一个 path，已待办时由样式填充），归档盒 = 归档（取 lucide
+// archive 标准路径；已归档时只常显提亮、不填充——16px 下填充实心会糊成一个色块），
+// 回溯时钟 = 精简前的历史。
+const _PH_PIN_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="ph-pin-head" d="M14 3l7 7-2 1-2-1-4 5v3l-1 1-7-7 1-1h3l5-4-1-2z"/><path d="M8.5 15.5 3 21"/></svg>';
+const _PH_ARCHIVE_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
+const _PH_HISTORY_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/></svg>';
+const _PH_CHEVRON_SVG = '<svg class="ph-todo-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+// 「待办」分组的折叠状态（首页我的对话）。不进结构签名：切换只改组容器的类名，
+// 之后任何一次整页重建都按它渲染出一致的 HTML。
+let phTodoGroupCollapsed = false;
+
 /**
  * 对话历史徽标（ticket 050）：会话是某线程 head 且存在历史代时渲染
- * 「历史 · N」入口。用户语言：「历史」= 本对话每次精简前的完整记录
- * （ADR-0032 决策 3），不是内部代次概念。非 head 成员 / 无线程会话不
- * 渲染（归档区的历史代成员由列表过滤收敛，只经本入口可达）。线程数据
- * 未加载（getThreadForSession 缺席）时保守不渲染——轮询到位后自动补。
+ * 历史入口——卡片底部元信息行里的一个回溯时钟图标加存档数，不再与标题
+ * 争注意力（份数在悬停提示里写全）。用户语言：「历史」= 本对话每次精简前
+ * 的完整记录（ADR-0032 决策 3），不是内部代次概念。非 head 成员 / 无线程
+ * 会话不渲染（归档区的历史代成员由列表过滤收敛，只经本入口可达）。线程
+ * 数据未加载（getThreadForSession 缺席）时保守不渲染——轮询到位后自动补。
  */
 function renderSessionThreadBadge(agentId, session) {
   const archiveCount = phThreadArchiveCount(agentId, session?.id);
@@ -444,9 +458,10 @@ function renderSessionThreadBadge(agentId, session) {
     ? window.getThreadForSession(agentId, session?.id) : null;
   if (!thread) return '';
   const isZh = getCurrentLanguage() === 'zh';
+  const label = isZh ? '查看 ' + archiveCount + ' 份精简前的历史记录' : 'View ' + archiveCount + ' pre-trim archives';
   return '<button type="button" class="session-thread-badge" data-action="sessions.threadHistory" data-agent-id="' + escapeHtml(agentId) + '" data-thread-id="' + escapeHtml(thread.threadId) + '"'
-    + ' title="' + escapeHtml(isZh ? '查看本对话的精简前存档' : 'View pre-trim archives of this conversation') + '">'
-    + escapeHtml(isZh ? '历史 · ' + archiveCount : 'History · ' + archiveCount)
+    + ' title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">'
+    + _PH_HISTORY_SVG + '<span>' + archiveCount + '</span>'
     + '</button>';
 }
 
@@ -563,17 +578,16 @@ function renderPhSessionItemHtml(agent, session, opts = {}) {
   const primaryBtn = '<button class="workspace-action" type="button" data-workspace-action="' + openAction + '" data-action="sessions.workspaceAction">' + escapeHtml(t('workspace_open_chat')) + '</button>';
   const moreBtn = '<button class="workspace-action secondary session-more-btn" type="button" data-action="sessions.ctxMenu" data-ctx-ns="' + escapeHtml(sessionNsId) + '" data-session-id="' + escapeHtml(session.id) + '" data-session-type="' + escapeHtml(sType) + '"><svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><circle cx="3" cy="7" r="1.3"/><circle cx="7" cy="7" r="1.3"/><circle cx="11" cy="7" r="1.3"/></svg></button>';
   const buttonsHtml = [primaryBtn, moreBtn].join('');
-  // Build compact time indicator for title-row left side (only within this week).
-  // 已打开会话（侧栏 connected runtime 同源口径）恒渲染指示器并亮绿灯：
-  // 更新时间在本周内时时间文字保持不变；6 天之外没有短时间文字，只显示圆点。
+  // 状态灯在标题行行首：圆点 + 短时间，只在更新时间本周内或会话已打开时出现。
+  // 已打开会话（侧栏 connected runtime 同源口径）恒渲染指示器并亮绿灯：更新时间
+  // 在本周内时时间文字保持不变；6 天之外没有短时间文字，只显示圆点。
   const isSessionOpenLive = !session.remoteHostNsId
     && collectOpenSessionIds(allAgents, agent.id).has(String(session.id || ''));
-  let shortTime = getSessionShortTime(session.updatedAt);
-  let recencyCls = getSessionRecencyClass(session.updatedAt);
-  let indicatorHtml = (shortTime || isSessionOpenLive)
-    ? '<span class="session-time-indicator ' + recencyCls + (isSessionOpenLive ? ' session-open-live' : '') + '"'
-      + (isSessionOpenLive ? ' title="' + escapeHtml(isZh ? '会话已打开' : 'Session open') + '"' : '')
-      + '><span class="session-time-dot"></span>'
+  const shortTime = getSessionShortTime(session.updatedAt);
+  const indicatorHtml = (shortTime || isSessionOpenLive)
+    ? '<span class="session-time-indicator ' + (shortTime ? getSessionRecencyClass(session.updatedAt) : '') + (isSessionOpenLive ? ' session-open-live' : '') + '"'
+      + (isSessionOpenLive ? ' title="' + escapeHtml(isZh ? '会话已打开' : 'Session open') + '"' : '') + '>'
+      + '<span class="session-time-dot"></span>'
       + (shortTime ? '<span class="session-time-label">' + escapeHtml(shortTime) + '</span>' : '')
       + '</span>'
     : '';
@@ -586,38 +600,55 @@ function renderPhSessionItemHtml(agent, session, opts = {}) {
   const metaDrag = opts.dragFromMeta && dragAttrs
     ? dragAttrs + ' title="' + (isZh ? '拖动以引用此对话' : 'Drag to reference this conversation') + '"'
     : '';
-  const metaHtml = '<div class="workspace-history-meta"' + metaDrag + '>' + escapeHtml(formatWorkspaceDate(session.updatedAt))
-    + ' · ' + escapeHtml(String(session.messageCount ?? 0)) + ' ' + escapeHtml(isZh ? '条消息' : 'messages') + '</div>';
-  // 归档徽标按对话归档口径渲染（phConversationArchived，线程优先）：
-  // 线程 head 行的徽标跟随线程状态——旧时代会话级 archived 标志不再让
-  // 「我的对话」里的行错误显示「已归档」（徽标在搜索混排时用于辨别分区）。
+  // 底部元信息行：完整时间 · 消息数 · 历史入口，用量指示跟在后面、同一行（不另起
+  // 一行，也不推到右下角）。搜索结果的标题和片段需要拖选，引用拖拽改从这一行
+  // 拖出（dragFromMeta）。
+  const metaHtml = '<div class="workspace-history-meta ph-card-meta"' + metaDrag + '>'
+    + escapeHtml(formatWorkspaceDate(session.updatedAt))
+    + ' · ' + escapeHtml(String(session.messageCount ?? 0)) + ' ' + escapeHtml(isZh ? '条消息' : 'messages')
+    + renderSessionThreadBadge(agent.id, session)
+    + renderSessionTokenBar(session, agent)
+    + '</div>';
+  // 归档状态按对话归档口径判定（phConversationArchived，线程优先）：线程 head 行
+  // 跟随线程状态——旧时代会话级 archived 标志不再让「我的对话」里的行错误显示
+  // 已归档。已归档时标题行的归档盒常显实心（搜索混排时用于辨别分区）。
   const conversationArchived = phConversationArchived(agent.id, session);
-  const archivedBadgeHtml = conversationArchived
-    ? renderSessionArchivedBadge({ ...session, archived: true })
-    : '';
-  const defaultBodyHtml = (session.preview ? '<div class="workspace-history-preview">' + escapeHtml(session.preview) + '</div>' : '')
-    + renderSessionTokenBar(session, agent);
+  const defaultBodyHtml = session.preview ? '<div class="workspace-history-preview">' + escapeHtml(session.preview) + '</div>' : '';
   const bodyHtml = opts.bodyHtml !== undefined ? opts.bodyHtml : defaultBodyHtml;
+  // 标题行工具（紧跟标题）：大头针 = 标为 / 取消待办（与侧栏 pin、右键菜单同一条
+  // 服务链路，只对未归档的对话提供——与右键菜单同口径），归档盒 = 归档 / 取消归档
+  // （与右键菜单「归档 / 取消归档」同一个分发入口）。远程会话两个都不提供：待办与
+  // 会话归档接口按本地 agent 寻址。待办状态写进 data-todo，点击时显式写入目标状态
+  // 而不是取反，避免请求在途时连点读到过期的界面状态。
+  const isTodo = session.todo === true;
+  const pinLabel = isTodo ? (isZh ? '取消待办' : 'Remove from To do') : (isZh ? '标为待办' : 'Mark as To do');
+  const archiveLabel = conversationArchived ? (isZh ? '取消归档' : 'Unarchive') : (isZh ? '归档' : 'Archive');
+  const pinBtn = conversationArchived
+    ? ''
+    : '<button type="button" class="ph-card-tool ph-session-pin' + (isTodo ? ' is-on' : '') + '" data-action="sessions.toggleTodo" data-todo="' + (isTodo ? 'true' : 'false') + '" aria-pressed="' + (isTodo ? 'true' : 'false') + '" title="' + escapeHtml(pinLabel) + '" aria-label="' + escapeHtml(pinLabel) + '">' + _PH_PIN_SVG + '</button>';
+  const titleToolsHtml = session.remoteHostNsId
+    ? ''
+    : '<div class="ph-card-title-tools">' + pinBtn
+      + '<button type="button" class="ph-card-tool ph-session-archive' + (conversationArchived ? ' is-on' : '') + '" data-action="sessions.toggleArchive" data-ctx-ns="' + escapeHtml(sessionNsId) + '" data-session-id="' + escapeHtml(session.id) + '" data-session-type="' + escapeHtml(sType) + '" aria-pressed="' + (conversationArchived ? 'true' : 'false') + '" title="' + escapeHtml(archiveLabel) + '" aria-label="' + escapeHtml(archiveLabel) + '">' + _PH_ARCHIVE_SVG + '</button>'
+      + '</div>';
   // 多选模式（移动到…）：本地 PH 会话前置复选框（远程会话不进入多选）
   const selectCheckboxHtml = opts.selectMode
     ? '<label class="ph-session-select"><input type="checkbox" data-select-session-id="' + escapeHtml(session.id) + '"' + (opts.selected ? ' checked' : '') + ' data-action="sessions.toggleSelect" data-event="change"></label>'
     : '';
   return [
-    '<div class="feature-project-session-item workspace-history-item' + (opts.selected ? ' ph-session-item-selected' : '') + (opts.extraClasses ? ' ' + escapeHtml(opts.extraClasses) : '') + '" data-prebuilt-session-agent-id="' + escapeHtml(sessionNsId) + '" data-prebuilt-session-id="' + escapeHtml(session.id) + '" data-session-type="' + escapeHtml(sType) + '" data-ctx-role="session" data-ctx-ns="' + escapeHtml(sessionNsId) + '" data-ctx-id="' + escapeHtml(session.id) + '" data-ctx-variant="' + escapeHtml(sType) + '"' + rowDrag + '>',
+    '<div class="feature-project-session-item workspace-history-item ph-session-card' + (opts.selected ? ' ph-session-item-selected' : '') + (opts.extraClasses ? ' ' + escapeHtml(opts.extraClasses) : '') + '" data-prebuilt-session-agent-id="' + escapeHtml(sessionNsId) + '" data-prebuilt-session-id="' + escapeHtml(session.id) + '" data-session-type="' + escapeHtml(sType) + '" data-ctx-role="session" data-ctx-ns="' + escapeHtml(sessionNsId) + '" data-ctx-id="' + escapeHtml(session.id) + '" data-ctx-variant="' + escapeHtml(sType) + '"' + rowDrag + '>',
     '<div class="workspace-history-main">',
     selectCheckboxHtml,
     '<div class="workspace-history-title-row">',
     indicatorHtml,
     '<div class="workspace-history-title" data-action="sessions.titleDblClick" data-event="dblclick" title="' + escapeHtml(isZh ? '双击编辑标题' : 'Double-click to edit title') + '">' + (opts.titleHtml || escapeHtml(session.title || session.id)) + '</div>',
-    renderSessionResumeBadge(session),
-    renderSessionThreadBadge(agent.id, session),
-    renderSessionTodoBadge(session),
-    archivedBadgeHtml,
+    titleToolsHtml,
     renderSessionTitleAiButton(session),
     '</div>',
-    metaHtml,
     bodyHtml,
+    metaHtml,
     '</div>',
+    // 右侧动作区：进入对话、更多排在同一行，在对话卡内上下居中。
     '<div class="workspace-history-side">',
     '<div class="workspace-actions stacked">',
     buttonsHtml,
@@ -692,22 +723,11 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     }
   }
 
-  // Open-folder icon button for the active project.
-  // 目录只能经 data 属性传递，禁止内联进 onclick 的 JS 字符串字面量——
-  // Windows 反斜杠路径会被字符串转义静默吞掉（\c → c），导致服务端找不到目录。
-  const openFolderBtnHtml = (dir) =>
-    '<button class="ph-dropdown-open-folder" type="button" title="' +
-    escapeHtml(isZh ? '在文件夹中打开' : 'Open in folder') +
-    '" data-open-dir="' + escapeHtml(dir) + '">' +
-    '<svg width="18" height="18" viewBox="0 0 16 16" fill="none"><path d="M2 4.5C2 3.67 2.67 3 3.5 3H6.5L8 4.5H12.5C13.33 4.5 14 5.17 14 6V11.5C14 12.33 13.33 13 12.5 13H3.5C2.67 13 2 12.33 2 11.5V4.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>' +
-    '<span class="ph-dropdown-open-folder-text">' + escapeHtml(isZh ? '打开' : 'Open') + '</span>' +
-    '</button>';
-
-  // ── 顶部双选择器（目录决定位置，项目决定组织）────────────────────
-  // 左：目录选择器（目录桶 + 项目绑定目录含托管，二级展开该目录项目；
-  // 点目录本体进默认集合，不恢复上次项目）。右：归属胶囊（默认项目
-  // + 当前同目录项目 + 新建/管理入口；项目不跨目录）。远程目录保持既有
-  // 视图寻址，不伪造远程项目。
+  // ── 顶部工作位置选择器（目录 › 项目）────────────────────────────────
+  // 一套视觉语言：触发器 = 图标 + 名称 + 下拉箭头；面板 = 头部（标签 / 动作）
+  // + 行列表 + 底部动作。目录决定位置，项目从属目录（项目不跨目录）：目录行
+  // 悬停展开该目录的项目（子面板，逻辑同前），项目行的「…」就地管理该项目，
+  // 不用再去别的列表里找一遍。远程目录保持既有视图寻址，不伪造远程项目。
   const dirNavEntries = getPhDirectoryNavigationList(agent);
   const dirContext = projectPending ? null : getPhCurrentDirectoryContext(agent);
   const currentDirId = dirContext?.dirId || '';
@@ -715,163 +735,148 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
   const dirEntryActive = dirNavEntries.find((e) => e.id === currentDirId) || null;
 
   const pendingLabel = isZh ? '加载中…' : 'Loading…';
-  // 菜单项键盘可达：div 菜单项以 role=menuitem + tabindex 进入 Tab 序列，
-  // Enter/Space 触发既有 onclick（与触发器原生 button 的行为对齐；展开
-  // 按钮本就是 button + aria-expanded，不走此路径）。仅当事件目标就是
-  // 键盘可达性：声明式（分发器 data-key-activate，仅元素自身聚焦时 Enter/Space
-  // 激活并 preventDefault）——行内 button（展开/打开目录）按键冒泡到这里时
-  // 不会被吞掉原生激活（Space click）。
-  const menuItemKbd = ' role="menuitem" tabindex="0" data-key-activate data-event="click keydown"';
+  // 工作栏与下拉面板的线性图标（24 viewBox / 1.7 线宽）。文件夹、打开的文件夹、
+  // 四宫格、归档盒取项目现成的 lucide 标准路径（与对话内组件打包的同一套），不自绘。
+  const wbIcon = (name, cls = '') => {
+    const shapes = {
+      folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+      'folder-open': '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+      grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+      chevron: '<path d="m6 9 6 6 6-6"/>',
+      next: '<path d="m9 6 6 6-6 6"/>',
+      check: '<path d="m5 12 4 4L19 6"/>',
+      plus: '<path d="M5 12h14M12 5v14"/>',
+      config: '<path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z"/>',
+      archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+    };
+    return '<svg class="' + cls + '" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + shapes[name] + '</svg>';
+  };
+  const wbDotsSvg = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
+  // 当前目录行尾的「在文件夹中打开」：纯图标（悬停 / 聚焦当前行时出现），
+  // 常驻文字会让目录行多出一块与「切换」无关的内容。目录只能经 data 属性传递，
+  // 禁止内联进 onclick 的 JS 字符串字面量——Windows 反斜杠路径会被字符串转义
+  // 静默吞掉（\\c → c），导致服务端找不到目录。
+  const openFolderBtnHtml = (dir) =>
+    '<button class="ph-dropdown-open-folder" type="button" title="' +
+    escapeHtml(isZh ? '在文件夹中打开' : 'Open in folder') +
+    '" aria-label="' + escapeHtml(isZh ? '在文件夹中打开' : 'Open in folder') +
+    '" data-open-dir="' + escapeHtml(dir) + '">' + wbIcon('folder-open') + '</button>';
   const dirTriggerName = projectPending ? pendingLabel
     : (dirEntryActive ? dirEntryActive.name : (isZh ? '未打开目录' : 'No Directory'));
   const dirTriggerPath = projectPending ? '' : (dirEntryActive ? dirEntryActive.openDirectory : '');
-  const dirAvatar = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H10l2 2h7.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M3.5 10h17"/></svg>';
-  // 归属菜单行内设置钮的齿轮图标（SVG；§6.3 禁止文字符号冒充图标）
-  const orgItemGearSvg = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/></svg>';
-
-  // 子菜单项不显示路径：面板已由目录行锚定范围，重复同一路径是噪音。
-  const renderDirSubprojectItem = (entity) => [
-    '<div class="ph-project-dropdown-item ph-dir-subproject-item' + (entity.id === currentProject?.id ? ' active' : '') + '" data-project-id="' + escapeHtml(entity.id) + '" data-action="sessions.switchProject"' + menuItemKbd + '>',
-    '<div class="ph-project-dropdown-avatar">' + escapeHtml((entity.name || '?')[0].toUpperCase()) + '</div>',
-    '<div class="ph-project-dropdown-info">',
-    '<div class="ph-project-dropdown-name">' + escapeHtml(entity.name) + '</div>',
-    '</div>',
-    '</div>',
-  ].join('');
-
-  const dirMenuItems = [];
-  // 「打开目录…」入口置顶常驻：不埋在目录清单尾部（清单可能很长）。
-  // 采用轻量菜单动作行（图标 + 单行文字），避免整块卡片打断目录清单；与目录项
-  // 的头像和路径双行结构仍有区分。
-  const openDirEntryHtml =
-    '<div class="ph-open-dir-entry" data-action="sessions.openProject"' + menuItemKbd
-    + ' title="' + escapeHtml(isZh ? '选择一个本地文件夹作为工作目录' : 'Pick a local folder as the working directory') + '">'
-    + '<span class="ph-open-dir-icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2 4.5C2 3.67 2.67 3 3.5 3H6.5L8 4.5H12.5C13.33 4.5 14 5.17 14 6V11.5C14 12.33 13.33 13 12.5 13H3.5C2.67 13 2 12.33 2 11.5V4.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 7v4M6 9h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></span>'
-    + '<span class="ph-open-dir-label">' + (isZh ? '打开目录…' : 'Open Directory…') + '</span>'
-    + '</div>';
   const viewingProject = currentProject?.type === 'project';
-  const dirSubmenuItems = [];
-  for (const entry of dirNavEntries) {
-    const isActive = entry.id === currentDirId;
-      // 悬停展开由 ph-project-actions.js 的 document 级 pointerover/pointerout/
-      // focusin 委托驱动，元素上不再挂内联 mouseenter/mouseleave（历史双路径已收敛）。
-      dirMenuItems.push('<div class="ph-dir-nav-group" data-dir-group="' + escapeHtml(entry.id) + '">');
-    dirMenuItems.push(
-      '<div class="ph-project-dropdown-item ph-dir-item' + (isActive ? ' active' : '') + '" data-dir-id="' + escapeHtml(entry.id) + '" data-project-id="' + escapeHtml(entry.id) + '" aria-haspopup="menu" aria-expanded="false" data-action="sessions.switchProject"' + menuItemKbd + '>',
-      '<div class="ph-project-dropdown-avatar">' + escapeHtml((entry.name || '?')[0].toUpperCase()) + '</div>',
-      '<div class="ph-project-dropdown-info">',
-      '<div class="ph-project-dropdown-name">' + escapeHtml(entry.name) + '</div>',
-      '<div class="ph-project-dropdown-path">' + escapeHtml(entry.openDirectory) + '</div>',
-      '</div>',
-      (isActive && entry.openDirectory ? openFolderBtnHtml(entry.openDirectory) : ''),
-      '</div>',
-      '</div>',
-    );
-    // 每个目录都有右侧项目面板：无项目目录的面板只含「默认项目」，
-    // 悬停切换时行为统一（不会出现有的行展开、有的行不展开）。
-    const defaultSubItem =
-      '<div class="ph-project-dropdown-item ph-dir-subproject-item ph-dir-sub-default' + (isActive && !viewingProject ? ' active' : '') + '" data-dir-id="' + escapeHtml(entry.id) + '" data-action="sessions.switchProject"' + menuItemKbd + '>' +
-      '<div class="ph-project-dropdown-avatar">&#9638;</div>' +
-      '<div class="ph-project-dropdown-info">' +
-      '<div class="ph-project-dropdown-name">' + (isZh ? '默认项目' : 'Default Project') + '</div>' +
-      '</div>' +
-      '</div>';
-    // 面板由悬停的目录行锚定，不再重复目录名标题（aria-label 保留给读屏）。
-    dirSubmenuItems.push('<div class="ph-dir-subprojects" role="menu" tabindex="-1" aria-label="' + escapeHtml((isZh ? '项目，目录：' : 'Projects in ') + entry.name) + '" data-subprojects-for="' + escapeHtml(entry.id) + '">'
-      + defaultSubItem + entry.projects.map(renderDirSubprojectItem).join('') + '</div>');
-  }
-  const dirSelectorHtml = '<div class="ph-project-dropdown ph-dir-selector">' +
-    '<button type="button" class="ph-project-dropdown-trigger" aria-haspopup="menu" aria-expanded="false" data-action="sessions.toggleProjectDropdown">' +
-    '<div class="ph-project-header-avatar ph-dir-header-icon">' + dirAvatar + '</div>' +
-    '<div class="ph-project-header-info">' +
-    '<div class="ph-project-header-name">' + escapeHtml(dirTriggerName) + '</div>' +
-    (dirTriggerPath ? '<div class="ph-selector-path">' + escapeHtml(dirTriggerPath) + '</div>' : '') +
-    '</div>' +
-    '<svg class="ph-project-dropdown-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>' +
-    '</button>' +
-    '<div class="ph-project-dropdown-menu">' + openDirEntryHtml +
-    '<div class="ph-dir-menu-options" role="group" tabindex="0" aria-label="' + escapeHtml(isZh ? '目录选项' : 'Directory options') + '">' + dirMenuItems.join('') + '</div>' +
-    dirSubmenuItems.join('') + '</div>' +
-    '</div>';
 
-  // 右侧归属选择器：默认项目+ 当前同目录项目 + 新建/管理。
-  // 项目不跨目录——跨目录导航经左侧目录树（一次切换两者）。
+  // 目录子面板的行（默认项目 + 该目录的项目）：单行紧凑，当前项打勾。
+  const dirSubRowHtml = (item) => {
+    const isActive = item.isDefault
+      ? (item.dirId === currentDirId && !viewingProject)
+      : item.id === currentProject?.id;
+    const label = item.isDefault ? (isZh ? '默认项目' : 'Default Project') : escapeHtml(item.name);
+    const mark = item.isDefault ? wbIcon('grid') : escapeHtml((item.name || '?')[0].toUpperCase());
+    const target = item.isDefault
+      ? 'data-dir-id="' + escapeHtml(item.dirId) + '"'
+      : 'data-project-id="' + escapeHtml(item.id) + '"';
+    return '<div class="ph-wb-row is-sub' + (isActive ? ' is-active' : '') + '">'
+      + '<button type="button" class="ph-wb-row-main" ' + target + ' data-action="sessions.switchProject">'
+      + '<span class="ph-wb-mark">' + mark + '</span><span class="ph-wb-label">' + label + '</span></button>'
+      + (isActive ? '<span class="ph-wb-tail">' + wbIcon('check', 'ph-wb-check') + '</span>' : '')
+      + '</div>';
+  };
+
+  // 目录行：名称 + 路径双行；当前目录行尾打勾并带「在文件夹中打开」，其余行尾
+  // 是展开提示。悬停展开由 ph-project-actions.js 的 document 级 pointerover /
+  // pointerout / focusin 委托驱动（元素上不挂内联 mouseenter / mouseleave）。
+  const dirRowHtml = (entry) => {
+    const isActive = entry.id === currentDirId;
+    return '<div class="ph-dir-nav-group" data-dir-group="' + escapeHtml(entry.id) + '">'
+      + '<div class="ph-wb-row is-dir' + (isActive ? ' is-active' : '') + '">'
+      + '<button type="button" class="ph-wb-row-main ph-dir-item" data-dir-id="' + escapeHtml(entry.id) + '" data-project-id="' + escapeHtml(entry.id) + '" aria-haspopup="menu" aria-expanded="false" data-action="sessions.switchProject" title="' + escapeHtml(entry.openDirectory || entry.name) + '">'
+      + '<span class="ph-wb-mark is-icon">' + wbIcon('folder') + '</span>'
+      + '<span class="ph-wb-text"><span class="ph-wb-label">' + escapeHtml(entry.name) + '</span>'
+      + '<span class="ph-wb-sub">' + escapeHtml(entry.openDirectory) + '</span></span></button>'
+      + (isActive && entry.openDirectory ? openFolderBtnHtml(entry.openDirectory) : '')
+      + '<span class="ph-wb-tail">' + (isActive ? wbIcon('check', 'ph-wb-check') : wbIcon('next', 'ph-wb-next')) + '</span>'
+      + '</div></div>';
+  };
+  // 每个目录都有右侧项目面板：无项目目录的面板只含「默认项目」，悬停切换时
+  // 行为统一（不会出现有的行展开、有的行不展开）。面板是菜单的第二列：与菜单
+  // 等高、同一条面上用一条竖线隔开，自带小标题（与左列「最近目录」同一基线），
+  // 悬停不同目录时面板不动、只有内容变。项目多时在列内滚动。
+  const dirSubmenuItems = dirNavEntries.map((entry) => {
+    const rows = [{ isDefault: true, dirId: entry.id }]
+      .concat(entry.projects.map((entity) => ({ id: entity.id, name: entity.name })));
+    return '<div class="ph-dir-subprojects" role="menu" tabindex="-1" aria-label="' + escapeHtml((isZh ? '项目，目录：' : 'Projects in ') + entry.name) + '" data-subprojects-for="' + escapeHtml(entry.id) + '">'
+      + '<div class="ph-wb-menu-head ph-dir-subprojects-head"><span class="ph-wb-menu-title">' + (isZh ? '项目' : 'Projects') + '</span></div>'
+      + '<div class="ph-dir-subprojects-rows">' + rows.map(dirSubRowHtml).join('') + '</div></div>';
+  });
+  const dirSelectorHtml = '<div class="ph-project-dropdown ph-dir-selector">'
+    + '<button type="button" class="ph-wb-trigger" aria-haspopup="menu" aria-expanded="false" data-action="sessions.toggleProjectDropdown" title="' + escapeHtml(dirTriggerPath || dirTriggerName) + '">'
+    + '<span class="ph-wb-mark is-icon is-accent">' + wbIcon('folder') + '</span>'
+    + '<span class="ph-wb-label">' + escapeHtml(dirTriggerName) + '</span>' + wbIcon('chevron', 'ph-wb-chevron')
+    + '</button>'
+    + '<div class="ph-project-dropdown-menu ph-wb-menu">'
+    + '<div class="ph-wb-menu-head"><span class="ph-wb-menu-title">' + (isZh ? '最近目录' : 'Recent directories') + '</span></div>'
+    + '<div class="ph-dir-menu-options" role="group" tabindex="0" aria-label="' + escapeHtml(isZh ? '目录选项' : 'Directory options') + '">' + dirNavEntries.map(dirRowHtml).join('') + '</div>'
+    + dirSubmenuItems.join('')
+    + '<div class="ph-wb-menu-foot"><button type="button" class="ph-wb-foot-btn" data-action="sessions.openProject">' + wbIcon('plus') + '<span>' + (isZh ? '打开目录…' : 'Open directory…') + '</span></button></div>'
+    + '</div></div>';
+
+  // 项目选择器：默认项目 + 当前同目录项目（项目不跨目录，跨目录导航经目录
+  // 选择器一次切换两者）。头部是新建（不可新建的目录不显示），底部是当前
+  // 项目的设置与已归档项目；每行的「…」就地管理该项目。
   const sameDirProjects = (!projectPending && currentDirPath)
     ? getPhProjectsInDirectory(currentDirPath)
     : [];
   const isOrgProject = currentProject?.type === 'project';
   const orgTriggerName = projectPending ? (isZh ? '项目加载中…' : 'Loading project…')
     : (isOrgProject ? escapeHtml(getProgrammingHelperProjectDisplayName(currentProject)) : (isZh ? '默认项目' : 'Default Project'));
-  const orgAvatar = projectPending ? '·' : (isOrgProject
-    ? escapeHtml((getProgrammingHelperProjectDisplayName(currentProject) || '?')[0].toUpperCase())
-    : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v13H4z"/><path d="M8 9h8M8 12h8M8 15h5"/></svg>');
-
-  const renderOrgProjectItem = (entity) => [
-    '<div class="ph-project-dropdown-item ph-org-item' + (entity.id === currentProject?.id ? ' active' : '') + '" data-project-id="' + escapeHtml(entity.id) + '" data-action="sessions.switchProject"' + menuItemKbd + '>',
-    '<div class="ph-project-dropdown-avatar">' + escapeHtml((entity.name || '?')[0].toUpperCase()) + '</div>',
-    '<div class="ph-project-dropdown-info">',
-    '<div class="ph-project-dropdown-name">' + escapeHtml(entity.name) + '</div>',
-    '<div class="ph-project-dropdown-path">' + (entity.directorySource === 'managed' ? escapeHtml(isZh ? '托管目录' : 'Managed directory') : escapeHtml(entity.openDirectory)) + '</div>',
-    '</div>',
-    // 行内设置齿轮：直达该项目的项目设置（捕获阶段委托，见 ph-project-actions.js）
-    '<button class="ph-org-item-config" type="button" data-project-config="' + escapeHtml(entity.id) + '"'
-      + ' title="' + escapeHtml((isZh ? '项目设置 · ' : 'Project Settings · ') + (entity.name || entity.id)) + '"'
-      + ' aria-label="' + escapeHtml(isZh ? '项目设置' : 'Project Settings') + '">' + orgItemGearSvg + '</button>',
-    '</div>',
-  ].join('');
-
+  const orgTriggerInitial = projectPending ? '·' : escapeHtml((getProgrammingHelperProjectDisplayName(currentProject) || '?')[0].toUpperCase());
   // 新建项目固定建在当前目录：没有当前目录、远程目录、数据目录下的托管目录不提供
   // （远程目录无法在本地建，托管目录不该再往里放新项目）。入口层和弹窗内同一判定。
   const canAddProject = Boolean(currentDirPath) && !currentProject?.remoteOnly && !isPhManagedDirectory(currentDirPath);
-  const orgMenuActions = [
-    // 管理动作固定显示在项目列表上方；加号按钮另作新建项目的快速入口。
-    (canAddProject
-      ? '<div class="ph-open-dir-entry ph-org-action" data-action="sessions.newProjectDialog"' + menuItemKbd + '>'
-        + '<span class="ph-open-dir-icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>'
-        + '<span class="ph-open-dir-label">' + (isZh ? '新建项目' : 'New project') + '</span>'
-        + '</div>'
-      : '') +
-    '<div class="ph-open-dir-entry ph-org-action" data-action="sessions.manageProjects"' + menuItemKbd + '>'
-      + '<span class="ph-open-dir-icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3.5h10v9H3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8h5M5.5 10h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></span>'
-      + '<span class="ph-open-dir-label">' + (isZh ? '编辑项目' : 'Edit Projects') + '</span>'
-      + '</div>',
-  ].filter(Boolean);
-  const orgMenuOptions = [
-    // 胶囊菜单：默认项目 + 当前同目录项目（项目不跨目录）；行内齿轮直达各项设置。
-    '<div class="ph-project-dropdown-item ph-org-item ph-org-directory' + (!isOrgProject && !projectPending ? ' active' : '') + '"' +
-      (currentDirId ? ' data-dir-id="' + escapeHtml(currentDirId) + '" data-action="sessions.switchProject"' : '') + menuItemKbd + '>' +
-    '<div class="ph-project-dropdown-avatar">&#9638;</div>' +
-    '<div class="ph-project-dropdown-info">' +
-    '<div class="ph-project-dropdown-name">' + (isZh ? '默认项目' : 'Default Project') + '</div>' +
-    '<div class="ph-project-dropdown-path">' + escapeHtml(currentDirPath ? (isZh ? '未归类到项目的对话' : 'Chats not grouped into a project') : (isZh ? '无当前目录' : 'No current directory')) + '</div>' +
-    '</div>' +
-    // 默认项目的设置齿轮（dir:<path> 层，弹窗呈现为「项目设置 · 默认项目」）；
-    // remoteOnly 视图无本地配置语义，不提供
-    (currentDirPath && !currentProject?.remoteOnly
-      ? '<button class="ph-org-item-config" type="button" data-dir-config="' + escapeHtml(currentDirPath) + '"'
-        + ' title="' + escapeHtml(isZh ? '项目设置 · 默认项目' : 'Project Settings · Default Project') + '"'
-        + ' aria-label="' + escapeHtml(isZh ? '项目设置' : 'Project Settings') + '">' + orgItemGearSvg + '</button>'
-      : '') +
-    '</div>',
-    ...sameDirProjects.map(renderOrgProjectItem),
-  ];
+  // 当前项目的设置：项目走项目设置弹窗，默认项目走目录层设置；远程视图无本地配置语义
+  const canConfigureCurrent = Boolean(currentDirPath) && !projectPending && !currentProject?.remoteOnly;
+  const currentConfigAttrs = isOrgProject
+    ? 'data-project-config="' + escapeHtml(currentProject.id) + '"'
+    : 'data-dir-config="' + escapeHtml(currentDirPath) + '"';
 
-  // 归属胶囊：小徽章 + 名称，形态与目录选择器（大字标题块）根本不同——
-  // 目录=位置主形态，胶囊=从属标签。无项目时显示「默认项目」。
-  const orgPillBadge = projectPending ? '·' : (isOrgProject
-    ? escapeHtml((getProgrammingHelperProjectDisplayName(currentProject) || '?')[0].toUpperCase())
-    : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v13H4z"/><path d="M8 9h8M8 12h8M8 15h5"/></svg>');
-  const orgSelectorHtml = '<div class="ph-project-dropdown ph-org-selector">' +
-    '<button type="button" class="ph-org-pill-trigger" aria-haspopup="menu" aria-expanded="false" data-action="sessions.toggleProjectDropdown">' +
-    '<span class="ph-org-pill-badge' + (isOrgProject ? ' project' : '') + '">' + orgPillBadge + '</span>' +
-    '<span class="ph-org-pill-label">' + orgTriggerName + '</span>' +
-    '<svg class="ph-org-pill-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>' +
-    '</button>' +
-    '<div class="ph-project-dropdown-menu ph-org-menu">' +
-      '<div class="ph-org-menu-actions">' + orgMenuActions.join('') + '</div>' +
-      '<div class="ph-org-menu-options" role="group" tabindex="0" aria-label="' + (isZh ? '项目选项' : 'Project options') + '">' + orgMenuOptions.join('') + '</div>' +
-    '</div>' +
-    '</div>';
+  const orgRowHtml = (entity, isDefault = false) => {
+    const isActive = isDefault ? (!isOrgProject && !projectPending) : entity.id === currentProject?.id;
+    const name = isDefault ? (isZh ? '默认项目' : 'Default Project') : escapeHtml(entity.name);
+    const mark = isDefault ? wbIcon('grid') : escapeHtml((entity.name || '?')[0].toUpperCase());
+    const switchAttrs = isDefault
+      ? (currentDirId ? 'data-dir-id="' + escapeHtml(currentDirId) + '" data-action="sessions.switchProject"' : '')
+      : 'data-project-id="' + escapeHtml(entity.id) + '" data-action="sessions.switchProject"';
+    // 「…」：默认项目只有项目设置（目录层）；其余项目就地重命名 / 更改目录 /
+    // 归档 / 删除（见 ph-project-actions.js 的行菜单）。属性只带寻址信息，
+    // 不复用 data-project-config / data-dir-config（那两个会直接打开设置弹窗）。
+    const more = (isDefault ? canConfigureCurrent : true)
+      ? '<button type="button" class="ph-wb-row-btn ph-wb-more" data-wb-more="1"'
+          + (isDefault ? ' data-dir-path="' + escapeHtml(currentDirPath) + '"' : ' data-project-id="' + escapeHtml(entity.id) + '"')
+          + ' data-project-name="' + name + '" aria-haspopup="menu" aria-expanded="false"'
+          + ' aria-label="' + escapeHtml((isZh ? '更多操作：' : 'More actions: ') + name) + '" title="' + escapeHtml(isZh ? '更多操作' : 'More actions') + '">' + wbDotsSvg + '</button>'
+      : '';
+    return '<div class="ph-wb-row' + (isActive ? ' is-active' : '') + '">'
+      + '<button type="button" class="ph-wb-row-main"' + (switchAttrs ? ' ' + switchAttrs : '') + '>'
+      + '<span class="ph-wb-mark">' + mark + '</span><span class="ph-wb-label" title="' + name + '">' + name + '</span></button>'
+      + (isActive ? '<span class="ph-wb-tail">' + wbIcon('check', 'ph-wb-check') + '</span>' : '')
+      + more + '</div>';
+  };
+  const orgSelectorHtml = '<div class="ph-project-dropdown ph-org-selector">'
+    + '<button type="button" class="ph-wb-trigger" aria-haspopup="menu" aria-expanded="false" data-action="sessions.toggleProjectDropdown" title="' + orgTriggerName + '">'
+    + '<span class="ph-wb-mark' + (isOrgProject ? '">' + orgTriggerInitial : ' is-icon">' + wbIcon('grid')) + '</span>'
+    + '<span class="ph-wb-label">' + orgTriggerName + '</span>' + wbIcon('chevron', 'ph-wb-chevron')
+    + '</button>'
+    + '<div class="ph-project-dropdown-menu ph-wb-menu ph-org-menu">'
+    + '<div class="ph-wb-menu-head"><span class="ph-wb-menu-title">' + (isZh ? '当前目录的项目' : 'Projects in this directory') + '</span>'
+    + (canAddProject ? '<button type="button" class="ph-wb-head-action" data-action="sessions.newProjectDialog">' + wbIcon('plus') + '<span>' + (isZh ? '新建项目' : 'New project') + '</span></button>' : '')
+    + '</div>'
+    + '<div class="ph-org-menu-options" role="group" tabindex="0" aria-label="' + (isZh ? '项目选项' : 'Project options') + '">'
+    + orgRowHtml(null, true) + sameDirProjects.map((entity) => orgRowHtml(entity)).join('') + '</div>'
+    + '<div class="ph-wb-menu-foot">'
+    + (canConfigureCurrent ? '<button type="button" class="ph-wb-foot-btn" ' + currentConfigAttrs + '>' + wbIcon('config') + '<span>' + (isZh ? '当前项目设置' : 'Current project settings') + '</span></button>' : '')
+    + (currentDirPath && !currentProject?.remoteOnly ? '<button type="button" class="ph-wb-foot-btn" data-action="sessions.archivedProjects">' + wbIcon('archive') + '<span>' + (isZh ? '已归档项目' : 'Archived projects') + '</span></button>' : '')
+    + '</div></div></div>';
 
   // Banner (restored) + project bar
   const bannerHtml = [
@@ -881,8 +886,8 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     '<div class="ph-banner-desc">' + escapeHtml(desc) + '</div>',
     '</div>',
     '<div class="ph-banner-actions">',
-    '<button class="ph-banner-btn secondary" type="button" data-action="sessions.openSettings">' + (isZh ? '工作空间设置' : 'Settings') + '</button>',
-    '<button class="ph-banner-btn" type="button" data-action="sessions.openProject">' + (isZh ? '打开目录' : 'Open Directory') + '</button>',
+    '<button class="ph-banner-btn secondary" type="button" data-action="sessions.openSettings">' + wbIcon('config') + '<span>' + (isZh ? '工作空间设置' : 'Settings') + '</span></button>',
+    '<button class="ph-banner-btn" type="button" data-action="sessions.openProject">' + wbIcon('folder') + '<span>' + (isZh ? '打开目录' : 'Open Directory') + '</span></button>',
     '</div>',
     '</div>',
   ].join('');
@@ -909,18 +914,28 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
   const modelDisplayName = getModelDisplayName(primaryModel);
   const hasSecondary = !!secondaryModel;
 
-  // 模型显示组件 - 简洁设计，无图标（模型预设属本地 agent 配置；远程视图按
-  // 宿主 write 能力决定呈现，不可写宿主不在此呈现模型切换）。
+  // 模型选择器：与目录 / 项目触发器同一形态（模型预设属本地 agent 配置；远程
+  // 视图按宿主 write 能力决定呈现，不可写宿主不在此呈现模型切换）。面板列主 /
+  // 备模型：点备用模型即互换（沿用原「切换」语义），没有备用模型时给配置入口；
+  // 底部是模型配置。
   const viewIdentity = projectViewIdentity(agent, currentProject);
   const canWorkspaceCreate = viewCapabilityEnabled(viewIdentity, 'workspaceCreate');
   const modelSwitchHtml = currentProject && viewCapabilityEnabled(viewIdentity, 'write') && modelDisplayName ? [
-    '<div class="ph-model-controls">',
-    '<button type="button" class="ph-model-switch' + (hasSecondary ? ' has-secondary' : '') + '" data-action="sessions.toggleModelSlot" title="' + escapeHtml(isZh ? (hasSecondary ? '点击切换到: ' + secondaryModel : '点击配置备选模型') : (hasSecondary ? 'Click to switch to: ' + secondaryModel : 'Click to configure secondary model')) + '">',
-    '<span class="ph-model-switch-name">' + escapeHtml(modelDisplayName) + '</span>',
-    (hasSecondary ? '<svg class="ph-model-switch-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3l4 4-4 4"/><line x1="20" y1="7" x2="8" y2="7"/><path d="M8 21l-4-4 4-4"/><line x1="4" y1="17" x2="16" y2="17"/></svg>' : ''),
+    '<div class="ph-project-dropdown ph-model-selector">',
+    '<button type="button" class="ph-wb-trigger" aria-haspopup="menu" aria-expanded="false" data-action="sessions.toggleProjectDropdown" title="' + escapeHtml(isZh ? '对话模型' : 'Conversation model') + '">',
+    '<span class="ph-wb-label">' + escapeHtml(modelDisplayName) + '</span>', wbIcon('chevron', 'ph-wb-chevron'),
     '</button>',
-    '<button type="button" class="ph-model-settings" data-action="sessions.openModelSettings" title="' + escapeHtml(isZh ? '模型配置' : 'Model settings') + '" aria-label="' + escapeHtml(isZh ? '模型配置' : 'Model settings') + '"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>',
+    '<div class="ph-project-dropdown-menu ph-wb-menu ph-model-menu">',
+    '<div class="ph-wb-menu-head"><span class="ph-wb-menu-title">' + (isZh ? '对话模型' : 'Conversation model') + '</span></div>',
+    '<div class="ph-wb-rows" role="group" tabindex="0" aria-label="' + escapeHtml(isZh ? '模型选项' : 'Model options') + '">',
+    '<div class="ph-wb-row is-active"><span class="ph-wb-row-main is-static"><span class="ph-wb-label">' + escapeHtml(modelDisplayName) + '</span></span>',
+    '<span class="ph-wb-tail">' + wbIcon('check', 'ph-wb-check') + '</span></div>',
+    (hasSecondary
+      ? '<div class="ph-wb-row"><button type="button" class="ph-wb-row-main" data-action="sessions.toggleModelSlot" title="' + escapeHtml(isZh ? '切换到这个模型' : 'Switch to this model') + '"><span class="ph-wb-label">' + escapeHtml(getModelDisplayName(secondaryModel)) + '</span><span class="ph-wb-tag">' + (isZh ? '备用' : 'Secondary') + '</span></button></div>'
+      : '<div class="ph-wb-row"><button type="button" class="ph-wb-row-main" data-action="sessions.openModelSettings">' + wbIcon('plus') + '<span class="ph-wb-label">' + (isZh ? '配置备用模型…' : 'Configure a secondary model…') + '</span></button></div>'),
     '</div>',
+    '<div class="ph-wb-menu-foot"><button type="button" class="ph-wb-foot-btn" data-action="sessions.openModelSettings">' + wbIcon('config') + '<span>' + (isZh ? '模型配置' : 'Model settings') + '</span></button></div>',
+    '</div></div>',
   ].join('') : '';
 
     // 新对话动作（R2-03 / 045）：目录目标沿用 openDirectory；项目目标显式
@@ -935,24 +950,20 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
       ...((currentProject?.remoteOnly && viewIdentity) ? { agentId: viewIdentity } : {}),
     }));
 
-    // + 是新建项目的快速入口（不可新建的目录不显示）；编辑项目入口位于归属菜单顶部。
-    const quickAddHtml = canAddProject ? '<div class="ph-quick-add">' +
-      '<button type="button" class="ph-quick-add-btn" aria-label="' + (isZh ? '新建项目' : 'New project') + '" title="' + (isZh ? '新建项目' : 'New project') + '" data-action="sessions.newProjectDialog"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>' +
-      '</div>' : '';
-    const orgControlsHtml = '<div class="ph-org-controls">' + orgSelectorHtml + quickAddHtml + '</div>';
-
+    // 悬浮栏三段：左 = 工作位置（目录 › 项目，面包屑式，中间一条分隔），
+    // 右 = 模型选择器（与左侧触发器同一形态）+ 唯一的主按钮「新建对话」。
+    // 新建项目入口在项目下拉的头部，不再单独放一个加号。
     const headerBar = [
       '<div class="ph-project-bar">',
       '<div class="ph-project-bar-left">',
-      // 左目录选择器（大字主形态）+ 右归属胶囊与 + 快速操作（形态根本
-      // 不同：位置是标题，归属是标签，操作是常驻按钮）。
       dirSelectorHtml,
-      orgControlsHtml,
+      '<span class="ph-wb-sep" aria-hidden="true"></span>',
+      orgSelectorHtml,
       '</div>',
       '<div class="ph-project-bar-right">',
       modelSwitchHtml,
       // 新对话渲染查 workspaceCreate 能力（远程目录经服务端转发创建）。
-      (currentProject && canWorkspaceCreate ? '<button class="ph-banner-btn ph-new-chat-btn" type="button" data-runtime-mode-entry data-workspace-action="' + newChatAction + '" data-action="sessions.workspaceActionEvent" title="' + escapeHtml(isZh ? '悬停选择运行模式（普通 / 容器）' : 'Hover to choose runtime mode (standard / container)') + '">' + (isZh ? '新建对话' : 'New Chat') + '</button>' : ''),
+      (currentProject && canWorkspaceCreate ? '<button class="ph-banner-btn ph-new-chat-btn ph-wb-primary" type="button" data-runtime-mode-entry data-workspace-action="' + newChatAction + '" data-action="sessions.workspaceActionEvent" title="' + escapeHtml(isZh ? '悬停选择运行模式（普通 / 容器）' : 'Hover to choose runtime mode (standard / container)') + '">' + wbIcon('plus') + '<span>' + (isZh ? '新建对话' : 'New Chat') + '</span></button>' : ''),
       '</div>',
       '</div>',
     ].join('');
@@ -961,7 +972,7 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
   if (!currentProject && !projectPending) {
     return [
       bannerHtml,
-      '<section class="workspace-section">',
+      '<section class="workspace-section ph-sessions-section">',
       '<div class="ph-welcome">',
       '<div class="ph-welcome-icon">&#128193;</div>',
       '<div class="ph-welcome-title">' + (isZh ? '打开一个目录开始编程' : 'Open a directory to start coding') + '</div>',
@@ -975,7 +986,7 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     return [
       bannerHtml,
       headerBar,
-      '<section class="workspace-section">',
+      '<section class="workspace-section ph-sessions-section">',
       '<div class="feature-project-empty-note">' + escapeHtml(isZh ? '项目加载中…' : 'Loading project…') + '</div>',
       '</section>',
     ].join('');
@@ -1002,8 +1013,13 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
   }
   // 条目渲染统一过记录包装（工单 002）：除产出 HTML 外，把该条的寻址、
   // 渲染选项与易变签名记入本轮投影记录，供渲染入口的就地更新裁决。
+  // group 记的是它实际落在哪个分组（待办 / 时间分组）：标为或取消待办会改
+  // 变分组，必须体现为结构变化，卡片才会被整页重排到新的位置（只换卡内
+  // 节点的就地更新挪不动卡片）。
+  const todoGroupLabel = isZh ? '待办' : 'To do';
   const phRecordItems = [];
   const renderPhSessionItem = (session, type) => {
+    const isTodoRow = type === 'main' && session.todo === true;
     const opts = {
       type,
       selectMode: selectModeOn && !session.remoteHostNsId,
@@ -1013,7 +1029,7 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
       id: String(session.id || ''),
       nsId: String(session.remoteHostNsId || agent.id),
       type,
-      group: getTimeGroupLabel(session.updatedAt) || '',
+      group: isTodoRow ? todoGroupLabel : (getTimeGroupLabel(session.updatedAt) || ''),
       opts,
       session,
       volatileSig: _phSessionVolatileSig(agent, session),
@@ -1021,19 +1037,39 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     return renderPhSessionItemHtml(agent, session, opts);
   };
 
-  // Render sessions with time-based group headers (今天 / 昨天 / 本周 / 更早)
+  // Render sessions with time-based group headers (今天 / 昨天 / 本周 / 更早)。
+  // 我的对话里待办单独成组、排在时间分组之前并可折叠：排序函数已经把待办
+  // 排在最前，这里只是给它们一个组头，免得一条很早的待办把「更早」顶到
+  // 「今天」前面。已归档区不拆待办组。
   const renderPhSessionsWithGroups = (sessions, type) => {
+    const splitTodo = type === 'main';
+    let todoHtml = '';
+    let todoCount = 0;
     let html = '';
     let lastGroup = null;
     for (const session of sessions) {
-      let group = getTimeGroupLabel(session.updatedAt);
+      if (splitTodo && session.todo === true) {
+        todoHtml += renderPhSessionItem(session, type);
+        todoCount += 1;
+        continue;
+      }
+      const group = getTimeGroupLabel(session.updatedAt);
       if (group && group !== lastGroup) {
         html += '<div class="ph-session-group-header">' + escapeHtml(group) + '</div>';
         lastGroup = group;
       }
       html += renderPhSessionItem(session, type);
     }
-    return html;
+    if (!todoHtml) return html;
+    return '<div class="ph-todo-group' + (phTodoGroupCollapsed ? ' is-collapsed' : '') + '">'
+      + '<button type="button" class="ph-todo-group-head" data-action="sessions.toggleTodoGroup" aria-expanded="' + (phTodoGroupCollapsed ? 'false' : 'true') + '">'
+      + '<span class="ph-todo-group-icon" aria-hidden="true">' + _PH_PIN_SVG + '</span>'
+      + '<span>' + escapeHtml(todoGroupLabel) + ' <span class="ph-todo-group-count">' + todoCount + '</span></span>'
+      + _PH_CHEVRON_SVG
+      + '</button>'
+      + '<div class="feature-project-session-list">' + todoHtml + '</div>'
+      + '</div>'
+      + html;
   };
 
   let sessionsHtml = '';
@@ -1206,7 +1242,7 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     bannerHtml,
     headerBar,
     '<div id="ph-open-sessions-container">' + (_phOpenSessionsCache.html || '') + '</div>',
-    '<section class="workspace-section">',
+    '<section class="workspace-section ph-sessions-section">',
     sessionsHtml,
     '</section>',
   ].join('');
@@ -1302,12 +1338,23 @@ window.ClawFW.actions.registerMany({
     return false;
   },
   'sessions.threadHistory': (el) => openThreadHistory(el.dataset.agentId, el.dataset.threadId),
+  // 「待办」分组头：折叠 / 展开只改组容器的类名，不触发整页重建。
+  'sessions.toggleTodoGroup': (el) => {
+    phTodoGroupCollapsed = !phTodoGroupCollapsed;
+    const group = el.closest('.ph-todo-group');
+    if (!group) return;
+    group.classList.toggle('is-collapsed', phTodoGroupCollapsed);
+    el.setAttribute('aria-expanded', phTodoGroupCollapsed ? 'false' : 'true');
+  },
   'sessions.ctxMenu': (el, event) => phShowSessionCtxMenu(event, el, el.dataset.ctxNs, el.dataset.sessionId, el.dataset.sessionType),
+  // 标题行的归档盒：与右键菜单「归档 / 取消归档」同一个分发入口（线程优先）
+  'sessions.toggleArchive': (el) => phToggleSessionArchive(el.dataset.ctxNs, el.dataset.sessionId, el.dataset.sessionType),
   'sessions.toggleSelect': (el) => phToggleSessionSelection(el.dataset.selectSessionId, el.checked),
   'sessions.switchProject': (el) => phSwitchProject(el.dataset.projectId || el.dataset.dirId),
   'sessions.openProject': () => phOpenProject(),
   'sessions.newProjectDialog': () => phOpenNewProjectDialog(),
-  'sessions.manageProjects': () => phOpenManageProjectsDialog(),
+  // 已归档项目：打开编辑项目弹窗并直接展开已归档分组（恢复 / 删除在那里）
+  'sessions.archivedProjects': () => phOpenManageProjectsDialog({ showArchived: true }),
   'sessions.toggleProjectDropdown': (el, event) => phToggleProjectDropdown(event),
   'sessions.openSettings': () => phOpenSettings({ initialTab: 'feature' }),
   'sessions.openModelSettings': () => phOpenSettings({ initialTab: 'model' }),

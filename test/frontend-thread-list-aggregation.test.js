@@ -95,10 +95,11 @@ const HEAD_THREAD = {
   sessionIds: ['sess-old', 'sess-head'],
 };
 
-test('head 行（1 份存档）：渲染「历史 · 1」入口，点击指向 phOpenThreadHistory', async () => {
+test('head 行（1 份存档）：渲染历史入口（图标 + 存档数），点击指向 phOpenThreadHistory', async () => {
   await withThreadCase({ sessionThread: HEAD_THREAD }, ({ list }) => {
     const html = list.renderSessionThreadBadge('programming-helper', { id: 'sess-head' });
-    assert.ok(html.includes('历史 · 1'), `徽标文案含存档数：${html}`);
+    // 可见形态是图标 + 存档数（设计可变）；存档数与用途写进可访问性名称（稳定契约）
+    assert.ok(html.includes('查看 1 份精简前的历史记录'), `可访问性名称含存档数：${html}`);
     assert.ok(html.includes('data-action="sessions.threadHistory" data-agent-id="programming-helper" data-thread-id="wt-1"'), '点击经线程身份打开历史面板');
   });
 });
@@ -107,7 +108,7 @@ test('多代线程：存档数跟随链成员数（不含 head）', async () => 
   const thread = { ...HEAD_THREAD, sessionIds: ['s1', 's2', 's3', 'sess-head'] };
   await withThreadCase({ sessionThread: thread }, ({ list }) => {
     const html = list.renderSessionThreadBadge('programming-helper', { id: 'sess-head' });
-    assert.ok(html.includes('历史 · 3'), `三份存档：${html}`);
+    assert.ok(html.includes('查看 3 份精简前的历史记录'), `三份存档：${html}`);
   });
 });
 
@@ -135,7 +136,7 @@ test('单代线程 / 无线程会话 / 数据未加载：无徽标（混合期�
 test('英文语言：徽标文案切换', async () => {
   await withThreadCase({ sessionThread: HEAD_THREAD, language: 'en' }, ({ list }) => {
     const html = list.renderSessionThreadBadge('programming-helper', { id: 'sess-head' });
-    assert.ok(html.includes('History · 1'), `English label: ${html}`);
+    assert.ok(html.includes('View 1 pre-trim archives'), `English label: ${html}`);
   });
 });
 

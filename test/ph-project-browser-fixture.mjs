@@ -237,7 +237,10 @@ export async function startPhProjectFixture(port = 0) {
     // property」，把 app-core 整段求值打断——它后面所有桥键（含 createP2Bootstrap*
     // 六个宿主工厂）连锁缺席。真实 fixture 的 agentId 固定 programming-helper，
     // app-core 的实现（source==='prebuilt' && id 在 PH_STYLE 集合内）直接成立。
-    function t(key) { return key; }
+    // 夹具不装 i18n 模块：首页对话卡会显示的几条键补上正式中文文案
+    // （与 public/src/i18n.js 的 zh 表一致），其余键原样返回。
+    const ZH_TEXT = { workspace_open_chat: '进入对话', workspace_sort_created: '创建时间', workspace_sort_updated: '更新时间', workspace_main_conversations: '我的对话', workspace_archived_conversations: '已归档' };
+    function t(key) { return ZH_TEXT[key] || key; }
     function sortPhSessionsByMode(list) { return list.slice().sort(function (a, b) { return a.updatedAt < b.updatedAt ? 1 : -1; }); }
     function renderSessionTokenBar() { return ''; }
     function renderSessionResumeBadge() { return ''; }
@@ -289,9 +292,12 @@ export async function startPhProjectFixture(port = 0) {
         workspace_state: { openDirectory: ${JSON.stringify(cwd)}, phProjects: [{ openDirectory: ${JSON.stringify(cwd)} }, { openDirectory: ${JSON.stringify(plainDir)} }] },
         workspace_sessions: { sessions: [], sessionProjectId: '', sessionTotal: 0, mainTotal: 0, archivedTotal: 0 },
       }];
-      // 真实外壳只保留对话框骨架等交互 DOM；主区域换成 fixture 的会话列表容器
+      // 真实外壳只保留对话框骨架等交互 DOM；主区域换成 fixture 的会话列表容器。
+      // 容器带真实的 .workspace-surface：生产首页由 app-ui 的 renderWorkspaceSurface
+      // 渲染进这个类（内边距、块间距、最大宽度都由它决定），这里保持一致，截图里的
+      // 纵向节奏才是正式页面的。
       const main = document.querySelector('.main-content');
-      if (main) main.innerHTML = '<div style="width:100%;min-width:0;max-width:900px;margin:0 auto;padding:16px" id="fixture-inner"></div>';
+      if (main) main.innerHTML = '<div class="workspace-surface" style="max-width:900px" id="fixture-inner"></div>';
       Promise.all([
         ensurePhProjectEntitiesLoaded(),
         phLoadProjectSessions({ projectDir: ${JSON.stringify(cwd)} }),

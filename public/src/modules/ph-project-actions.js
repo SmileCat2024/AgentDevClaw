@@ -267,6 +267,7 @@ function beginPhNavigation(agentId) {
 function resetPhNavigationControls() {
   document.querySelectorAll('.ph-project-dropdown.open').forEach((item) => item.classList.remove('open'));
   _phCloseDirectorySubmenus();
+  _phCloseRowMenu();
   phSessionMoveReset();
   phSessionUi.phSearchQuery = '';
   if (phSessionUi._phSearchTimer) { clearTimeout(phSessionUi._phSearchTimer); phSessionUi._phSearchTimer = null; }
@@ -312,6 +313,7 @@ export const phSwitchProject = async (projectId, sidebarDirectory = '') => {
   // Close immediately, including when resolving a target requires a read.
   document.querySelectorAll('.ph-project-dropdown.open').forEach((item) => item.classList.remove('open'));
   _phCloseDirectorySubmenus();
+  _phCloseRowMenu();
 
   if (String(projectId || '').startsWith('prj_')) {
     if (!phProjectEntities.loaded) await ensurePhProjectEntitiesLoaded();
@@ -576,8 +578,10 @@ export const phToggleProjectDropdown = (event) => {
   _phSyncDropdownAria();
 };
 
-// Close dropdown on outside click（多下拉：任一 open 且不含点击目标即收起）
+// Close dropdown on outside click（多下拉：任一 open 且不含点击目标即收起）。
+// 项目行的「…」菜单挂在页面级浮层，点它算「菜单外」，所以先排除菜单与其按钮。
 document.addEventListener('click', (e) => {
+  if (!e.target.closest('#ph-wb-row-menu') && !e.target.closest('[data-wb-more]')) _phCloseRowMenu();
   let changed = false;
   document.querySelectorAll('.ph-project-dropdown.open').forEach((dropdown) => {
     if (!dropdown.contains(e.target)) {
@@ -615,6 +619,7 @@ function _phCloseDirectorySubmenus() {
     menu.style.removeProperty('width');
     menu.style.removeProperty('max-width');
     menu.style.removeProperty('max-height');
+    menu.style.removeProperty('height');
     menu.style.removeProperty('border-radius');
     const dirId = menu.getAttribute('data-subprojects-for') || '';
     const safeId = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(dirId) : dirId;
@@ -646,25 +651,34 @@ const phOpenDirectorySubmenu = (group) => {
   document.querySelectorAll('.ph-dir-subprojects.open').forEach((item) => {
     if (item !== sub) item.classList.remove('open');
   });
-  const rect = group.getBoundingClientRect();
   const menuRect = hostMenu.getBoundingClientRect();
-  const desktop = window.matchMedia('(min-width: 641px)').matches;
-  sub.dataset.floating = 'true';
-  if (sub.parentElement !== document.body) document.body.appendChild(sub);
-  sub.style.position = 'fixed';
-  const panelWidth = desktop
-    ? Math.min(280, window.innerWidth - menuRect.right - 12)
-    : Math.min(280, window.innerWidth - 24);
-  sub.style.width = panelWidth + 'px';
-  sub.style.maxWidth = (window.innerWidth - 24) + 'px';
-  sub.style.maxHeight = Math.min(420, window.innerHeight - 24) + 'px';
-  // 桌面：面板与宿主菜单右缘无缝衔接（右贴）；窄屏：挂在菜单正下方、
-  // 左对齐——不覆盖菜单行（悬停回菜单收起面板的交互依赖菜单可命中）。
-  sub.style.left = (desktop
-    ? Math.min(menuRect.right - 1, Math.max(8, window.innerWidth - panelWidth - 8))
-    : Math.max(8, menuRect.x)) + 'px';
-  sub.style.top = Math.max(12, Math.min(desktop ? rect.top : (menuRect.bottom + 4), window.innerHeight - Math.min(sub.offsetHeight || 420, window.innerHeight - 24))) + 'px';
-  sub.style.borderRadius = desktop ? '0 8px 8px 0' : '8px';
+  // 贴右侧需要真的放得下一个可读的子面板，所以按「菜单右边还剩多少」判断，
+  // 不按视口宽度：内容区被侧栏 / 右栏挤窄时菜单本身已经占满，视口再宽也没地方
+  // （按视口判断会把子面板挤成只剩图标的一条）。放不下就在这个目录行正下方
+  // 就地展开——悬停展开时指针从目录行直接走进它的项目列表，不经过别的目录行。
+  const sideRoom = window.innerWidth - menuRect.right - 12;
+  const side = sideRoom >= 180;
+  sub.setAttribute('data-mode', side ? 'side' : 'inline');
+  if (side) {
+    sub.dataset.floating = 'true';
+    if (sub.parentElement !== document.body) document.body.appendChild(sub);
+    sub.style.position = 'fixed';
+    // 面板宽度与原型一致（紧凑的单行项目列表）；视口放不下时收窄
+    const panelWidth = Math.min(208, sideRoom);
+    sub.style.width = panelWidth + 'px';
+    sub.style.maxWidth = (window.innerWidth - 24) + 'px';
+    // 与宿主菜单等高：第二列的形态，悬停不同目录行时面板不上下跳；项目多时在列内滚动
+    sub.style.height = menuRect.height + 'px';
+    // 面板与宿主菜单右缘无缝衔接（右贴），不越过视口
+    sub.style.left = Math.min(menuRect.right - 1, Math.max(8, window.innerWidth - panelWidth - 8)) + 'px';
+    sub.style.top = menuRect.top + 'px';
+    sub.style.borderRadius = '0 13px 13px 0';
+  } else {
+    // 就地展开：挂进目录行所在的组、紧贴行下方，随行列表一起滚动；
+    // 清掉上一次作为浮层留下的内联定位，形态交给样式表
+    if (sub.parentElement !== group) group.appendChild(sub);
+    ['position', 'left', 'top', 'width', 'max-width', 'max-height', 'height', 'border-radius'].forEach((prop) => sub.style.removeProperty(prop));
+  }
   sub.classList.add('open');
   dirItem?.setAttribute('aria-expanded', 'true');
 }
@@ -700,7 +714,8 @@ document.addEventListener('focusin', (e) => {
   // data-subprojects-for 解析，找不到时安全返回。
   const group = e.target?.closest?.('.ph-dir-nav-group');
   if (group) phOpenDirectorySubmenu(group);
-});document.addEventListener('pointerout', (e) => {
+});
+document.addEventListener('pointerout', (e) => {
   if (e.target?.closest?.('.ph-dir-nav-group, .ph-dir-subprojects')) phScheduleDirectorySubmenuClose();
 });
 
@@ -709,7 +724,7 @@ document.addEventListener('click', (e) => {
   _phCloseDirectorySubmenus();
 });
 
-window.addEventListener('resize', () => _phCloseDirectorySubmenus());
+window.addEventListener('resize', () => { _phCloseDirectorySubmenus(); _phCloseRowMenu(); });
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -717,8 +732,163 @@ document.addEventListener('keydown', (e) => {
   e.stopPropagation();
   e.preventDefault();
   _phCloseDirectorySubmenus();
-  document.querySelector('.ph-dir-selector > .ph-project-dropdown-trigger')?.focus?.();
+  document.querySelector('.ph-dir-selector > .ph-wb-trigger')?.focus?.();
 }, true);
+
+// ── 项目下拉的行内「…」菜单：就地管理该项目 ─────────────────────────────
+// 菜单挂页面级浮层（fixed，按「…」位置定位：优先贴在面板右侧，放不下翻到
+// 左侧；下方放不下向上收）。项目设置直达设置弹窗；重命名开小弹窗；更改
+// 目录 / 删除打开编辑项目弹窗并直接落到该项目的对应视图（复用那里的全部
+// 逻辑）；归档直接执行并给带「撤销」的提示。默认项目只有项目设置。
+let _phRowMenuAnchor = null;
+function _phCloseRowMenu() {
+  document.getElementById('ph-wb-row-menu')?.remove();
+  if (_phRowMenuAnchor?.isConnected) _phRowMenuAnchor.setAttribute('aria-expanded', 'false');
+  _phRowMenuAnchor = null;
+}
+function _phOpenRowMenu(btn) {
+  _phCloseRowMenu();
+  const projectId = btn.getAttribute('data-project-id') || '';
+  const dirPath = btn.getAttribute('data-dir-path') || '';
+  const name = btn.getAttribute('data-project-name') || '';
+  const isZh = getCurrentLanguage() === 'zh';
+  const item = (act, label, icon, danger) => '<button type="button" class="ph-wb-menu-item' + (danger ? ' is-danger' : '') + '" role="menuitem" data-wb="' + act + '"'
+    + (projectId ? ' data-id="' + escapeHtml(projectId) + '"' : '') + (dirPath ? ' data-dir="' + escapeHtml(dirPath) + '"' : '') + '>'
+    + icon + '<span>' + label + '</span></button>';
+  const sep = '<div class="ph-wb-menu-sep" role="separator"></div>';
+  const items = projectId
+    ? [item('config', isZh ? '项目设置' : 'Project settings', _PH_PJ_ICON.gear),
+      item('rename', isZh ? '重命名' : 'Rename', _PH_PJ_ICON.pencil),
+      item('move', isZh ? '更改目录…' : 'Change directory…', _PH_PJ_ICON.folderMove),
+      sep,
+      item('archive', isZh ? '归档' : 'Archive', _PH_PJ_ICON.archive),
+      item('delete', isZh ? '删除…' : 'Delete…', _PH_PJ_ICON.trash, true)]
+    : [item('config', isZh ? '项目设置' : 'Project settings', _PH_PJ_ICON.gear)];
+  const menu = document.createElement('div');
+  menu.id = 'ph-wb-row-menu';
+  menu.className = 'ph-wb-row-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', (isZh ? '更多操作：' : 'More actions: ') + name);
+  menu.innerHTML = items.join('');
+  document.body.appendChild(menu);
+  btn.setAttribute('aria-expanded', 'true');
+  _phRowMenuAnchor = btn;
+  const rect = btn.getBoundingClientRect();
+  const panel = btn.closest('.ph-project-dropdown-menu')?.getBoundingClientRect() || rect;
+  const width = menu.offsetWidth;
+  const height = menu.offsetHeight;
+  let left = panel.right + 6;
+  if (left + width > window.innerWidth - 8) left = panel.left - 6 - width;
+  left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+  let top = rect.top - 6;
+  if (top + height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - height);
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+  menu.querySelector('button')?.focus({ preventScroll: true });
+}
+// 「…」与菜单项都在捕获阶段处理：点击目标对下拉而言是「菜单外」，先于
+// 冒泡阶段的外点收起处理，菜单项的动作才不会被外点逻辑打断。
+document.addEventListener('click', (e) => {
+  const more = e.target.closest('[data-wb-more]');
+  if (more) {
+    e.stopPropagation();
+    if (more.getAttribute('aria-expanded') === 'true') { _phCloseRowMenu(); more.focus({ preventScroll: true }); }
+    else _phOpenRowMenu(more);
+    return;
+  }
+  const item = e.target.closest('#ph-wb-row-menu [data-wb]');
+  if (!item) return;
+  e.stopPropagation();
+  const act = item.getAttribute('data-wb');
+  const projectId = item.getAttribute('data-id') || '';
+  const dirPath = item.getAttribute('data-dir') || '';
+  _phCloseRowMenu();
+  document.querySelectorAll('.ph-project-dropdown.open').forEach((el) => el.classList.remove('open'));
+  _phSyncDropdownAria();
+  _phCloseDirectorySubmenus();
+  if (act === 'config') { if (projectId) phOpenProjectConfig(projectId); else if (dirPath) phOpenDirConfig(dirPath); return; }
+  if (!projectId) return;
+  if (act === 'rename') { _phOpenRenameProjectDialog(projectId); return; }
+  if (act === 'move') { phOpenManageProjectsDialog({ focus: { scene: 'move', projectId } }); return; }
+  if (act === 'delete') { phOpenManageProjectsDialog({ focus: { scene: 'delete', projectId } }); return; }
+  if (act === 'archive') phProjectSetArchived(projectId, true);
+}, true);
+// Escape：先退行菜单并把焦点还给它所属的「…」，再轮到下拉 / 子菜单
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !_phRowMenuAnchor) return;
+  e.stopPropagation();
+  e.preventDefault();
+  const anchor = _phRowMenuAnchor;
+  _phCloseRowMenu();
+  anchor?.focus?.({ preventScroll: true });
+}, true);
+// 菜单是固定定位的浮层，锚点（「…」）一动就对不上：任何滚动都收起
+document.addEventListener('scroll', () => _phCloseRowMenu(), true);
+
+// 重命名小弹窗（行菜单入口；编辑项目弹窗里的行内重命名走同一套请求）
+function _phOpenRenameProjectDialog(projectId) {
+  const currentAgent = window.getCurrentAgentRecord();
+  const project = (phProjectEntities.projects || []).find((p) => p.id === projectId);
+  if (!currentAgent || !project) return;
+  const isZh = getCurrentLanguage() === 'zh';
+  const dirPath = String(project.openDirectory || '');
+  const dirId = dirPath ? phDirIdOf(dirPath) : '';
+  const host = _phPjHost('ph-rename-project-host');
+  const overlay = document.createElement('div');
+  overlay.className = 'feature-detail-overlay';
+  host.appendChild(overlay);
+  const previousFocus = document.activeElement;
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKeydown);
+    if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+  };
+  const save = async () => {
+    const input = overlay.querySelector('#ph-rename-input');
+    const submit = overlay.querySelector('#ph-rename-submit');
+    const errorBox = overlay.querySelector('#ph-rename-error');
+    const name = String(input?.value || '').trim();
+    if (!name || name === project.name) { close(); return; }
+    if ((phProjectEntities.projects || []).some((p) => p.id !== projectId && p.name === name && p.openDirectory && phDirIdOf(p.openDirectory) === dirId)) {
+      errorBox.textContent = isZh ? '当前目录已有同名项目' : 'A project with this name already exists in this directory';
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const renamed = await phProjectRename(projectId, name);
+      close();
+      _phPjToast((isZh ? '已重命名为「' : 'Renamed to "') + renamed.name + (isZh ? '」' : '"'), { id: 'rename' });
+    } catch (error) {
+      submit.disabled = false;
+      errorBox.textContent = (isZh ? '重命名失败：' : 'Could not rename: ') + String(error?.message || error);
+    }
+  };
+  overlay.innerHTML = '<div class="feature-detail-window ph-pj-window ph-rename-window" role="dialog" aria-modal="true" aria-labelledby="ph-rename-title">'
+    + '<div class="feature-detail-head"><div class="feature-detail-head-left"><div>'
+    + '<div class="feature-detail-title" id="ph-rename-title">' + (isZh ? '重命名项目' : 'Rename project') + '</div>'
+    + (dirPath ? _phPjDirlineHtml(dirPath) : '') + '</div></div>'
+    + '<button type="button" class="feature-detail-close" data-rn="close" aria-label="' + (isZh ? '关闭' : 'Close') + '">' + _PH_PJ_ICON.close + '</button></div>'
+    + '<div class="settings-section"><div class="settings-field"><label for="ph-rename-input">' + (isZh ? '项目名称' : 'Project name') + '</label>'
+    + '<input type="text" id="ph-rename-input" class="settings-input" value="' + escapeHtml(project.name) + '" autocomplete="off" maxlength="90"></div>'
+    + '<div id="ph-rename-error" class="ph-pj-slot ph-pj-hint ph-pj-error" role="alert"></div></div>'
+    + '<div class="settings-actions ph-pj-actions"><button type="button" class="settings-btn settings-btn-secondary" data-rn="cancel">' + (isZh ? '取消' : 'Cancel') + '</button>'
+    + '<button type="button" class="settings-btn settings-btn-primary" id="ph-rename-submit" data-rn="save">' + (isZh ? '保存' : 'Save') + '</button></div>'
+    + '</div>';
+  overlay.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-rn]');
+    if (!btn) return;
+    if (btn.getAttribute('data-rn') === 'save') save();
+    else close();
+  });
+  const onKeydown = (event) => {
+    if (event.key === 'Escape') { event.preventDefault(); close(); return; }
+    if (event.key === 'Enter' && event.target?.id === 'ph-rename-input') { event.preventDefault(); save(); }
+  };
+  document.addEventListener('keydown', onKeydown);
+  const input = overlay.querySelector('#ph-rename-input');
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
 
 // Open-in-folder 按钮经事件委托接线（目录在 data-open-dir 属性上）。
 // 必须用捕获阶段：按钮嵌在下拉项内部，下拉项的内联 onclick 负责切换项目，
@@ -1076,12 +1246,74 @@ export const phSetProcessMode = async (processMode) => {
   }
 };
 
+// ── 项目归档 / 重命名（行菜单与编辑项目弹窗共用）────────────────────────
+// 请求 → 刷新实体缓存 → 视图收口 → 提示。调用方只管自己的界面刷新（onDone），
+// 不各写一套请求。
+function _phPjToast(title, extra) {
+  if (!ClawToast?.show) return;
+  ClawToast.show({ id: 'ph-project-' + (extra?.id || Date.now()), title, status: 'success', autoDismiss: 3000, ...(extra || {}) });
+}
+function _phPjToastError(title) {
+  if (!ClawToast?.show) return;
+  ClawToast.show({ id: 'ph-project-error', title, status: 'error' });
+}
+
+export async function phProjectSetArchived(projectId, archived, { onDone } = {}) {
+  const currentAgent = window.getCurrentAgentRecord();
+  const isZh = getCurrentLanguage() === 'zh';
+  const project = (phProjectEntities.projects || []).find((p) => p.id === projectId);
+  if (!currentAgent || !project) return false;
+  // 浏览目标是否会被作废，要在刷新实体缓存之前判断
+  const target = getPhBrowsingTarget(currentAgent);
+  const browsingInvalidated = Boolean(archived) && target?.type === 'project' && String(target.id || '') === projectId;
+  try {
+    await _phPjJson('/protoclaw/ph_project/project_archive', { agentId: currentAgent.id, projectId, archived });
+    await ensurePhProjectEntitiesLoaded(true);
+    onDone?.();
+    if (archived) {
+      // 撤销后这条提示就没有可撤销的事了，立即收掉
+      _phPjToast((isZh ? '已归档「' : 'Archived "') + project.name + (isZh ? '」' : '"'), {
+        id: 'archive',
+        autoDismiss: 6000,
+        action: {
+          label: isZh ? '撤销' : 'Undo',
+          onClick: () => {
+            ClawToast.dismiss('ph-project-archive');
+            phProjectSetArchived(projectId, false, { onDone });
+          },
+        },
+      });
+    } else {
+      _phPjToast((isZh ? '已恢复「' : 'Restored "') + project.name + (isZh ? '」' : '"'), { id: 'restore' });
+    }
+    await _phManageRefreshViews(projectId, { browsingInvalidated });
+    return true;
+  } catch (error) {
+    _phPjToastError((archived ? (isZh ? '归档失败：' : 'Archive failed: ') : (isZh ? '恢复失败：' : 'Restore failed: ')) + String(error?.message || error));
+    return false;
+  }
+}
+
+export async function phProjectRename(projectId, name) {
+  const currentAgent = window.getCurrentAgentRecord();
+  const project = (phProjectEntities.projects || []).find((p) => p.id === projectId);
+  if (!currentAgent || !project) throw new Error(getCurrentLanguage() === 'zh' ? '项目不存在' : 'Project not found');
+  const payload = await _phPjJson('/protoclaw/ph_project/project_rename', { agentId: currentAgent.id, projectId, name });
+  project.name = payload.project.name;
+  project.updatedAt = payload.project.updatedAt;
+  await ensurePhProjectEntitiesLoaded(true);
+  await _phManageRefreshViews(projectId);
+  return project;
+}
+
 // ── 编辑项目（ticket 046：重命名 / 更改目录 / 项目配置 / 归档 / 删除）──────
 // 只列当前目录下的项目（项目不跨目录）。归档可恢复，直接执行并给带「撤销」
 // 的提示；删除默认只删项目，对话移到「默认项目」（目录会话），勾选后才连
 // 对话一起删并要输入名称确认。二级视图（删除 / 更改目录）在同一弹窗内切换，
 // 正文区高度沿用列表场景量得的值，弹窗不随视图切换跳变。
-export const phOpenManageProjectsDialog = async () => {
+// options.focus：从下拉的行菜单直接打开时，落到某个项目的二级视图；
+// options.showArchived：打开时展开已归档分组。
+export const phOpenManageProjectsDialog = async (options = {}) => {
   const currentAgent = window.getCurrentAgentRecord();
   if (!currentAgent || !window.isPhStyleWorkspaceAgent(currentAgent)) return;
   const isZh = getCurrentLanguage() === 'zh';
@@ -1103,6 +1335,10 @@ export const phOpenManageProjectsDialog = async () => {
     error: '',          // 二级视图里的失败提示
     preview: null,      // 删除影响预览（服务端；决定托管目录选项是否出现）
   };
+  const focus = options.focus && (options.focus.scene === 'move' || options.focus.scene === 'delete') && options.focus.projectId
+    ? options.focus : null;
+  if (focus) { state.scene = focus.scene; state.focusId = focus.projectId; }
+  if (options.showArchived) { state.showArchived = true; state.scrollToEnd = true; }
 
   const host = _phPjHost('ph-manage-projects-host');
   const overlay = document.createElement('div');
@@ -1141,14 +1377,8 @@ export const phOpenManageProjectsDialog = async () => {
   const countText = (n) => (isZh ? n + ' 个对话' : n + (n === 1 ? ' conversation' : ' conversations'));
   const sessionText = (p) => (p.sessionCount == null ? '' : p.sessionCount > 0 ? countText(p.sessionCount) : (isZh ? '还没有对话' : 'No conversations yet'));
 
-  const toast = (title, extra) => {
-    if (!ClawToast?.show) return;
-    ClawToast.show({ id: 'ph-project-' + (extra?.id || Date.now()), title, status: 'success', autoDismiss: 3000, ...(extra || {}) });
-  };
-  const toastError = (title) => {
-    if (!ClawToast?.show) return;
-    ClawToast.show({ id: 'ph-project-error', title, status: 'error' });
-  };
+  const toast = _phPjToast;
+  const toastError = _phPjToastError;
 
   // ── 模板 ──────────────────────────────────────────────────────────
   const rowHtml = (p) => {
@@ -1504,14 +1734,10 @@ export const phOpenManageProjectsDialog = async () => {
       if (!name || name === project.name) { state.menuFor = ''; render(); return; }
       btn.disabled = true;
       try {
-        const payload = await _phPjJson('/protoclaw/ph_project/project_rename', { agentId: currentAgent.id, projectId: id, name });
-        project.name = payload.project.name;
-        project.updatedAt = payload.project.updatedAt;
-        await ensurePhProjectEntitiesLoaded(true);
+        const renamed = await phProjectRename(id, name);
         state.menuFor = '';
         render();
-        toast((isZh ? '已重命名为「' : 'Renamed to "') + project.name + (isZh ? '」' : '"'), { id: 'rename' });
-        await _phManageRefreshViews(id);
+        toast((isZh ? '已重命名为「' : 'Renamed to "') + renamed.name + (isZh ? '」' : '"'), { id: 'rename' });
       } catch (error) {
         toastError((isZh ? '重命名失败：' : 'Rename failed: ') + String(error?.message || error));
         render();
@@ -1541,35 +1767,12 @@ export const phOpenManageProjectsDialog = async () => {
       return;
     }
     if (action === 'menu-archive' || action === 'menu-restore') {
-      const archiving = action === 'menu-archive';
-      // 浏览目标是否会被作废，要在刷新实体缓存之前判断
-      const browsingInvalidated = archiving && currentProjectId() === id;
-      try {
-        await _phPjJson('/protoclaw/ph_project/project_archive', { agentId: currentAgent.id, projectId: id, archived: archiving });
-        await ensurePhProjectEntitiesLoaded(true);
-        state.menuFor = '';
-        render();
-        if (archiving) {
-          toast((isZh ? '已归档「' : 'Archived "') + project.name + (isZh ? '」' : '"'), {
-            id: 'archive',
-            autoDismiss: 6000,
-            action: {
-              label: isZh ? '撤销' : 'Undo',
-              onClick: () => {
-                // 撤销后这条提示就没有可撤销的事了，立即收掉
-                ClawToast.dismiss('ph-project-archive');
-                handleAction('menu-restore', id, btn);
-              },
-            },
-          });
-        } else {
-          toast((isZh ? '已恢复「' : 'Restored "') + project.name + (isZh ? '」' : '"'), { id: 'restore' });
-        }
-        await _phManageRefreshViews(id, { browsingInvalidated });
-      } catch (error) {
-        toastError((archiving ? (isZh ? '归档失败：' : 'Archive failed: ') : (isZh ? '恢复失败：' : 'Restore failed: ')) + String(error?.message || error));
-        render();
-      }
+      state.menuFor = '';
+      render();
+      await phProjectSetArchived(id, action === 'menu-archive', {
+        // 「撤销」走同一个共用函数；弹窗还开着就按新数据重画列表
+        onDone: () => { if (overlay.isConnected) render(); },
+      });
       return;
     }
     if (action === 'menu-delete') {
@@ -1630,6 +1833,8 @@ export const phOpenManageProjectsDialog = async () => {
   document.addEventListener('click', onDocumentClick);
   window.addEventListener('resize', onResize);
   render();
+  // 从下拉的行菜单直接落到删除视图：影响预览要在这里拉一次
+  if (state.scene === 'delete' && state.focusId) loadPreview(state.focusId);
   // 每次打开都强制刷新项目列表：对话数随新建 / 删除对话变化，别处也可能增删了
   // 项目，不刷新的话重新打开看到的还是旧数据。仍停在列表、没打开菜单时按新数据
   // 重量一次高度（行数可能变了）。

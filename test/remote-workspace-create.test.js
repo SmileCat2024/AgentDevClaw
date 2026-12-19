@@ -521,7 +521,7 @@ describe('remoteOnly new-chat render gating (R2-03)', () => {
       assert.ok(
         capabilityCalls.some((c) => c.identity === 'programming-helper' && c.action === 'workspaceCreate'),
       );
-      assert.ok(html.includes('ph-model-switch'), 'local model switch keeps rendering');
+      assert.ok(html.includes('ph-model-selector'), 'local model switch keeps rendering');
     });
   });
 

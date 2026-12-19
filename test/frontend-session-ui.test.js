@@ -6,7 +6,7 @@
  *   - getWorkspaceSessions / getWorkspaceSessionById (session lookup)
  *   - sortPhSessionsByMode (TODO-priority + date sorting)
  *   - getSessionContextLength / getSessionCompressRatio (config fallback)
- *   - renderSessionArchivedBadge / renderSessionTodoBadge / renderSessionResumeBadge (badges)
+ *   - renderSessionArchivedBadge / renderSessionResumeBadge (badges)
  *   - renderSessionTitleAiButton (AI button HTML)
  *   - renderSessionTokenBar (token usage bar)
  *
@@ -289,30 +289,6 @@ describe('session-ui: renderSessionArchivedBadge', () => {
     await withSessionUi({ language: 'en' }, (ui) => {
       const result = ui.renderSessionArchivedBadge({ archived: true });
       assert.ok(result.includes('Archived'));
-    });
-  });
-});
-
-// ── renderSessionTodoBadge ──────────────────────────────────
-
-describe('session-ui: renderSessionTodoBadge', () => {
-  it('todo true (zh) → badge HTML', async () => {
-    await withSessionUi({}, (ui) => {
-      const result = ui.renderSessionTodoBadge({ todo: true });
-      assert.ok(result.includes('workspace-history-todo'));
-      assert.ok(result.includes('待办'));
-    });
-  });
-
-  it('todo false → empty string', async () => {
-    await withSessionUi({}, (ui) => {
-      assert.equal(ui.renderSessionTodoBadge({ todo: false }), '');
-    });
-  });
-
-  it('null → empty string', async () => {
-    await withSessionUi({}, (ui) => {
-      assert.equal(ui.renderSessionTodoBadge(null), '');
     });
   });
 });

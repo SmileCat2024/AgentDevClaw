@@ -380,8 +380,8 @@ test('会话列表：TODO 置顶与排序模式、线程分区、转义与条目
     // TODO 置顶，其余按 updatedAt 倒序；历史代成员不进入任何分区
     assert.deepEqual(idsIn(mainPanel), ['sess-todo', 'sess-active', 'sess-remote']);
     assert.deepEqual(idsIn(archivedPanel), ['sess-archived']);
-    // 线程 head 行渲染「历史 · 1」入口（archiveCount = sessionIds - 1）
-    assert.match(mainPanel, /历史 · 1/);
+    // 线程 head 行渲染历史入口（图标 + 存档数，archiveCount = sessionIds - 1）
+    assert.match(mainPanel, /data-action="sessions.threadHistory"[^>]*aria-label="查看 1 份精简前的历史记录"/);
     // 远程会话条目：操作身份用宿主命名空间 id，且不可拖拽（引用寻址不到远程数据）
     const remoteTag = mainPanel.match(/<div class="feature-project-session-item[^>]*data-ctx-id="sess-remote"[^>]*>/)?.[0] || '';
     assert.match(remoteTag, /data-ctx-ns="remote:lab-b:programming-helper"/);

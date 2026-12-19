@@ -96,12 +96,6 @@ function renderSessionArchivedBadge(session) {
   return '<span class="workspace-history-archived">' + escapeHtml(isZh ? '已归档' : 'Archived') + '</span>';
 }
 
-function renderSessionTodoBadge(session) {
-  if (!session || session.todo !== true) return '';
-  let isZh = getCurrentLanguage() === 'zh';
-  return '<span class="workspace-history-todo">' + escapeHtml(isZh ? '待办' : 'TODO') + '</span>';
-}
-
 function renderSessionTitleAiButton(session) {
   let isZh = getCurrentLanguage() === 'zh';
   // onmousedown 保留内联（mousedown 不在 action-dispatcher 默认绑定，bindEventType
@@ -691,7 +685,6 @@ export {
   isCompactedResumeSession,
   renderSessionResumeBadge,
   renderSessionArchivedBadge,
-  renderSessionTodoBadge,
   renderSessionTitleAiButton,
   getSessionContextLength,
   getSessionCompressRatio,
@@ -714,7 +707,7 @@ export {
 // 已注销（消费方改直引即触发）：getWorkspaceSessionById（全部消费方 assembly-actions /
 // ctx-menu-items / fw-config-panel / session-dialogs / trim-page / workspace-actions 均
 // 已具名 import，classic 侧零消费面）、sortPhSessionsByMode / renderSessionResumeBadge /
-// renderSessionArchivedBadge / renderSessionTodoBadge / renderSessionTitleAiButton /
+// renderSessionArchivedBadge / renderSessionTitleAiButton /
 // renderSessionTokenBar / phLoadOpenSessionsCard / handleSessionTitleDoubleClick /
 // _phOpenSessionsCache —— 全部消费方（ESM session-list-render）已 import；这些键只保留
 // 命名导出（_phOpenSessionsCache 另有 live binding 与 setPhOpenSessionsCache 写入口）。

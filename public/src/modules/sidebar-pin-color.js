@@ -11,6 +11,8 @@
  *
  * 颜色持久化复用 ctxTodoSession（显式 todo + color，非 toggle）。乐观
  * 更新不进侧栏渲染签名，应用颜色后需清签名强制立即重渲。
+ *  - 智能编码空间首页对话卡的大头针（sessions.toggleTodo）：同一个待办入口的
+ *    卡片形态，目标状态由按钮 data-todo 给出。
  *
  * ESM 化：P2 W2-6（2026-11-17）
  * 依赖（ESM）：实时语言（i18n-environment-state.js）、sidebarRender
@@ -248,6 +250,23 @@ function onSidebarPinPointerDown(event, pinEl) {
 }
 
 export { SIDEBAR_TODO_COLORS, onSidebarPinPointerDown };
+
+// 智能编码空间首页对话卡标题行的大头针（标为 / 取消待办）：与侧栏 pin 走同一条
+// 服务链路（ctxTodoSession：乐观更新、失败回滚）。目标取所在卡片的 data-ctx-*；
+// 目标状态由按钮的 data-todo 显式给出，不在点击时取反——请求在途时连点会读到
+// 过期的界面状态，取反会把两次点击都发成同一个方向。
+window.ClawFW.actions.registerMany({
+  'sessions.toggleTodo': (el) => {
+    const ctxEl = el.closest('[data-ctx-role]');
+    if (!ctxEl) return;
+    const id = ctxEl.dataset.ctxSessionId || ctxEl.dataset.ctxId;
+    if (!ctxEl.dataset.ctxNs || !id) return;
+    ctxTodoSession(
+      { role: ctxEl.dataset.ctxRole, ns: ctxEl.dataset.ctxNs, id, sessionId: id, variant: ctxEl.dataset.ctxVariant || 'default' },
+      { todo: el.dataset.todo !== 'true' },
+    );
+  },
+});
 
 // —— 桥接期兼容面（kernel-state 访问器桥）——
 // 注销条件见文件头：ctx-menu-items / runtime-status 与 sidebar-render 迁移后
