@@ -1231,9 +1231,9 @@ body[data-theme="light"] .markdown-body :not(pre) > code:not(.inline-code-accent
   gap: 20px;
   /* 光晕直接作为容器背景：closest-side 让渐变在容器边缘归零，任何窗口尺寸下都不会被裁出矩形硬边 */
   background: radial-gradient(ellipse closest-side at center,
-    rgba(75, 141, 255, 0.14) 0%,
-    rgba(75, 141, 255, 0.08) 35%,
-    rgba(60, 100, 200, 0.03) 65%,
+    rgba(75, 141, 255, 0.03) 0%,
+    rgba(75, 141, 255, 0.018) 35%,
+    rgba(60, 100, 200, 0.006) 65%,
     transparent 100%);
   animation: empty-welcome-in 0.45s cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
@@ -1250,29 +1250,32 @@ body[data-theme="light"] .markdown-body :not(pre) > code:not(.inline-code-accent
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-/* Decorative gradient line + blur bar under title */
+/* Decorative hairline under title: a soft, restrained gradient with a faint center bloom */
 .empty-welcome-deco {
-  width: 360px;
+  position: relative;
+  width: 280px;
   max-width: 100%;
-  height: 1.5px;
-  border-radius: 0.75px;
+  height: 1px;
+  border-radius: 0.5px;
   background: linear-gradient(90deg,
     transparent 0%,
-    rgba(75, 141, 255, 0.2) 25%,
-    rgba(120, 170, 255, 0.55) 50%,
-    rgba(75, 141, 255, 0.2) 75%,
+    rgba(150, 185, 255, 0.14) 22%,
+    rgba(200, 218, 255, 0.42) 50%,
+    rgba(150, 185, 255, 0.14) 78%,
     transparent 100%);
 }
 .empty-welcome-deco::before {
   content: '';
   position: absolute;
+  top: 50%;
   left: 50%;
-  width: 140px;
-  height: 8px;
+  width: 80px;
+  height: 2px;
   transform: translate(-50%, -50%);
-  background: rgba(75, 141, 255, 0.1);
-  filter: blur(14px);
-  border-radius: 4px;
+  background: rgba(140, 180, 255, 0.12);
+  filter: blur(6px);
+  border-radius: 1px;
+  pointer-events: none;
 }
 .empty-welcome-hint {
   font-size: 1.05rem;
@@ -10144,8 +10147,10 @@ button.ph-wb-trigger {
   user-select: none;
   transition: background 0.15s;
 }
+/* 展开态用 .open 类表达，不用 [aria-expanded]：属性选择器让每次 aria 同步
+   都触发大列表的样式重算（下拉打开延迟的主因，实测约 15ms / 900 张卡） */
 .ph-wb-trigger:hover,
-.ph-wb-trigger[aria-expanded="true"] { background: var(--wb-over); }
+.ph-project-dropdown.open > .ph-wb-trigger { background: var(--wb-over); }
 .ph-model-selector > .ph-wb-trigger { font-weight: 500; font-size: 13px; }
 /* 面包屑分隔：目录 › 项目 */
 .ph-wb-sep {
@@ -10353,9 +10358,9 @@ button.ph-wb-row-main:hover { background: transparent; }
   transition: opacity 0.12s, background 0.12s, color 0.12s;
 }
 .ph-wb-more:hover,
-.ph-wb-more[aria-expanded="true"] { background: var(--wb-over); color: var(--text-primary); }
+.ph-wb-more.is-menu-open { background: var(--wb-over); color: var(--text-primary); }
 .ph-wb-row:is(:hover, :focus-within, .is-active) .ph-wb-more,
-.ph-wb-more[aria-expanded="true"],
+.ph-wb-more.is-menu-open,
 .ph-wb-more:focus-visible { opacity: 1; }
 @media (hover: none) {
   .ph-wb-more { opacity: 1; }
@@ -12936,7 +12941,7 @@ body[data-theme="light"] .ph-np-name-combo:focus-within { border-color: #6391ff;
 .ph-ep-row .ph-ep-icon-btn { opacity: 0; }
 .ph-ep-row:hover .ph-ep-icon-btn,
 .ph-ep-row:focus-within .ph-ep-icon-btn,
-.ph-ep-row:has([aria-expanded="true"]) .ph-ep-icon-btn { opacity: 1; }
+.ph-ep-row:has(.ph-ep-icon-btn.is-menu-open) .ph-ep-icon-btn { opacity: 1; }
 /* 行内重命名输入：与会话标题重命名（.session-title-edit-input）同配方 */
 .ph-ep-rename-input {
   flex: 1; min-width: 0; padding: 4px 8px;
