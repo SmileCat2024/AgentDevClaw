@@ -233,15 +233,23 @@ function _titleForBoundSession() {
   try {
     const runtimeId = normalizeAgentIdentity(currentRuntimeAgentId);
     const hostRecord = getCurrentHostAgentRecord();
-    // 绑定会话解析：viewer 绑定优先；接续退役窗口 runtime 态被清时回退
-    // activeConversation（视图身份仍指向线程会话，这是「等待重绑」不是离开）。
-    const fallbackSessionId = normalizeAgentIdentity(window.ClawThreads?.activeConversation?.sessionId);
-    const sessionId = (runtimeId && typeof getRuntimeWorkspaceSessionId === 'function'
-      ? String(getRuntimeWorkspaceSessionId(runtimeId) || '').trim() : '')
-      || (hostRecord && fallbackSessionId && normalizeAgentIdentity(window.ClawThreads?.activeConversation?.agentId) === normalizeAgentIdentity(hostRecord.id)
-        ? fallbackSessionId
-        : '');
-    if (!hostRecord || !sessionId) return '';
+    if (!hostRecord) return '';
+    // 绑定会话解析：viewer 绑定优先；runtime 态被 404 清空（接续退役窗口）时
+    // 由视图身份兜底——readCurrentSessionViewState().identity 是「页面正展示
+    // 哪个会话」的唯一真相，回工作空间首页时 bindWorkspace 把 sessionId 清空。
+    // 最后才回退 ClawThreads.activeConversation（视图身份尚未落到该会话时的
+    // 兼容面）；首页离开时该指向已由 session-view-changed 清除，不会残留。
+    const runtimeSessionId = runtimeId && typeof getRuntimeWorkspaceSessionId === 'function'
+      ? String(getRuntimeWorkspaceSessionId(runtimeId) || '').trim() : '';
+    const identity = typeof readCurrentSessionViewState === 'function'
+      ? readCurrentSessionViewState()?.identity : null;
+    const viewSessionId = normalizeAgentIdentity(identity?.agentId) === normalizeAgentIdentity(hostRecord.id)
+      ? normalizeAgentIdentity(identity?.sessionId) : '';
+    const selected = window.ClawThreads?.activeConversation;
+    const activeSessionId = normalizeAgentIdentity(selected?.agentId) === normalizeAgentIdentity(hostRecord.id)
+      ? normalizeAgentIdentity(selected?.sessionId) : '';
+    const sessionId = runtimeSessionId || viewSessionId || activeSessionId;
+    if (!sessionId) return '';
     const sessions = Array.isArray(hostRecord.workspace_sessions?.sessions)
       ? hostRecord.workspace_sessions.sessions : [];
     const record = sessions.find((s) => normalizeAgentIdentity(s?.id) === sessionId);

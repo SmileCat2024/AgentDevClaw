@@ -211,9 +211,12 @@ export function createWorkspaceSurfaceHost() {
     saveCache: (id, key) => saveCurrentRuntimeToCache(id, key),
     bindWorkspace: (agentId, tab, previousAgentId, previousRuntimeId) => {
       setFocusedAgentId(agentId || null);
-      applySessionViewPatch({ identity: { agentId: agentId || '', sessionId: '' } });
       if (previousRuntimeId) callActivity._recentlyFinishedRuntimes.delete(previousRuntimeId);
+      // runtime 绑定先于视图身份清空：session-view-changed 的订阅方（线程指向
+      // 对账）必须同时看见「无会话身份 + 无 runtime」，否则会把旧 runtime 的
+      // 绑定会话当作仍在展示的对话，残留的 activeConversation 清不干净。
       setCurrentRuntimeAgentId(null);
+      applySessionViewPatch({ identity: { agentId: agentId || '', sessionId: '' } });
       setReadOnlyMode(false);
       setCurrentWorkspaceArtifactDetail(null);
       setCurrentWorkspaceDocsetDetail(null);
@@ -1403,6 +1406,9 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState(),
   if (typeof window.applyRailConfig === 'function') window.applyRailConfig();
   // ── 根据表面类型控制 rail button 可见性 ──
   const inChat = isChatSurfaceActive(agent);
+  // 顶栏标题与主视图同频：主视图渲染是工作空间身份变化的单点时机（进会话 /
+  // 切空间 / 回首页都经过这里），不能只靠侧栏重渲（renderAgentList）带动。
+  if (typeof window.updateCurrentAgentChrome === 'function') window.updateCurrentAgentChrome();
   window.updateThreadHeaderIndicator?.();
   const availablePanelIds = new Set(window.ClawPanels.getAvailable({
     agentId: agent?.id || null,

@@ -374,15 +374,26 @@ export function _currentActiveSession() {
       return { agentId: host.id, sessionId };
     }
     // 接续退役窗口（且仅此窗口）：runtime 态被 /responses 404 清空，但视图
-    // 身份（activeConversation）仍指向线程会话——这不是用户离开，是「等待
-    // 重绑」，线程指向保留。有 runtime 态时绝不回退：绑定缺席 + 条目字段
-    // 缺失不是「等待重绑」，回退残留 activeConversation 会把输入串到与当前
-    // 视图无关的会话（历史事故：main 会话输入串到残留 coder 会话并经
-    // ensureHeadRuntime 唤醒其 head runtime）。
+    // 身份仍指向会话——这不是用户离开，是「等待重绑」，线程指向保留。视图
+    // 身份（SessionView identity）优先；identity 缺席（未初始化 / 夹具）时
+    // 回退 activeConversation 自身。有 runtime 态时绝不回退：绑定缺席 + 条目
+    // 字段缺失不是「等待重绑」，回退残留指向会把输入串到无关会话（历史事故：
+    // main 会话输入串到残留 coder 会话并经 ensureHeadRuntime 唤醒其 head
+    // runtime）。回工作空间首页时 identity 的 sessionId 清空，事件订阅先
+    // 清掉 activeConversation（见 session-view-changed 监听），因此这里不会
+    // 再读到旧会话——顶栏指示器与悬停元数据随首页收敛。
     if (!runtimeId) {
+      const identity = typeof window.readCurrentSessionViewState === 'function'
+        ? (window.readCurrentSessionViewState()?.identity || null)
+        : null;
+      const hostId = String(host.id || '').trim();
+      const identitySession = String(identity?.sessionId || '').trim();
+      if (identitySession && String(identity?.agentId || '').trim() === hostId) {
+        return { agentId: host.id, sessionId: identitySession };
+      }
       const selected = ClawThreads.activeConversation;
       if (selected?.threadId && selected?.sessionId
-        && String(selected.agentId || '').trim() === String(host.id || '').trim()) {
+        && String(selected.agentId || '').trim() === hostId) {
         return { agentId: host.id, sessionId: String(selected.sessionId || '').trim() };
       }
     }
@@ -565,7 +576,14 @@ export function _syncActiveThreadSubscription() {
       : null;
     const hostOwnsThread = !!hostRecord
       && String(hostRecord.id || '') === String(selected.agentId || '');
+    const viewIdentity = typeof window.readCurrentSessionViewState === 'function'
+      ? (window.readCurrentSessionViewState()?.identity || null)
+      : null;
+    const viewSessionMatches = String(viewIdentity?.sessionId || '').trim() !== ''
+      && String(viewIdentity?.agentId || '').trim() === String(selected.agentId || '').trim()
+      && String(viewIdentity?.sessionId || '').trim() === String(selected.sessionId || '').trim();
     if (selectedThread?.agentId === selected.agentId && hostOwnsThread
+      && (viewSessionMatches || !viewIdentity)
       && (!selected.runtimeId || runtimeStateCleared)) {
       // A user navigation has selected this stable thread target but the
       // session runtime has not mounted yet. Do not replace it with whatever
@@ -936,7 +954,17 @@ document.addEventListener('visibilitychange', () => {
 
 // Navigation and Session publication already emit this after the view commit.
 // Do not make the initial selected-thread read wait for a catalog poll.
-window.addEventListener('claw:session-view-changed', () => {
+window.addEventListener('claw:session-view-changed', (event) => {
+  // 回工作空间首页：视图身份的 sessionId 清空即离开对话，全局线程指向在同一
+  // 点收敛（只读浏览由 closeReadOnlySession 自己收）。不能等 refreshThreads
+  // 的周期对账，否则残留的线程指向会让顶栏指示器跟着留在首页。
+  const identity = event?.detail?.identity;
+  if (identity && !String(identity.sessionId || '').trim()
+    && ClawThreads.activeConversation?.readOnly !== true) {
+    ClawThreads.activeConversation = null;
+  }
+  // 视图身份变了，线程指向再对账一次（进对话重建指向 / 对齐 head）。
+  _syncActiveThreadSubscription();
   restoreManualHandoff(readConversationVisit(), {
     fetch: (...args) => fetch(...args),
     changed: () => {

@@ -364,6 +364,9 @@ let _titlePopupShowTimer = null;
  * same pattern as updateChatContextBar.
  */
 export function _collectActiveSessionMeta() {
+  // 会话元数据只属于对话表面：工作空间首页不展示会话信息（顶栏标题回到
+  // 工作空间名），悬停也不应再弹旧对话的元数据。
+  if (!isChatSurfaceActive()) return null;
   let agent = typeof window.getRuntimeAwareAgentRecord === 'function'
     ? window.getRuntimeAwareAgentRecord()
     : (typeof window.getCurrentHostAgentRecord === 'function' ? window.getCurrentHostAgentRecord() : null);
