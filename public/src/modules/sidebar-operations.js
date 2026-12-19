@@ -82,7 +82,10 @@ function buildSidebarDiagnosticPhaseEvent(operation, phase, fields = {}) {
 }
 
 function scheduleSidebarDiagnosticFlush(delayMs = 250) {
-  if (_sidebarDiagnosticFlushTimer !== null || typeof navigator === 'undefined') return;
+  // 宿主窗口不在（页面卸载 / 测试沙箱收尾）时不再排程：残留定时器回调会落到
+  // 已销毁的 window 上抛 ReferenceError，而诊断上报本身不值得报错。
+  if (_sidebarDiagnosticFlushTimer !== null || typeof navigator === 'undefined'
+    || typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
   _sidebarDiagnosticFlushTimer = window.setTimeout(() => {
     _sidebarDiagnosticFlushTimer = null;
     void flushSidebarDiagnosticEvents();
@@ -443,6 +446,37 @@ function getPendingSessionRemovalIds(agentId) {
   )).map((operation) => operation.sourceSessionId));
 }
 
+// 归档 / 删除对话的退场操作类型。操作在提交瞬间入表、回执或失败时
+// finishSidebarOperation 删除，因此「在表内」即「退场在途」。
+// 左栏叶子隐藏、首页列表行隐藏、主视图退场与打开守卫共用此判定，保证
+// 同一操作只有一个可见时点（frontend-rendering-patterns §12h）。
+const CONVERSATION_EXIT_OPERATION_TYPES = new Set([
+  'archive',
+  'archive-close',
+  'delete',
+  'thread-archive',
+  'thread-delete',
+]);
+
+// 该对话是否正被归档 / 删除（退场意图在途）。`runtimeId` 用来覆盖从
+// 侧栏 runtime 叶子发起的操作（sourceRuntimeId 记录的是 runtime 身份）；
+// 普通的「关闭 Agent」（stop）不改变对话归属，不算退场意图。
+function isConversationExitPending(agentId, target = {}) {
+  const owner = String(agentId || '').trim();
+  const sessionId = String(target?.sessionId || '').trim();
+  const threadId = String(target?.threadId || '').trim();
+  const runtimeId = String(target?.runtimeId || '').trim();
+  if (!sessionId && !threadId && !runtimeId) return false;
+  for (const operation of _sidebarOperations.values()) {
+    if (!CONVERSATION_EXIT_OPERATION_TYPES.has(operation.type)) continue;
+    if (owner && operation.agentId && operation.agentId !== owner) continue;
+    if (threadId && operation.threadId === threadId) return true;
+    if (sessionId && operation.sourceSessionId === sessionId) return true;
+    if (runtimeId && operation.sourceRuntimeId === runtimeId) return true;
+  }
+  return false;
+}
+
 // Server snapshots (light snapshot / agent_detail) can lag behind a committed
 // mutation: the create/activate sessionDelta already confirms the commit, but
 // the next refresh payload may still omit the new session. Merging with the
@@ -684,6 +718,8 @@ export {
   releasePendingRuntimeStop,
   isRuntimeStopPending,
   reconcilePendingRuntimeStops,
+  // 对话退场意图（归档 / 删除在途）
+  isConversationExitPending,
   // 会话快照合并与增量应用
   mergeWorkspaceSessionSnapshots,
   applySessionMutationDelta,

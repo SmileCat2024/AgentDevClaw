@@ -196,12 +196,17 @@ function _isZh() {
   return window.currentLanguage === 'zh';
 }
 
+// 已见过的线程 id：线程列表是完整事实，见过的线程从列表消失即删除。新开的
+// 线程在首拉快照尚未包含它之前不在集合里，不会被误判为删除。
+const _seenThreadIds = new Set();
+
 function _rebuildIndexes() {
   const state = ClawThreads;
   state.byId = {};
   state.sessionIndex = {};
   for (const thread of state.threads) {
     if (!thread?.threadId) continue;
+    _seenThreadIds.add(thread.threadId);
     state.byId[thread.threadId] = thread;
     for (const sessionId of thread.sessionIds || []) {
       const key = `${thread.agentId}::${sessionId}`;
@@ -253,6 +258,7 @@ export async function refreshThreads(force = false) {
       // 前往当前会话」常驻，用户必须手点才切到新 head）。对账仅消费本地缓存
       // （activeConversation + byId），无网络开销。
       if (data?.unchanged) {
+        _reconcileDisplayedConversationEnded();
         _reconcileConversationWithThreadHead();
         return;
       }
@@ -263,6 +269,8 @@ export async function refreshThreads(force = false) {
         }
         _rebuildIndexes();
         _syncActiveThreadSubscription();
+        // 权威线程事实驱动的退场先于 head 对账：已结束的对话不再重绑到新 head。
+        _reconcileDisplayedConversationEnded();
         // 新线程事实落地后对账：视图冻结在旧 head 而线程 head 已推进（SSE
         // 事件丢失 / 与 404 清理竞态）时原地重绑。unchanged 短路不经过这里。
         _reconcileConversationWithThreadHead();
@@ -817,6 +825,90 @@ export function _reconcileConversationWithThreadHead() {
   if (!(thread.sessionIds || []).includes(viewedSessionId)) return;
   void _rebindConversationToThreadHead(selected.threadId, viewedSessionId, headSessionId)
     .catch((error) => console.warn('[threads] head reconciliation rebind failed:', error));
+}
+
+// ── 权威事实驱动的对话退场 ────────────────────────────────────────
+
+// 线程事实里的「已结束」原因：归档 / 关闭 / 删除；空串表示仍是可停留的对话。
+// 线程列表是完整事实：见过的线程从列表消失即删除；新开的线程在首拉快照尚未
+// 包含它之前不在 _seenThreadIds 里，不会被误判。
+function _endedThreadReason(thread, threadId) {
+  if (thread) {
+    if (thread.lifeState === 'archived' || thread.archived === true || thread.archivedAt) return 'archived';
+    if (thread.status === 'closed' || thread.lifeState === 'closed') return 'closed';
+    return '';
+  }
+  return ClawThreads.initialLoadDone && _seenThreadIds.has(String(threadId || '')) ? 'deleted' : '';
+}
+
+function _notifyConversationLeft(key, reason) {
+  const show = window.ClawToast?.show;
+  if (typeof show !== 'function') return;
+  const zh = window.currentLanguage === 'zh';
+  const copy = {
+    archived: [zh ? '对话已归档' : 'Conversation archived', zh ? '已返回工作空间首页。' : 'Returned to the workspace home.'],
+    closed: [zh ? '对话已关闭' : 'Conversation closed', zh ? '已返回工作空间首页。' : 'Returned to the workspace home.'],
+    deleted: [zh ? '对话已删除' : 'Conversation deleted', zh ? '已返回工作空间首页。' : 'Returned to the workspace home.'],
+    unarchived: [zh ? '已取消归档' : 'Unarchived', zh ? '可在列表中重新打开该对话。' : 'Open the conversation again from the list.'],
+  }[reason];
+  if (!copy) return;
+  show.call(window.ClawToast, {
+    id: `conversation-ended-${key}-${reason}`,
+    status: reason === 'unarchived' ? 'success' : 'warning',
+    title: copy[0],
+    description: copy[1],
+  });
+}
+
+function _exitEndedConversation(agentId, threadId, reason) {
+  if (!agentId || typeof window.selectWorkspaceSurface !== 'function') return false;
+  if (ClawThreads.activeConversation?.threadId === threadId) ClawThreads.activeConversation = null;
+  window.selectWorkspaceSurface(agentId);
+  _notifyConversationLeft(threadId, reason);
+  return true;
+}
+
+/**
+ * 权威线程事实驱动的对话区收敛（与左栏、首页列表同步）：当前主视图展示的
+ * 线程对话在服务端已归档 / 关闭 / 删除时回到工作空间首页。本地点击的退场由
+ * 操作意图在提交瞬间完成（conversation-exit）；这里补齐「事实由其他客户端、
+ * 通知入口或系统事务改变」的路径，否则左栏与首页已经收敛而对话区停在旧内容
+ * 上。只读冻结视图的归档前提失效（取消归档、内容关闭或删除）时同样离开。
+ *
+ * 挂在 refreshThreads 的事实落地处（SSE 事件触发的强制刷新与 20s 周期轮询
+ * 共用），不另设轮询器。判定只消费已确认的权威线程事实（byId / 见过的 id），
+ * 不把「还没加载到」当成删除。
+ */
+function _reconcileDisplayedConversationEnded() {
+  const visit = readConversationVisit();
+  if (visit?.kind === 'thread') {
+    const reason = _endedThreadReason(getThreadById(visit.threadId), visit.threadId);
+    if (reason) _exitEndedConversation(visit.agentId, visit.threadId, reason);
+    return;
+  }
+  if (!visit) {
+    // 旧线程浏览态（非 visit）：仅当视图确实停在该线程对话上才对账。
+    const selected = ClawThreads.activeConversation;
+    const displayed = selected?.threadId && selected.readOnly !== true
+      ? getActiveThreadInputTarget() : null;
+    if (displayed?.threadId) {
+      const reason = _endedThreadReason(getThreadById(displayed.threadId), displayed.threadId);
+      if (reason) _exitEndedConversation(displayed.agentId, displayed.threadId, reason);
+    }
+  }
+  // 只读冻结视图：归档对话按 archived=true 冻结在会话上。线程事实已不归档
+  // （取消归档）或已关闭 / 删除时只读前提失效，离开冻结视图回工作空间首页
+  // ——首页列表此时已按权威事实把该对话放回活跃分区。
+  const readOnly = typeof window.getReadOnlySessionTarget === 'function'
+    ? window.getReadOnlySessionTarget()
+    : (ClawThreads.activeConversation?.readOnly === true ? ClawThreads.activeConversation : null);
+  if (readOnly?.threadId && readOnly.archived === true) {
+    const thread = getThreadById(readOnly.threadId);
+    const ended = _endedThreadReason(thread, readOnly.threadId);
+    const reason = ended === 'closed' || ended === 'deleted' ? ended
+      : (thread && !ended ? 'unarchived' : '');
+    if (reason) _exitEndedConversation(readOnly.agentId, readOnly.threadId, reason);
+  }
 }
 
 // ── 启动（周期刷新；非线程宿主的服务端列表恒空，开销可忽略）──────

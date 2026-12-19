@@ -265,6 +265,9 @@ export const THREAD_BASE_ENDPOINTS = [
   /^\/protoclaw\/app_info$/,
   /^\/protoclaw\/auth\/status$/,
   /^\/protoclaw\/invoke(\?|$)/,
+  // 侧栏操作诊断（sidebar-operations 的 250ms 合批刷新）：任何触发侧栏操作的
+  // 用例都可能在其生命周期内撞上定时刷新，属于真实模块的后台端点而非被测依赖。
+  /^\/protoclaw\/sidebar_diagnostics/,
   // app-ui（P4 T2 末件）进入整图后带来的装载期拉取：model-preset-cache 的模型
   // 预置清单（ensureClawModelPresets / getClawModelPresets 的真实端点）。
   /^\/protoclaw\/model_config$/,

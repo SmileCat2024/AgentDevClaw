@@ -212,6 +212,9 @@ function it(name, fn) {
     const fixture = { fetchCalls: [], selectWorkspaceSurface: [], confirm: [], invoke: [], alerts: [], toasts: [] };
     const fetchStub = async (url, options) => {
       fixture.fetchCalls.push({ url: String(url), options });
+      // 受控应答：ESM 里的裸 fetch 取全局面（改沙箱 ctx.fetch 到不了它），
+      // 用例经 fixture.fetchImpl 换实现，统一在这里分派。
+      if (typeof fixture.fetchImpl === 'function') return fixture.fetchImpl(url, options);
       return { ok: true, json: async () => ({ ok: true, cleanup: {} }), text: async () => '' };
     };
     await withP2EsmCase({
@@ -546,5 +549,217 @@ describe('R4 ctxStopAgent optimistic runtime retirement', () => {
       'stop_agent addressed to the host agent',
     );
     assert.equal(h.ctx.run(`isRuntimeStopPending('programming-helper', 's1', 'runtime-1')`), true);
+  });
+});
+
+/* ── R5：退场意图与主视图同点退场（不等服务端事务回执） ── */
+
+describe('R5 conversation exit intent leaves the main view at submit time', () => {
+  // 等待可观察条件（让宏/微任务队列推进，不把轮次固定成魔法数字）。
+  const waitUntil = async (predicate, message) => {
+    for (let i = 0; i < 200; i += 1) {
+      if (predicate()) return;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.fail(message || 'condition not reached');
+  };
+
+  const exitHarness = ({ currentRuntimeAgentId = 'runtime-1', allAgents, fetchImpl, invokeImpl } = {}) => {
+    const fixture = activeCase.fixture;
+    const ctx = activeCase.ctx;
+    ctx.allAgents = allAgents || [];
+    Object.assign(ctx, {
+      t: (key) => key,
+      currentRuntimeAgentId,
+      normalizeAgentIdentity: (value) => String(value || '').trim(),
+      getRuntimeId: (agent) => agent?.runtime_session_id || agent?.id || null,
+      clearAgentRuntimeCache: () => {},
+      newIdempotencyKey: () => 'idem-exit-1',
+      invoke: async (...args) => {
+        fixture.invoke.push(args);
+        if (invokeImpl) return invokeImpl(...args);
+        return args[0] === 'get_connected_agents' ? [] : {};
+      },
+    });
+    ctx.window.confirm = () => true;
+    ctx.window.alert = (message) => { fixture.alerts.push(String(message)); };
+    ctx.window.refreshThreads = async () => {};
+    ctx.window.resolveWorkspaceFallbackAgentId = () => 'programming-helper';
+    // toast 的真实 DOM 渲染不在本链：只记录被调用的消息（ClawToast 是模块导出的同一对象）。
+    if (ctx.window.ClawToast) {
+      ctx.window.ClawToast.show = (opts) => { fixture.toasts.push(opts); };
+      ctx.window.ClawToast.error = (message) => { fixture.toasts.push({ status: 'error', title: String(message) }); };
+    }
+    ctx.window.getThreadById = (threadId) => ({
+      threadId, agentId: 'programming-helper', headSessionId: 's1', headViewerAgentId: 'runtime-1',
+    });
+    ctx.window.getThreadForSession = (agentId, sessionId) => (sessionId === 's1'
+      ? { threadId: 'wt-1', agentId, headSessionId: 's1', lifeState: 'open' }
+      : null);
+    if (fetchImpl) fixture.fetchImpl = fetchImpl;
+    return { ctx, fixture };
+  };
+
+  it('thread-archive exits the docked conversation at submit, before the receipt lands', async () => {
+    const gate = Promise.withResolvers();
+    const h = exitHarness({
+      fetchImpl: async () => {
+        await gate.promise;
+        return { ok: true, json: async () => ({ ok: true, cleanup: {} }), text: async () => '' };
+      },
+    });
+    const ops = await activeCase.c.load(OPS);
+    h.ctx.run(`dispatchCtxAction('thread-archive', { ns: 'programming-helper', id: 'runtime-1', role: 'runtime', sessionId: 's1', threadId: 'wt-1' })`);
+    // 提交瞬间（回执未到）主视图已离开该对话，与左栏摘除条目同一时点。
+    assert.deepEqual(h.fixture.selectWorkspaceSurface, [['programming-helper']]);
+    assert.equal(
+      ops.isConversationExitPending('programming-helper', { threadId: 'wt-1' }),
+      true,
+      'exit intent visible to the home list while the request is in flight',
+    );
+    gate.resolve();
+    // 回执后的收尾要等侧栏与线程事实刷新（refreshSidebarRuntimeAfterMutation /
+    // afterThreadMutation）落定才结束操作：按可观察条件等它收敛，不数微任务轮次。
+    await waitUntil(() => !ops.isConversationExitPending('programming-helper', { threadId: 'wt-1' }),
+      'intent cleared once the operation settles');
+    assert.deepEqual(h.fixture.selectWorkspaceSurface, [['programming-helper']], 'receipt does not switch a second time');
+  });
+
+  it('thread-archive failure clears the exit intent (the conversation returns to the lists)', async () => {
+    const h = exitHarness({
+      fetchImpl: async () => ({ ok: false, status: 409, json: async () => ({ ok: false, message: 'nope' }), text: async () => 'nope' }),
+    });
+    const ops = await activeCase.c.load(OPS);
+    await h.ctx.run(`dispatchCtxAction('thread-archive', { ns: 'programming-helper', id: 'runtime-1', role: 'runtime', sessionId: 's1', threadId: 'wt-1' })`);
+    await flushMicrotasks();
+    assert.deepEqual(h.fixture.selectWorkspaceSurface, [['programming-helper']], 'left once at submit');
+    assert.equal(ops.isConversationExitPending('programming-helper', { sessionId: 's1' }), false);
+  });
+
+  it('stop (close) exits the docked runtime at submit without waiting for stop_agent', async () => {
+    const gate = Promise.withResolvers();
+    const h = exitHarness({
+      allAgents: [
+        {
+          id: 'programming-helper', source: 'prebuilt', runtime_session_id: 'runtime-1',
+          workspace_sessions: { activeSessionId: 's1', sessions: [{ id: 's1', title: 'one' }] },
+        },
+        {
+          id: 'runtime-1', source: 'child', parent_id: 'programming-helper',
+          runtime_session_id: 'runtime-1', active_workspace_session_id: 's1',
+        },
+      ],
+      invokeImpl: async (command) => {
+        if (command === 'stop_agent') await gate.promise;
+        return command === 'get_connected_agents' ? [] : {};
+      },
+    });
+    h.ctx.run(`dispatchCtxAction('stop', { ns: 'programming-helper', id: 'runtime-1', sessionId: 's1', variant: 'child' })`);
+    assert.deepEqual(h.fixture.selectWorkspaceSurface, [['programming-helper']], 'left the closed conversation at submit');
+    gate.resolve();
+    await flushMicrotasks();
+    assert.deepEqual(h.fixture.selectWorkspaceSurface, [['programming-helper']], 'receipt does not switch a second time');
+  });
+
+  it('delete_session exits the docked conversation at submit, before the delete transaction replies', async () => {
+    const gate = Promise.withResolvers();
+    const host = {
+      id: 'programming-helper',
+      source: 'prebuilt',
+      runtime_session_id: 'runtime-1',
+      workspace_sessions: {
+        revision: 5,
+        activeSessionId: 's1',
+        sessions: [
+          { id: 's1', title: '删除我', openDirectory: '/w/a' },
+          { id: 's2', title: '保留', openDirectory: '/w/a' },
+        ],
+      },
+    };
+    const h = exitHarness({
+      allAgents: [
+        host,
+        {
+          id: 'runtime-1', source: 'child', parent_id: 'programming-helper',
+          runtime_session_id: 'runtime-1', active_workspace_session_id: 's1',
+        },
+      ],
+      fetchImpl: async () => {
+        await gate.promise;
+        return {
+          ok: true,
+          json: async () => ({ ok: true, deleted: { revision: 6, sessions: [host.workspace_sessions.sessions[1]], activeSessionId: 's2' } }),
+          text: async () => '',
+        };
+      },
+    });
+    const ctx = h.ctx;
+    await activeCase.c.load('public/src/modules/workspace-actions.js');
+    Object.assign(ctx, {
+      getCurrentAgentRecord: () => host,
+      markActionLoading: () => {},
+      getIMWorkspaceDraft: () => null,
+      ensureIMWorkspaceLoaded: async () => {},
+    });
+    ctx.run(`window.runWorkspaceAction(JSON.stringify({ type: 'delete_session', sessionId: 's1' }))`);
+    // runWorkspaceAction 在进入 delete_session 前有一个 await（目录解析）：
+    // 让同步段跑到挂起的删除请求前，此时回执仍未到。
+    await flushMicrotasks();
+    assert.deepEqual(h.fixture.selectWorkspaceSurface, [['programming-helper']], 'left the deleted conversation at submit');
+    gate.resolve();
+    await flushMicrotasks();
+    assert.deepEqual(h.fixture.selectWorkspaceSurface, [['programming-helper']], 'receipt does not switch a second time');
+  });
+});
+
+/* ── R6：权威会话事实驱动的退场（独立会话） ── */
+
+describe('R6 authoritative session facts leave the displayed standalone conversation', () => {
+  const standaloneVisit = async (sessionId) => {
+    const visit = await activeCase.c.load('public/src/modules/conversation-visit.js');
+    visit.selectEditableConversation({ agentId: 'programming-helper', sessionId });
+    return visit;
+  };
+
+  it('archived standalone session leaves the visit when the session list reports it archived', async () => {
+    const { c, fixture } = activeCase;
+    const visit = await standaloneVisit('session-standalone');
+    const { reconcileDisplayedSessionFacts } = await c.load('public/src/modules/conversation-exit.js');
+    const reason = reconcileDisplayedSessionFacts('programming-helper', {
+      sessions: [{ id: 'session-standalone', archived: true, listBucket: 'archived' }],
+    });
+    assert.equal(reason, 'archived');
+    assert.deepEqual(fixture.selectWorkspaceSurface, [['programming-helper']]);
+    assert.equal(visit.readConversationVisit(), null);
+  });
+
+  it('a session row outside the current slice is not a deletion', async () => {
+    const { c, fixture } = activeCase;
+    const visit = await standaloneVisit('session-standalone');
+    const { reconcileDisplayedSessionFacts } = await c.load('public/src/modules/conversation-exit.js');
+    const reason = reconcileDisplayedSessionFacts('programming-helper', { sessions: [] });
+    assert.equal(reason, null);
+    assert.deepEqual(fixture.selectWorkspaceSurface, []);
+    assert.equal(visit.readConversationVisit()?.sessionId, 'session-standalone');
+  });
+
+  it('an archived read-only standalone view leaves when the session list reports it unarchived', async () => {
+    const { c, ctx, fixture } = activeCase;
+    const visit = await c.load('public/src/modules/conversation-visit.js');
+    visit.closeConversationVisit();
+    const original = ctx.window.getReadOnlySessionTarget;
+    ctx.window.getReadOnlySessionTarget = () => ({
+      agentId: 'programming-helper', sessionId: 'session-archived', threadId: '', archived: true,
+    });
+    try {
+      const { reconcileDisplayedSessionFacts } = await c.load('public/src/modules/conversation-exit.js');
+      const reason = reconcileDisplayedSessionFacts('programming-helper', {
+        sessions: [{ id: 'session-archived', archived: false, listBucket: 'main' }],
+      });
+      assert.equal(reason, 'unarchived');
+      assert.deepEqual(fixture.selectWorkspaceSurface, [['programming-helper']]);
+    } finally {
+      ctx.window.getReadOnlySessionTarget = original;
+    }
   });
 });

@@ -125,7 +125,15 @@ function reconcileArchivedSourceRuntime(agentId, sessionId, sourceRuntimeId = ''
 
 async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId, options) {
   const targetSessionId = String(result?.targetSessionId || '').trim();
-  if (!agentId || !targetSessionId || (sourceRuntimeId && currentRuntimeAgentId !== sourceRuntimeId)) {
+  if (!agentId || !targetSessionId) return false;
+  const switchOptions = options || {};
+  // 退场意图已把主视图从源对话切回工作空间首页时（exitedAtEpoch 是退出时的
+  // 导航代次），源 runtime 不再是「仍在观看」的判据；代次相等即用户还停在
+  // 首页、未被其它导航接管。
+  const exitedAtEpoch = Number.isInteger(switchOptions.exitedAtEpoch) ? switchOptions.exitedAtEpoch : null;
+  const sourceInPlace = () => (sourceRuntimeId ? currentRuntimeAgentId === sourceRuntimeId : true)
+    || (exitedAtEpoch !== null && _navigationGuardEpoch === exitedAtEpoch);
+  if (!sourceInPlace()) {
     return false;
   }
 
@@ -134,7 +142,7 @@ async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId,
   const targetAgent = await window.waitForTargetRuntimeSession(agentId, targetSessionId, 50, {
     operationId: result?.operationId || '',
   });
-  if (!targetAgent || navigationEpoch !== _navigationGuardEpoch || (sourceRuntimeId && currentRuntimeAgentId !== sourceRuntimeId)) {
+  if (!targetAgent || navigationEpoch !== _navigationGuardEpoch || !sourceInPlace()) {
     return false;
   }
 
@@ -148,7 +156,8 @@ async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId,
 
   window.setPreferredUnitMode('chat', connectedTarget);
   beginChatLoadingSession();
-  return (await requestSwitch(targetRuntimeId, 'session-mutation-target', options)).switched;
+  const { exitedAtEpoch: _exitedAtEpoch, ...requestOptions } = switchOptions;
+  return (await requestSwitch(targetRuntimeId, 'session-mutation-target', requestOptions)).switched;
 }
 
 function markSessionArchivedForMutation(agentId, sessionId, kind = 'summary') {

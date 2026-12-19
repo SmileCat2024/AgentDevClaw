@@ -118,6 +118,7 @@ import {
   beginSidebarOperation,
   finishSidebarOperation,
   getSidebarOperation,
+  isConversationExitPending,
   markPendingRuntimeStop,
   releasePendingRuntimeStop,
   updateSidebarOperation,
@@ -149,6 +150,7 @@ import { openFeatureUploadDialog, openSummaryPopup } from './debug-summary-uploa
 import { phSearchLocateAfterOpen, phSearchLocatePrepare } from './ph-search-locate.js';
 import { phConversationArchived } from './session-list-render.js';
 import { ctxArchiveSession } from './ctx-menu-items.js';
+import { exitDisplayedConversation } from './conversation-exit.js';
 import { ClawToast } from './toast-notify.js';
 import { newIdempotencyKey } from './input-actions.js';
 import {
@@ -925,6 +927,18 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       ...targetAgent?.workspace_sessions, sessions: remainingSessions,
     }, nextActiveId));
 
+    // 删除与左栏摘除同一时点退场：正在查看被删对话就立刻回工作空间首页，
+    // 不等删除事务（停 runtime、清快照）回执。否则主视图停在已删除对话上，
+    // 其 runtime 404 只会反复触发 fast poll。
+    const deletedThreadId = (typeof window.getThreadForSession === 'function'
+      ? window.getThreadForSession(activeAgent.id, action.sessionId)?.threadId : '') || '';
+    const exitEpoch = exitDisplayedConversation({
+      agentId: activeAgent.id,
+      sessionId: action.sessionId,
+      threadId: deletedThreadId,
+      runtimeId: affectedRuntimeId || '',
+    }, activeAgent.id);
+
     // ADR-0042：IM 工作空间不再有「门户会话列表」——接线员是一个线程，
     // 门户消息进入该线程的 head 会话，会话级删除只可能从通用入口（侧栏 /
     // 线程视图）发生，因此这里不再有 IM 专属的 DOM 精修分支。
@@ -982,7 +996,8 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       if (affectedRuntimeId) clearAgentRuntimeCache(affectedRuntimeId);
       const targetSessionId = String(result?.targetSessionId || '').trim();
       if (targetSessionId) {
-        await navigateToSessionMutationTarget(activeAgent.id, result, affectedRuntimeId);
+        await navigateToSessionMutationTarget(activeAgent.id, result, affectedRuntimeId,
+          exitEpoch !== null ? { exitedAtEpoch: exitEpoch } : undefined);
       }
       // IM 工作空间删除会话后仍需刷新 IM 草稿（归一化后的形状），其余走
       // Agent 列表刷新。判定按「当前是否正在编辑 IM 配置」，不再依赖已退役
@@ -1064,6 +1079,19 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
     );
 
   if (needsManagedSession) {
+    // 正在归档 / 删除的对话不再接受打开：主视图与列表已按退场意图摘除该
+    // 对话（sidebar-operations.isConversationExitPending），迟到的点击不得
+    // 重新拉起正在退役的 runtime。
+    if (action.type === 'open_session' && action.sessionId) {
+      const exitingThreadId = (typeof window.getThreadForSession === 'function'
+        ? window.getThreadForSession(activeAgent.id, action.sessionId)?.threadId : '') || '';
+      if (isConversationExitPending(activeAgent.id, {
+        sessionId: action.sessionId,
+        threadId: exitingThreadId,
+      })) {
+        return;
+      }
+    }
     const selectionEpoch = _navigationGuardEpoch;
     action = await window.ClawFW.workspaceAgents.selectForNewSession(activeAgent, action);
     if (!action || selectionEpoch !== _navigationGuardEpoch) return;

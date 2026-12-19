@@ -108,6 +108,7 @@ import {
   getPhBrowsingTarget,
 } from './project-data.js';
 import { localizeWorkspaceValue } from './format-utils.js';
+import { isConversationExitPending } from './sidebar-operations.js';
 
 // 桥接期：t 仍定义于 classic public/src/i18n.js（i18n 域收敛时改 import）。
 // 经 window 晚绑定，不取加载期快照。
@@ -496,10 +497,26 @@ function phPartitionSessions(agentId, sessions) {
   const archived = [];
   for (const session of source) {
     if (phIsThreadArchivedMember(agentId, session)) continue;
+    // 归档 / 删除在途（退场意图）：与左栏隐藏条目同一时点摘除首页列表行，
+    // 回执接管后由权威归档事实决定它落在归档区，失败则行恢复。
+    if (phSessionExitPending(agentId, session)) continue;
     if (phConversationArchived(agentId, session)) archived.push(session);
     else main.push(session);
   }
   return { main, archived };
+}
+
+/**
+ * 会话是否正因归档 / 删除退场（在途操作，见 sidebar-operations 的
+ * isConversationExitPending）。线程行按 threadId 判定（主视图按线程退场，
+ * 列表行取所属线程身份）；远程行另按命名空间 id 判定（操作用命名空间寻址）。
+ */
+function phSessionExitPending(agentId, session) {
+  const thread = !session?.remoteHostNsId && typeof window.getThreadForSession === 'function'
+    ? window.getThreadForSession(agentId, session?.id) : null;
+  const target = { sessionId: session?.id, threadId: thread?.threadId || '' };
+  if (isConversationExitPending(agentId, target)) return true;
+  return Boolean(session?.remoteHostNsId) && isConversationExitPending(session.remoteHostNsId, target);
 }
 
 /**

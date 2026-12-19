@@ -4,7 +4,7 @@
 > 每次遇到渲染层的新问题或提炼出新结论时，请更新对应章节，或在文末追加新章节。
 > 保持每个条目简短、有代码示例、有判断依据，便于后续 agent 直接复用。
 >
-> 最后更新：2026-12-12（右栏接续连续性见 §12b，左栏接续状态灯见 §12h）
+> 最后更新：2026-12-19（主视图退场与事实对账见 §12h）
 
 
 ---
@@ -1187,7 +1187,9 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - 关闭意图按 Runtime 实例隐藏，不误伤同一 Session 的新实例；停止失败明确释放，权威运行时快照不再包含目标时解除。不得用 TTL 推断停止失败，也不得因列表刷新失败撤销已经确认的关闭。
 - 归档意图在请求发出时摘除左栏条目，但不提前确认归档。线程按 `threadId` 隐藏，包括换代后的 head 与接续占位；收到成功回执后，将回执中的 `archivedAt` 应用到侧栏线程记录，再移除临时状态。独立会话则在归档成功后由待关停状态继续隐藏原实例。归档请求失败时撤销临时状态、按当前快照恢复呈现，不回写旧侧栏快照。
 - `refreshSidebarRuntimeAfterMutation()` 在提交回执后推进既有 mutation epoch，拒绝提交前发起的快照，并在在途读取结束后发起新读取；不以固定延时充当完成屏障。
-- 回归：`frontend-sidebar-freshness.test.js` 复现独立快照错位及旧轮询晚到；`sidebar-projection-succession.test.js` 复现 Viewer 滞后与查询中途关闭；`ph-project-restart-runtime.mjs` 用隔离 Viewer、共享子进程、真实关闭 HTTP 和浏览器渲染验证关闭、后续轮询、页面刷新与兄弟会话。
+- 主视图与左栏同一时点离开对话：本地点击归档 / 删除 / 关闭在提交瞬间即以退场意图切回工作空间首页（`conversation-exit.js` 的 `exitDisplayedConversation`），不等待 runtime 退役的 `session-exited` 回执；回执接管后续处理，失败时撤销意图并留在首页，不自动重开该对话。退场只改变视图落点，不确认事务成功。
+- 权威事实驱动的退场：其他客户端、通知入口或系统事务写下的归档 / 关闭 / 删除 / 取消归档，随事实刷新的同一点对账当前展示的对话——线程事实在 `refreshThreads` 落地处（`thread-store.js`），独立会话列表在工作空间刷新处（`poll-maintenance.js` → `reconcileDisplayedSessionFacts`）；命中即 `selectWorkspaceSurface` 回首页，只读归档视图在前提失效（取消归档 / 关闭 / 删除）时同样离开。判定只消费已确认事实：会话列表缺失不当作删除，线程仅对见过的 id 判删除。
+- 回归：`frontend-sidebar-freshness.test.js` 复现独立快照错位及旧轮询晚到；`sidebar-projection-succession.test.js` 复现 Viewer 滞后与查询中途关闭；`ph-project-restart-runtime.mjs` 用隔离 Viewer、共享子进程、真实关闭 HTTP 和浏览器渲染验证关闭、后续轮询、页面刷新与兄弟会话；`frontend-conversation-fact-exit.test.js` 锁住线程事实驱动的退场（归档 / 关闭 / 删除 / 取消归档只读前提），`frontend-sidebar-close-delete.test.js` 的 R5 / R6 锁住提交即退场与独立会话事实对账。
 
 ---
 

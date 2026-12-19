@@ -112,7 +112,9 @@ describe('archive-and-replace contract', () => {
   it('continues active-session mutations into the exact replacement runtime', () => {
     assert.match(sessionMutation, /async function navigateToSessionMutationTarget/);
     assert.match(sessionMutation, /waitForTargetRuntimeSession\(agentId, targetSessionId, 50/);
-    assert.match(sessionMutation, /await requestSwitch\(targetRuntimeId, 'session-mutation-target', options\)/);
+    assert.match(sessionMutation, /await requestSwitch\(targetRuntimeId, 'session-mutation-target', requestOptions\)/);
+    // 退场代次只用于「用户仍停在首页」的判定，不透传给运行时切换选项。
+    assert.match(sessionMutation, /const \{ exitedAtEpoch: _exitedAtEpoch, \.\.\.requestOptions \} = switchOptions;/);
     assert.match(workspaceActions, /void navigateToSessionMutationTarget\(activeAgent\.id/);
   });
 
