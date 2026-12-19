@@ -383,6 +383,8 @@ function normalizePhProjectEntity(raw) {
     createdAt: String(raw?.createdAt || '').trim(),
     updatedAt: String(raw?.updatedAt || '').trim(),
     lastActivityAt: String(raw?.lastActivityAt || '').trim(),
+    // 会话索引内该项目的对话数（服务端随列表下发；旧服务端 / 索引不可读为 null）
+    sessionCount: Number.isInteger(raw?.sessionCount) && raw.sessionCount >= 0 ? raw.sessionCount : null,
   };
 }
 
@@ -632,6 +634,17 @@ export function getPhProjectsInDirectory(openDirectory) {
     .filter((p) => !p.archived && p.openDirectory
       && String(p.openDirectory).replace(/\\/g, '/').toLowerCase() === norm);
   return _phSortProjectsByRecency(matched);
+}
+
+/**
+ * 该目录是否为数据目录下的托管目录（服务端分配给托管项目的工作目录）。
+ * 托管目录下不提供「新建项目」：新建固定建在当前目录，新项目会落进托管路径。
+ */
+export function isPhManagedDirectory(openDirectory) {
+  if (!openDirectory) return false;
+  const dirId = phDirIdOf(openDirectory);
+  return (phProjectEntities.projects || [])
+    .some((p) => p.directorySource === 'managed' && phDirIdOf(p.openDirectory) === dirId);
 }
 
 /**

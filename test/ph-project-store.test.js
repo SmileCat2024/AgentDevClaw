@@ -142,7 +142,7 @@ describe('PH 独立项目路由（隔离数据根）', () => {
     assert.deepStrictEqual(listDir(sharedDir), before);
   });
 
-  test('list 附带 lastActivityAt：项目会话最大 updatedAt；无会话项目为 null', async () => {
+  test('list 附带 lastActivityAt 与 sessionCount：项目会话最大 updatedAt 与对话数；无会话项目为 null / 0', async () => {
     const { updateSessionIndex } = await import('../server/shared/session-access.js');
     const resA = await call(createHandler, { body: { name: 'Act', workDirectory: sharedDir } });
     const resIdle = await call(createHandler, { body: { name: 'Idle', workDirectory: sharedDir } });
@@ -151,6 +151,7 @@ describe('PH 独立项目路由（隔离数据根）', () => {
       index.sessions = [
         { id: 's_act_old', title: 'older', projectId: actId, updatedAt: '2026-10-20T10:00:00.000Z' },
         { id: 's_act_new', title: 'newer', projectId: actId, updatedAt: '2026-10-22T08:30:00.000Z' },
+        { id: 's_dir', title: 'directory chat', openDirectory: sharedDir, updatedAt: '2026-10-23T08:30:00.000Z' },
       ];
       return index;
     });
@@ -159,7 +160,9 @@ describe('PH 独立项目路由（隔离数据根）', () => {
     assert.equal(listRes.statusCode, 200);
     const byId = new Map(listRes.jsonPayload.projects.map((p) => [p.id, p]));
     assert.equal(byId.get(actId).lastActivityAt, '2026-10-22T08:30:00.000Z', 'max session updatedAt across project sessions');
+    assert.equal(byId.get(actId).sessionCount, 2, 'counts only sessions owned by the project');
     assert.equal(byId.get(resIdle.jsonPayload.project.id).lastActivityAt, null, 'project without sessions has null');
+    assert.equal(byId.get(resIdle.jsonPayload.project.id).sessionCount, 0, 'project without sessions has 0');
 
     // 索引与落盘文件不泄漏给后续测试（共享数据根：托管项目测试断言
     // sessions 目录不存在，仅清空数组不够，必须还原文件系统原状）

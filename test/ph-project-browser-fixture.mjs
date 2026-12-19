@@ -42,6 +42,8 @@ export async function startPhProjectFixture(port = 0) {
   // 同目录 D/A/B：目录桶 + 两个项目共用同一物理目录；
   // plain 空目录桶（无任何项目）：验证无项目目录的子菜单行为
   const plainDir = cwd + '/.tmp/plain-dir';
+  // 目录要在磁盘上真实存在：更改目录（project_rebind）会校验目标目录存在
+  await fs.mkdir(plainDir, { recursive: true });
   const projA = await createPhProject({ name: 'Alpha', workDirectory: cwd });
   const projB = await createPhProject({ name: 'Beta', workDirectory: cwd });
   const projects = await listPhProjects();
@@ -54,13 +56,20 @@ export async function startPhProjectFixture(port = 0) {
   ];
   await updateSessionIndex('programming-helper', (index) => ({ ...index, sessions: seedSessions }));
 
-  const captured = { sessions: [], search: [], actions: [], stopped: [] };
+  const captured = { sessions: [], search: [], actions: [], stopped: [], deleted: [] };
   // 生命周期 deps 假件：默认无存活实例；busy 模式可切换（模拟执行中轮次）
   const runtimeState = { runtime: null, running: false, viewer: null };
   const deps = {
     getAgentRuntime: () => runtimeState.runtime,
     isManagedRuntimeRunning: () => runtimeState.running,
     stopManagedAgent: async (_agentId, sessionId) => { captured.stopped.push(sessionId); runtimeState.runtime = null; runtimeState.running = false; },
+    // 连对话一起删的模式（project_delete 未带 keepSessions）：正式服务在此清索引 +
+    // 会话文件；夹具没有会话文件，只从真实索引移除——切片接口读这份索引，删除后
+    // 的列表随之反映。保留对话的模式不经过这里。
+    deletePrebuiltSession: async (_agentId, sessionId) => {
+      captured.deleted.push(sessionId);
+      await updateSessionIndex('programming-helper', (index) => ({ ...index, sessions: (index.sessions || []).filter((s) => s.id !== sessionId) }));
+    },
     readViewerJson: async (viewerPath) => {
       if (runtimeState.viewer) return runtimeState.viewer(viewerPath);
       if (viewerPath.endsWith('/notification')) return { callActive: false };
@@ -122,7 +131,7 @@ export async function startPhProjectFixture(port = 0) {
   app.use(express.static('public'));
   app.get('/fixture', (_req, res) => res.type('html').send(`<!doctype html><html><head>
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <link rel="stylesheet" href="/styles/base.css"><link rel="stylesheet" href="/styles/layout.css"><link rel="stylesheet" href="/styles/components.css">
+    <link rel="stylesheet" href="/styles/base.css"><link rel="stylesheet" href="/styles/layout.css"><link rel="stylesheet" href="/styles/components.css"><link rel="stylesheet" href="/styles/toast.css">
     </head><body data-theme="dark">${readAppShell()}
     <script src="/vendor/marked/marked.umd.js"></script>
     <script src="/src/modules/kernel-state.js"></script>
@@ -314,6 +323,8 @@ export async function startPhProjectFixture(port = 0) {
     async close() {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
+      // 检查用的空目录建在仓库 .tmp 下，收尾时移除（失败不掩盖检查结果）
+      await fs.rm(plainDir, { recursive: true, force: true }).catch(() => {});
       // 会话索引是真实 SQLite 连接（session-access 持有进程级 db 句柄）。
       // 不先关闭会在 Windows 上留下 index.db-shm/-wal，随后 rm 抛 EBUSY。
       const { closeAllSessionDbs } = await import('../server/shared/session-access.js');

@@ -780,7 +780,7 @@ function directoryNotDeletableError(projectId, reasons) {
  * 普通 stopManagedAgent（与单会话删除路由同款硬停兜底）——会话即将删除，
  * 持久化失败不应阻断删除本身；随后 deletePrebuiltSession 清理索引与文件。
  */
-export async function deletePhProject(projectId, { deleteManagedDirectory = false } = {}, deps = {}) {
+export async function deletePhProject(projectId, { deleteManagedDirectory = false, keepSessions = false } = {}, deps = {}) {
   const {
     getAgentRuntime: getRuntime,
     isManagedRuntimeRunning: isRuntimeRunning,
@@ -813,6 +813,34 @@ export async function deletePhProject(projectId, { deleteManagedDirectory = fals
     const project = await getPhProject(projectId);
     const sessions = await _listProjectSessions(project.id, readIndex);
     addPhOwnershipGateSessions(deleteGateKey, sessions.map((session) => session.id));
+
+    // 保留对话（默认删除模式）：会话改为该目录下的目录会话（界面上的「默认
+    // 项目」），项目层配置与项目记录删除，工作目录不动。目录此时被会话引用，
+    // 不存在「保留对话又删目录」的组合。
+    if (keepSessions === true) {
+      if (deleteManagedDirectory === true) {
+        const error = new Error('keepSessions and deleteManagedDirectory are mutually exclusive');
+        error.statusCode = 400;
+        error.code = 'ph_project_delete_invalid_request';
+        throw error;
+      }
+      const detached = await _detachProjectSessionsToDirectory(project, sessions, deps);
+      if (clearSurfaces) {
+        for (const viewerAgentId of detached.stoppedViewerAgentIds) clearSurfaces(viewerAgentId);
+      }
+      let featureConfigDeleted = false;
+      if (layerPath) {
+        featureConfigDeleted = await fs.rm(layerPath(project.id), { force: true }).then(() => true, () => false);
+      }
+      await _removePhProjectRecord(project.id);
+      return {
+        project,
+        deletedSessions: [],
+        keptSessions: detached.keptSessionIds,
+        featureConfigDeleted,
+        managedDirectory: { path: project.workDirectory, deleted: false, deleteRequested: false },
+      };
+    }
 
     // 托管目录删除判定（与 preview 同源）。显式要求但不可删 → 整个请求拒绝，
     // 不做「删了项目却悄悄留下目录」的半成功。
@@ -871,17 +899,7 @@ export async function deletePhProject(projectId, { deleteManagedDirectory = fals
     }
 
     // 6) 项目记录移除。
-    await withStoreWriteLock(async () => {
-      const store = await readPhProjectStore();
-      const index = store.projects.findIndex((item) => item.id === project.id);
-      if (index < 0) {
-        const error = new Error(`Unknown project: ${projectId}`);
-        error.statusCode = 404;
-        throw error;
-      }
-      store.projects.splice(index, 1);
-      await writePhProjectStore(store);
-    });
+    await _removePhProjectRecord(project.id);
 
     return {
       project,
@@ -896,6 +914,101 @@ export async function deletePhProject(projectId, { deleteManagedDirectory = fals
   } finally {
     endPhOwnershipGate(deleteGateKey);
   }
+}
+
+/** 项目记录移除（删除的两种模式共用；表锁内按 ID 现查）。 */
+async function _removePhProjectRecord(projectId) {
+  await withStoreWriteLock(async () => {
+    const store = await readPhProjectStore();
+    const index = store.projects.findIndex((item) => item.id === projectId);
+    if (index < 0) {
+      const error = new Error(`Unknown project: ${projectId}`);
+      error.statusCode = 404;
+      throw error;
+    }
+    store.projects.splice(index, 1);
+    await writePhProjectStore(store);
+  });
+}
+
+/**
+ * 保留对话删项目时的归属翻转：项目会话整体改为该目录下的目录会话。
+ * - 目录必须仍在盘上（目录会话按 openDirectory 启动）；
+ * - busy（执行中轮次 / 排队输入 / 探测失败）→ 409，不动任何状态——与改绑、
+ *   移动对话同一口径，删除项目不应打断正在执行的对话；
+ * - 空闲存活实例逐个 waitForPersistence 释放（与改绑同款）：实例按旧项目
+ *   装配构造，释放后下次按目录归属启动；
+ * - 索引翻转在 updateSessionIndex 内按 fresh 事实重验：会话已不在索引、或
+ *   归属在窗口内被并发改动，立即抛错，索引不写。
+ */
+async function _detachProjectSessionsToDirectory(project, sessions, deps) {
+  const {
+    getAgentRuntime: getRuntime,
+    isManagedRuntimeRunning: isRuntimeRunning,
+    stopManagedAgent: stopAgent,
+    readViewerJson: readViewer,
+    updateSessionIndex: updateIndex = updateSessionIndex,
+  } = deps;
+  if (!readViewer) {
+    throw new Error('deletePhProject(keepSessions) requires deps.readViewerJson');
+  }
+  const busyError = (sessionId, reason) => {
+    const error = new Error(`PH project ${project.id} has busy sessions (${reason}); delete is rejected: session=${sessionId}`);
+    error.statusCode = 409;
+    error.code = 'ph_project_busy';
+    return error;
+  };
+  if (!existsSync(project.workDirectory)) {
+    const error = new Error(`PH project ${project.id} work directory does not exist: ${project.workDirectory}`);
+    error.statusCode = 409;
+    error.code = 'ph_project_directory_missing';
+    throw error;
+  }
+  const sessionIds = sessions.map((session) => session.id);
+  await _assertSessionsThreadsIdle(sessionIds, deps, busyError);
+  const liveRuntimes = [];
+  for (const sessionId of sessionIds) {
+    const runtime = getRuntime(PH_AGENT_ID, sessionId);
+    if (runtime && isRuntimeRunning(runtime)) liveRuntimes.push(runtime);
+  }
+  for (const runtime of liveRuntimes) {
+    if (!runtime.viewerAgentId) {
+      throw busyError(runtime.selectedSessionId, 'runtime_starting');
+    }
+    const probe = await _probeRuntimeBusy(runtime.viewerAgentId, readViewer);
+    if (probe.busy) throw busyError(runtime.selectedSessionId, probe.reason);
+  }
+  for (const runtime of liveRuntimes) {
+    await stopAgent(PH_AGENT_ID, runtime.selectedSessionId, { waitForPersistence: true });
+  }
+
+  const sessionIdSet = new Set(sessionIds);
+  const updatedIndex = await updateIndex(PH_AGENT_ID, async (current) => {
+    let changed = false;
+    const nextSessions = (current.sessions || []).map((record) => {
+      if (!sessionIdSet.has(cleanSessionText(record?.id))) return record;
+      if (cleanSessionText(record?.projectId) !== project.id) {
+        const error = new Error(`Session ${cleanSessionText(record?.id)} ownership changed during the delete window`);
+        error.statusCode = 409;
+        error.code = 'ph_sessions_move_conflict';
+        throw error;
+      }
+      changed = true;
+      const next = { ...record };
+      delete next.projectId; // 目录会话无此字段（与 applyMoveOwnership 的 directory 分支一致）
+      next.openDirectory = project.workDirectory;
+      return next;
+    });
+    if (!changed) return current;
+    return { ...current, sessions: nextSessions };
+  });
+  const keptSessionIds = (updatedIndex?.sessions || [])
+    .filter((record) => sessionIdSet.has(cleanSessionText(record?.id)) && !cleanSessionText(record?.projectId))
+    .map((record) => cleanSessionText(record?.id));
+  return {
+    keptSessionIds,
+    stoppedViewerAgentIds: liveRuntimes.map((runtime) => runtime.viewerAgentId).filter(Boolean),
+  };
 }
 
 
@@ -1386,10 +1499,14 @@ export function setupPhProjectRoutes(app, express, deps = {}) {
         throw error;
       }
       // 托管目录删除必须是用户显式选择（默认 false = 只删项目与会话，
-      // 目录原样保留）。影响预览与二次确认在前端完成，服务端只认显式布尔。
+      // 目录原样保留）。keepSessions 为 true 时会话改为目录会话保留下来
+      // （管理弹窗的默认删除模式），连对话一起删是用户的显式选择。
       const result = await deletePhProject(
         projectId,
-        { deleteManagedDirectory: req.body?.deleteManagedDirectory === true },
+        {
+          deleteManagedDirectory: req.body?.deleteManagedDirectory === true,
+          keepSessions: req.body?.keepSessions === true,
+        },
         deps,
       );
       res.json({ ok: true, ...result });
@@ -1408,10 +1525,13 @@ export function setupPhProjectRoutes(app, express, deps = {}) {
       // 索读取失败不阻塞列表（降级为 null，前端回退实体 updatedAt）。
       const index = await readSessionIndex(PH_AGENT_ID).catch(() => null);
       const lastActivityByProject = new Map();
+      const sessionCountByProject = new Map();
       for (const record of index?.sessions || []) {
         const pid = cleanSessionText(record?.projectId);
+        if (!pid) continue;
+        sessionCountByProject.set(pid, (sessionCountByProject.get(pid) || 0) + 1);
         const at = Date.parse(cleanSessionText(record?.updatedAt) || '');
-        if (pid && Number.isFinite(at)) {
+        if (Number.isFinite(at)) {
           lastActivityByProject.set(pid, Math.max(lastActivityByProject.get(pid) || 0, at));
         }
       }
@@ -1419,6 +1539,9 @@ export function setupPhProjectRoutes(app, express, deps = {}) {
         ok: true,
         projects: projects.map((project) => ({
           ...project,
+          // 对话数（管理弹窗行内展示；归档项目同样计数）：索引读取失败时
+          // 为 null，前端不显示这一项，不猜 0。
+          sessionCount: index ? (sessionCountByProject.get(project.id) || 0) : null,
           lastActivityAt: lastActivityByProject.has(project.id)
             ? new Date(lastActivityByProject.get(project.id)).toISOString()
             : null,

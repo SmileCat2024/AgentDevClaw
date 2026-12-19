@@ -12847,127 +12847,212 @@ body[data-theme="light"] .session-ref-chip.reference-drag-ghost-chip.topic-ref-c
   outline: 2px solid var(--accent-text);
   outline-offset: -2px;
 }
-/* 新建项目弹窗：设置类弹窗规格（feature-detail-window 壳 + settings 表单） */
-.ph-new-project-window {
-  width: min(100%, 460px);
+/* ── PH 新建 / 编辑项目弹窗（ticket 045 / 046）──────────────────────────
+   共用 feature-detail 弹窗壳与 settings 表单配方，这里只补增量：
+   ph-pj-* 两个弹窗共用，ph-np-* 新建项目，ph-ep-* 编辑项目。
+   壳本身不带底部渐隐遮罩；编辑项目的列表滚动区用 data-scroll-fade 配方
+   （layout.css「滚动渐隐」），状态类由 scroll-fade.js 维护。 */
+.ph-pj-window { width: min(100%, 520px); }
+.ph-pj-window .feature-detail-head-left > div { flex: 1; min-width: 0; }
+.ph-pj-window .feature-detail-close svg,
+.ph-ep-icon-btn svg,
+.ph-ep-menu-item svg { display: block; }
+.ph-pj-actions { justify-content: flex-end; }
+.ph-pj-actions.split { justify-content: space-between; }
+.ph-pj-window .settings-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 标题下的目录行：目录名 + 路径，说明「这是哪个目录的事」（两个弹窗共用） */
+.ph-pj-dirline { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ph-pj-dirline > svg { flex-shrink: 0; color: var(--text-secondary); }
+.ph-pj-dir-name {
+  max-width: 50%; color: var(--text-primary); font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.ph-new-project-dir-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.ph-new-project-dir-row .settings-input {
-  flex: 1;
-  min-width: 0;
-}
-.ph-new-project-error {
-  color: var(--error-color);
-  font-size: 13px;
-  padding: 6px 2px 0;
+.ph-pj-dir-path {
+  flex: 1; min-width: 0; font-size: 12px; font-weight: 400; color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* ── 项目管理弹窗（ticket 046：改绑/归档/删除）──────────────────────────
-   复用 feature-detail 弹窗壳 + settings 表单配方，这里只补行布局与
-   影响预览的排版。 */
-.ph-manage-projects-window {
-  width: min(100%, 640px);
+/* 字段下方的提示行：预留一行高度，提示出现 / 消失不改弹窗高度。
+   is-conflict 为阻止提交的提示；错误红在深色下不用 --error-color（约 3.2:1，不到正文 AA），
+   取 danger 配方里更亮的一档，浅色成对换深。 */
+.ph-pj-slot { min-height: 18px; }
+.ph-pj-hint { font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
+.ph-pj-hint.is-conflict { display: flex; align-items: flex-start; gap: 6px; color: #f87171; }
+.ph-pj-hint.is-conflict svg { flex-shrink: 0; margin-top: 2px; }
+.ph-pj-error { color: #f87171; }
+body[data-theme="light"] .ph-pj-hint.is-conflict,
+body[data-theme="light"] .ph-pj-error { color: #c62f3a; }
+
+/* 位置卡：目录头像 + 目录名 + 路径（更改目录视图的「当前目录」） */
+.ph-pj-location {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  border: 1px solid var(--border-color); border-radius: 12px; background: var(--input-card-bg);
 }
-.ph-manage-projects-body {
-  max-height: min(56vh, 480px);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.ph-pj-dir-avatar {
+  width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, rgba(88,166,255,0.22), rgba(88,166,255,0.08)); color: var(--code-accent);
 }
-.ph-manage-projects-loading {
-  color: var(--muted-color, rgba(255, 255, 255, 0.55));
-  font-size: 13px;
-  padding: 12px 2px;
+body[data-theme="light"] .ph-pj-dir-avatar {
+  background: linear-gradient(135deg, rgba(88,166,255,0.15), rgba(88,166,255,0.05));
 }
-.ph-manage-group-label {
-  font-size: 12px;
-  color: var(--muted-color, rgba(255, 255, 255, 0.55));
-  padding: 8px 2px 2px;
+.ph-pj-dir-avatar svg { display: block; }
+.ph-pj-location-info { flex: 1; min-width: 0; }
+.ph-pj-location-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.ph-pj-location-path {
+  font-size: 12px; color: var(--text-secondary); margin-top: 1px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ph-manage-project-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.04);
+/* 「只读路径 + 选择目录」一行：新建与更改目录共用 */
+.ph-pj-dir-row { display: flex; gap: 8px; align-items: center; }
+.ph-pj-dir-row .settings-input { flex: 1; min-width: 0; }
+
+/* 新建项目：名称组合输入，左头像随输入显示首字母，预览项目在菜单里的样子。
+   描边 / 底色 / 聚焦环取自 settings-input 与 base-url-combo 配方 */
+.ph-np-name-combo {
+  display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 6px;
+  border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; background: rgba(255,255,255,0.04);
+  transition: border-color 0.2s, box-shadow 0.2s;
 }
-.ph-manage-project-info {
-  flex: 1;
-  min-width: 0;
+.ph-np-name-combo:focus-within { border-color: rgba(99, 145, 255, 0.5); box-shadow: 0 0 0 3px rgba(99, 145, 255, 0.12); }
+body[data-theme="light"] .ph-np-name-combo { border-color: #d0d5dd; background: #fff; }
+body[data-theme="light"] .ph-np-name-combo:focus-within { border-color: #6391ff; box-shadow: 0 0 0 3px rgba(99, 145, 255, 0.1); }
+.ph-np-name-input {
+  flex: 1; min-width: 0; padding: 8px 0; border: 0; background: transparent; box-shadow: none;
+  color: var(--text-primary); font-size: 14px; font-family: inherit; outline: none;
 }
-.ph-manage-project-name {
-  font-size: 14px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ph-np-name-input::placeholder { color: var(--text-muted); }
+.ph-np-avatar {
+  width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700; user-select: none;
+  background: linear-gradient(135deg, rgba(88,166,255,0.35), rgba(88,166,255,0.15)); color: var(--code-accent);
 }
-.ph-manage-project-flag {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted-color, rgba(255, 255, 255, 0.55));
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 999px;
-  padding: 1px 8px;
-  margin-left: 6px;
-  vertical-align: 1px;
+body[data-theme="light"] .ph-np-avatar { background: linear-gradient(135deg, rgba(88,166,255,0.15), rgba(88,166,255,0.05)); }
+.ph-np-avatar.is-empty { background: linear-gradient(135deg, rgba(255,255,255,0.1), rgba(255,255,255,0.04)); color: var(--text-secondary); }
+body[data-theme="light"] .ph-np-avatar.is-empty { background: linear-gradient(135deg, rgba(0,0,0,0.06), rgba(0,0,0,0.02)); }
+.ph-np-avatar svg { display: block; }
+
+/* ── 编辑项目弹窗（ticket 046：重命名 / 更改目录 / 归档 / 删除）──────────
+   只列当前目录下的项目。正文区高度在列表 / 删除 / 更改目录三个视图间保持一致
+   （脚本进入列表时按内容量一次定高，CSS 夹在 200–440px），切换视图弹窗不跳。 */
+.ph-ep-body {
+  min-height: 200px; max-height: min(440px, calc(100vh - 276px));
+  overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 2px;
+  margin: 0 -8px;   /* 行自带 8px 内距，整体外扩 8px 让头像 / 「…」与标题和底部按钮边缘对齐 */
 }
-.ph-manage-project-dir {
-  font-size: 12px;
-  color: var(--muted-color, rgba(255, 255, 255, 0.55));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-top: 2px;
+.ph-ep-body.is-sub { margin: 0; gap: 0; }
+.ph-ep-rows { display: flex; flex-direction: column; gap: 2px; flex: 1 0 auto; }
+.ph-ep-row { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 10px; }
+.ph-ep-row:hover { background: var(--hover-bg); }
+.ph-ep-row-info { flex: 1; min-width: 0; }
+.ph-ep-row-info.is-editing { display: flex; }
+.ph-ep-row-name {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  font-size: 14px; font-weight: 600; color: var(--text-primary);
 }
-.ph-manage-project-actions {
-  display: flex;
-  gap: 6px;
-  flex-shrink: 0;
+.ph-ep-row-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-ep-row-meta { font-size: 12px; color: var(--text-secondary); margin-top: 1px; }
+.ph-ep-row.is-archived .ph-ep-row-name { color: var(--text-secondary); font-weight: 500; }
+.ph-ep-row.is-archived .ph-project-dropdown-avatar { opacity: 0.55; }
+.ph-ep-flag {
+  flex-shrink: 0; font-size: 11px; font-weight: 500; line-height: 1.5;
+  color: var(--text-secondary); border: 1px solid var(--border-color); border-radius: 999px; padding: 1px 8px;
 }
-.ph-rebind-window,
-.ph-delete-window {
-  width: min(100%, 520px);
+.ph-ep-flag.is-current { color: var(--code-accent); border-color: rgba(88,166,255,0.45); background: rgba(88,166,255,0.10); }
+.ph-ep-row-tail { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+/* 行尾图标钮：与归属菜单行内齿轮（.ph-org-item-config）同款；悬停 / 聚焦 / 菜单展开时才出现，长列表不显乱 */
+.ph-ep-icon-btn {
+  display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary);
+  font: inherit; cursor: pointer; transition: background 0.12s, color 0.12s, opacity 0.12s;
 }
-.ph-rebind-note {
-  font-size: 12px;
-  color: var(--muted-color, rgba(255, 255, 255, 0.55));
-  line-height: 1.6;
-  padding-top: 4px;
+.ph-ep-icon-btn:hover { background: var(--active-bg); color: var(--text-primary); }
+.ph-ep-icon-btn:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.ph-ep-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ph-ep-row .ph-ep-icon-btn { opacity: 0; }
+.ph-ep-row:hover .ph-ep-icon-btn,
+.ph-ep-row:focus-within .ph-ep-icon-btn,
+.ph-ep-row:has([aria-expanded="true"]) .ph-ep-icon-btn { opacity: 1; }
+/* 行内重命名输入：与会话标题重命名（.session-title-edit-input）同配方 */
+.ph-ep-rename-input {
+  flex: 1; min-width: 0; padding: 4px 8px;
+  font-size: 14px; font-weight: 600; font-family: inherit; color: var(--text-primary);
+  background: var(--panel-bg); border: 2px solid var(--code-accent); border-radius: 6px; outline: none;
+  box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.2);
 }
-.ph-delete-impact,
-.ph-delete-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+/* 已归档折叠行 */
+.ph-ep-group {
+  display: flex; align-items: center; gap: 4px; margin-top: 8px; padding: 6px 8px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary);
+  font: inherit; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer;
 }
-.ph-delete-impact-row {
-  font-size: 13px;
-  line-height: 1.6;
+.ph-ep-group:hover { background: var(--hover-bg); color: var(--text-primary); }
+.ph-ep-group svg { transition: transform 0.15s; }
+.ph-ep-group.is-open svg { transform: rotate(90deg); }
+.ph-ep-group-count { color: var(--text-muted); }
+/* 更多菜单：与目录 / 归属下拉菜单（.ph-project-dropdown-menu / -item）同配方。
+   挂在页面级浮层（#ph-project-menu-portal）里 fixed 定位，不占列表滚动区；z-index 高于弹窗遮罩（1000）。 */
+.ph-ep-menu {
+  position: fixed; z-index: 1100;
+  display: flex; flex-direction: column; gap: 1px; min-width: 204px; padding: 6px;
+  background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 8px;
+  box-shadow: 0 10px 30px var(--shadow-color);
 }
-.ph-delete-impact-note {
-  font-size: 12px;
-  color: var(--muted-color, rgba(255, 255, 255, 0.55));
-  line-height: 1.6;
+.ph-ep-menu-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text-primary);
+  font: inherit; font-size: 13px; font-weight: 500; text-align: left; cursor: pointer;
+  transition: background 0.12s;
 }
-.ph-delete-dir-option {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  font-size: 13px;
-  line-height: 1.5;
-  padding: 8px 2px 0;
-  cursor: pointer;
+.ph-ep-menu-item:hover { background: var(--hover-bg); }
+.ph-ep-menu-item:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.ph-ep-menu-item svg { flex-shrink: 0; color: var(--text-secondary); }
+.ph-ep-menu-item:hover svg { color: inherit; }
+.ph-ep-menu-item.is-danger { color: #f87171; }
+.ph-ep-menu-item.is-danger svg { color: currentColor; }
+body[data-theme="light"] .ph-ep-menu-item.is-danger { color: #c62f3a; }
+.ph-ep-menu-sep { height: 1px; margin: 4px 6px; background: rgba(255,255,255,0.08); }
+body[data-theme="light"] .ph-ep-menu-sep { background: rgba(0,0,0,0.08); }
+/* 空目录（在固定高度的正文区里垂直居中；中间已有「新建项目」，右上有关闭，底部不放按钮） */
+.ph-ep-empty {
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px;
+  margin: auto; padding: 32px 8px 28px;
 }
-.ph-delete-dir-option input[type="checkbox"] {
-  margin-top: 3px;
+.ph-ep-empty-icon { color: var(--text-secondary); margin-bottom: 6px; }
+.ph-ep-empty-icon svg { display: block; }
+.ph-ep-empty-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.ph-ep-empty .settings-btn { margin-top: 12px; }
+/* 删除影响卡：红色垃圾桶 = 会被删掉的，绿色对勾 = 不受影响的 */
+.ph-ep-impact {
+  display: flex; flex-direction: column; gap: 8px; padding: 14px;
+  border: 1px solid var(--border-color); border-radius: 12px; background: var(--input-card-bg);
 }
+.ph-ep-impact-row {
+  display: flex; align-items: flex-start; gap: 10px;
+  font-size: 13px; line-height: 1.5; color: var(--text-primary);
+}
+.ph-ep-impact-row svg { flex-shrink: 0; margin-top: 2px; color: var(--text-secondary); display: block; }
+.ph-ep-impact-row.is-remove svg { color: #f87171; }
+.ph-ep-impact-row.is-keep { color: var(--text-secondary); }
+.ph-ep-impact-row.is-keep svg { color: var(--success-color); }
+body[data-theme="light"] .ph-ep-impact-row.is-remove svg { color: #c62f3a; }
+.ph-ep-impact-row strong { font-weight: 600; }
+/* 删除视图里的勾选项沿用 .settings-checkbox；勾选后追加的名称确认输入与上一项留出间距 */
+.ph-ep-body .settings-checkbox + .settings-field { margin-top: 10px; }
+.ph-ep-body .settings-field + .settings-checkbox { margin-top: 10px; }
+/* 危险主按钮：设置弹窗场景此前没有，配色取自 workspace-action.danger */
+.settings-btn-danger {
+  background: rgba(220,60,60,0.12); color: #f87171; border-color: rgba(220,60,60,0.3);
+}
+.settings-btn-danger:hover:not(:disabled) { background: rgba(220,60,60,0.2); border-color: rgba(220,60,60,0.5); }
+body[data-theme="light"] .settings-btn-danger { background: rgba(220,60,60,0.08); color: #c62f3a; border-color: rgba(220,60,60,0.35); }
+body[data-theme="light"] .settings-btn-danger:hover:not(:disabled) { background: rgba(220,60,60,0.14); border-color: rgba(220,60,60,0.55); }
+/* 对话整理弹窗的错误行（原借用 .ph-new-project-error） */
+.ph-move-error { color: #f87171; font-size: 13px; padding: 6px 2px 0; }
+body[data-theme="light"] .ph-move-error { color: #c62f3a; }
 
 /* ── PH 设置·通知页签：沿用模型配置的行与分隔方式，控制列统一右对齐；
    标题和子项共用文字起点，以字重/字号区分层级，避免阶梯式缩进。 ── */

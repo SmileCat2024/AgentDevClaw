@@ -8,7 +8,7 @@
  *  - 跨目录项目按绑定目录呈现，不依赖服务端切换
  *  - 项目绑定目录（含托管）：清单收录、纯视图导航（不写 workspace_state/不 switch）
  *  - 目录本体点击进默认集合（不恢复上次项目）
- *  - 新建项目对话框：默认当前目录 / 显式托管 / 浏览其他目录 / 无当前目录不无声指定
+ *  - 新建项目对话框：目录固定为当前目录、同目录同名拦截、创建后进入项目、无当前目录 / 托管目录不弹窗
  *  - 名称相同 ID 独立
  *  - typed target 不被 workspace_state.openDirectory 漂移覆盖（轮询参数）
  *  - 搜索归属身份 + 快速切换 stale 拒绝
@@ -59,26 +59,34 @@ class ResizeObserverStub {
   disconnect() {}
 }
 
-/** 新建项目对话框的智能元素：querySelector 按选择器映射到预置桩。 */
+/**
+ * 弹窗自建节点的智能元素：querySelector 按选择器映射到预置桩。
+ * 新建项目弹窗只有名称输入（input 事件驱动头像 / 提示 / 按钮同步），
+ * 关闭钮与取消钮都带 data-np="close"。其他弹窗在本夹具里只断言创建与否。
+ */
 function createDialogDom(registerById = () => {}) {
-  const nameInput = { value: '', focus() {} };
-  const modeRadio = { value: '', checked: false };
-  const browseRadio = { value: 'browse', checked: false };
-  const browsePathEl = { textContent: '' };
-  const errorEl = { hidden: true, textContent: '' };
-  const submitBtn = { disabled: false };
+  const nameInput = {
+    value: '', focus() {}, listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+  };
+  const avatarToggles = [];
+  const avatarEl = {
+    innerHTML: '', className: '',
+    classList: {
+      add() {}, remove() {},
+      toggle(cls, on) { avatarToggles.push([cls, on]); },
+    },
+  };
+  const slotEl = { innerHTML: '', className: '' };
+  const submitBtn = { disabled: false, textContent: '' };
   const form = { listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); } };
-  const browse = { listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); } };
-  const cancelBtn = { listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); } };
+  const closeBtn = { listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); } };
   const refs = {
-    '#ph-new-project-name': nameInput,
-    'input[name="ph-new-project-dir-mode"]:checked': modeRadio,
-    'input[name="ph-new-project-dir-mode"][value="browse"]': browseRadio,
-    '.ph-new-project-browse-path': browsePathEl,
-    '.ph-new-project-error': errorEl,
-    'button[type="submit"]': submitBtn,
+    '#ph-np-name': nameInput,
+    '#ph-np-avatar': avatarEl,
+    '#ph-np-slot': slotEl,
+    '#ph-np-submit': submitBtn,
     'form': form,
-    '.ph-new-project-browse': browse,
   };
   const created = [];
   const makeElement = () => {
@@ -96,7 +104,7 @@ function createDialogDom(registerById = () => {}) {
         }
         return null;
       },
-      querySelectorAll: (sel) => (sel === '.ph-new-project-cancel' ? [cancelBtn, cancelBtn] : []),
+      querySelectorAll: (sel) => (sel === '[data-np="close"]' ? [closeBtn, closeBtn] : []),
       classList: { add() {}, remove() {}, contains: () => false },
     };
     // 与真实 DOM 一致：元素一旦拿到 id 就能被 getElementById 查到
@@ -108,7 +116,7 @@ function createDialogDom(registerById = () => {}) {
     created.push(el);
     return el;
   };
-  return { refs, makeElement, created, nameInput, modeRadio, browseRadio, browsePathEl, errorEl, submitBtn, form, browse, cancelBtn };
+  return { refs, makeElement, created, nameInput, avatarEl, avatarToggles, slotEl, submitBtn, form, closeBtn };
 }
 
 /**
@@ -469,9 +477,9 @@ describe('双选择器 — 纯目录无回归', () => {
       assert.ok(orgMenu.includes('ph-org-menu-actions'));
       assert.ok(orgMenu.includes('ph-org-menu-options" role="group" tabindex="0"'));
       assert.ok(orgMenu.indexOf('ph-org-menu-actions') < orgMenu.indexOf('ph-org-menu-options'));
-      assert.ok(orgMenu.indexOf('添加项目') < orgMenu.indexOf('编辑项目'));
+      assert.ok(orgMenu.indexOf('新建项目') < orgMenu.indexOf('编辑项目'));
       assert.ok(orgMenu.indexOf('编辑项目') < orgMenu.indexOf('ph-org-menu-options'));
-      assert.ok(html.includes('class="ph-quick-add-btn" aria-label="添加项目"'));
+      assert.ok(html.includes('class="ph-quick-add-btn" aria-label="新建项目"'));
       assert.ok(html.includes('data-action="sessions.newProjectDialog"'));
       assert.doesNotMatch(html, /ph-quick-menu|管理项目…/);
       assert.doesNotMatch(html, /目录设置/);
@@ -569,7 +577,7 @@ describe('双选择器 — 同目录 D/A/B', () => {
       // 左：当前目录 active = 项目绑定目录（shared），右：项目 active
       assert.match(dirSeg, /ph-dir-item active" data-dir-id="dir:d:\/shared"/);
       // 右：项目下拉开头提供添加/编辑动作，之后是默认项目 + 同目录项目；Cross 不跨目录出现。
-      assert.match(orgSeg, /添加项目[\s\S]*?编辑项目[\s\S]*?ph-org-directory/);
+      assert.match(orgSeg, /新建项目[\s\S]*?编辑项目[\s\S]*?ph-org-directory/);
       assert.match(orgSeg, /ph-org-item active" data-project-id="prj_A"/);
       assert.match(orgSeg, /data-project-id="prj_B"/);
       assert.doesNotMatch(orgSeg, /prj_C/);
@@ -577,7 +585,7 @@ describe('双选择器 — 同目录 D/A/B', () => {
       assert.doesNotMatch(quickAdd, /ph-quick-menu|phOpenManageProjectsDialog/);
       // 加号是直接添加入口，不再充当下拉触发器；设置仍由归属行内齿轮负责。
       assert.match(html, /ph-org-pill-label">Alpha</);
-      assert.match(html, /class="ph-quick-add-btn"[^>]*aria-label="添加项目"[^>]*data-action="sessions.newProjectDialog"/);
+      assert.match(html, /class="ph-quick-add-btn"[^>]*aria-label="新建项目"[^>]*data-action="sessions.newProjectDialog"/);
       assert.match(orgSeg, /data-project-config="prj_A"/, 'project row carries its own settings gear');
       assert.match(orgSeg, /data-project-config="prj_B"/);
       assert.match(orgSeg, /data-dir-config="D:\/shared"/, 'default-project row carries a dir-scope settings gear');
@@ -978,57 +986,74 @@ describe('双选择器 — 项目绑定目录（含托管）', () => {
 });
 
 describe('双选择器 — 新建项目对话框', () => {
-  const entities = [{ id: 'prj_A', name: 'Alpha', workDirectory: 'D:/shared', createdAt: '2026-10-01', updatedAt: '2026-10-02' }];
+  // Alpha 与当前目录同在 D:/shared；Elsewhere 在别的目录（同名比较只在当前目录内）。
+  const entities = [
+    { id: 'prj_A', name: 'Alpha', workDirectory: 'D:/shared', createdAt: '2026-10-01', updatedAt: '2026-10-02' },
+    { id: 'prj_O', name: 'Elsewhere', workDirectory: 'D:/other', createdAt: '2026-10-01', updatedAt: '2026-10-02' },
+  ];
   const base = { entities, phProjects: [{ openDirectory: 'D:/shared' }], openDirectory: 'D:/shared' };
+  const createReqs = (s) => s.fetchLog.filter((f) => f.url.includes('/protoclaw/ph_project/project_create'));
+  // 输入名称 = 改值 + 触发 input 事件（头像 / 提示 / 按钮由 input 事件同步）
+  const typeName = (s, value) => {
+    s.dialog.nameInput.value = value;
+    for (const fn of s.dialog.nameInput.listeners.input || []) fn();
+  };
+  const submit = (s) => s.dialog.form.listeners.submit[0]({ preventDefault() {} });
+  const storedTarget = (s) => s.ctx.run(`localStorage.getItem('protoclaw:ph-browsing-target:programming-helper')`);
 
   it('取消：对话框关闭、无网络副作用、无目标变更', async () => {
     await withSetup(base, async (s) => {
-      await s.phActions.phOpenNewProjectDialog();
-      // created[0]=host, created[1]=overlay；取消按钮 click 绑定 close()
+      s.phActions.phOpenNewProjectDialog();
+      // created[0]=host, created[1]=overlay；关闭钮与取消钮都绑 close()
       const overlay = s.dialog.created[1];
-      (s.dialog.cancelBtn.listeners.click || []).forEach((fn) => fn());
+      (s.dialog.closeBtn.listeners.click || []).forEach((fn) => fn());
       assert.equal(overlay.removed, true, 'overlay should close on cancel');
       assert.equal(s.fetchLog.length, 0);
-      const stored = s.ctx.run(`localStorage.getItem('protoclaw:ph-browsing-target:programming-helper')`);
-      assert.equal(stored, null);
+      assert.equal(storedTarget(s), null);
     });
   });
 
-  it('默认当前目录：radio 预选 current、提交携带当前目录路径', async () => {
+  it('目录固定为当前目录：弹窗里没有目录选项，提交携带当前目录路径；失败留在弹窗里可重试', async () => {
     await withSetup(base, async (s) => {
-      await s.phActions.phOpenNewProjectDialog();
+      s.phActions.phOpenNewProjectDialog();
       const overlayHtml = s.dialog.created[1].innerHTML;
-      assert.match(overlayHtml, /value="current" checked/, 'current directory is the default selection');
+      // 目录由「在哪个目录里点的 +」决定，用户不再选目录，也没有目录拾取入口
+      assert.doesNotMatch(overlayHtml, /type="radio"|data-np="browse"/, 'no directory choice in the dialog');
       assert.match(overlayHtml, /D:\/shared/);
-      s.dialog.nameInput.value = 'In Current';
-      Object.assign(s.dialog.modeRadio, { value: 'current', checked: true });
-      const job = s.dialog.form.listeners.submit[0]({ preventDefault() {} });
-      const createReq = s.fetchLog.find((f) => f.url.includes('/protoclaw/ph_project/project_create'));
+      assert.equal(s.dialog.submitBtn.disabled, true, 'submit is disabled while the name is empty');
+      typeName(s, 'In Current');
+      assert.deepEqual(s.dialog.avatarToggles.at(-1), ['is-empty', false], 'avatar shows the initial once a name is typed');
+      assert.equal(s.dialog.avatarEl.innerHTML, 'I');
+      assert.equal(s.dialog.submitBtn.disabled, false);
+      const job = submit(s);
+      const createReq = createReqs(s)[0];
       assert.ok(createReq, 'create request fired');
-      assert.equal(JSON.parse(createReq.opts.body).workDirectory, 'D:/shared');
+      assert.deepEqual(JSON.parse(createReq.opts.body), {
+        agentId: 'programming-helper', name: 'In Current', workDirectory: 'D:/shared',
+      });
       await resolve(s.requests.at(-1), { ok: false, error: 'stop here' });
       await job;
+      assert.equal(s.dialog.created[1].removed, false, 'a failed create keeps the dialog open');
+      assert.match(s.dialog.slotEl.innerHTML, /创建失败：stop here/);
+      assert.equal(s.dialog.submitBtn.disabled, false, 'submit is re-enabled after a failure');
+      assert.equal(s.dialog.submitBtn.textContent, '创建项目');
     });
   });
 
-  it('托管显式选择：无 workDirectory 键、创建后进入空项目（不建会话）、双选择器同步', async () => {
+  it('创建成功：进入新项目（空项目可见、双选择器同步），创建本身不建会话', async () => {
     await withSetup(base, async (s) => {
-      await s.phActions.phOpenNewProjectDialog();
-      s.dialog.nameInput.value = 'Managed';
-      Object.assign(s.dialog.modeRadio, { value: 'managed', checked: true });
-      const submit = s.dialog.form.listeners.submit[0];
-      const job = submit({ preventDefault() {} });
-      const createReq = s.fetchLog.find((f) => f.url.includes('/protoclaw/ph_project/project_create'));
+      s.phActions.phOpenNewProjectDialog();
+      typeName(s, 'Fresh');
+      const job = submit(s);
+      const createReq = createReqs(s)[0];
       assert.ok(createReq, 'create request fired');
-      const body = JSON.parse(createReq.opts.body);
-      assert.equal(body.name, 'Managed');
-      assert.equal(body.workDirectory, undefined, 'managed creation omits workDirectory');
-      await resolve(s.requests.at(-1), { ok: true, project: { id: 'prj_new', name: 'Managed', workDirectory: 'D:/managed/prj_new' } });
+      assert.equal(JSON.parse(createReq.opts.body).name, 'Fresh');
+      await resolve(s.requests.at(-1), { ok: true, project: { id: 'prj_new', name: 'Fresh', workDirectory: 'D:/shared' } });
       // 实体刷新
       const listReq = s.fetchLog.find((f) => f.url.includes('/protoclaw/ph_project/projects'));
       assert.ok(listReq, 'entities refresh fired');
       await resolve(s.requests.at(-1), { ok: true, projects: [
-        { id: 'prj_new', name: 'Managed', workDirectory: 'D:/managed/prj_new', directorySource: 'managed', createdAt: '2026-10-23', updatedAt: '2026-10-23' },
+        { id: 'prj_new', name: 'Fresh', workDirectory: 'D:/shared', createdAt: '2026-10-23', updatedAt: '2026-10-23' },
         ...entities,
       ] });
       // 空项目切片
@@ -1037,12 +1062,12 @@ describe('双选择器 — 新建项目对话框', () => {
       assert.ok(!s.fetchLog.some((f) => f.url.includes('create_session')), 'creation itself must not open a session');
       await resolve(s.requests.at(-1), { sessions: [], sessionProjectId: 'prj_new', sessionTotal: 0, mainTotal: 0, archivedTotal: 0 });
       await job;
-      const stored = s.ctx.run(`localStorage.getItem('protoclaw:ph-browsing-target:programming-helper')`);
-      assert.equal(JSON.parse(stored).id, 'prj_new');
-      // 空项目可见 + 双选择器同步（左=托管目录，右=Managed 项目 active）
+      assert.equal(JSON.parse(storedTarget(s)).id, 'prj_new');
+      assert.equal(s.dialog.created[1].removed, true, 'dialog closes after a successful create');
+      // 空项目可见 + 双选择器同步（左 = 当前目录，右 = 新项目 active）
       const html = s.render();
       assert.match(html, /还没有对话/);
-      assert.match(html, /ph-dir-item active" data-dir-id="dir:d:\/managed\/prj_new"/);
+      assert.match(html, /ph-dir-item active" data-dir-id="dir:d:[^"]*shared"/);
       assert.match(html, /ph-org-item active" data-project-id="prj_new"/);
       const action = /data-workspace-action="([^"]+)"/.exec(html)[1];
       const parsed = JSON.parse(action.replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
@@ -1050,55 +1075,60 @@ describe('双选择器 — 新建项目对话框', () => {
     });
   });
 
-  it('其他目录（浏览）：选后 radio 联动、提交携带浏览路径', async () => {
+  it('当前目录已有同名项目：拦在输入框下、按钮禁用、提交也不发请求', async () => {
     await withSetup(base, async (s) => {
-      await s.phActions.phOpenNewProjectDialog();
-      s.dialog.nameInput.value = 'External';
-      s.setInvokeResult({ path: 'E:/ext' });
-      await (s.dialog.browse.listeners.click[0])();
-      assert.deepEqual(s.invokeCalls, ['select_directory']);
-      assert.equal(s.dialog.browseRadio.checked, true, 'browse radio auto-selects after picking a directory');
-      assert.equal(s.dialog.browsePathEl.textContent, 'E:/ext');
-      Object.assign(s.dialog.modeRadio, { value: 'browse', checked: true });
-      const job = s.dialog.form.listeners.submit[0]({ preventDefault() {} });
-      const createReq = s.fetchLog.find((f) => f.url.includes('/protoclaw/ph_project/project_create'));
-      assert.equal(JSON.parse(createReq.opts.body).workDirectory, 'E:/ext');
+      s.phActions.phOpenNewProjectDialog();
+      typeName(s, 'Alpha');
+      assert.match(s.dialog.slotEl.className, /is-conflict/);
+      assert.match(s.dialog.slotEl.innerHTML, /已有同名项目/);
+      assert.equal(s.dialog.submitBtn.disabled, true);
+      await submit(s);
+      assert.equal(createReqs(s).length, 0, 'the same-name conflict never reaches the server');
+    });
+  });
+
+  it('同名只在当前目录内比较：别的目录里的同名项目不拦截', async () => {
+    await withSetup(base, async (s) => {
+      s.phActions.phOpenNewProjectDialog();
+      typeName(s, 'Elsewhere');
+      assert.doesNotMatch(s.dialog.slotEl.className, /is-conflict/);
+      assert.equal(s.dialog.submitBtn.disabled, false);
+      const job = submit(s);
+      const createReq = createReqs(s)[0];
+      assert.ok(createReq, 'create request fired');
+      assert.equal(JSON.parse(createReq.opts.body).name, 'Elsewhere');
       await resolve(s.requests.at(-1), { ok: false, error: 'stop here' });
       await job;
     });
   });
 
-  it('browse 模式未选路径：本地校验，不发请求', async () => {
+  it('名称为空：按钮禁用，提交也不发请求', async () => {
     await withSetup(base, async (s) => {
-      await s.phActions.phOpenNewProjectDialog();
-      s.dialog.nameInput.value = 'X';
-      Object.assign(s.dialog.modeRadio, { value: 'browse', checked: true });
-      await s.dialog.form.listeners.submit[0]({ preventDefault() {} });
-      assert.ok(!s.fetchLog.some((f) => f.url.includes('project_create')));
-      assert.equal(s.dialog.errorEl.hidden, false);
+      s.phActions.phOpenNewProjectDialog();
+      typeName(s, '  ');
+      assert.deepEqual(s.dialog.avatarToggles.at(-1), ['is-empty', true], 'blank name keeps the placeholder avatar');
+      assert.equal(s.dialog.submitBtn.disabled, true);
+      await submit(s);
+      assert.equal(createReqs(s).length, 0);
     });
   });
 
-  it('无当前目录：不预选任何路径、未显式选择时拒绝提交（不无声指定）', async () => {
+  it('无当前目录：不弹窗，也不替用户指定别的路径', async () => {
     await withSetup({ entities: [], phProjects: [], openDirectory: '' }, async (s) => {
-      await s.phActions.phOpenNewProjectDialog();
-      const overlayHtml = s.dialog.created[1].innerHTML;
-      assert.doesNotMatch(overlayHtml, /value="current"/, 'no current-directory option without a current directory');
-      s.dialog.nameInput.value = 'Nowhere';
-      Object.assign(s.dialog.modeRadio, { value: '', checked: false });
-      await s.dialog.form.listeners.submit[0]({ preventDefault() {} });
-      assert.ok(!s.fetchLog.some((f) => f.url.includes('project_create')), 'must not silently pick another path');
-      assert.equal(s.dialog.errorEl.hidden, false);
+      const createdBefore = s.dialog.created.length;
+      s.phActions.phOpenNewProjectDialog();
+      assert.equal(s.dialog.created.length, createdBefore, 'no dialog without a current directory');
+      assert.equal(createReqs(s).length, 0);
     });
   });
 
-  it('名称为空：本地校验，不发请求', async () => {
-    await withSetup(base, async (s) => {
-      await s.phActions.phOpenNewProjectDialog();
-      s.dialog.nameInput.value = '  ';
-      await s.dialog.form.listeners.submit[0]({ preventDefault() {} });
-      assert.ok(!s.fetchLog.some((f) => f.url.includes('project_create')));
-      assert.equal(s.dialog.errorEl.hidden, false);
+  it('托管目录下不提供新建：不弹窗（新项目不会落到数据目录的托管路径里）', async () => {
+    const managed = { id: 'prj_m', name: 'Managed', workDirectory: 'D:/data/managed/prj_m', directorySource: 'managed', createdAt: '2026-10-01', updatedAt: '2026-10-01' };
+    await withSetup({ entities: [managed], phProjects: [{ openDirectory: managed.workDirectory }], openDirectory: managed.workDirectory }, async (s) => {
+      const createdBefore = s.dialog.created.length;
+      s.phActions.phOpenNewProjectDialog();
+      assert.equal(s.dialog.created.length, createdBefore, 'no dialog inside a managed directory');
+      assert.equal(createReqs(s).length, 0);
     });
   });
 });

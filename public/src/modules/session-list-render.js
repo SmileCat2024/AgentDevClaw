@@ -99,6 +99,7 @@ import {
   getPhDirectoryNavigationList,
   getPhCurrentDirectoryContext,
   getPhProjectsInDirectory,
+  isPhManagedDirectory,
   getProgrammingHelperProjects,
   getProgrammingHelperProjectDisplayName,
   getFeatureCreatorProjects,
@@ -802,17 +803,22 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     '</div>',
   ].join('');
 
+  // 新建项目固定建在当前目录：没有当前目录、远程目录、数据目录下的托管目录不提供
+  // （远程目录无法在本地建，托管目录不该再往里放新项目）。入口层和弹窗内同一判定。
+  const canAddProject = Boolean(currentDirPath) && !currentProject?.remoteOnly && !isPhManagedDirectory(currentDirPath);
   const orgMenuActions = [
-    // 管理动作固定显示在项目列表上方；加号按钮另作添加项目的快速入口。
-    '<div class="ph-open-dir-entry ph-org-action" data-action="sessions.newProjectDialog"' + menuItemKbd + '>' +
-      '<span class="ph-open-dir-icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>' +
-      '<span class="ph-open-dir-label">' + (isZh ? '添加项目' : 'Add Project') + '</span>' +
-    '</div>' +
-    '<div class="ph-open-dir-entry ph-org-action" data-action="sessions.manageProjects"' + menuItemKbd + '>' +
-      '<span class="ph-open-dir-icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3.5h10v9H3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8h5M5.5 10h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></span>' +
-      '<span class="ph-open-dir-label">' + (isZh ? '编辑项目' : 'Edit Projects') + '</span>' +
-    '</div>',
-  ];
+    // 管理动作固定显示在项目列表上方；加号按钮另作新建项目的快速入口。
+    (canAddProject
+      ? '<div class="ph-open-dir-entry ph-org-action" data-action="sessions.newProjectDialog"' + menuItemKbd + '>'
+        + '<span class="ph-open-dir-icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>'
+        + '<span class="ph-open-dir-label">' + (isZh ? '新建项目' : 'New project') + '</span>'
+        + '</div>'
+      : '') +
+    '<div class="ph-open-dir-entry ph-org-action" data-action="sessions.manageProjects"' + menuItemKbd + '>'
+      + '<span class="ph-open-dir-icon"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3.5h10v9H3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.5 6h5M5.5 8h5M5.5 10h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></span>'
+      + '<span class="ph-open-dir-label">' + (isZh ? '编辑项目' : 'Edit Projects') + '</span>'
+      + '</div>',
+  ].filter(Boolean);
   const orgMenuOptions = [
     // 胶囊菜单：默认项目 + 当前同目录项目（项目不跨目录）；行内齿轮直达各项设置。
     '<div class="ph-project-dropdown-item ph-org-item ph-org-directory' + (!isOrgProject && !projectPending ? ' active' : '') + '"' +
@@ -912,10 +918,10 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
       ...((currentProject?.remoteOnly && viewIdentity) ? { agentId: viewIdentity } : {}),
     }));
 
-    // + 是添加项目的快速入口；编辑项目入口位于归属菜单顶部。
-    const quickAddHtml = '<div class="ph-quick-add">' +
-      '<button type="button" class="ph-quick-add-btn" aria-label="' + (isZh ? '添加项目' : 'Add Project') + '" title="' + (isZh ? '添加项目' : 'Add Project') + '" data-action="sessions.newProjectDialog"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>' +
-      '</div>';
+    // + 是新建项目的快速入口（不可新建的目录不显示）；编辑项目入口位于归属菜单顶部。
+    const quickAddHtml = canAddProject ? '<div class="ph-quick-add">' +
+      '<button type="button" class="ph-quick-add-btn" aria-label="' + (isZh ? '新建项目' : 'New project') + '" title="' + (isZh ? '新建项目' : 'New project') + '" data-action="sessions.newProjectDialog"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>' +
+      '</div>' : '';
     const orgControlsHtml = '<div class="ph-org-controls">' + orgSelectorHtml + quickAddHtml + '</div>';
 
     const headerBar = [

@@ -51,6 +51,8 @@ import {
   phDirIdOf,
   getPhCurrentDirectoryContext,
   getPhSessionOwnershipParams,
+  getPathLeaf,
+  isPhManagedDirectory,
   phFetchSessionsWithOwnership,
   updateAgentWorkspaceState,
   updateAgentRecord,
@@ -68,6 +70,7 @@ import {
 } from './ph-settings.js';
 import { getLogicalAgentId, hostSessionSelectionPatch } from './identity.js';
 import { invoke } from './transport.js';
+import { attachScrollFade, syncScrollFade } from './scroll-fade.js';
 
 export const phOpenSettings = async ({ initialTab } = {}) => {
   const agent = window.getCurrentAgentRecord();
@@ -767,162 +770,201 @@ export const phOpenInExplorer = async (dirPath) => {
  * 切换主代理的主模型和备选模型
  * 点击操作条上的模型名称时触发
  */
-// ── 新建项目（ticket 045）──────────────────────────────────────────
-// 名称必填 + 可选目录（缺省由服务端分配托管目录）。创建项目本身不创建
-// 会话；成功后进入该项目视图（空项目可见）。取消/关闭无副作用。
-export const phOpenNewProjectDialog = () => {
-  const currentAgent = window.getCurrentAgentRecord();
-  if (!currentAgent || !window.isPhStyleWorkspaceAgent(currentAgent)) return;
-  const isZh = getCurrentLanguage() === 'zh';
+// ── 新建 / 编辑项目弹窗（ticket 045 / 046）──────────────────────────
+// 两个弹窗共用 feature-detail 弹窗壳与 settings 表单配方，增量样式类前缀：
+// ph-pj-*（共用）/ ph-np-*（新建）/ ph-ep-*（编辑项目），配方在 components.css
+// 「PH 新建 / 编辑项目弹窗」。图标用 SVG 线稿，关闭钮不用 × 字符。
+// 弹窗里的列表滚动区带 data-scroll-fade：边缘渐隐由 scroll-fade.js 按滚动状态
+// 开关（配方见 layout.css「滚动渐隐」），弹窗壳本身不画遮罩。
+const _phPjSvg = (inner, size, strokeWidth) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (strokeWidth || 1.8) + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
+const _PH_PJ_FOLDER_PATH = '<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H10l2 2h7.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>';
+const _PH_PJ_ICON = {
+  close: _phPjSvg('<path d="m18 6-12 12M6 6l12 12"/>', 16, 2),
+  back: _phPjSvg('<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>', 16, 2),
+  folder: (size, strokeWidth) => _phPjSvg(_PH_PJ_FOLDER_PATH + '<path d="M3.5 10h17"/>', size, strokeWidth),
+  more: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>',
+  pencil: _phPjSvg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', 16),
+  folderMove: _phPjSvg(_PH_PJ_FOLDER_PATH + '<path d="M9 14.5h6"/><path d="M13 12.5l2 2-2 2"/>', 16),
+  gear: _phPjSvg('<circle cx="12" cy="12" r="3"/><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>', 16),
+  archive: _phPjSvg('<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 12h4"/>', 16),
+  restore: _phPjSvg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>', 16),
+  trash: _phPjSvg('<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>', 16),
+  check: _phPjSvg('<path d="M5 12l5 5 9-10"/>', 16, 2),
+  alert: _phPjSvg('<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/>', 14),
+  box: _phPjSvg('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 9h16"/>', 14),
+  chevron: _phPjSvg('<path d="m9 6 6 6-6 6"/>', 14, 2),
+  folderPlus: _phPjSvg(_PH_PJ_FOLDER_PATH + '<path d="M12 11v5M9.5 13.5h5"/>', 28, 1.6),
+};
 
-  // 当前目录（目录决定位置）：新建项目默认落在当前目录；无当前目录时不
-  // 预选任何路径——托管或浏览必须显式选择，不无声指定其他路径。
-  const currentDirContext = getPhCurrentDirectoryContext(currentAgent);
-
-  let host = document.getElementById('ph-new-project-host');
+/** 弹窗宿主（复用同 id 的容器；每次打开先清空）。 */
+function _phPjHost(hostId) {
+  let host = document.getElementById(hostId);
   if (!host) {
     host = document.createElement('div');
-    host.id = 'ph-new-project-host';
+    host.id = hostId;
     document.body.appendChild(host);
   }
   host.innerHTML = '';
+  return host;
+}
 
+function _phPjInitial(name) {
+  return escapeHtml((String(name || '').trim()[0] || '?').toUpperCase());
+}
+
+/** 标题下的目录行：目录名 + 路径，说明「这是哪个目录的事」。 */
+function _phPjDirlineHtml(dirPath) {
+  return '<div class="feature-detail-subtitle ph-pj-dirline">' + _PH_PJ_ICON.folder(14)
+    + '<span class="ph-pj-dir-name">' + escapeHtml(getPathLeaf(dirPath) || dirPath) + '</span>'
+    + '<span class="ph-pj-dir-path" title="' + escapeHtml(dirPath) + '">' + escapeHtml(dirPath) + '</span></div>';
+}
+
+/** 目录卡：头像 + 目录名 + 路径。 */
+function _phPjLocationHtml(dirPath) {
+  return '<div class="ph-pj-location"><div class="ph-pj-dir-avatar">' + _PH_PJ_ICON.folder(18) + '</div>'
+    + '<div class="ph-pj-location-info"><div class="ph-pj-location-name">' + escapeHtml(getPathLeaf(dirPath) || dirPath) + '</div>'
+    + '<div class="ph-pj-location-path" title="' + escapeHtml(dirPath) + '">' + escapeHtml(dirPath) + '</div></div></div>';
+}
+
+async function _phPjJson(url, body) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.ok) {
+    throw new Error(payload?.error || ('HTTP ' + response.status));
+  }
+  return payload;
+}
+
+const _phPjIsBusyError = (error) => /busy/i.test(String(error?.message || ''));
+
+// ── 新建项目（ticket 045）──────────────────────────────────────────
+// 名称必填，目录固定为当前目录：在哪个目录里点「+」，项目就建在哪个目录
+// （目录决定位置）。同目录已有同名项目时拦在输入框下，不等到提交才报错。
+// 创建项目本身不创建会话；成功后进入该项目视图（空项目可见）。取消 / 关闭
+// 无副作用。没有当前目录、远程目录、或当前目录是数据目录下的托管路径时
+// 不提供新建（新项目会落到别处），入口层同样门控，这里兜底。
+export const phOpenNewProjectDialog = ({ onClosed } = {}) => {
+  const currentAgent = window.getCurrentAgentRecord();
+  if (!currentAgent || !window.isPhStyleWorkspaceAgent(currentAgent)) return;
+  const isZh = getCurrentLanguage() === 'zh';
+  const dirContext = getPhCurrentDirectoryContext(currentAgent);
+  const dirPath = String(dirContext?.openDirectory || '').trim();
+  if (!dirPath || getPhBrowsingTarget(currentAgent)?.remote) return;
+  const managedHere = isPhManagedDirectory(dirPath);
+  if (managedHere) return;
+
+  // 从编辑弹窗点「新建项目」进来：取消 / 关闭回到编辑弹窗；创建成功则直接进入项目
+  let returnToEdit = typeof onClosed === 'function';
+  const dirNames = new Set((phProjectEntities.projects || [])
+    .filter((p) => p.openDirectory && phDirIdOf(p.openDirectory) === dirContext.dirId)
+    .map((p) => p.name));
+
+  const host = _phPjHost('ph-new-project-host');
   const overlay = document.createElement('div');
   overlay.className = 'feature-detail-overlay';
   overlay.innerHTML = [
-    '<form class="feature-detail-window ph-new-project-window" role="dialog" aria-modal="true" novalidate>',
+    '<form class="feature-detail-window ph-pj-window" role="dialog" aria-modal="true" aria-labelledby="ph-np-title" novalidate>',
     '<div class="feature-detail-head">',
-    '<div>',
-    '<div class="feature-detail-title">' + (isZh ? '新建项目' : 'New Project') + '</div>',
-    '<div class="feature-detail-subtitle">' + (isZh ? '项目按目录组织，创建后可改绑目录；不会自动创建对话。' : 'Projects organize by directory; rebind later. No conversation is created automatically.') + '</div>',
-    '</div>',
-    '<button type="button" class="feature-detail-close ph-new-project-cancel">&times;</button>',
+    '<div class="feature-detail-head-left"><div>',
+    '<div class="feature-detail-title" id="ph-np-title">' + (isZh ? '新建项目' : 'New project') + '</div>',
+    _phPjDirlineHtml(dirPath),
+    '</div></div>',
+    '<button type="button" class="feature-detail-close" data-np="close" aria-label="' + (isZh ? '关闭' : 'Close') + '">' + _PH_PJ_ICON.close + '</button>',
     '</div>',
     '<div class="settings-section">',
     '<div class="settings-field">',
-    '<label for="ph-new-project-name">' + (isZh ? '名称' : 'Name') + '</label>',
-    '<input type="text" id="ph-new-project-name" class="settings-input" autocomplete="off" maxlength="80" placeholder="' + (isZh ? '项目名称' : 'Project name') + '" />',
+    '<label for="ph-np-name">' + (isZh ? '名称' : 'Name') + '</label>',
+    '<div class="ph-np-name-combo">',
+    '<span class="ph-np-avatar is-empty" id="ph-np-avatar" aria-hidden="true">' + _PH_PJ_ICON.box + '</span>',
+    '<input type="text" id="ph-np-name" class="ph-np-name-input" autocomplete="off" maxlength="80" placeholder="' + (isZh ? '例如：官网改版' : 'e.g. Website redesign') + '" />',
     '</div>',
-    '<div class="settings-field">',
-    '<label>' + (isZh ? '目录' : 'Directory') + '</label>',
-    // 目录显式三选：默认当前目录（无当前目录时不预选——不无声指定其他
-    // 路径）；其他目录经浏览显式选择；托管目录由服务端分配。
-    '<div class="ph-new-project-dir-options" id="ph-new-project-dir-options">',
-    (currentDirContext ? (
-      '<label class="ph-dir-option">' +
-      '<input type="radio" name="ph-new-project-dir-mode" value="current" checked>' +
-      '<span class="ph-dir-option-label">' + (isZh ? '当前目录' : 'Current directory') + '</span>' +
-      '<span class="ph-dir-option-path">' + escapeHtml(currentDirContext.openDirectory) + '</span>' +
-      '</label>'
-    ) : ''),
-    '<label class="ph-dir-option">' +
-    '<input type="radio" name="ph-new-project-dir-mode" value="browse">' +
-    '<span class="ph-dir-option-label">' + (isZh ? '其他目录' : 'Other directory') + '</span>' +
-    '<button type="button" class="settings-btn settings-btn-secondary ph-new-project-browse">' + (isZh ? '浏览…' : 'Browse…') + '</button>' +
-    '<span class="ph-dir-option-path ph-new-project-browse-path"></span>' +
-    '</label>',
-    '<label class="ph-dir-option">' +
-    '<input type="radio" name="ph-new-project-dir-mode" value="managed">' +
-    '<span class="ph-dir-option-label">' + (isZh ? '托管目录' : 'Managed directory') + '</span>' +
-    '<span class="ph-dir-option-path">' + (isZh ? '服务端分配，稍后可改绑' : 'Assigned by server; rebind later') + '</span>' +
-    '</label>',
+    '<div class="ph-pj-slot ph-pj-hint" id="ph-np-slot"></div>',
     '</div>',
     '</div>',
-    '<div class="ph-new-project-error" hidden></div>',
-    '</div>',
-    '<div class="settings-actions">',
-    '<button type="button" class="settings-btn settings-btn-secondary ph-new-project-cancel">' + (isZh ? '取消' : 'Cancel') + '</button>',
-    '<button type="submit" class="settings-btn settings-btn-primary">' + (isZh ? '创建' : 'Create') + '</button>',
+    '<div class="settings-actions ph-pj-actions">',
+    '<button type="button" class="settings-btn settings-btn-secondary" data-np="close">' + (isZh ? '取消' : 'Cancel') + '</button>',
+    '<button type="submit" class="settings-btn settings-btn-primary" id="ph-np-submit" disabled>' + (isZh ? '创建项目' : 'Create project') + '</button>',
     '</div>',
     '</form>',
   ].join('');
   host.appendChild(overlay);
 
-  const nameInput = overlay.querySelector('#ph-new-project-name');
-  const browsePathEl = overlay.querySelector('.ph-new-project-browse-path');
-  const errorEl = overlay.querySelector('.ph-new-project-error');
-  const submitBtn = overlay.querySelector('button[type="submit"]');
+  const input = overlay.querySelector('#ph-np-name');
+  const avatarEl = overlay.querySelector('#ph-np-avatar');
+  const slotEl = overlay.querySelector('#ph-np-slot');
+  const submitBtn = overlay.querySelector('#ph-np-submit');
   const previousFocus = document.activeElement;
-  let browseDir = '';
+  const submitLabel = isZh ? '创建项目' : 'Create project';
+  let creating = false;
+  let errorText = '';
 
   const close = () => {
     overlay.remove();
     document.removeEventListener('keydown', onKeydown);
     if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+    if (returnToEdit) onClosed();
   };
   const onKeydown = (event) => {
     if (event.key === 'Escape') { event.preventDefault(); close(); }
   };
   document.addEventListener('keydown', onKeydown);
-  overlay.querySelectorAll('.ph-new-project-cancel').forEach((btn) => btn.addEventListener('click', close));
-  overlay.querySelector('.ph-new-project-browse').addEventListener('click', async () => {
-    try {
-      const result = await invoke('select_directory');
-      const chosen = Array.isArray(result?.paths) ? String(result.paths[0] || '').trim() : (typeof result?.path === 'string' ? result.path.trim() : '');
-      if (chosen) {
-        browseDir = chosen;
-        if (browsePathEl) browsePathEl.textContent = chosen;
-        const browseRadio = overlay.querySelector('input[name="ph-new-project-dir-mode"][value="browse"]');
-        if (browseRadio) browseRadio.checked = true;
-      }
-    } catch { /* 用户取消选择器：无副作用 */ }
-  });
-  nameInput.focus();
+  overlay.querySelectorAll('[data-np="close"]').forEach((btn) => btn.addEventListener('click', close));
+
+  // 只更新头像 / 提示 / 按钮，不重建输入框（保持焦点与光标）
+  const sync = () => {
+    const name = String(input.value || '').trim();
+    const conflict = name.length > 0 && dirNames.has(name);
+    avatarEl.classList.toggle('is-empty', !name);
+    avatarEl.innerHTML = name ? _phPjInitial(name) : _PH_PJ_ICON.box;
+    slotEl.className = 'ph-pj-slot ph-pj-hint' + (conflict ? ' is-conflict' : '') + (errorText ? ' ph-pj-error' : '');
+    slotEl.innerHTML = errorText
+      ? escapeHtml(errorText)
+      : conflict
+        ? _PH_PJ_ICON.alert + '<span>' + (isZh ? '这个目录下已有同名项目，换一个名称。' : 'A project with this name already exists here. Pick another name.') + '</span>'
+        : '';
+    submitBtn.disabled = creating || !name || conflict;
+  };
+  input.addEventListener('input', () => { errorText = ''; sync(); });
+  sync();
+  input.focus();
 
   overlay.querySelector('form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    const name = String(nameInput.value || '').trim();
-    errorEl.hidden = true;
-    if (!name) {
-      errorEl.textContent = isZh ? '请填写项目名称' : 'Project name is required';
-      errorEl.hidden = false;
-      nameInput.focus();
-      return;
-    }
-    // 目录三选：当前目录 / 其他目录（浏览）/ 托管目录。未显式选择且无当前
-    // 目录时拒绝提交——不无声指定其他路径。
-    const modeRadio = overlay.querySelector('input[name="ph-new-project-dir-mode"]:checked');
-    const mode = modeRadio ? String(modeRadio.value || '') : '';
-    let workDirectory = '';
-    if (mode === 'current') {
-      workDirectory = currentDirContext?.openDirectory || '';
-    } else if (mode === 'browse') {
-      workDirectory = browseDir;
-      if (!workDirectory) {
-        errorEl.textContent = isZh ? '请先浏览选择目录' : 'Browse and pick a directory first';
-        errorEl.hidden = false;
-        return;
-      }
-    } else if (mode !== 'managed') {
-      errorEl.textContent = isZh ? '请选择项目目录（其他目录 / 托管目录）' : 'Choose a directory (other / managed)';
-      errorEl.hidden = false;
-      return;
-    }
+    const name = String(input.value || '').trim();
+    if (creating || !name || dirNames.has(name)) return;
+    creating = true;
+    errorText = '';
     submitBtn.disabled = true;
+    submitBtn.textContent = isZh ? '正在创建…' : 'Creating…';
     const isCurrent = beginPhNavigation(currentAgent.id);
     try {
-      const response = await fetch('/protoclaw/ph_project/project_create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          agentId: currentAgent.id,
-          name,
-          ...(workDirectory ? { workDirectory } : {}),
-        }),
+      const payload = await _phPjJson('/protoclaw/ph_project/project_create', {
+        agentId: currentAgent.id,
+        name,
+        workDirectory: dirPath,
       });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok || !payload?.ok) {
-        throw new Error(payload?.error || ('HTTP ' + response.status));
-      }
       // 创建即显式进入该项目：刷新实体缓存 → typed target → 项目会话切片。
       // 目标项目隐含其绑定目录，两个选择器随之同步。
       await ensurePhProjectEntitiesLoaded(true);
+      returnToEdit = false;
       close();
       if (isCurrent()) await enterPhTarget(currentAgent, { type: 'project', id: payload.project.id });
+      // 提示放在导航之后：「进入新项目」是主效果，通知出问题不能把它挡在后面
+      if (ClawToast?.show) {
+        ClawToast.show({ id: 'ph-project-created', title: (isZh ? '已创建项目「' : 'Project created: ') + name + (isZh ? '」' : ''), status: 'success', autoDismiss: 3000 });
+      }
     } catch (error) {
-      submitBtn.disabled = false;
-      errorEl.textContent = (isZh ? '创建失败：' : 'Failed to create: ') + (error?.message || error);
-      errorEl.hidden = false;
+      creating = false;
+      submitBtn.textContent = submitLabel;
+      const raw = String(error?.message || error);
+      errorText = /directory|ENOENT|not exist|exist/i.test(raw)
+        ? (isZh ? '创建失败，当前目录无法访问。' : 'Could not create the project: the current directory is not accessible.')
+        : (isZh ? '创建失败：' : 'Could not create the project: ') + raw;
+      sync();
     }
   });
 };
@@ -1034,14 +1076,572 @@ export const phSetProcessMode = async (processMode) => {
   }
 };
 
-// ── 项目管理：改绑 / 归档 / 删除（ticket 046）──────────────────────────
-// 管理弹窗复用 feature-detail 弹窗壳与 settings 表单配方（同新建项目弹窗），
-// 不自造控件。三个动作对应当前浏览目标的三种后续：
-// - 改绑：目标身份不变（prj_*），当前恰在浏览该项目时重拉会话切片；
-// - 归档：目标不再是有效项目（getPhBrowsingTarget 已拒归档实体）→ 清除
-//   目标回退目录模式；恢复后由用户重新选择；
-// - 删除：同归档的目标回退，另有影响预览 + 二次明确确认（输入项目名）。
+// ── 编辑项目（ticket 046：重命名 / 更改目录 / 项目配置 / 归档 / 删除）──────
+// 只列当前目录下的项目（项目不跨目录）。归档可恢复，直接执行并给带「撤销」
+// 的提示；删除默认只删项目，对话移到「默认项目」（目录会话），勾选后才连
+// 对话一起删并要输入名称确认。二级视图（删除 / 更改目录）在同一弹窗内切换，
+// 正文区高度沿用列表场景量得的值，弹窗不随视图切换跳变。
+export const phOpenManageProjectsDialog = async () => {
+  const currentAgent = window.getCurrentAgentRecord();
+  if (!currentAgent || !window.isPhStyleWorkspaceAgent(currentAgent)) return;
+  const isZh = getCurrentLanguage() === 'zh';
+  const dirPath = String(getPhCurrentDirectoryContext(currentAgent)?.openDirectory || '').trim();
+  if (!dirPath) return;
+  const dirId = phDirIdOf(dirPath);
 
+  const state = {
+    scene: 'list',      // list | delete | move
+    menuFor: '',        // 展开更多菜单的项目；'__rename__' = 行内重命名
+    focusId: '',        // 二级视图（删除 / 更改目录）作用的项目
+    moveDir: '',        // 更改目录视图中已选的新目录
+    wipe: false,        // 删除视图：是否连对话一起删
+    deleteManagedDir: false,
+    showArchived: false,
+    listBodyH: 0,       // 列表场景量得的正文区高度，二级视图沿用
+    bodyScroll: 0,      // 重绘前的列表滚动位置
+    scrollToEnd: false, // 重绘后滚到底（展开已归档时）
+    error: '',          // 二级视图里的失败提示
+    preview: null,      // 删除影响预览（服务端；决定托管目录选项是否出现）
+  };
+
+  const host = _phPjHost('ph-manage-projects-host');
+  const overlay = document.createElement('div');
+  overlay.className = 'feature-detail-overlay';
+  host.appendChild(overlay);
+  // 「…」菜单挂页面级浮层（fixed 定位，不占列表滚动区，z-index 高于弹窗遮罩）
+  let portal = document.getElementById('ph-project-menu-portal');
+  if (!portal) {
+    portal = document.createElement('div');
+    portal.id = 'ph-project-menu-portal';
+    document.body.appendChild(portal);
+  }
+  const previousFocus = document.activeElement;
+  // 列表滚动区的渐隐监听随每次重绘重挂，旧容器被替换前先摘掉
+  let detachFade = () => {};
+
+  const all = () => phProjectEntities.projects || [];
+  const inDir = () => all().filter((p) => p.openDirectory && phDirIdOf(p.openDirectory) === dirId);
+  const projectById = (id) => all().find((p) => p.id === id) || null;
+  const focusProject = () => projectById(state.focusId);
+  const currentProjectId = () => {
+    const target = getPhBrowsingTarget(currentAgent);
+    return target?.type === 'project' ? String(target.id || '') : '';
+  };
+  // 名称排序：拉丁字母 / 数字开头的在前，中文按拼音
+  const latinFirst = (name) => (/^[a-z0-9]/i.test(name) ? 0 : 1);
+  const byName = (a, b) => latinFirst(a.name) - latinFirst(b.name)
+    || String(a.name).localeCompare(String(b.name), 'zh-Hans-CN');
+  // 进行中的项目：当前项目置顶，其余按名称（项目多时找得到、位置稳定）
+  const sortedActive = () => {
+    const list = inDir().filter((p) => !p.archived).sort(byName);
+    const index = list.findIndex((p) => p.id === currentProjectId());
+    return index > 0 ? [list[index], ...list.slice(0, index), ...list.slice(index + 1)] : list;
+  };
+  const archivedInDir = () => inDir().filter((p) => p.archived).sort(byName);
+  const countText = (n) => (isZh ? n + ' 个对话' : n + (n === 1 ? ' conversation' : ' conversations'));
+  const sessionText = (p) => (p.sessionCount == null ? '' : p.sessionCount > 0 ? countText(p.sessionCount) : (isZh ? '还没有对话' : 'No conversations yet'));
+
+  const toast = (title, extra) => {
+    if (!ClawToast?.show) return;
+    ClawToast.show({ id: 'ph-project-' + (extra?.id || Date.now()), title, status: 'success', autoDismiss: 3000, ...(extra || {}) });
+  };
+  const toastError = (title) => {
+    if (!ClawToast?.show) return;
+    ClawToast.show({ id: 'ph-project-error', title, status: 'error' });
+  };
+
+  // ── 模板 ──────────────────────────────────────────────────────────
+  const rowHtml = (p) => {
+    const renaming = state.menuFor === '__rename__' && state.focusId === p.id;
+    const isCurrent = p.id === currentProjectId() && !p.archived;
+    const flags = (isCurrent ? '<span class="ph-ep-flag is-current">' + (isZh ? '当前' : 'Current') + '</span>' : '')
+      + (p.archived ? '<span class="ph-ep-flag">' + (isZh ? '已归档' : 'Archived') + '</span>' : '');
+    const info = renaming
+      ? '<div class="ph-ep-row-info is-editing"><input class="ph-ep-rename-input" id="ph-ep-rename-input" value="' + escapeHtml(p.name) + '" autocomplete="off" aria-label="' + (isZh ? '项目名称' : 'Project name') + '"></div>'
+      : '<div class="ph-ep-row-info"><div class="ph-ep-row-name"><span class="ph-ep-row-name-text" title="' + escapeHtml(p.name) + '">' + escapeHtml(p.name) + '</span>' + flags + '</div>'
+        + (sessionText(p) ? '<div class="ph-ep-row-meta">' + sessionText(p) + '</div>' : '') + '</div>';
+    const tail = renaming
+      ? '<div class="ph-ep-row-tail">'
+        + '<button type="button" class="ph-ep-icon-btn" data-ep="rename-save" data-id="' + escapeHtml(p.id) + '" aria-label="' + (isZh ? '保存名称' : 'Save name') + '" title="' + (isZh ? '保存（Enter）' : 'Save (Enter)') + '">' + _PH_PJ_ICON.check + '</button>'
+        + '<button type="button" class="ph-ep-icon-btn" data-ep="rename-cancel" aria-label="' + (isZh ? '取消重命名' : 'Cancel renaming') + '" title="' + (isZh ? '取消（Esc）' : 'Cancel (Esc)') + '">' + _PH_PJ_ICON.close + '</button></div>'
+      : '<div class="ph-ep-row-tail"><div class="ph-ep-menu-anchor">'
+        + '<button type="button" class="ph-ep-icon-btn" data-ep="more" data-id="' + escapeHtml(p.id) + '" aria-label="' + (isZh ? '更多操作' : 'More actions') + '" aria-haspopup="menu" aria-expanded="' + (state.menuFor === p.id ? 'true' : 'false') + '">' + _PH_PJ_ICON.more + '</button></div></div>';
+    return '<div class="ph-ep-row' + (p.archived ? ' is-archived' : '') + '">'
+      + '<div class="ph-project-dropdown-avatar">' + _phPjInitial(p.name) + '</div>' + info + tail + '</div>';
+  };
+
+  const menuHtml = (p) => {
+    const item = (act, label, icon, danger) => '<button type="button" class="ph-ep-menu-item' + (danger ? ' is-danger' : '') + '" role="menuitem" data-ep="' + act + '" data-id="' + escapeHtml(p.id) + '">' + icon + '<span>' + label + '</span></button>';
+    const sep = '<div class="ph-ep-menu-sep" role="separator"></div>';
+    const items = p.archived
+      ? [item('menu-restore', isZh ? '恢复' : 'Restore', _PH_PJ_ICON.restore), sep, item('menu-delete', isZh ? '删除…' : 'Delete…', _PH_PJ_ICON.trash, true)]
+      : [item('menu-rename', isZh ? '重命名' : 'Rename', _PH_PJ_ICON.pencil),
+        item('menu-move', isZh ? '更改目录…' : 'Change directory…', _PH_PJ_ICON.folderMove),
+        item('menu-config', isZh ? '项目配置…' : 'Project settings…', _PH_PJ_ICON.gear),
+        sep,
+        item('menu-archive', isZh ? '归档' : 'Archive', _PH_PJ_ICON.archive),
+        item('menu-delete', isZh ? '删除…' : 'Delete…', _PH_PJ_ICON.trash, true)];
+    return '<div class="ph-ep-menu" role="menu">' + items.join('') + '</div>';
+  };
+
+  // 删除视图：默认只删项目，对话移到「默认项目」；勾选后才连对话一起删（要输入名称确认）
+  const deleteViewHtml = (p) => {
+    const n = state.preview ? (Array.isArray(state.preview.sessions) ? state.preview.sessions.length : 0) : (p.sessionCount || 0);
+    const managed = state.preview?.managedDirectory || null;
+    const rows = [];
+    if (n > 0) {
+      rows.push(state.wipe
+        ? '<div class="ph-ep-impact-row is-remove">' + _PH_PJ_ICON.trash + '<span><strong>' + countText(n) + '</strong>' + (isZh ? '和它们的记录' : ' and their history') + '</span></div>'
+        : '<div class="ph-ep-impact-row is-keep">' + _PH_PJ_ICON.check + '<span><strong>' + countText(n) + '</strong>' + (isZh ? '会移到「默认项目」，记录保留' : ' move to the default project; history is kept') + '</span></div>');
+    }
+    rows.push('<div class="ph-ep-impact-row is-remove">' + _PH_PJ_ICON.trash + '<span>' + (isZh ? '项目设置' : 'Project settings') + '</span></div>');
+    rows.push('<div class="ph-ep-impact-row is-keep">' + _PH_PJ_ICON.check + '<span>' + (isZh ? '目录里的文件不受影响' : 'Files in the directory are not touched') + '</span></div>');
+    let html = '<div class="settings-section"><div class="ph-ep-impact">' + rows.join('') + '</div>';
+    if (n > 0) {
+      html += '<div class="settings-checkbox"><input type="checkbox" id="ph-ep-del-wipe"' + (state.wipe ? ' checked' : '') + '>'
+        + '<label for="ph-ep-del-wipe">' + (isZh ? '同时删除这 ' + n + ' 个对话' : 'Also delete these ' + n + ' conversations') + '</label></div>';
+      if (state.wipe) {
+        html += '<div class="settings-field"><label for="ph-ep-del-confirm">' + (isZh ? '输入 <strong>' : 'Type <strong>') + escapeHtml(p.name) + (isZh ? '</strong> 确认删除对话' : '</strong> to confirm deleting the conversations') + '</label>'
+          + '<input type="text" id="ph-ep-del-confirm" class="settings-input" autocomplete="off" placeholder="' + escapeHtml(p.name) + '"></div>';
+        // 托管目录（数据目录下由服务端分配的项目目录）：连对话一起删、且没有别的
+        // 引用时才提供一并删除；外部目录绝不删，不出现这个选项
+        if (managed?.deletable) {
+          html += '<div class="settings-checkbox"><input type="checkbox" id="ph-ep-del-dir"' + (state.deleteManagedDir ? ' checked' : '') + '>'
+            + '<label for="ph-ep-del-dir">' + (isZh ? '同时删除项目的工作目录（数据目录下的托管目录）' : 'Also delete the project working directory (managed, under the data directory)') + '</label></div>';
+        }
+      }
+    }
+    return html + (state.error ? '<div class="ph-pj-slot ph-pj-hint ph-pj-error">' + escapeHtml(state.error) + '</div>' : '') + '</div>';
+  };
+
+  const moveViewHtml = (p) => [
+    '<div class="settings-section">',
+    '<div class="settings-field"><label>' + (isZh ? '当前目录' : 'Current directory') + '</label>' + _phPjLocationHtml(p.openDirectory || dirPath) + '</div>',
+    '<div class="settings-field"><label for="ph-ep-move-dir">' + (isZh ? '新目录' : 'New directory') + '</label>',
+    '<div class="ph-pj-dir-row">',
+    '<input type="text" id="ph-ep-move-dir" class="settings-input" readonly placeholder="' + (isZh ? '还没有选择目录' : 'No directory selected yet') + '" value="' + escapeHtml(state.moveDir) + '">',
+    '<button type="button" class="settings-btn settings-btn-secondary" data-ep="move-pick">' + (isZh ? '选择目录…' : 'Choose directory…') + '</button>',
+    '</div></div>',
+    '<div class="ph-pj-hint">' + (isZh ? '更改后，这个项目的对话会在新目录里运行。有对话正在执行时，要等它结束才能更改。' : 'Conversations of this project will run in the new directory. Wait for running conversations to finish before changing it.') + '</div>',
+    (state.error ? '<div class="ph-pj-slot ph-pj-hint ph-pj-error">' + escapeHtml(state.error) + '</div>' : ''),
+    '</div>',
+  ].join('');
+
+  const listHtml = () => {
+    if (!phProjectEntities.loaded) {
+      return '<div class="ph-ep-body"><div class="ph-pj-hint">' + (isZh ? '加载中…' : 'Loading…') + '</div></div>';
+    }
+    const projects = inDir();
+    if (!projects.length) {
+      // 空目录：中间有「新建项目」、右上有关闭，底部不放按钮
+      return '<div class="ph-ep-body"><div class="ph-ep-empty"><div class="ph-ep-empty-icon">' + _PH_PJ_ICON.folderPlus + '</div>'
+        + '<div class="ph-ep-empty-title">' + (isZh ? '这个目录下还没有项目' : 'No projects in this directory yet') + '</div>'
+        + '<button type="button" class="settings-btn settings-btn-primary" data-ep="new">' + (isZh ? '新建项目' : 'New project') + '</button></div></div>';
+    }
+    const archived = archivedInDir();
+    let rows = sortedActive().map(rowHtml).join('');
+    if (archived.length) {
+      rows += '<button type="button" class="ph-ep-group' + (state.showArchived ? ' is-open' : '') + '" data-ep="toggle-archived" aria-expanded="' + (state.showArchived ? 'true' : 'false') + '">'
+        + _PH_PJ_ICON.chevron + '<span>' + (isZh ? '已归档' : 'Archived') + '</span><span class="ph-ep-group-count">' + archived.length + '</span></button>';
+      if (state.showArchived) rows += archived.map(rowHtml).join('');
+    }
+    return '<div class="ph-ep-body" data-scroll-fade><div class="ph-ep-rows">' + rows + '</div></div>';
+  };
+
+  const dialogHtml = () => {
+    let p = focusProject();
+    if ((state.scene === 'delete' || state.scene === 'move') && !p) { state.scene = 'list'; state.menuFor = ''; }
+    const scene = state.scene;
+    if (scene === 'list') p = null;
+    const hasProjects = phProjectEntities.loaded && inDir().length > 0;
+    let back = '';
+    let title = isZh ? '编辑项目' : 'Edit projects';
+    let subtitle = _phPjDirlineHtml(dirPath);
+    let body = listHtml();
+    let split = hasProjects;
+    // 列表场景底部：左「新建项目」右「完成」；空目录不放按钮
+    let actions = hasProjects
+      ? '<button type="button" class="settings-btn settings-btn-secondary" data-ep="new">' + (isZh ? '新建项目' : 'New project') + '</button>'
+        + '<button type="button" class="settings-btn settings-btn-primary" data-ep="close">' + (isZh ? '完成' : 'Done') + '</button>'
+      : '';
+    const backBtn = '<button type="button" class="feature-detail-close ph-ep-back" data-ep="back" aria-label="' + (isZh ? '返回' : 'Back') + '">' + _PH_PJ_ICON.back + '</button>';
+    if (scene === 'delete' && p) {
+      const wipe = state.wipe && ((state.preview?.sessions?.length) || p.sessionCount || 0) > 0;
+      back = backBtn;
+      title = isZh ? '删除项目' : 'Delete project';
+      subtitle = '<div class="feature-detail-subtitle">' + (wipe
+        ? (isZh ? '「<strong>' : '<strong>') + escapeHtml(p.name) + (isZh ? '</strong>」和它的对话删除后无法恢复。' : '</strong> and its conversations will be permanently deleted.')
+        : (isZh ? '「<strong>' : '<strong>') + escapeHtml(p.name) + (isZh ? '</strong>」将被删除。' : '</strong> will be deleted.')) + '</div>';
+      body = '<div class="ph-ep-body is-sub">' + deleteViewHtml(p) + '</div>';
+      split = false;
+      actions = '<button type="button" class="settings-btn settings-btn-secondary" data-ep="back">' + (isZh ? '取消' : 'Cancel') + '</button>'
+        + '<button type="button" class="settings-btn settings-btn-danger" id="ph-ep-del-submit" data-ep="del-submit"' + (wipe ? ' disabled' : '') + '>'
+        + (wipe ? (isZh ? '删除项目和对话' : 'Delete project and conversations') : (isZh ? '删除项目' : 'Delete project')) + '</button>';
+    } else if (scene === 'move' && p) {
+      back = backBtn;
+      title = isZh ? '更改目录' : 'Change directory';
+      subtitle = '<div class="feature-detail-subtitle">' + (isZh ? '把「<strong>' : 'Move <strong>') + escapeHtml(p.name) + (isZh ? '</strong>」移到另一个目录。' : '</strong> to another directory.') + '</div>';
+      body = '<div class="ph-ep-body is-sub">' + moveViewHtml(p) + '</div>';
+      split = false;
+      actions = '<button type="button" class="settings-btn settings-btn-secondary" data-ep="back">' + (isZh ? '取消' : 'Cancel') + '</button>'
+        + '<button type="button" class="settings-btn settings-btn-primary" id="ph-ep-move-submit" data-ep="move-submit"' + (state.moveDir ? '' : ' disabled') + '>' + (isZh ? '确认更改' : 'Change directory') + '</button>';
+    }
+    return '<div class="feature-detail-window ph-pj-window" role="dialog" aria-modal="true" aria-labelledby="ph-ep-title">'
+      + '<div class="feature-detail-head"><div class="feature-detail-head-left">' + back
+      + '<div><div class="feature-detail-title" id="ph-ep-title">' + title + '</div>' + subtitle + '</div></div>'
+      + '<button type="button" class="feature-detail-close" data-ep="close" aria-label="' + (isZh ? '关闭' : 'Close') + '">' + _PH_PJ_ICON.close + '</button></div>'
+      + body
+      + (actions ? '<div class="settings-actions ph-pj-actions' + (split ? ' split' : '') + '">' + actions + '</div>' : '')
+      + '</div>';
+  };
+
+  // 「…」菜单按按钮位置定位：优先留在弹窗范围内，下方放不下就向上展开
+  const placeMenu = () => {
+    const anchor = overlay.querySelector('[data-ep="more"][aria-expanded="true"]');
+    const p = anchor ? projectById(state.menuFor) : null;
+    if (!anchor || !p) return;
+    portal.innerHTML = menuHtml(p);
+    const menu = portal.firstElementChild;
+    const rect = anchor.getBoundingClientRect();
+    const win = overlay.querySelector('.ph-pj-window').getBoundingClientRect();
+    const limit = Math.min(win.bottom, window.innerHeight);
+    let top = rect.bottom + 4;
+    if (top + menu.offsetHeight > limit - 8) top = rect.top - 4 - menu.offsetHeight;
+    let left = rect.right - menu.offsetWidth;
+    if (left < win.left + 8) left = win.left + 8;
+    if (left < 8) left = 8;
+    menu.style.top = top + 'px';
+    menu.style.left = left + 'px';
+  };
+
+  // ── 渲染与接线 ────────────────────────────────────────────────────
+  const wire = () => {
+    const bodyEl = overlay.querySelector('.ph-ep-body');
+    if (state.scene === 'list') {
+      // 列表场景：首次按内容量定高（CSS 夹在 200–440px），之后保持不变
+      if (!state.listBodyH) state.listBodyH = bodyEl.offsetHeight;
+      bodyEl.style.height = state.listBodyH + 'px';
+      if (state.scrollToEnd) { bodyEl.scrollTop = bodyEl.scrollHeight; state.scrollToEnd = false; }
+      else if (state.bodyScroll) bodyEl.scrollTop = state.bodyScroll;
+      state.bodyScroll = bodyEl.scrollTop;
+      // 边缘渐隐按滚动状态开关（程序设置滚动位置不保证派发 scroll 事件，这里同步量一次）
+      detachFade = attachScrollFade(bodyEl);
+      syncScrollFade(bodyEl);
+      // 列表一滚动菜单就收起（浮层不跟着行走）；恢复滚动位置本身也触发一次
+      // scroll，按位置判断把它排除掉
+      bodyEl.addEventListener('scroll', () => {
+        if (!state.menuFor || Math.abs(bodyEl.scrollTop - state.bodyScroll) < 1) return;
+        state.bodyScroll = bodyEl.scrollTop;
+        state.menuFor = '';
+        render();
+      }, { passive: true });
+      const renameInput = overlay.querySelector('#ph-ep-rename-input');
+      const saveBtn = overlay.querySelector('[data-ep="rename-save"]');
+      if (renameInput && saveBtn) {
+        const sync = () => {
+          const name = String(renameInput.value || '').trim();
+          const clash = inDir().some((p) => p.id !== state.focusId && p.name === name);
+          saveBtn.disabled = !name || clash;
+        };
+        renameInput.addEventListener('input', sync);
+        sync();
+        renameInput.focus();
+        renameInput.setSelectionRange(renameInput.value.length, renameInput.value.length);
+      }
+      placeMenu();
+    } else if (state.listBodyH) {
+      // 二级视图：不比列表场景矮（弹窗不跳变）；内容确实放不下时才长高
+      bodyEl.style.minHeight = state.listBodyH + 'px';
+    }
+    const confirmInput = overlay.querySelector('#ph-ep-del-confirm');
+    const delSubmit = overlay.querySelector('#ph-ep-del-submit');
+    if (confirmInput && delSubmit) {
+      confirmInput.addEventListener('input', () => {
+        delSubmit.disabled = String(confirmInput.value || '').trim() !== focusProject()?.name;
+      });
+      confirmInput.focus();
+    }
+    const wipeBox = overlay.querySelector('#ph-ep-del-wipe');
+    if (wipeBox) {
+      wipeBox.addEventListener('change', () => {
+        state.wipe = wipeBox.checked;
+        state.error = '';
+        render();
+        if (!state.wipe) overlay.querySelector('#ph-ep-del-wipe')?.focus();
+      });
+    }
+    const dirBox = overlay.querySelector('#ph-ep-del-dir');
+    if (dirBox) dirBox.addEventListener('change', () => { state.deleteManagedDir = dirBox.checked; });
+  };
+
+  const render = () => {
+    portal.innerHTML = '';
+    // 菜单（含重命名态）只属于项目列表视图
+    if (state.scene !== 'list') state.menuFor = '';
+    detachFade();
+    overlay.innerHTML = dialogHtml();
+    wire();
+  };
+
+  // 删除影响预览：只决定托管目录选项是否出现，拿不到就不显示该项
+  const loadPreview = async (projectId) => {
+    try {
+      const response = await fetch('/protoclaw/ph_project/project_delete_preview?agentId=' + encodeURIComponent(currentAgent.id) + '&projectId=' + encodeURIComponent(projectId));
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload?.ok) throw new Error(payload?.error || ('HTTP ' + response.status));
+      if (state.scene === 'delete' && state.focusId === projectId) {
+        state.preview = payload;
+        render();
+      }
+    } catch { /* 预览失败不影响删除本身 */ }
+  };
+
+  const backToList = () => {
+    state.scene = 'list';
+    state.menuFor = '';
+    state.moveDir = '';
+    state.wipe = false;
+    state.deleteManagedDir = false;
+    state.error = '';
+    state.preview = null;
+    render();
+  };
+
+  const close = () => {
+    detachFade();
+    overlay.remove();
+    portal.innerHTML = '';
+    document.removeEventListener('keydown', onKeydown);
+    document.removeEventListener('click', onDocumentClick);
+    window.removeEventListener('resize', onResize);
+    if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+  };
+  const onResize = () => { if (state.menuFor && state.menuFor !== '__rename__') render(); };
+  const onKeydown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      // Esc 逐级退出：二级视图 → 菜单 / 重命名 → 关闭
+      if (state.scene !== 'list') { backToList(); return; }
+      if (state.menuFor) { state.menuFor = ''; render(); return; }
+      close();
+    } else if (event.key === 'Enter' && event.target?.id === 'ph-ep-rename-input') {
+      event.preventDefault();
+      const saveBtn = overlay.querySelector('[data-ep="rename-save"]');
+      if (saveBtn && !saveBtn.disabled) saveBtn.click();
+    }
+  };
+  const onDocumentClick = (event) => {
+    const btn = event.target.closest('[data-ep]');
+    // 点在菜单外：先收起菜单；点到的若是弹窗内按钮，收起后继续处理它
+    if (state.menuFor && state.menuFor !== '__rename__'
+      && !event.target.closest('.ph-ep-menu-anchor') && !event.target.closest('.ph-ep-menu')) {
+      state.menuFor = '';
+      render();
+      if (!btn || !host.contains(btn)) return;
+    }
+    if (!btn || (!host.contains(btn) && !portal.contains(btn))) return;
+    handleAction(String(btn.getAttribute('data-ep') || ''), btn.getAttribute('data-id') || '', btn);
+  };
+
+  const handleAction = async (action, id, btn) => {
+    // 二级视图的确认按钮（删除 / 更改目录）不带 data-id：按当前打开的项目解析
+    const projectId = id || state.focusId;
+    const project = projectById(projectId);
+    switch (action) {
+      case 'close': close(); return;
+      case 'back': backToList(); return;
+      case 'new': {
+        close();
+        phOpenNewProjectDialog({ onClosed: () => phOpenManageProjectsDialog() });
+        return;
+      }
+      case 'more':
+        state.menuFor = state.menuFor === id ? '' : id;
+        render();
+        return;
+      case 'toggle-archived':
+        // 展开时滚到底，让露出来的已归档项目进入视野
+        state.showArchived = !state.showArchived;
+        state.scrollToEnd = state.showArchived;
+        render();
+        return;
+      case 'menu-rename':
+        state.menuFor = '__rename__';
+        state.focusId = id;
+        render();
+        return;
+      case 'rename-cancel':
+        state.menuFor = '';
+        render();
+        return;
+      case 'menu-config':
+        close();
+        phOpenProjectConfig(id);
+        return;
+      case 'menu-move':
+        state.scene = 'move';
+        state.focusId = id;
+        state.moveDir = '';
+        state.menuFor = '';
+        state.error = '';
+        render();
+        return;
+      case 'move-pick':
+        try {
+          const result = await invoke('select_directory');
+          const chosen = Array.isArray(result?.paths) ? String(result.paths[0] || '').trim() : (typeof result?.path === 'string' ? result.path.trim() : '');
+          if (chosen && state.scene === 'move') { state.moveDir = chosen; state.error = ''; render(); }
+        } catch { /* 用户取消选择器：无副作用 */ }
+        return;
+      default:
+        break;
+    }
+    if (!project) return;
+
+    if (action === 'rename-save') {
+      const renameInput = overlay.querySelector('#ph-ep-rename-input');
+      const name = String(renameInput?.value || '').trim();
+      if (!name || name === project.name) { state.menuFor = ''; render(); return; }
+      btn.disabled = true;
+      try {
+        const payload = await _phPjJson('/protoclaw/ph_project/project_rename', { agentId: currentAgent.id, projectId: id, name });
+        project.name = payload.project.name;
+        project.updatedAt = payload.project.updatedAt;
+        await ensurePhProjectEntitiesLoaded(true);
+        state.menuFor = '';
+        render();
+        toast((isZh ? '已重命名为「' : 'Renamed to "') + project.name + (isZh ? '」' : '"'), { id: 'rename' });
+        await _phManageRefreshViews(id);
+      } catch (error) {
+        toastError((isZh ? '重命名失败：' : 'Rename failed: ') + String(error?.message || error));
+        render();
+      }
+      return;
+    }
+    if (action === 'move-submit') {
+      if (!state.moveDir) return;
+      btn.disabled = true;
+      try {
+        await _phPjJson('/protoclaw/ph_project/project_rebind', { agentId: currentAgent.id, projectId, workDirectory: state.moveDir });
+        await ensurePhProjectEntitiesLoaded(true);
+        // 项目离开了当前目录：回到列表重新量高
+        state.scene = 'list';
+        state.listBodyH = 0;
+        state.moveDir = '';
+        state.error = '';
+        render();
+        toast((isZh ? '已更改目录，「' : 'Directory changed; "') + project.name + (isZh ? '」已移出当前目录' : '" left this directory'), { id: 'move' });
+        await _phManageRefreshViews(projectId);
+      } catch (error) {
+        state.error = _phPjIsBusyError(error)
+          ? (isZh ? '有对话正在执行，等它结束才能更改目录。' : 'A conversation is running. Wait for it to finish before changing the directory.')
+          : (isZh ? '更改失败：' : 'Could not change the directory: ') + String(error?.message || error);
+        render();
+      }
+      return;
+    }
+    if (action === 'menu-archive' || action === 'menu-restore') {
+      const archiving = action === 'menu-archive';
+      // 浏览目标是否会被作废，要在刷新实体缓存之前判断
+      const browsingInvalidated = archiving && currentProjectId() === id;
+      try {
+        await _phPjJson('/protoclaw/ph_project/project_archive', { agentId: currentAgent.id, projectId: id, archived: archiving });
+        await ensurePhProjectEntitiesLoaded(true);
+        state.menuFor = '';
+        render();
+        if (archiving) {
+          toast((isZh ? '已归档「' : 'Archived "') + project.name + (isZh ? '」' : '"'), {
+            id: 'archive',
+            autoDismiss: 6000,
+            action: {
+              label: isZh ? '撤销' : 'Undo',
+              onClick: () => {
+                // 撤销后这条提示就没有可撤销的事了，立即收掉
+                ClawToast.dismiss('ph-project-archive');
+                handleAction('menu-restore', id, btn);
+              },
+            },
+          });
+        } else {
+          toast((isZh ? '已恢复「' : 'Restored "') + project.name + (isZh ? '」' : '"'), { id: 'restore' });
+        }
+        await _phManageRefreshViews(id, { browsingInvalidated });
+      } catch (error) {
+        toastError((archiving ? (isZh ? '归档失败：' : 'Archive failed: ') : (isZh ? '恢复失败：' : 'Restore failed: ')) + String(error?.message || error));
+        render();
+      }
+      return;
+    }
+    if (action === 'menu-delete') {
+      state.scene = 'delete';
+      state.focusId = id;
+      state.menuFor = '';
+      state.wipe = false;
+      state.deleteManagedDir = false;
+      state.error = '';
+      state.preview = null;
+      render();
+      loadPreview(id);
+      return;
+    }
+    if (action === 'del-submit') {
+      const wipe = state.wipe;
+      if (wipe && String(overlay.querySelector('#ph-ep-del-confirm')?.value || '').trim() !== project.name) return;
+      const browsingInvalidated = currentProjectId() === projectId;
+      btn.disabled = true;
+      btn.textContent = isZh ? '正在删除…' : 'Deleting…';
+      try {
+        const payload = await _phPjJson('/protoclaw/ph_project/project_delete', {
+          agentId: currentAgent.id,
+          projectId,
+          // 默认只删项目，对话移到「默认项目」；勾选后才连对话一起删
+          keepSessions: !wipe,
+          deleteManagedDirectory: wipe && state.deleteManagedDir,
+        });
+        await ensurePhProjectEntitiesLoaded(true);
+        const count = Array.isArray(payload?.keptSessions) && payload.keptSessions.length > 0
+          ? payload.keptSessions.length
+          : (state.preview?.sessions?.length || project.sessionCount || 0);
+        state.scene = 'list';
+        state.listBodyH = 0;
+        state.wipe = false;
+        state.deleteManagedDir = false;
+        state.error = '';
+        state.preview = null;
+        render();
+        // 提示条只有一行（约 20 个汉字的宽度），只报结果本身；「目录里的文件不受影响」
+        // 已在删除视图里说明，这里不重复，工作目录真被删了才提。
+        toast(wipe
+          ? (isZh ? '已删除「' : 'Deleted "') + project.name + (isZh ? '」和它的 ' + count + ' 个对话' : '" and its ' + count + ' conversations')
+            + (payload?.managedDirectory?.deleted ? (isZh ? '，含工作目录' : ', incl. the working directory') : '')
+          : (isZh ? '已删除「' : 'Deleted "') + project.name + (isZh ? '」' : '"')
+            + (count > 0 ? (isZh ? '，' + count + ' 个对话已移到默认项目' : '; ' + count + ' conversations moved to the default project') : ''), { id: 'delete' });
+        await _phManageRefreshViews(projectId, { browsingInvalidated });
+      } catch (error) {
+        state.error = _phPjIsBusyError(error)
+          ? (isZh ? '有对话正在执行，等它结束再删除。' : 'A conversation is running. Wait for it to finish before deleting.')
+          : (isZh ? '删除失败：' : 'Could not delete: ') + String(error?.message || error);
+        render();
+      }
+    }
+  };
+
+  document.addEventListener('keydown', onKeydown);
+  document.addEventListener('click', onDocumentClick);
+  window.addEventListener('resize', onResize);
+  render();
+  // 每次打开都强制刷新项目列表：对话数随新建 / 删除对话变化，别处也可能增删了
+  // 项目，不刷新的话重新打开看到的还是旧数据。仍停在列表、没打开菜单时按新数据
+  // 重量一次高度（行数可能变了）。
+  await ensurePhProjectEntitiesLoaded(true);
+  if (overlay.isConnected && state.scene === 'list' && !state.menuFor) {
+    state.listBodyH = 0;
+    render();
+  }
+};
+
+// 项目增删改后的视图收口：受导航守卫约束；正在浏览被归档 / 删除的项目时，
+// 浏览目标已作废，清掉后按目录事实重拉切片，否则只让工作空间缓存失效。
 async function _phManageRefreshViews(affectedProjectId, { browsingInvalidated = false } = {}) {
   const epoch = _navigationGuardEpoch;
   await ensurePhProjectEntitiesLoaded(true);
@@ -1080,442 +1680,6 @@ async function _phManageRefreshViews(affectedProjectId, { browsingInvalidated = 
   window.renderCurrentMainView();
 }
 
-function _phCurrentBrowsingProjectId() {
-  const agent = window.getCurrentAgentRecord();
-  const target = agent ? getPhBrowsingTarget(agent) : null;
-  return target?.type === 'project' ? target.id : '';
-}
-
-export const phOpenManageProjectsDialog = async () => {
-  const currentAgent = window.getCurrentAgentRecord();
-  if (!currentAgent || !window.isPhStyleWorkspaceAgent(currentAgent)) return;
-  const isZh = getCurrentLanguage() === 'zh';
-
-  let host = document.getElementById('ph-manage-projects-host');
-  if (!host) {
-    host = document.createElement('div');
-    host.id = 'ph-manage-projects-host';
-    document.body.appendChild(host);
-  }
-  host.innerHTML = '';
-
-  const overlay = document.createElement('div');
-  overlay.className = 'feature-detail-overlay';
-  overlay.innerHTML = [
-    '<div class="feature-detail-window ph-manage-projects-window" role="dialog" aria-modal="true">',
-    '<div class="feature-detail-head">',
-    '<div>',
-    '<div class="feature-detail-title">' + (isZh ? '管理项目' : 'Manage Projects') + '</div>',
-    '<div class="feature-detail-subtitle">' + (isZh ? '改绑目录、归档或永久删除；归档可恢复，删除不可撤销。' : 'Rebind directory, archive, or permanently delete; archives are restorable, deletion is not.') + '</div>',
-    '</div>',
-    '<button type="button" class="feature-detail-close ph-manage-projects-cancel">&times;</button>',
-    '</div>',
-    '<div class="settings-section ph-manage-projects-body"><div class="ph-manage-projects-loading">' + (isZh ? '加载中…' : 'Loading…') + '</div></div>',
-    '</div>',
-  ].join('');
-  host.appendChild(overlay);
-
-  const bodyEl = overlay.querySelector('.ph-manage-projects-body');
-  const previousFocus = document.activeElement;
-  const close = () => {
-    overlay.remove();
-    document.removeEventListener('keydown', onKeydown);
-    if (previousFocus && previousFocus.isConnected) previousFocus.focus();
-  };
-  const onKeydown = (event) => {
-    if (event.key === 'Escape') { event.preventDefault(); close(); }
-  };
-  document.addEventListener('keydown', onKeydown);
-  overlay.querySelectorAll('.ph-manage-projects-cancel').forEach((btn) => btn.addEventListener('click', close));
-
-  // 归档确认：行内二段式（第一次点击变成「确认归档？」，再次点击执行；
-  // 3s 不点第二次自动复位），不使用原生 confirm。
-  const renderRows = () => {
-    const projects = (phProjectEntities.projects || []);
-    const active = projects.filter((p) => !p.archived);
-    const archived = projects.filter((p) => p.archived);
-    const rowHtml = (p) => {
-      const dirLabel = p.openDirectory || (isZh ? '（托管目录）' : '(managed)');
-      const actions = p.archived
-        ? [
-          '<button type="button" class="settings-btn settings-btn-secondary" data-action="restore" data-id="' + escapeHtml(p.id) + '">' + (isZh ? '恢复' : 'Restore') + '</button>',
-          '<button type="button" class="settings-btn settings-btn-secondary" data-action="delete" data-id="' + escapeHtml(p.id) + '">' + (isZh ? '删除' : 'Delete') + '</button>',
-        ].join('')
-        : [
-          '<button type="button" class="settings-btn settings-btn-secondary" data-action="rebind" data-id="' + escapeHtml(p.id) + '">' + (isZh ? '改绑目录' : 'Rebind') + '</button>',
-          '<button type="button" class="settings-btn settings-btn-secondary" data-action="archive" data-id="' + escapeHtml(p.id) + '" data-armed="no">' + (isZh ? '归档' : 'Archive') + '</button>',
-          '<button type="button" class="settings-btn settings-btn-secondary" data-action="delete" data-id="' + escapeHtml(p.id) + '">' + (isZh ? '删除' : 'Delete') + '</button>',
-        ].join('');
-      return [
-        '<div class="ph-manage-project-row">',
-        '<div class="ph-manage-project-info">',
-        '<div class="ph-manage-project-name">' + escapeHtml(p.name) + (p.archived ? (' <span class="ph-manage-project-flag">' + (isZh ? '已归档' : 'Archived') + '</span>') : '') + '</div>',
-        '<div class="ph-manage-project-dir">' + escapeHtml(dirLabel) + '</div>',
-        '</div>',
-        '<div class="ph-manage-project-actions">' + actions + '</div>',
-        '</div>',
-      ].join('');
-    };
-    const groups = [];
-    if (active.length > 0) {
-      groups.push('<div class="ph-manage-group-label">' + (isZh ? '进行中的项目' : 'Active projects') + '</div>' + active.map(rowHtml).join(''));
-    }
-    if (archived.length > 0) {
-      groups.push('<div class="ph-manage-group-label">' + (isZh ? '已归档（可恢复）' : 'Archived (restorable)') + '</div>' + archived.map(rowHtml).join(''));
-    }
-    bodyEl.innerHTML = groups.length > 0
-      ? groups.join('')
-      : ('<div class="ph-manage-projects-loading">' + (isZh ? '还没有项目。' : 'No projects yet.') + '</div>');
-  };
-
-  bodyEl.addEventListener('click', async (event) => {
-    const btn = event.target.closest('button[data-action]');
-    if (!btn) return;
-    const projectId = btn.getAttribute('data-id');
-    const action = btn.getAttribute('data-action');
-    if (action === 'rebind') {
-      phRebindProject(projectId, close);
-      return;
-    }
-    if (action === 'delete') {
-      phDeleteProject(projectId, close);
-      return;
-    }
-    if (action === 'archive') {
-      // 行内二段式确认
-      if (btn.getAttribute('data-armed') !== 'yes') {
-        btn.setAttribute('data-armed', 'yes');
-        btn.textContent = isZh ? '确认归档？' : 'Confirm archive?';
-        setTimeout(() => {
-          if (btn.isConnected && btn.getAttribute('data-armed') === 'yes') {
-            btn.setAttribute('data-armed', 'no');
-            btn.textContent = isZh ? '归档' : 'Archive';
-          }
-        }, 3000);
-        return;
-      }
-      btn.disabled = true;
-      try {
-        const response = await fetch('/protoclaw/ph_project/project_archive', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId: currentAgent.id, projectId, archived: true }),
-        });
-        const payload = await response.json().catch(() => null);
-        if (!response.ok || !payload?.ok) throw new Error(payload?.error || ('HTTP ' + response.status));
-        const browsingInvalidated = _phCurrentBrowsingProjectId() === projectId;
-        await _phManageRefreshViews(projectId, { browsingInvalidated });
-        renderRows();
-        if (ClawToast?.show) {
-          ClawToast.show({ title: isZh ? '项目已归档（可恢复）' : 'Project archived (restorable)', status: 'success', autoDismiss: 3000 });
-        }
-      } catch (error) {
-        btn.disabled = false;
-        window.alert((isZh ? '归档失败：' : 'Failed to archive: ') + (error?.message || error));
-      }
-      return;
-    }
-    if (action === 'restore') {
-      btn.disabled = true;
-      try {
-        const response = await fetch('/protoclaw/ph_project/project_archive', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ agentId: currentAgent.id, projectId, archived: false }),
-        });
-        const payload = await response.json().catch(() => null);
-        if (!response.ok || !payload?.ok) throw new Error(payload?.error || ('HTTP ' + response.status));
-        await _phManageRefreshViews(projectId);
-        renderRows();
-        if (ClawToast?.show) {
-          ClawToast.show({ title: isZh ? '项目已恢复' : 'Project restored', status: 'success', autoDismiss: 3000 });
-        }
-      } catch (error) {
-        btn.disabled = false;
-        window.alert((isZh ? '恢复失败：' : 'Failed to restore: ') + (error?.message || error));
-      }
-    }
-  });
-
-  await ensurePhProjectEntitiesLoaded(true);
-  renderRows();
-};
-
-// 改绑子弹窗（ticket 046）：显式新目录（存在性由服务端校验）或留空重新
-// 分配托管目录。提交前明示影响：空闲实例安全失效并在下次使用时按新目录
-// 启动；执行中的项目会话会被拒绝（409），此时不发生任何状态变化。
-export const phRebindProject = (projectId, onCloseManage) => {
-  const currentAgent = window.getCurrentAgentRecord();
-  const entity = (phProjectEntities.projects || []).find((p) => p.id === projectId) || null;
-  if (!currentAgent || !entity) return;
-  const isZh = getCurrentLanguage() === 'zh';
-
-  let host = document.getElementById('ph-rebind-host');
-  if (!host) {
-    host = document.createElement('div');
-    host.id = 'ph-rebind-host';
-    document.body.appendChild(host);
-  }
-  host.innerHTML = '';
-  const overlay = document.createElement('div');
-  overlay.className = 'feature-detail-overlay';
-  overlay.innerHTML = [
-    '<form class="feature-detail-window ph-rebind-window" role="dialog" aria-modal="true" novalidate>',
-    '<div class="feature-detail-head">',
-    '<div>',
-    '<div class="feature-detail-title">' + (isZh ? '改绑目录 — ' : 'Rebind directory — ') + escapeHtml(entity.name) + '</div>',
-    '<div class="feature-detail-subtitle">' + (isZh ? '当前：' : 'Current: ') + escapeHtml(entity.openDirectory || (isZh ? '托管目录' : 'managed directory')) + '</div>',
-    '</div>',
-    '<button type="button" class="feature-detail-close ph-rebind-cancel">&times;</button>',
-    '</div>',
-    '<div class="settings-section">',
-    '<div class="settings-field">',
-    '<label for="ph-rebind-dir">' + (isZh ? '新目录（留空 = 重新分配托管目录）' : 'New directory (empty = fresh managed directory)') + '</label>',
-    '<div class="ph-new-project-dir-row">',
-    '<input type="text" id="ph-rebind-dir" class="settings-input" autocomplete="off" placeholder="' + (isZh ? '留空 = 服务端托管目录' : 'Empty = server-managed directory') + '" />',
-    '<button type="button" class="settings-btn settings-btn-secondary ph-rebind-browse">' + (isZh ? '浏览' : 'Browse') + '</button>',
-    '</div>',
-    '</div>',
-    '<div class="ph-rebind-note">' + (isZh
-      ? '项目的空闲会话将安全保存并停止，下次打开时在新目录启动；有执行中轮次时改绑会被拒绝，且不改变任何状态。'
-      : 'Idle sessions are safely saved and stopped, then restarted in the new directory; a busy session rejects the rebind with no state change.') + '</div>',
-    '<div class="ph-new-project-error" hidden></div>',
-    '</div>',
-    '<div class="settings-actions">',
-    '<button type="button" class="settings-btn settings-btn-secondary ph-rebind-cancel">' + (isZh ? '取消' : 'Cancel') + '</button>',
-    '<button type="submit" class="settings-btn settings-btn-primary">' + (isZh ? '确认改绑' : 'Rebind') + '</button>',
-    '</div>',
-    '</form>',
-  ].join('');
-  host.appendChild(overlay);
-
-  const dirInput = overlay.querySelector('#ph-rebind-dir');
-  const errorEl = overlay.querySelector('.ph-new-project-error');
-  const submitBtn = overlay.querySelector('button[type="submit"]');
-  const close = () => {
-    overlay.remove();
-    document.removeEventListener('keydown', onKeydown);
-    dirInput.focus?.();
-  };
-  const onKeydown = (event) => {
-    if (event.key === 'Escape') { event.preventDefault(); close(); }
-  };
-  document.addEventListener('keydown', onKeydown);
-  overlay.querySelectorAll('.ph-rebind-cancel').forEach((btn) => btn.addEventListener('click', close));
-  overlay.querySelector('.ph-rebind-browse').addEventListener('click', async () => {
-    try {
-      const result = await invoke('select_directory');
-      const chosen = Array.isArray(result?.paths) ? String(result.paths[0] || '').trim() : (typeof result?.path === 'string' ? result.path.trim() : '');
-      if (chosen) dirInput.value = chosen;
-    } catch { /* 用户取消选择器：无副作用 */ }
-  });
-  dirInput.focus();
-
-  overlay.querySelector('form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const workDirectory = String(dirInput.value || '').trim();
-    errorEl.hidden = true;
-    submitBtn.disabled = true;
-    try {
-      const response = await fetch('/protoclaw/ph_project/project_rebind', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          agentId: currentAgent.id,
-          projectId,
-          ...(workDirectory ? { workDirectory } : {}),
-        }),
-      });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok || !payload?.ok) {
-        throw new Error(payload?.error || ('HTTP ' + response.status));
-      }
-      close();
-      if (typeof onCloseManage === 'function') onCloseManage();
-      await _phManageRefreshViews(projectId);
-      if (ClawToast?.show) {
-        ClawToast.show({
-          title: isZh ? '已改绑到新目录' : 'Rebound to new directory',
-          description: payload.project?.workDirectory || '',
-          status: 'success',
-          autoDismiss: 3000,
-        });
-      }
-    } catch (error) {
-      submitBtn.disabled = false;
-      const message = String(error?.message || error);
-      const friendly = /busy/i.test(message)
-        ? (isZh ? '项目有执行中的会话，已拒绝改绑（未做任何改动）。请等该轮结束后重试。' : 'The project has a busy session; rebind was rejected with no changes. Retry after that turn completes.')
-        : message;
-      errorEl.textContent = (isZh ? '改绑失败：' : 'Failed to rebind: ') + friendly;
-      errorEl.hidden = false;
-    }
-  });
-};
-
-// 删除子弹窗（ticket 046）：第一步影响预览（会话 / 配置 / 托管目录可删性
-// 与保留原因；托管目录删除必须是用户显式选择，默认不删）；第二步输入
-// 项目名二次确认后才提交。
-export const phDeleteProject = (projectId, onCloseManage) => {
-  const currentAgent = window.getCurrentAgentRecord();
-  const entity = (phProjectEntities.projects || []).find((p) => p.id === projectId) || null;
-  if (!currentAgent || !entity) return;
-  const isZh = getCurrentLanguage() === 'zh';
-
-  let host = document.getElementById('ph-delete-host');
-  if (!host) {
-    host = document.createElement('div');
-    host.id = 'ph-delete-host';
-    document.body.appendChild(host);
-  }
-  host.innerHTML = '';
-  const overlay = document.createElement('div');
-  overlay.className = 'feature-detail-overlay';
-  overlay.innerHTML = [
-    '<div class="feature-detail-window ph-delete-window" role="dialog" aria-modal="true">',
-    '<div class="feature-detail-head">',
-    '<div>',
-    '<div class="feature-detail-title">' + (isZh ? '删除项目 — ' : 'Delete project — ') + escapeHtml(entity.name) + '</div>',
-    '<div class="feature-detail-subtitle">' + (isZh ? '永久删除不可撤销；先确认影响面。' : 'Permanent deletion cannot be undone; review the impact first.') + '</div>',
-    '</div>',
-    '<button type="button" class="feature-detail-close ph-delete-cancel">&times;</button>',
-    '</div>',
-    '<div class="settings-section ph-delete-body"><div class="ph-manage-projects-loading">' + (isZh ? '正在获取影响预览…' : 'Loading impact preview…') + '</div></div>',
-    '<div class="settings-actions">',
-    '<button type="button" class="settings-btn settings-btn-secondary ph-delete-cancel">' + (isZh ? '取消' : 'Cancel') + '</button>',
-    '<button type="button" class="settings-btn settings-btn-primary ph-delete-next" disabled>' + (isZh ? '下一步' : 'Next') + '</button>',
-    '</div>',
-    '</div>',
-  ].join('');
-  host.appendChild(overlay);
-
-  const bodyEl = overlay.querySelector('.ph-delete-body');
-  const nextBtn = overlay.querySelector('.ph-delete-next');
-  const close = () => {
-    overlay.remove();
-    document.removeEventListener('keydown', onKeydown);
-  };
-  const onKeydown = (event) => {
-    if (event.key === 'Escape') { event.preventDefault(); close(); }
-  };
-  document.addEventListener('keydown', onKeydown);
-  overlay.querySelectorAll('.ph-delete-cancel').forEach((btn) => btn.addEventListener('click', close));
-
-  let deleteManagedDirectory = false;
-  (async () => {
-    let preview;
-    try {
-      const response = await fetch('/protoclaw/ph_project/project_delete_preview?agentId=' + encodeURIComponent(currentAgent.id) + '&projectId=' + encodeURIComponent(projectId));
-      const payload = await response.json().catch(() => null);
-      if (!response.ok || !payload?.ok) throw new Error(payload?.error || ('HTTP ' + response.status));
-      preview = payload;
-    } catch (error) {
-      bodyEl.innerHTML = '<div class="ph-new-project-error">' + escapeHtml((isZh ? '获取影响预览失败：' : 'Failed to load preview: ') + (error?.message || error)) + '</div>';
-      return;
-    }
-
-    const sessions = Array.isArray(preview.sessions) ? preview.sessions : [];
-    const managed = preview.managedDirectory || {};
-    const reasonText = (reason) => {
-      if (reason?.kind === 'external_directory') return isZh ? '外部目录，绝不删除' : 'External directory, never deleted';
-      if (reason?.kind === 'outside_managed_root') return isZh ? '路径不在托管区内，不删除' : 'Outside the managed area, not deleted';
-      if (reason?.kind === 'project') return (isZh ? '被项目引用：' : 'Referenced by project: ') + (reason.name || reason.id);
-      if (reason?.kind === 'session') return (isZh ? '被目录会话引用：' : 'Referenced by a directory session: ') + (reason.title || reason.id);
-      if (reason?.kind === 'workspace_open_directory') return isZh ? '是当前工作区目录（默认项目在用）' : 'It is the current workspace directory (in use by the default project)';
-      return reason?.kind || '';
-    };
-
-    bodyEl.innerHTML = [
-      '<div class="ph-delete-impact">',
-      '<div class="ph-manage-group-label">' + (isZh ? '将被删除（不可恢复）' : 'Will be deleted (irreversible)') + '</div>',
-      '<div class="ph-delete-impact-row">• ' + (isZh ? '项目「' : 'Project "') + escapeHtml(entity.name) + (isZh ? '」及其身份记录' : '" and its identity record') + '</div>',
-      '<div class="ph-delete-impact-row">• ' + (isZh ? '项目会话 ' : 'Project sessions: ') + sessions.length + (sessions.length > 0 ? '：' + sessions.slice(0, 5).map((s) => escapeHtml(s.title || s.id)).join('、') + (sessions.length > 5 ? '…' : '') : '') + '</div>',
-      (preview.featureConfig?.exists
-        ? '<div class="ph-delete-impact-row">• ' + (isZh ? '项目层配置文件' : 'Project-layer config file') + '</div>'
-        : ''),
-      '<div class="ph-manage-group-label">' + (isZh ? '工作目录' : 'Working directory') + '</div>',
-      '<div class="ph-delete-impact-row">' + escapeHtml(managed.path || '') + '</div>',
-      managed.deletable
-        ? [
-          '<label class="ph-delete-dir-option">',
-          '<input type="checkbox" class="ph-delete-dir-checkbox" />',
-          '<span>' + (isZh ? '同时删除托管目录内容（其他项目/目录会话均未引用时才可勾选）' : 'Also delete the managed directory contents (only selectable when nothing else references it)') + '</span>',
-          '</label>',
-        ].join('')
-        : '<div class="ph-delete-impact-note">' + (isZh ? '目录将保留：' : 'Directory will be kept: ') + escapeHtml((managed.reasons || []).map(reasonText).join('；')) + '</div>',
-      '</div>',
-    ].join('');
-
-    const checkbox = bodyEl.querySelector('.ph-delete-dir-checkbox');
-    if (checkbox) {
-      checkbox.addEventListener('change', () => { deleteManagedDirectory = checkbox.checked; });
-    }
-    nextBtn.disabled = false;
-    // 单监听器 + 状态机：第一步「下一步」→ 第二步输入项目名 →「永久删除」。
-    // （分步逻辑若各自 addEventListener 会叠加监听，第二步点击会重放第一步。）
-    let deleteStep = 'confirm-input';
-    nextBtn.addEventListener('click', async () => {
-      if (deleteStep === 'confirm-input') {
-        deleteStep = 'execute';
-        nextBtn.disabled = true;
-        bodyEl.innerHTML = [
-          '<div class="ph-delete-confirm">',
-          '<div class="ph-delete-impact-row">' + (isZh ? '输入项目名「' : 'Type the project name "') + escapeHtml(entity.name) + (isZh ? '」以确认永久删除。' : '" to confirm permanent deletion.') + '</div>',
-          '<div class="settings-field">',
-          '<input type="text" class="settings-input ph-delete-confirm-input" autocomplete="off" />',
-          '</div>',
-          (deleteManagedDirectory ? '<div class="ph-delete-impact-note">' + (isZh ? '已选择：同时删除托管目录内容。' : 'Selected: managed directory contents will also be deleted.') + '</div>' : ''),
-          '<div class="ph-new-project-error" hidden></div>',
-          '</div>',
-        ].join('');
-        const confirmInput = bodyEl.querySelector('.ph-delete-confirm-input');
-        const errorEl = bodyEl.querySelector('.ph-new-project-error');
-        nextBtn.textContent = isZh ? '永久删除' : 'Delete permanently';
-        confirmInput.focus();
-        confirmInput.addEventListener('input', () => {
-          nextBtn.disabled = String(confirmInput.value || '').trim() !== entity.name;
-        });
-        nextBtn.__errorEl = errorEl;
-        return;
-      }
-      if (deleteStep !== 'execute') return;
-      nextBtn.disabled = true;
-      const errorEl = nextBtn.__errorEl;
-      try {
-        const response = await fetch('/protoclaw/ph_project/project_delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            agentId: currentAgent.id,
-            projectId,
-            deleteManagedDirectory,
-          }),
-        });
-        const payload = await response.json().catch(() => null);
-        if (!response.ok || !payload?.ok) throw new Error(payload?.error || ('HTTP ' + response.status));
-        close();
-        if (typeof onCloseManage === 'function') onCloseManage();
-        const browsingInvalidated = _phCurrentBrowsingProjectId() === projectId;
-        await _phManageRefreshViews(projectId, { browsingInvalidated });
-        if (ClawToast?.show) {
-          ClawToast.show({
-            title: isZh ? '项目已删除' : 'Project deleted',
-            description: (payload.managedDirectory?.deleted
-              ? (isZh ? '托管目录已一并删除' : 'Managed directory removed')
-              : (isZh ? '工作目录已保留' : 'Working directory kept')),
-            status: 'success',
-            autoDismiss: 3000,
-          });
-        }
-      } catch (error) {
-        nextBtn.disabled = false;
-        errorEl.hidden = false;
-        errorEl.textContent = (isZh ? '删除失败：' : 'Failed to delete: ') + (error?.message || error);
-      }
-    });
-  })();
-};
-
 // —— 桥接期兼容面（kernel-state 访问器桥，domain: ph-project-actions）——
 // 保留原因：动作入口仍由 classic 消费方在调用时点取用。逐键消费面：
 //   phOpenProjectDirectory    ← classic desktop-open
@@ -1523,7 +1687,7 @@ export const phDeleteProject = (projectId, onCloseManage) => {
 //   phLoadProjectSessions     ← classic sidebar-render（重进工作空间按浏览切片拉取）
 //   phSetupLoadMoreAutoScroll ← classic app-ui（workspace surface 全量替换后重挂哨兵）
 // 无桥（唯一消费在本批内或仅模板注册块自用）：phOpenDirectorySubmenu / phScheduleDirectorySubmenuClose /
-//   phOpenInExplorer / phRebindProject / phDeleteProject / phFetchSessionsPage（模块私有）。
+//   phOpenInExplorer / phFetchSessionsPage（模块私有）。
 // 已改 direct import（不再经 window）：session-list-render 的会话列表动作块
 //   （phOpenSettings / phOpenProject / phLoadMoreSessions / phToggleProjectDropdown /
 //   phOpenNewProjectDialog / phToggleModelSlot / phOpenManageProjectsDialog）、
