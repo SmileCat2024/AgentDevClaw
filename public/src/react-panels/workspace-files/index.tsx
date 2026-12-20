@@ -6,7 +6,7 @@
 //   向下拆分，构成倒 T 命中区；最多 2 个 pane，divider 按方向
 //   调整宽度/高度。双 pane 时整块对方 pane 是移动落区，不再拆第三栏；
 //   松开后移动页签到对方 pane（源 pane 因此变空则并回单 pane）。
-// - 文件页签的拖拽有两种落点：面板内（分栏/转移/排序，按住拿起后拖）与面板外
+// - 文件页签的拖拽有两种落点：面板内（分栏/转移/排序，按下移动即拿起）与面板外
 //   的聊天输入框（生成文件引用，与文件树行拖拽同一份 FILE_REF_MIME 数据，
 //   页签本身留在面板里）。引用用服务端解析出的绝对路径（FileTab.absolutePath）；
 //   「文件树」页签不是文件，只参与面板内拖拽。
@@ -945,12 +945,16 @@ function insertTabAt(tabs: string[], tabId: string, targetId: string, after: boo
 }
 
 /* 拖拽手势门槛：
- * - DRAG_ARM_DELAY：按住该时长后才进入“已拿起”状态（此前移动视为点击/误触）。
+ * - DRAG_ARM_SLOP：按下后的位移达到该距离即视为拖动意图——页签进入“已拿起”
+ *   态并放行原生 dragstart，鼠标按下即可拖，没有长按等待（按住一段时间才
+ *   拿起会让“按下就拖”反而被取消，手感迟钝）。位移不足期间仍是普通点击。
+ *   值取得比浏览器启动原生拖拽的位移阈值更小：触发拖拽的那次 pointermove
+ *   先在 window 捕获监听里成立意图，dragstart 到来时不会再被拦下。
  * - DRAG_INTENT_DISTANCE：从拖拽起点算的意图距离。原生拖拽在按住后只需
  *   约 4-5px 的无感位移就会启动并持续触发 dragover，配合“始终显示最近
  *   槽位”会让蓝线在体感“没动”时就出现（多行页签下纵向漂移到相邻行同理）。
  *   位移不足该距离期间一律不显示插入线与停靠提示，释放也不触发排序。 */
-const DRAG_ARM_DELAY = 180;
+const DRAG_ARM_SLOP = 3;
 const DRAG_INTENT_DISTANCE = 24;
 
 function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSource }: {
@@ -1003,9 +1007,9 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   const [dragTab, setDragTab] = useState<string | null>(null);
   const [dragReadyTab, setDragReadyTab] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<{ paneId: number; rowKey: string; tabId: string; side: 'before' | 'after'; offsetX: number } | null>(null);
-  const dragArmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dragArmedRef = useRef(false);
   const dragArmOrigin = useRef<{ x: number; y: number } | null>(null);
+  const dragPressTab = useRef<string | null>(null);
+  const lastPointer = useRef<{ x: number; y: number } | null>(null);
   const dragStartOrigin = useRef<{ x: number; y: number } | null>(null);
   const [dockHint, setDockHint] = useState<DockHint | null>(null);
   const [viewScales, setViewScales] = useState<Record<string, ViewScale>>({});
@@ -1477,10 +1481,8 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   };
 
   const clearDragArm = () => {
-    if (dragArmTimer.current !== null) clearTimeout(dragArmTimer.current);
-    dragArmTimer.current = null;
-    dragArmedRef.current = false;
     dragArmOrigin.current = null;
+    dragPressTab.current = null;
   };
 
   const onTabPointerDown = (tabId: string) => (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1488,30 +1490,41 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       || (event.target instanceof Element && event.target.closest('.gen-ui-surface-tab-close'))) return;
     clearDragArm();
     dragArmOrigin.current = { x: event.clientX, y: event.clientY };
-    dragArmTimer.current = setTimeout(() => {
-      dragArmedRef.current = true;
-      dragArmTimer.current = null;
-      setDragReadyTab(tabId);
-    }, DRAG_ARM_DELAY);
+    dragPressTab.current = tabId;
   };
 
   useEffect(() => {
     const onPointerMove = (event: PointerEvent) => {
-      if (dragArmTimer.current === null || dragArmedRef.current) return;
+      lastPointer.current = { x: event.clientX, y: event.clientY };
       const origin = dragArmOrigin.current;
-      if (origin && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) clearDragArm();
+      if (!origin) return;
+      // 左键已松开还在移动（pointercancel 之后没有 pointerup 的形态）：收掉拿起态。
+      if ((event.buttons & 1) === 0) {
+        clearDragArm();
+        setDragReadyTab(null);
+        return;
+      }
+      const tabId = dragPressTab.current;
+      if (tabId && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) >= DRAG_ARM_SLOP) {
+        setDragReadyTab(tabId);
+      }
     };
     const onPointerUp = () => {
       clearDragArm();
       setDragReadyTab(null);
     };
+    const onPointerCancel = () => {
+      // 原生拖拽启动时浏览器会取消指针流：此时 dragstart 可能还没派发，
+      // 保留按下起点供它复核意图，收尾交给 pointerup / dragend。
+      setDragReadyTab(null);
+    };
     window.addEventListener('pointermove', onPointerMove, true);
     window.addEventListener('pointerup', onPointerUp, true);
-    window.addEventListener('pointercancel', onPointerUp, true);
+    window.addEventListener('pointercancel', onPointerCancel, true);
     return () => {
       window.removeEventListener('pointermove', onPointerMove, true);
       window.removeEventListener('pointerup', onPointerUp, true);
-      window.removeEventListener('pointercancel', onPointerUp, true);
+      window.removeEventListener('pointercancel', onPointerCancel, true);
       clearDragArm();
     };
   }, []);
@@ -1524,7 +1537,14 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   };
 
   const onTabDragStart = (tabId: string) => (event: ReactDragEvent) => {
-    if (!dragArmedRef.current) {
+    // 意图复核：触发原生拖拽的那次 pointermove 已先在 window 捕获里把页签
+    // 置为拿起态；这里按同一阈值再判一次，覆盖指针事件被 pointercancel
+    // 截断的时序。位移不足（手抖误触）阻止拖拽，这次按下仍是普通点击。
+    const origin = dragArmOrigin.current;
+    const last = lastPointer.current;
+    const moved = !!origin && !!last
+      && Math.hypot(last.x - origin.x, last.y - origin.y) >= DRAG_ARM_SLOP;
+    if (!moved) {
       event.preventDefault();
       return;
     }
@@ -1680,6 +1700,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
 
   const onTabDragEnd = () => {
     clearDragArm();
+    lastPointer.current = null;
     setDragReadyTab(null);
     setDragTab(null);
     setDragOverTab(null);

@@ -100,7 +100,7 @@ body[data-theme="light"] .wf-panel {
   width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
-  /* 长按“拿起”的浮起与阴影需要竖向余量：行是滚动容器，两个方向都会裁剪
+  /* “拿起”态的浮起与阴影需要竖向余量：行是滚动容器，两个方向都会裁剪
      溢出内容。padding 把余量纳入裁剪区（可见），负 margin 抵消布局增高——
      重叠区只发生在相邻行的空白 padding 带，内容条带仍首尾相接；
      首行的上探由 .wf-tabstrip 的 padding-top 吸收。 */
@@ -708,8 +708,9 @@ body[data-theme="light"] .wf-entry-icon {
 .wf-draggable-tab .gen-ui-surface-tab { width: 100%; }
 .wf-tab-row { position: relative; }
 
-/* 长按“拿起”：页签浮起到其余页签之上，强调边框呼应插入线的蓝色，
-   明确告知已进入可拖拽状态。竖向浮起依赖行容器的余量（见 .wf-tab-row）。 */
+/* “拿起”：按下后移动越过 slop 即进入该态，页签浮起到其余页签之上，强调
+   边框呼应插入线的蓝色，明确告知已进入可拖拽状态。竖向浮起依赖行容器的
+   余量（见 .wf-tab-row）。 */
 .wf-panel .gen-ui-surface-tab-item.is-drag-ready {
   cursor: grab;
   z-index: 6;

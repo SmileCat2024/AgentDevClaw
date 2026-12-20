@@ -330,7 +330,8 @@ try {
   console.log('File reference: real tree drag, removal, send without upload, and open from a reloaded transcript');
 
   // ── 页签拖拽：真实鼠标事件走原生拖放 ──────────────────────────────
-  // 页签按住后才「拿起」（拿起后面板内分栏与拖出面板是同一条手势）。
+  // 按下后移动即「拿起」（拿起后面板内分栏与拖出面板是同一条手势），
+  // 没有长按等待。
   const panes = panel.locator('.wf-pane-row > .wf-pane');
   // data-tab-id 就是页签 id：对话链接打开的是绝对路径，相对链接 / 文件树打开的
   // 是相对路径。
@@ -340,12 +341,14 @@ try {
     const box = await locator.boundingBox();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
-  const holdDragTo = async (source, point, beforeRelease) => {
+  const dragTo = async (source, point, beforeRelease) => {
     const from = await center(source);
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
-    await page.waitForFunction(() => document.querySelector('.wf-draggable-tab.is-drag-ready') !== null);
-    await page.mouse.move(from.x + 4, from.y + 2);
+    // 按下即拖：紧跟着的位移越过 slop 就进入「拿起」并触发原生 dragstart，
+    // 不等待任何长按时长（仍是长按门槛的实现会在这里等不到 drag source）。
+    await page.mouse.move(from.x + 6, from.y + 3);
+    await panel.locator('.gen-ui-surface-tab-item.is-drag-source').waitFor({ state: 'attached' });
     await page.mouse.move(point.x, point.y, { steps: 12 });
     // 突发的连续移动会被 Chromium 限流合并，落在目标点的最后一步可能不派发 dragover，
     // 鼠标随后静止就不会再有。像真实手势那样在目标点继续微动几次，目标自己才会
@@ -368,7 +371,7 @@ try {
   assert.equal(await panes.count(), 1);
   assert.equal(await tabItem(filePath).count(), 1);
   const body = await panes.first().locator('.wf-pane-body').boundingBox();
-  await holdDragTo(tabItem(filePath).locator('.wf-tab-label'),
+  await dragTo(tabItem(filePath).locator('.wf-tab-label'),
     { x: body.x + body.width / 2, y: body.y + body.height * 0.75 },
     () => panel.locator('.wf-dock-hint.wf-dock-bottom').waitFor({ state: 'attached' }));
   assert.equal(await panes.count(), 2, 'dropping a tab on the lower half splits the pane downwards');
@@ -376,7 +379,7 @@ try {
   assert.equal(await panes.nth(0).locator('.gen-ui-surface-tab-item[data-tab-id="tree"]').count(), 1, 'the file tree stays in the first pane');
   assert.equal(await tabItem(filePath).count(), 1, 'moving a tab never duplicates it');
   await waitForContent(content);
-  await holdDragTo(tabItem(filePath).locator('.wf-tab-label'), await center(panes.nth(0).locator('.wf-tab-row')));
+  await dragTo(tabItem(filePath).locator('.wf-tab-label'), await center(panes.nth(0).locator('.wf-tab-row')));
   assert.equal(await panes.count(), 1, 'moving the tab back empties and removes the second pane');
   assert.equal(await tabItem('tree').count(), 1);
   assert.equal(await tabItem(filePath).count(), 1);
@@ -388,7 +391,7 @@ try {
   // 落进输入框。
   const dropCard = page.locator('.user-input-card.session-ref-drop-target');
   const tabBecomesReference = async (id) => {
-    await holdDragTo(tabItem(id).locator('.wf-tab-label'), await center(input), async () => {
+    await dragTo(tabItem(id).locator('.wf-tab-label'), await center(input), async () => {
       await draggingItem(id).waitFor({ state: 'attached' });
       await dropCard.waitFor({ state: 'attached' });
     });
@@ -402,7 +405,7 @@ try {
   };
   // 对话里的文件链接打开的页签：页签 id 自身就是绝对路径。
   await tabBecomesReference(filePath);
-  console.log('Tab reference: hold-drag a file tab to the composer, the tab stays and no raw text is inserted');
+  console.log('Tab reference: press-drag a file tab to the composer, the tab stays and no raw text is inserted');
 
   // 相对链接打开的页签：页签 id 是相对路径（example.js），引用用的是读取结果
   // 带回的绝对路径（read 响应的 absolutePath）。
@@ -418,7 +421,7 @@ try {
 
   // 「文件树」页签不是文件：拖到输入框不产生引用，也不往输入框里落任何文本；
   // 拖出面板不改变面板内的页签与分栏。
-  await holdDragTo(tabItem('tree').locator('.wf-tab-label'), await center(input));
+  await dragTo(tabItem('tree').locator('.wf-tab-label'), await center(input));
   assert.equal(await panel.locator('.gen-ui-surface-tab-item.is-drag-source').count(), 0);
   assert.equal(await chips.count(), 0, 'the tree tab never becomes a file reference');
   assert.equal(await input.inputValue(), '', 'dropping the tree tab inserts nothing into the composer');
