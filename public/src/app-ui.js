@@ -149,7 +149,7 @@ import {
 } from './modules/workspace-surface-mode.js';
 import { renderWorkspaceSessionList } from './modules/session-list-render.js';
 import { adoptPhHomeRenderRecord, takePhHomeProjectionRecord } from './modules/ph-home-projection-record.js';
-import { tryPhHomeVolatileUpdate } from './modules/ph-home-live-update.js';
+import { tryPhHomeListRefresh, tryPhHomeVolatileUpdate } from './modules/ph-home-live-update.js';
 import { renderProjectDocsetBlock, renderWorkspaceArtifactsBlock } from './modules/p2-w2-10-workspace-docset.js';
 import {
   isPhTopicDetailOpenFor,
@@ -1461,8 +1461,12 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState(),
       // 后台对话落盘、加载更多、语言切换……）都经过这里。仅易变字段变化时
       // 只替换对应会话卡的易变节点并把渲染缓存推进到新 HTML，容器不整页
       // 重建；搜索态单独变化时零写入采纳（容器已由 DOM 局部更新链同步，
-      // 工单 003）；结构变化（R3）或裁决不成立回退下方整页重建路径。
-      if (!(containerIsWorkspace && tryPhHomeVolatileUpdate(agent, newHtml, domRefs.container))) {
+      // 工单 003）；整页骨架没变、只有会话列表区变了（排序换位 / 新增 /
+      // 归档 / 页签计数）时只刷新列表区与计数徽标、保留 banner 里的目录 /
+      // 项目下拉（tryPhHomeListRefresh）；其余结构变化或裁决不成立回退
+      // 下方整页重建路径。
+      if (!(containerIsWorkspace && (tryPhHomeVolatileUpdate(agent, newHtml, domRefs.container)
+        || tryPhHomeListRefresh(agent, newHtml, domRefs.container)))) {
         domRefs.container.querySelectorAll('details.feature-project-disclosure[open]').forEach((el) => {
           const card = el.closest('.feature-project-card');
           if (card?.dataset?.prebuiltProjectId) {

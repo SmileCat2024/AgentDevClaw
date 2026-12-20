@@ -17,12 +17,18 @@
  *   搜索态 / 主题态零写入采纳（工单 003，R2/R3 之间的第三种裁决结果）：
  *      searchSig / topicsSig 单独变化时容器已由各自的 DOM 局部更新链同步，
  *      零写入推进缓存与快照。
+ *   会话列表区局部刷新（tryPhHomeListRefresh，整页重建前的第二级裁决）：
+ *      骨架（chromeSig：目标 / 导航 / 模型 / 多选 / 排序…）没变、只有会话
+ *      列表区变了（排序换位 / 新增 / 归档 / 页签计数）时，只替换页签计数
+ *      徽标与 main / archived 列表面板，不整页重建——banner 里的目录 / 项目
+ *      下拉、悬停子菜单与搜索输入框得以存活。
  *
  * 裁决输入是 session-list-render.js 在 PH 首页投影时发布的记录：
- *   { kind, agentId, lang, searchSig, topicsSig, structureSig, items[{ id,
- *     nsId, type, opts, session, volatileSig }] }。searchSig（工单 003）与
- *   topicsSig 独立于 structureSig：搜索面板与主题面板由 DOM 局部更新维护，
- *   其一致性由容器守卫兜底。
+ *   { kind, agentId, lang, searchSig, topicsSig, chromeSig, structureSig,
+ *     items[{ id, nsId, type, opts, session, volatileSig }] }。searchSig
+ *     （工单 003）与 topicsSig 独立于 structureSig：搜索面板与主题面板由 DOM
+ *     局部更新维护，其一致性由容器守卫兜底。chromeSig 是 structureSig 去掉
+ *     列表区（counts / items）后的骨架部分。
  * 本模块负责比较（diff）、DOM 应用（apply）与编排（try），并维护
  * render-entry-state 的渲染缓存 / 会话快照一致性。
  *
@@ -154,6 +160,57 @@ function _domMaintainedSigChanged(prev, fresh) {
 }
 
 /**
+ * 列表区骨架一致性：只比较整页 chrome（目标 / 导航 / 模型 / 多选 / 排序 /
+ * 语言 / 开放会话卡…，chromeSig 由 session-list-render 与 structureSig 同一
+ * 构造块发布）。相等 = 除会话列表区（页签计数徽标 + main/archived 列表面板）
+ * 之外，整页骨架没有变化。
+ */
+function _phHomeChromeEqual(prev, fresh) {
+  return typeof prev?.chromeSig === 'string'
+    && typeof fresh?.chromeSig === 'string'
+    && prev.chromeSig === fresh.chromeSig;
+}
+
+/**
+ * 把 fresh 投影里的会话列表区写进当前容器：页签计数徽标（每个 tab 按钮的
+ * innerHTML，按钮元素与 active 态保留）+ main / archived 两个列表面板
+ * （面板元素与 active 态保留，innerHTML 换成 fresh 的产物）。主题面板不动
+ * （由主题加载链路维护，换掉会让鼠标下方的卡片丢失 :hover）。骨架不对
+ * （不是 PH 页签结构 / 两个面板不齐）返回 false，调用方回退整页重建。
+ */
+function _applyPhHomeListPanels(newHtml, container) {
+  const liveTabsList = Array.from(container.querySelectorAll('.ph-session-tabs[data-tab-group]'));
+  if (liveTabsList.length === 0) return false;
+  const template = document.createElement('template');
+  template.innerHTML = newHtml;
+  const freshTabsList = Array.from(template.content.querySelectorAll('.ph-session-tabs[data-tab-group]'));
+  let synced = 0;
+  for (const liveTabs of liveTabsList) {
+    const freshTabs = freshTabsList.find((el) => el.dataset.tabGroup === liveTabs.dataset.tabGroup);
+    if (!freshTabs) continue;
+    for (const liveTab of Array.from(liveTabs.querySelectorAll('.ph-session-tab'))) {
+      const freshTab = Array.from(freshTabs.querySelectorAll('.ph-session-tab'))
+        .find((el) => el.dataset.phTab === liveTab.dataset.phTab);
+      if (freshTab) liveTab.innerHTML = freshTab.innerHTML;
+    }
+    const livePanels = liveTabs.querySelector('.ph-session-tab-panels');
+    const freshPanels = freshTabs.querySelector('.ph-session-tab-panels');
+    if (!livePanels || !freshPanels) continue;
+    let replaced = 0;
+    for (const panelName of ['main', 'archived']) {
+      const selector = '.ph-session-tab-panel[data-ph-panel="' + panelName + '"]';
+      const livePanel = livePanels.querySelector(selector);
+      const freshPanel = freshPanels.querySelector(selector);
+      if (!livePanel || !freshPanel) continue;
+      livePanel.innerHTML = freshPanel.innerHTML;
+      replaced += 1;
+    }
+    if (replaced === 2) synced += 1;
+  }
+  return synced > 0;
+}
+
+/**
  * 就地更新编排（工单 002 R2）：取走本轮投影记录，与快照比较；成立则
  * 应用到容器并推进渲染缓存 / 快照；不成立返回 false（app-ui 回退既有
  * 整页重建路径）。裁决先行（peek）：拒绝 / 应用受阻时记录留在槽内，回退
@@ -190,5 +247,45 @@ export function tryPhHomeVolatileUpdate(agent, newHtml, container) {
   // 数据相同」的确定性输出（逐字节稳定），易变条目已替换为新 HTML 的产物。
   setLastRenderedWorkspaceHtml(newHtml);
   setLastWorkspaceSessionSnapshot(fresh);
+  return true;
+}
+
+/**
+ * 第二级裁决：会话列表区局部刷新（整页重建前的最后一层）。
+ *
+ * 适用场景：整页骨架（chromeSig）没变、只有会话列表区变了——后台对话
+ * 落盘把某张卡顶到列表前面（updatedAt 换位）、新建 / 归档 / 删除会话、
+ * 页签计数变化……此时整页 innerHTML 重建会销毁 banner 里的目录 / 项目
+ * 下拉（open 态丢失）、悬停子菜单锚点与搜索输入框；而这些变化只需要替换
+ * 列表面板与页签计数徽标。裁决成立时只写这部分 DOM 并推进缓存 / 快照；
+ * 不成立返回 false（app-ui 回退整页重建），记录留在槽内供回退重建采纳。
+ *
+ * 拒绝条件：缺上一轮快照或本轮记录 / 非 PH 首页 / 宿主不一致（agentId）/
+ * 骨架签名变化 / DOM 局部维护面板（搜索 / 主题）与投影不一致 / 焦点在列表
+ * 区内（如正在双击编辑标题）/ 容器不是 PH 页签结构。
+ */
+export function tryPhHomeListRefresh(agent, newHtml, container) {
+  const fresh = peekPhHomeProjectionRecord();
+  const prev = lastWorkspaceSessionSnapshot;
+  if (!prev || !fresh) return false;
+  if (prev.kind !== 'ph-home' || fresh.kind !== 'ph-home') return false;
+  if (prev.agentId !== fresh.agentId) return false;
+  if (!_phHomeChromeEqual(prev, fresh)) return false;
+  // 结构签名没变：这是就地更新 / 零写入采纳的职责范围，不在这里重复裁决。
+  if (prev.structureSig === fresh.structureSig) return false;
+  if (!_domMaintainedPanelsConsistent(newHtml, container)) return false;
+  const active = document.activeElement;
+  if (active && typeof container.contains === 'function' && container.contains(active)
+    && typeof active.closest === 'function' && active.closest('.feature-project-session-list')) {
+    return false;
+  }
+  if (!_applyPhHomeListPanels(newHtml, container)) return false;
+  takePhHomeProjectionRecord();
+  setLastRenderedWorkspaceHtml(newHtml);
+  setLastWorkspaceSessionSnapshot(fresh);
+  // 列表分页哨兵随面板替换重建：重挂滚动自动加载观察器（与整页重建路径一致）。
+  if (typeof window !== 'undefined' && typeof window.phSetupLoadMoreAutoScroll === 'function') {
+    window.phSetupLoadMoreAutoScroll();
+  }
   return true;
 }

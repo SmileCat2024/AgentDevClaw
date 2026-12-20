@@ -24,6 +24,9 @@
  *   ⑪ 数据未变而 topicsSig 单独变化 → 零写入采纳；主题面板与容器不一致 →
  *      拒绝（容器守卫同样覆盖主题面板）；
  *   ⑫ 加载更多的原地落地保留用户选中的页签面板，不改写主题面板。
+ *   ⑬ 仅列表区变化（排序换位 / 新增会话）：只换页签计数徽标与列表面板，
+ *      banner（目录 / 项目下拉）与页签按钮节点身份不变；骨架（chromeSig）
+ *      变化（如排序模式切换）仍拒绝、回退整页重建。
  *
  * 装载路线：withP2EsmCase 真实 import session-list-render 全图（含 app-core
  * classic 相提供的宿主工厂，夹具见 helpers/ph-home-esm-fixtures.js）；DOM 面用
@@ -583,6 +586,80 @@ describe('PH home in-place volatile updates (工单 002)', () => {
       assert.equal(topicHost.querySelector('.ph-topic-card'), topicCardBefore, 'topic cards are not re-created');
       assert.equal(stateMod.lastRenderedWorkspaceHtml, rendered, 'cache advanced to the landed HTML');
       assert.equal(stateMod.lastWorkspaceSessionSnapshot.items.length, 3, 'snapshot describes the landed list');
+    });
+  });
+
+  it('⑬ list-only change: panels + tab counts refresh in place, banner nodes survive (tryPhHomeListRefresh)', async () => {
+    // 背景：后台对话落盘把卡片顶到列表最前（updatedAt 换位）时 structureSig
+    // 变化而 chromeSig 不变——此前只能回退整页重建，banner 里的目录 / 项目
+    // 下拉被换掉节点（open 态丢失）。第二级裁决只替换页签计数徽标与 main /
+    // archived 面板：banner 与页签按钮节点身份不变；骨架真变了仍拒绝。
+    const agent = makePhAgent();
+    const { options } = buildPhHomeCaseOptions({ agent });
+    await withP2EsmCase(options, async (c) => {
+      const listMod = await c.load(PH_HOME_MODULES.list);
+      const recordMod = await c.load(PH_HOME_MODULES.record);
+      const stateMod = await c.load(PH_HOME_MODULES.renderState);
+      const liveMod = await c.load(PH_HOME_MODULES.live);
+      const sessionUiMod = await c.load(PH_HOME_MODULES.phSessionUi);
+      const { parseFragment } = await import('./helpers/ph-home-esm-fixtures.js');
+
+      const html1 = renderOnce(listMod, agent);
+      stateMod.setLastRenderedWorkspaceHtml(html1);
+      recordMod.adoptPhHomeRenderRecord();
+      const snapshot1 = stateMod.lastWorkspaceSessionSnapshot;
+      const container = parseFragment(html1);
+      const bannerBefore = container.querySelector('.ph-dir-selector');
+      assert.ok(bannerBefore, 'precondition: the directory selector is part of the projected surface');
+      const tabsBefore = container.querySelector('.ph-session-tabs');
+      const mainTabBefore = tabsBefore.querySelector('.ph-session-tab');
+      const cardFirstBefore = findCardNode(container, 's-dir-2');
+
+      // 后台会话更新：s-dir-2 顶到列表最前（顺序变化属列表区、非骨架）。
+      const sessions = agent.workspace_sessions.sessions;
+      sessions.find((s) => s.id === 's-dir-2').updatedAt = '2026-11-18T00:00:00Z';
+      const html2 = renderOnce(listMod, agent);
+      assert.notEqual(html2, html1, 'projection reflects the new order');
+      assert.equal(liveMod.tryPhHomeVolatileUpdate(agent, html2, container), false,
+        'order change is not a volatile-only update');
+      assert.equal(liveMod.tryPhHomeListRefresh(agent, html2, container), true,
+        'order change is applied as a panel-local refresh');
+
+      assert.equal(container.querySelector('.ph-dir-selector'), bannerBefore,
+        'banner nodes keep their identity (dropdown open state survives)');
+      assert.equal(container.querySelector('.ph-session-tabs'), tabsBefore);
+      assert.equal(tabsBefore.querySelector('.ph-session-tab'), mainTabBefore,
+        'tab buttons keep their identity and active state');
+      const mainPanelCards = () => tabsBefore
+        .querySelector('.ph-session-tab-panel[data-ph-panel="main"]')
+        .querySelectorAll('.workspace-history-item[data-prebuilt-session-id]')
+        .map((el) => el.dataset.prebuiltSessionId);
+      assert.deepEqual(mainPanelCards(), ['s-dir-2', 's-dir-1'], 'panel content advanced to the fresh projection');
+      assert.notEqual(findCardNode(container, 's-dir-2'), cardFirstBefore, 'cards inside the panel are re-rendered');
+      assert.equal(stateMod.lastRenderedWorkspaceHtml, html2, 'cache advanced to the fresh HTML');
+      const snapshot2 = stateMod.lastWorkspaceSessionSnapshot;
+      assert.notEqual(snapshot2.structureSig, snapshot1.structureSig, 'structure signature advanced');
+      assert.equal(snapshot2.chromeSig, snapshot1.chromeSig, 'chrome signature stays unchanged');
+      assert.deepEqual(snapshot2.items.map((item) => item.id), ['s-dir-2', 's-dir-1'], 'snapshot items follow the new order');
+      assert.equal(recordMod.peekPhHomeProjectionRecord(), null, 'record consumed by the panel-local refresh');
+
+      // 新增会话：页签计数徽标随面板一起同步，banner 仍存活。
+      sessions.push({
+        id: 's-dir-3', title: 'dir three', openDirectory: '/w/alpha',
+        createdAt: '2026-11-10T00:00:00Z', updatedAt: '2026-11-19T00:00:00Z', preview: 'preview-three',
+      });
+      const html3 = renderOnce(listMod, agent);
+      assert.equal(liveMod.tryPhHomeListRefresh(agent, html3, container), true);
+      assert.equal(container.querySelector('.ph-dir-selector'), bannerBefore, 'banner still intact after a session is added');
+      assert.ok(mainTabBefore.textContent.includes('3'), 'the tab count badge follows the list');
+
+      // 骨架变化（排序模式切换）：chromeSig 不同 → 拒绝，调用方回退整页重建。
+      sessionUiMod.phSessionUi.phSessionSortMode = 'createdAt';
+      const html4 = renderOnce(listMod, agent);
+      assert.equal(liveMod.tryPhHomeListRefresh(agent, html4, container), false,
+        'a chrome (skeleton) change refuses the panel-local refresh');
+      assert.equal(stateMod.lastRenderedWorkspaceHtml, html3, 'cache untouched when the ruling refuses');
+      sessionUiMod.phSessionUi.phSessionSortMode = 'updatedAt';
     });
   });
 

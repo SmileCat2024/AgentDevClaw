@@ -1168,11 +1168,40 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
     // ── 发布本轮投影记录（工单 002）──────────────────────────────
     // 与返回 HTML 的同一同步块内发布，渲染入口（renderCurrentMainView
     // 工作空间分支）取走裁决。structureSig 覆盖整页结构面——任何一项变化
-    // 都判「结构变化」，回退整页重建；items 只带逐条易变签名，易变变化
-    // 走就地换卡内节点。字段清单与上方 HTML 装配一一对应，改装配时同步。
+    // 都判「结构变化」；items 只带逐条易变签名，易变变化走就地换卡内节点。
+    // 另发布 chromeSig（整页骨架，除会话列表区以外的一切：目标 / 导航 / 模型 /
+    // 多选 / 排序 / 语言…）供 ph-home-live-update 的第二级裁决 tryPhHomeListRefresh
+    // 判定「只有会话列表区变了」——此时只同步页签计数徽标与列表面板，不重建
+    // 整页（banner 里的目录 / 项目下拉与悬停子菜单得以存活）。字段清单与上方
+    // HTML 装配一一对应，改装配时同步。
     // 例外是由 DOM 局部更新链维护、同时又出现在整页 HTML 里的两个面板
     // （搜索面板 → searchSig、主题面板 → topicsSig）：它们各自独立成签名，
     // 一致性由 ph-home-live-update 的容器守卫兜底。
+    const structureChrome = {
+      v: 1,
+      lang: getCurrentLanguage(),
+      target: String(currentProject?.id || ''),
+      desc: String(desc || ''),
+      dirNav: dirNavEntries.map((entry) => [entry.id, entry.name, entry.openDirectory || '']),
+      dirContext: [
+        currentDirId || '',
+        currentDirPath || '',
+        dirEntryActive ? (dirEntryActive.openDirectory || '') : '',
+        dirTriggerName || '',
+        viewingProject ? 'project' : 'dir',
+      ],
+      orgProjects: sameDirProjects.map((p) => [
+        p.id,
+        getProgrammingHelperProjectDisplayName(p) || '',
+        p.directorySource || '',
+        p.openDirectory || '',
+      ]),
+      orgState: [isOrgProject ? 'project' : 'dir', orgTriggerName || ''],
+      model: [modelDisplayName || '', hasSecondary ? 1 : 0, canWorkspaceCreate ? 1 : 0],
+      move: [selectModeOn ? 1 : 0, selectModeOn ? Array.from(moveState.selected).sort() : []],
+      sort: phSessionUi.phSessionSortMode || '',
+      openSessionsCard: _phOpenSessionsCache.html || '',
+    };
     publishPhHomeProjectionRecord({
       kind: 'ph-home',
       agentId: agent.id,
@@ -1194,31 +1223,12 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
       // 重建，重建又回放重拉——主题页签下只要有成员对话在活动，每轮轮询都
       // 整页换血、主题卡片被反复换掉（鼠标下方的卡片丢失 :hover 后重新淡入）。
       topicsSig: topicPanelInner || '',
+      // 骨架签名（不含会话列表区）：counts 归列表区（页签计数徽标随列表面板
+      // 一起同步），items 是列表条目本身（顺序 / 分组 / 归属）。
+      chromeSig: JSON.stringify(structureChrome),
       structureSig: JSON.stringify({
-        v: 1,
-        lang: getCurrentLanguage(),
-        target: String(currentProject?.id || ''),
-        desc: String(desc || ''),
-        dirNav: dirNavEntries.map((entry) => [entry.id, entry.name, entry.openDirectory || '']),
-        dirContext: [
-          currentDirId || '',
-          currentDirPath || '',
-          dirEntryActive ? (dirEntryActive.openDirectory || '') : '',
-          dirTriggerName || '',
-          viewingProject ? 'project' : 'dir',
-        ],
-        orgProjects: sameDirProjects.map((p) => [
-          p.id,
-          getProgrammingHelperProjectDisplayName(p) || '',
-          p.directorySource || '',
-          p.openDirectory || '',
-        ]),
-        orgState: [isOrgProject ? 'project' : 'dir', orgTriggerName || ''],
-        model: [modelDisplayName || '', hasSecondary ? 1 : 0, canWorkspaceCreate ? 1 : 0],
-        move: [selectModeOn ? 1 : 0, selectModeOn ? Array.from(moveState.selected).sort() : []],
-        sort: phSessionUi.phSessionSortMode || '',
+        ...structureChrome,
         counts: [mainTabCount, archivedTabCount, loadedCount, Number.isFinite(sessionTotal) ? sessionTotal : -1, hasMore ? 1 : 0],
-        openSessionsCard: _phOpenSessionsCache.html || '',
         items: phRecordItems.map((item) => [
           item.id,
           item.nsId,

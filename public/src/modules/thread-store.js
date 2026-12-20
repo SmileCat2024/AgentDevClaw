@@ -42,11 +42,11 @@
  *     结果。判定等价。**唯一需要装载序保证的点**见文件末尾「装载顺序约束」：
  *     `createThreadStoreHost()` 被 thread-store-domain 在装载期取用，本文件必须
  *     早于它求值。
- *   - S：原文件是 sloppy（无 `'use strict'`）。审计出的 sloppy 依赖只有 5 处对
+ *   - S：原文件是 sloppy（无 `'use strict'`）。审计出的 sloppy 依赖只有 4 处对
  *     「window 桥访问器」的隐式写/裸读（focusedAgentId / currentRuntimeAgentId /
- *     readOnlyMode / _lastRenderedChatSig / lastRenderedWorkspaceHtml，生产里由
- *     app-core 注册的访问器承接）——转换后改为具名 import 的 setter 与活绑定，
- *     语义不变；无 with、无顶层 this、无隐式全局创建。
+ *     readOnlyMode / _lastRenderedChatSig，生产里由 app-core 注册的访问器承接）
+ *     ——转换后改为具名 import 的 setter 与活绑定，语义不变；无 with、无顶层
+ *     this、无隐式全局创建。
  *
  * 交互域经 `createThreadStoreHost()` 取用状态与内部操作：唯一实时引用、
  * 无副本、无 ready 队列。本文件的引擎与各入口闭包不调用交互域任何函数。
@@ -54,7 +54,7 @@
  * 显式依赖形态：
  *   - 已迁 ESM → 具名 import：`currentRuntimeAgentId`（编排 owner）、`allAgents`
  *     （agent-store owner）、`setFocusedAgentId` / `setReadOnlyMode`、
- *     `setLastRenderedChatSig` / `setLastRenderedWorkspaceHtml`（渲染 entry owner）。
+ *     `setLastRenderedChatSig`（渲染 entry owner）。
  *     只 import 这三个无下游的 owner 模块：**不得**改 import
  *     `workspace-actions` / `runtime-switch-host` 等上游编排模块——它们的静态图
  *     含 thread-store-domain，而后者在装载期就调用 `window.createThreadStoreHost()`，
@@ -76,7 +76,7 @@
 
 import { currentRuntimeAgentId, setCurrentRuntimeAgentId, _switchEpoch, setSwitchEpoch } from './orchestration-state.js';
 import { allAgents, setFocusedAgentId, setReadOnlyMode } from './agent-store-state.js';
-import { setLastRenderedChatSig, setLastRenderedWorkspaceHtml } from './render-entry-state.js';
+import { setLastRenderedChatSig } from './render-entry-state.js';
 import { getRuntimeContextKey, getRuntimeWorkspaceSessionId, setViewerSessionBinding } from './identity.js';
 import { readConversationVisit } from './conversation-visit.js';
 import { createThreadHeadPresentation } from './thread-head-presentation.js';
@@ -276,10 +276,15 @@ export async function refreshThreads(force = false) {
         _reconcileConversationWithThreadHead();
         // This is the thread fact commit boundary for polling and SSE alike.
         // Consumers render only after indexes and the conversation target agree.
+        // 不清工作空间渲染缓存（连同会话快照）：renderCurrentMainView 每次
+        // 按当前数据现算 HTML 再与缓存比对——线程事实没进首页投影时去重直接
+        // 拦截（0 写入），易变字段变了走就地更新，真结构变化才回退重建。清
+        // 缓存会让「首页一字未变」也被判成要重建，一次 thread 活动（新建 /
+        // 看板状态 / 运行时上下线……）就把整页 innerHTML 换掉，销毁正打开的
+        // 目录 / 项目下拉与悬停子菜单。
         const sig = JSON.stringify(data.threads);
         if (sig !== state.lastThreadsSig) {
           state.lastThreadsSig = sig;
-          setLastRenderedWorkspaceHtml('');
           // classic 渲染函数经 window 晚绑定（sidebar-render / app-ui）
           if (typeof window.renderAgentList === 'function') window.renderAgentList();
           if (typeof window.renderCurrentMainView === 'function') window.renderCurrentMainView();
