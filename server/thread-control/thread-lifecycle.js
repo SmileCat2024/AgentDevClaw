@@ -325,5 +325,27 @@ export function createThreadLifecycleService({
     }
   }
 
-  return { findThreadBySession, archiveThread, unarchiveThread, reconcileSettledCommands, reconcileArchivesOnStartup };
+  /**
+   * 手动停止已在线程账本取消指令后，把 WorkThread 记录的 pending/delivered
+   * 镜像立即收口为 cancelled（停止路由在返回回执前调用）。framework 的
+   * reconcileCommandJournal 只会在下一次线程写操作时惰性对账，前端气泡
+   * 等不了那一次写。非 thread: scope 与空列表直接 no-op。
+   */
+  async function cancelCommandsForStop(scope, commandIds) {
+    if (typeof scope !== 'string' || !scope.startsWith('thread:')) return 0;
+    const threadId = cleanId(scope.slice('thread:'.length));
+    if (!threadId || !Array.isArray(commandIds)) return 0;
+    let cancelled = 0;
+    for (const commandId of new Set(commandIds.map(cleanId).filter(Boolean))) {
+      try {
+        const command = await core.cancelCommand(threadId, commandId);
+        if (command?.status === 'cancelled') cancelled += 1;
+      } catch (error) {
+        console.warn(`[thread-lifecycle] failed to cancel stopped command ${commandId} on ${threadId}:`, error?.message || error);
+      }
+    }
+    return cancelled;
+  }
+
+  return { findThreadBySession, archiveThread, unarchiveThread, reconcileSettledCommands, reconcileArchivesOnStartup, cancelCommandsForStop };
 }

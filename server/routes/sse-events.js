@@ -82,6 +82,18 @@ export function publishSessionIndexChanged(commit) {
   if (typeof _sessionIndexPublisher === 'function') _sessionIndexPublisher(commit);
 }
 
+// ── queued-inputs 快照刷新（模块级入口）────────────────────────────────
+// 宿主停止在账本里取消排队输入后，Viewer 队列快照已经变化，但没有对应的
+// Viewer 会话事件可转发；由停止受理方经本入口请求一次同构快照帧。与
+// worker 的 queued-inputs 事件共用合并窗口与组装点，避免取消后前端继续
+// 持有旧快照（乐观锚点也会把它保留成滞留气泡）。
+let _queuedInputsPublisher = null;
+
+/** 请求向订阅端发布指定 runtime 的最新排队输入快照。 */
+export function publishQueuedInputsChanged(agentId) {
+  if (typeof _queuedInputsPublisher === 'function') _queuedInputsPublisher(agentId);
+}
+
 export function createSseEventsModule(deps = {}) {
   const {
     viewerWorker,
@@ -213,6 +225,20 @@ export function createSseEventsModule(deps = {}) {
       pendingSessionIndex.set(agentId, entry);
     } catch (err) {
       console.warn('[sse-events] publishSessionIndexChanged failed:', err?.message || err);
+    }
+  }
+
+  /**
+   * queued-inputs 快照刷新（模块级 publishQueuedInputsChanged 的实例侧实现）：
+   * 走 worker 事件同一合并入口，窗口内多次请求只组装最后一版快照。
+   */
+  function publishQueuedInputsChangedInternal(agentId) {
+    try {
+      const id = String(agentId || '').trim();
+      if (!id) return;
+      onWorkerEvent({ kind: 'queued-inputs', agentId: id });
+    } catch (err) {
+      console.warn('[sse-events] publishQueuedInputsChanged failed:', err?.message || err);
     }
   }
 
@@ -453,6 +479,7 @@ export function createSseEventsModule(deps = {}) {
   _threadPublisher = publishThreadEventInternal;
   _appNotificationPublisher = publishAppNotificationInternal;
   _sessionIndexPublisher = publishSessionIndexChangedInternal;
+  _queuedInputsPublisher = publishQueuedInputsChangedInternal;
 
   return {
     setupRoutes(app) {
@@ -472,6 +499,7 @@ export function createSseEventsModule(deps = {}) {
       if (_threadPublisher === publishThreadEventInternal) _threadPublisher = null;
       if (_appNotificationPublisher === publishAppNotificationInternal) _appNotificationPublisher = null;
       if (_sessionIndexPublisher === publishSessionIndexChangedInternal) _sessionIndexPublisher = null;
+      if (_queuedInputsPublisher === publishQueuedInputsChangedInternal) _queuedInputsPublisher = null;
     },
     stats() {
       return {

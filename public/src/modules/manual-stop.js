@@ -38,6 +38,16 @@ function settleRequest(operationId) {
   window.ClawToast?.dismiss?.(unknownToastId(operationId));
 }
 
+// 宿主回执已经给出取消范围：清掉这些输入的本地乐观锚点并触发一次刷新，
+// 让排队/线程暂存气泡按服务端权威视图重投影（不直接判定气泡该不该留）。
+function applyCancelledInputs(receipt) {
+  const ids = Array.isArray(receipt?.cancelledInputIds) ? receipt.cancelledInputIds : [];
+  if (ids.length === 0) return;
+  window.ClawFW?.SseClient?.forgetQueuedOptimistic?.(ids);
+  window.refreshThreads?.(true);
+  window.ClawFW?.requestImmediatePoll?.();
+}
+
 async function requestStop({ runtimeId, operationId, target, turnOnly }, query) {
   let response;
   let body;
@@ -55,6 +65,7 @@ async function requestStop({ runtimeId, operationId, target, turnOnly }, query) 
       && receipt.target?.epoch === target.epoch && receipt.target?.turnId === target.turnId
       && Array.isArray(receipt.cancelledInputIds) && ['accepted', 'ended', 'retired'].includes(receipt.admission)) {
     settleRequest(operationId);
+    applyCancelledInputs(receipt);
     return receipt;
   }
   if (!query && body?.ok === false && (

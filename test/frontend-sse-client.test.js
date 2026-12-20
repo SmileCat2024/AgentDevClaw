@@ -1014,4 +1014,36 @@ describe('sse-client: 排队气泡乐观对账（reconcileQueuedTexts）', () =>
       );
     });
   });
+
+  it('停止回执取消的输入立即丢弃乐观锚点，不等待 10s TTL', async () => {
+    await withSseCase(async ({ sse }) => {
+      sse.noteQueuedOptimistic('q-stop', '等待中断', 'rt-focus');
+      assert.equal(sse.forgetQueuedOptimistic(['q-stop']), true);
+      assert.deepEqual(
+        sse.reconcileQueuedTexts([], Date.now(), 'rt-focus'),
+        [],
+        '宿主已取消的输入不得继续靠乐观锚点保留在气泡里',
+      );
+    });
+  });
+
+  it('取消快照先于停止回执到达并保留了乐观文本，回执到达后立即重投影清空', async () => {
+    await withSseCase(async ({ sse, queueState }) => {
+      sse.bootSseClient();
+      latestSource().emit('hello', { hello: true });
+      // POST /user-turn 已成功，乐观气泡已在输入面显示
+      sse.noteQueuedOptimistic('q-stop', '等待中断', 'rt-focus');
+      queueState.setQueuedTexts(['等待中断']);
+      queueState.setPendingQueuedCount(1);
+
+      // 停止取消后的空快照先到：锚点未收到回执前仍保留旧文本
+      latestSource().emit('queued-inputs', { agentId: 'rt-focus', data: [] });
+      assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), ['等待中断']);
+
+      // 停止回执到达：丢弃锚点并按已缓存的空快照重投影
+      sse.forgetQueuedOptimistic(['q-stop']);
+      assert.deepEqual(JSON.parse(JSON.stringify(queueState.queuedTexts)), []);
+      assert.equal(queueState.pendingQueuedCount, 0);
+    });
+  });
 });

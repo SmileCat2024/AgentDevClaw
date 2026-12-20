@@ -478,6 +478,34 @@ export function noteQueuedOptimistic(id, text, runtimeId) {
   return true;
 }
 
+/**
+ * 丢弃宿主回执明确取消的排队项乐观锚点：后续空快照到达时乐观文本不再
+ * 被保留进气泡（否则要等 TTL 10s 才消失）。取消事实仍以服务端快照为准；
+ * 移除锚点后按最近缓存快照重投影，使先到的新快照立即生效。
+ */
+export function forgetQueuedOptimistic(ids) {
+  let removed = false;
+  const affectedRuntimeIds = new Set();
+  for (const id of Array.isArray(ids) ? ids : [ids]) {
+    if (typeof id !== 'string' || !id) continue;
+    const entry = _optimisticQueued.get(id);
+    if (!entry) continue;
+    if (entry.runtimeId) affectedRuntimeIds.add(entry.runtimeId);
+    _optimisticQueued.delete(id);
+    removed = true;
+  }
+  // 新快照可能早于停止回执到达（当时乐观锚点还在，文本被保留下来）：
+  // 去掉锚点后按最近缓存快照重新投影一次，避免要等下一次队列事件才消失。
+  for (const runtimeId of affectedRuntimeIds) {
+    const snapshot = _lastQueuedSnapshots.get(runtimeId);
+    if (!snapshot || !Array.isArray(snapshot.items)) continue;
+    const texts = reconcileQueuedTexts(snapshot.items, Date.now(), runtimeId);
+    if (!isSameRuntime(runtimeId, currentRuntimeAgentId)) continue;
+    applyQueuedInputsTexts(runtimeId, texts, snapshot.items.filter(isQueuedItemPendingDisplay).length);
+  }
+  return removed;
+}
+
 export function getLastQueuedSnapshot(runtimeId) {
   if (runtimeId) return _lastQueuedSnapshots.get(String(runtimeId).trim()) || null;
   return _lastQueuedSnapshots.get(String(currentRuntimeAgentId || '').trim()) || null;
@@ -662,6 +690,7 @@ window.ClawFW = window.ClawFW || {};
 window.ClawFW.SseClient = {
   isSseActive,
   noteQueuedOptimistic,
+  forgetQueuedOptimistic,
   getLastQueuedSnapshot,
   reconcileThreadEchoesWithQueue,
   reconcileQueuedTexts,

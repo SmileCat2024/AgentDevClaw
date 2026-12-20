@@ -1577,7 +1577,7 @@ app.get('/api/agents/:agentId/queued-inputs', (req, res, next) => {
 app.post('/api/agents/:agentId/manual-stop', (req, res, next) => {
   if (req.params.agentId.startsWith('remote:')) return proxyToViewer(req, res).catch(next);
   return next();
-}, express.json({ limit: '16kb' }), (req, res, next) => {
+}, express.json({ limit: '16kb' }), async (req, res, next) => {
   const { operationId, target, query = false, turnOnly = false } = req.body ?? {};
   if (typeof operationId !== 'string' || !operationId.trim() || operationId.length > 512
       || typeof target?.turnId !== 'string' || !target.turnId.trim() || target.turnId.length > 512) {
@@ -1588,6 +1588,12 @@ app.post('/api/agents/:agentId/manual-stop', (req, res, next) => {
     const receipt = query ? manualStop.read(viewerId, operationId, target)
       : manualStop.submit(viewerId, operationId, target, turnOnly === true ? 'turn-only' : 'manual');
     if (!receipt) return res.status(404).json({ ok: false, code: 'stop_target_or_receipt_not_found' });
+    if (receipt.admission === 'accepted' && Array.isArray(receipt.cancelledInputIds)
+        && receipt.cancelledInputIds.length > 0) {
+      // 账本已经裁决取消；在回执返回前把线程命令镜像收口，前端随后刷新
+      // 线程列表时暂存气泡同步消失（不改变账本裁决，失败也不阻断回执）。
+      await threadLifecycle.cancelCommandsForStop(target.scope, receipt.cancelledInputIds);
+    }
     return res.json({ ok: true, receipt });
   } catch (error) {
     if (error.code === 'stop_operation_conflict') return res.status(409).json({ ok: false, code: error.code });
