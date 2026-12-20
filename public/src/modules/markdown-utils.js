@@ -439,15 +439,28 @@ function wrapMarkdownTables(html) {
 // ── 表格布局状态：双缘渐隐（左端隐右缘、中间两端、右端隐左缘）───
 // 状态判定基于滚动容器 scroller：普通管线是 wrapper 自身；
 // 主对话 is-wide 升级结构后是 .md-table-scrollbar（见下）。
-function updateMarkdownTableFadeState(wrap, scroller) {
+function computeMarkdownTableFadeState(wrap, scroller) {
   // 窗口化隐藏的行宽高为 0，读到的是假溢出，保留原状态
-  if (wrap.offsetWidth === 0) return;
+  if (wrap.offsetWidth === 0) return null;
   const s = scroller || wrap;
   const maxScroll = s.scrollWidth - s.clientWidth;
   const overflow = maxScroll > 1;
-  wrap.classList.toggle('is-overflow', overflow);
-  wrap.classList.toggle('at-scroll-start', overflow && s.scrollLeft <= 1);
-  wrap.classList.toggle('at-scroll-end', !overflow || maxScroll - s.scrollLeft <= 1);
+  return {
+    overflow,
+    atStart: overflow && s.scrollLeft <= 1,
+    atEnd: !overflow || maxScroll - s.scrollLeft <= 1,
+  };
+}
+
+function applyMarkdownTableFadeState(wrap, state) {
+  if (!state) return;
+  wrap.classList.toggle('is-overflow', state.overflow);
+  wrap.classList.toggle('at-scroll-start', state.atStart);
+  wrap.classList.toggle('at-scroll-end', state.atEnd);
+}
+
+function updateMarkdownTableFadeState(wrap, scroller) {
+  applyMarkdownTableFadeState(wrap, computeMarkdownTableFadeState(wrap, scroller));
 }
 
 // ── 主对话宽表升级：滚动条与表格分层 ─────────────────────────
@@ -455,9 +468,12 @@ function updateMarkdownTableFadeState(wrap, scroller) {
 // 滚动条由独立的 8px 高 .md-table-scrollbar 承载，margin-left 隔开
 // 左侧突破区——滚动条左端永远与正文文本对齐，不伸进留白区；
 // 表格左移溢出 wrapper 的部分由 overflow:hidden 裁剪 + 外层渐隐 mask。
-function upgradeWideTable(wrap) {
+//
+// 只建结构与滚动同步函数，不测宽也不写宽：初始升级由 enhanceMarkdownTables
+// 按阶段统一「读完再写」，其余时点（滚动 / resize）再各自 sync。
+function attachWideTableScroller(wrap) {
   const table = wrap.querySelector(':scope > table');
-  if (!table || wrap.querySelector(':scope > .md-table-scrollbar')) return;
+  if (!table || wrap.querySelector(':scope > .md-table-scrollbar')) return null;
   const scrollbar = document.createElement('div');
   scrollbar.className = 'md-table-scrollbar';
   const ghost = document.createElement('div');
@@ -478,12 +494,19 @@ function upgradeWideTable(wrap) {
       block.style.width = Math.min(_currentBleed + table.offsetWidth, avail) + 'px';
     }
   };
-  sync();
   wrap._tableScrollSync = sync;
   scrollbar.addEventListener('scroll', () => {
     sync();
     updateMarkdownTableFadeState(wrap, scrollbar);
   }, { passive: true });
+  return { wrap, table, block: wrap.parentElement, ghost, scrollbar };
+}
+
+function upgradeWideTable(wrap) {
+  const entry = attachWideTableScroller(wrap);
+  if (!entry) return;
+  entry.wrap._tableScrollSync();
+  updateMarkdownTableFadeState(wrap, entry.scrollbar);
 }
 
 function enhanceMarkdownTables(root) {
@@ -504,6 +527,11 @@ function enhanceMarkdownTables(root) {
     const overflow = maxScroll > 1;
     return { wrap, overflow };
   });
+  // 宽表升级后的表宽 / 块宽 / 渐隐态都依赖 is-wide 生效后的布局：逐表
+  // 「写类 → 测宽 → 写宽 → 测渐隐」会让每张表之间互相强制整树重排
+  // （13 张表的会话实测多出十来次）。按阶段批处理：先写完结构，再统一
+  // 测宽，写宽后再统一测渐隐，读写各落定一次。
+  const wideEntries = [];
   states.forEach(({ wrap, overflow }) => {
     wrap.dataset.tableEnhanced = 'true';
     if (overflow && wrap.closest('.message-row')) {
@@ -511,17 +539,31 @@ function enhanceMarkdownTables(root) {
       // is-wide 挂在 block（承载双侧突破与动作条），wrap 的渐隐状态类不变
       const block = wrap.closest('.md-table-block');
       if (block) block.classList.add('is-wide');
-      upgradeWideTable(wrap);
-      updateMarkdownTableFadeState(wrap, wrap.querySelector(':scope > .md-table-scrollbar'));
+      const entry = attachWideTableScroller(wrap);
+      if (entry) wideEntries.push(entry);
     } else {
       // wrapper 自身滚动
       wrap.classList.toggle('is-overflow', overflow);
       wrap.addEventListener('scroll', () => {
         updateMarkdownTableFadeState(wrap);
       }, { passive: true });
-      updateMarkdownTableFadeState(wrap);
     }
   });
+  // 读：is-wide 与滚动条结构就位后的表宽 / 可用突破宽
+  const measured = wideEntries.map(({ table, block }) => ({
+    tableWidth: table.offsetWidth,
+    avail: (block?.parentElement?.clientWidth || 0) + _currentBleed * 2,
+  }));
+  // 写：幽灵条宽与块宽（与 sync 同式；初始 scrollLeft 为 0，无需 transform）
+  wideEntries.forEach(({ ghost, block }, i) => {
+    ghost.style.width = measured[i].tableWidth + 'px';
+    if (block?.classList?.contains('md-table-block')) {
+      block.style.width = Math.min(_currentBleed + measured[i].tableWidth, measured[i].avail) + 'px';
+    }
+  });
+  // 读后写：渐隐态（宽表读滚动条容器，普通表读 wrapper 自身）
+  const fadeStates = states.map(({ wrap }) => computeMarkdownTableFadeState(wrap, wrap.querySelector(':scope > .md-table-scrollbar')));
+  states.forEach(({ wrap }, i) => applyMarkdownTableFadeState(wrap, fadeStates[i]));
 }
 
 // ── 表格动作条：复制 / 放大 ──────────────────────────────────────

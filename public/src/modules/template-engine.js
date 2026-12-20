@@ -72,6 +72,19 @@ export function clearTruncatedHighlightData() {
   _fullHighlightData.clear();
 }
 
+// 全量渲染 HTML 复用时，渲染层缓存的是上一次构建的字符串；截断数据的 id
+// 已固化在字符串里，展开动作只能查回这份表，所以随 HTML 一起存取的接口。
+export function getTruncatedHighlightDataEntries() {
+  return Array.from(_fullHighlightData.entries());
+}
+
+export function restoreTruncatedHighlightDataEntries(entries) {
+  if (!Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (Array.isArray(entry) && entry.length === 2) _fullHighlightData.set(entry[0], entry[1]);
+  }
+}
+
 // github-dark defines no color for .hljs-punctuation: it inherits the base
 // text color, so these spans render identically to bare text while being the
 // single largest node class in tool rows. Unwrap them (keep the inner text).

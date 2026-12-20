@@ -60,6 +60,7 @@ import { openPanelRequest } from './debug-panel-host.js';
 import {
   parseToolResult, renderJsonHighlight, applyTemplate,
   getToolDisplayName, getToolRenderTemplate, clearTruncatedHighlightData,
+  getTruncatedHighlightDataEntries, restoreTruncatedHighlightDataEntries,
 } from './template-engine.js';
 import { canRollbackMessage, updateRollbackActionVisibility } from './input-actions.js';
 import { applyConversationProcessState } from './chat-process-visibility.js';
@@ -903,6 +904,25 @@ function appendNewMessages(newMessages, startIndex) {
 let _optimisticEchoes = []; // { text, images, matchImages, fromIndex, el }
 const _optimisticEchoRows = new WeakSet();
 
+// ── 全量渲染 HTML 复用 ──────────────────────────────────────────
+// 切换会话整段重建 DOM，同一会话来回切换时消息签名不变，marked /
+// highlight.js 的整段构建（744 条实测 0.3~0.6s）没有变化却每次重做。
+// 按会话上下文缓存构建结果与截断高亮数据（id 已固化在字符串里），签名与
+// 渲染环境（语言、子代理列表）任一变即重建；容量与视图缓存同量级。
+const _renderHtmlCache = new Map();
+const MAX_CACHED_RENDER_HTML = 4;
+
+function getRenderHtmlCacheKey(contextKey) {
+  if (!contextKey) return '';
+  const agents = Array.isArray(allAgents)
+    ? allAgents.map(agent => `${agent?.id || ''}:${agent?.name || ''}`).join(',')
+    : '';
+  // 时间分隔线的文案带日期前缀，按「今天」判同天（formatChatTimestamp），跨日即失效。
+  const today = new Date();
+  const day = `${today.getFullYear()}-${today.getMonth()}-${today.getDate()}`;
+  return `${contextKey}\u0001${getCurrentLanguage()}\u0001${hashChatSignaturePart(agents)}\u0001${day}`;
+}
+
 /**
  * 容器里此刻是否有可见的待确认临时行。欢迎页判定以它为准（见
  * isWelcomeTranscript / renderChatEmptyState）：临时行可见期间欢迎页必须让位，
@@ -1638,7 +1658,6 @@ function render(messages, { followNewBaseline = false } = {}) {
       // 不要 preventDefault：那会让 target=_blank 的链接点击完全无效。
     });
   }
-  clearTruncatedHighlightData();
   if (isWelcomeTranscript(messages)) {
     // 欢迎态分支不渲染任何消息行（隐藏过程下的 system 行本就不该出现）。
     // 欢迎页本身只在没有可见临时行时上屏（不变量见 renderChatEmptyState）；
@@ -1675,7 +1694,18 @@ function render(messages, { followNewBaseline = false } = {}) {
   const toolCallsById = messages.some(msg => msg.role === 'tool')
     ? indexToolCalls(messages) : null;
   refreshRewriteIndex(messages);
-  const html = messages.map((msg, index) => {
+  const htmlCacheKey = getRenderHtmlCacheKey(contextKey);
+  const cachedHtmlEntry = htmlCacheKey ? _renderHtmlCache.get(htmlCacheKey) : null;
+  const htmlCacheHit = !!(cachedHtmlEntry && cachedHtmlEntry.sig === _sig);
+  let html;
+  if (htmlCacheHit) {
+    restoreTruncatedHighlightDataEntries(cachedHtmlEntry.truncated);
+    html = cachedHtmlEntry.html;
+  } else {
+  // 截断高亮表只在新构建时重置：放在 render 入口会让签名去重的早退把
+  // 缓存恢复的条目清掉，截断展开随之失效（缓存复用实测）。
+  clearTruncatedHighlightData();
+  html = messages.map((msg, index) => {
     const role = msg.role;
     const msgId = `msg-${index}`;
     let contentHtml = '';
@@ -1816,6 +1846,18 @@ function render(messages, { followNewBaseline = false } = {}) {
     // 用户消息时间分隔线（message-timeline.js）：无时间锚时透传原行
     return prependTimeSeparatorHtml(messages, index, rowHtml);
   }).join('');
+  if (htmlCacheKey) {
+    _renderHtmlCache.delete(htmlCacheKey);
+    _renderHtmlCache.set(htmlCacheKey, {
+      sig: _sig,
+      html,
+      truncated: getTruncatedHighlightDataEntries(),
+    });
+    while (_renderHtmlCache.size > MAX_CACHED_RENDER_HTML) {
+      _renderHtmlCache.delete(_renderHtmlCache.keys().next().value);
+    }
+  }
+  }
 
   const chatContextKey = getChatScrollContextKey();
   const savedScrollAnchor = consumePendingChatViewportAnchor();

@@ -124,9 +124,14 @@ export function applyConversationProcessState(root = domRefs.container, fromInde
 
   syncAssistantProcessOnlyRows(root, fromIndex);
   if (!chatSurface.showChatProcess) {
-    // Hide mode: safe to sync all (most rows are display:none, early-return)
+    // Hide mode: settle the whole session in two batches (read every row's
+    // height, then apply every collapse). syncCollapseStates interleaves the
+    // per-row write with the next row's scrollHeight read, so each collapsible
+    // row forces a full-tree synchronous reflow — measured at ~25ms per row on
+    // an 18K-node tree and 10s total for a 431-row session; the batched form
+    // pays one layout flush instead. Same call show mode already uses.
     // 桥接期：定义域 chat-renderer（聊天渲染域收敛时改 import）。
-    window.syncCollapseStates(root);
+    window.settleAllRowCollapseStates(root);
   }
   // Show mode: skip syncCollapseStates entirely — it reads scrollHeight
   // on all 1,427 rows causing layout thrashing (27s).
