@@ -145,11 +145,11 @@ test('proxy-overlay：openProxySettings 只作命名导出（零桥键），状�
 test('runtime-mode-menu：顶层委托监听在模块执行时注册（无全局暴露）', async () => {
   const { module, listenerTypes } = await load(MODULES.runtimeModeMenu);
   assert.deepEqual(Object.keys(module), [], '本模块无跨文件键，不应新增导出面');
-  for (const type of ['pointerover', 'pointerout', 'pointerdown']) {
+  for (const type of ['contextmenu', 'pointerover', 'pointerdown']) {
     assert.ok(listenerTypes.includes(type), `document 上必须注册 ${type} 委托`);
   }
   // 原文件本来就是 IIFE 私有实现（台账无该文件），迁移不改暴露面
-  assert.equal('OPEN_DELAY_MS' in window, false);
+  assert.equal('MENU_CLASS' in window, false);
 });
 
 // ── session-reference-picker ───────────────────────────────────────

@@ -7305,7 +7305,7 @@ body[data-theme="light"] .user-choice-card:focus-within {
 .ph-banner .ph-banner-btn.secondary { background: transparent; border-color: var(--wb-line); }
 .ph-banner .ph-banner-btn.secondary:hover { background: var(--wb-over); border-color: var(--wb-dim); }
 
-/* ── 新建对话运行模式悬停菜单：与悬浮栏的下拉面板同一套面板配方（纯色底 +
+/* ── 新建对话运行模式右键菜单：与悬浮栏的下拉面板同一套面板配方（纯色底 +
    细边线，--wb-* 见「PH Banner」一节的声明）。跟随页面滚动，挂在 body 下。 ── */
 .ph-runtime-mode-menu {
   position: absolute;
