@@ -4,7 +4,10 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 // Preserve package instances shared with dynamically loaded Claw features, and
 // leave optional/native dependencies and the process-wide HTTP dispatcher alone.
-const external = ['@agentdevjs/*', 'dockerode', 'undici', '*.node', 'bufferutil', 'utf-8-validate'];
+// `esbuild` is a build-time-only dependency: server/shared/frontend-bundle.js
+// imports it lazily for source checkouts only, and it is absent from the pruned
+// release tree, so it must stay external instead of being inlined here.
+const external = ['@agentdevjs/*', 'dockerode', 'undici', '*.node', 'bufferutil', 'utf-8-validate', 'esbuild'];
 
 export async function bundleDesktopServer(stagingDir) {
   const [{ build }, { default: ts }] = await Promise.all([import('esbuild'), import('typescript')]);

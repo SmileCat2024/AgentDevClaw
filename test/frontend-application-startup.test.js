@@ -21,6 +21,12 @@ test('startup restores focus before desktop intent, retries missing templates an
   assert.deepEqual(f.calls, ['viewer', 'templates', 'agents', 'interactive', 'desktop', 'reload', ['mcp', false], 'poll']);
 });
 
+test('deferred startup work starts after poll, off the first-paint critical path', async () => {
+  const f = fixture({ startDeferredWork: () => f.calls.push('deferred') });
+  await f.startApplication();
+  assert.deepEqual(f.calls.slice(-2), ['poll', 'deferred']);
+});
+
 test('loaded templates are not retried and viewer readiness false does not block the established startup policy', async () => {
   const f = fixture({ waitViewer: async () => false, loadTemplates: async () => true });
   await f.startApplication();

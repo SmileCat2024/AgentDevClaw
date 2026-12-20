@@ -278,6 +278,9 @@ test('app-info：数据未到位时调用零 DOM 写入（初始 _appInfo=null�
     const i18n = await c.load(MODULES.i18n);
     const mod = await c.load(MODULES.appInfo);
 
+    // 品牌信息不参与首屏渲染：模块求值期不发请求，由启动链在首屏可用后调 initAppInfo()
+    void mod.initAppInfo();
+
     // 初始值证据：app_info 请求尚未放行 → _appInfo 仍为 null → 立即 return，不查 DOM
     assert.equal(documentStub.byId.get('brand-card-desc').textContent, '', '装载阶段尚不应写入名片');
     const lookupsBefore = documentStub.lookups.length;

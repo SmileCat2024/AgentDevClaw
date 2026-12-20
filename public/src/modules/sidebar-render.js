@@ -45,7 +45,9 @@ import {
   setLoadAgentsInFlight,
   lastCallStateRefreshAt,
   setLastCallStateRefreshAt,
+  setLastAgentListRefreshAt,
 } from './agent-store-state.js';
+import { takeViewerSnapshot } from './viewer-bootstrap.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { activeFeaturePanel } from './render-entry-state.js';
 import { callActivity } from './p2-bootstrap-call-activity.js';
@@ -578,7 +580,16 @@ export function createAgentSnapshotLoaderHost() {
     isTokenCurrent: (token) => typeof window.isSidebarSnapshotTokenCurrent !== 'function' || window.isSidebarSnapshotTokenCurrent(token),
     ownership: (agent) => typeof window.getPhSessionOwnershipParams === 'function' ? window.getPhSessionOwnershipParams(agent) : {},
     connected: (ownership) => window.invoke('get_connected_agents', ownership),
-    viewer: () => fetch('/api/agents'),
+    // 启动链首次读取直接复用 waitViewer 就绪探测取回的快照（同一 URL 不再串行
+    // 请求第二遍）；快照取走即作废，之后轮询照常请求 /api/agents。
+    viewer: () => {
+      const snapshot = takeViewerSnapshot();
+      return snapshot
+        ? Promise.resolve({ ok: true, json: async () => snapshot })
+        : fetch('/api/agents');
+    },
+    // 本次 /api/agents 快照已完成：供轮询的 agent 刷新节流据此跳过紧随其后的重复拉取。
+    markAgentRefresh: () => setLastAgentListRefreshAt(Date.now()),
     loadLayout: () => window.ClawSidebarLayout?.load(),
     loadProjects: () => Promise.allSettled([
       typeof window.ensurePhProjectEntitiesLoaded === 'function' ? window.ensurePhProjectEntitiesLoaded() : undefined,

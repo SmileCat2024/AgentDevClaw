@@ -37,7 +37,7 @@ claw-desktop.exe（Tauri 主进程）
 - **异常宿主退出**：不根据 ppid 消失自动关停或收割服务。若桌面主进程被强制结束，server 可能继续运行；用户可通过正常的 UI 退出流程关闭它。
 - **`.env` 配置文件**：桌面壳进程启动最早期（任何 Tauri 初始化与线程创建之前）以及源码运行的 `scripts/run-supervised.js` supervisor 启动时，均加载同一份 `.env`；值只注入到后续 server 子进程环境，**真实环境变量优先，`.env` 永不覆盖**。查找顺序：`CLAW_ENV_FILE` 指定的路径 → Claw 数据根（`AGENTDEV_DATA_DIR` 或默认 `~/.agentdev/AgentDevClaw`）下的 `.env`，取第一个存在者，找不到则跳过。桌面路径在 Rust 宿主加载，源码 `npm start` 路径在 supervisor 用共享 `scripts/env-file.js` 加载；`npm run dev` 直接启动 server 时仍由调用方环境提供变量。语法：每行 `KEY=VALUE`，支持 `export ` 前缀与成对引号包裹的值，`#` 仅支持整行注释（不支持行内注释，`#` 属于值的一部分），key 限定 `[A-Za-z0-9_]`，非法行忽略。`.env` 内写 `AGENTDEV_DATA_DIR` 只会传给子进程，不改变 `.env` 自身的查找位置（定位发生在注入之前）；改动 `.env` 后必须完全退出旧实例再启动——单实例插件会把再次启动转交给已运行实例，配置不会重读。
 
-发布形态从安装目录 `app/` 加载服务资源，优先使用随包 Node；开发形态从仓库加载，Node 缺失时取 PATH。桌面发布包在组装时生成带 `modulepreload` 的工作台 HTML，收到首个页面请求时直接读取该文件，不扫描前端模块。源码版仍按实时导入关系生成预加载提示；两种形态均可用 `CLAW_MODULEPRELOAD=0` 返回原始页面。端口沿用 `PORT`/`AGENTDEV_VIEWER_PORT`（默认 14200/2026）；动态端口分配尚未实现，见“边界与非目标”。
+发布形态从安装目录 `app/` 加载服务资源，优先使用随包 Node；开发形态从仓库加载，Node 缺失时取 PATH。首屏静态资源默认按打包形态提供（`server/shared/frontend-bundle.js`）：工作台 HTML 引用的 ESM 模块图、自写样式、基础 classic 脚本与 vendor 合并为少量文件，插件与面板的动态入口单独输出并共享主包模块实例。桌面发布包在组装时预生成打包产物（`public/__claw_bundle/`、`index.bundle.html`），收到首个页面请求时直接读取，不扫描前端模块，运行期也不需要 esbuild；源码版在首个 HTML 请求时内存构建，源文件大小或修改时间变化后重建，并在服务就绪后预热。`CLAW_FRONTEND_BUNDLE=0` 关闭打包，回落到原路径：桌面发布包读取组装时生成的带 `modulepreload` 工作台 HTML，源码版按实时导入关系生成预加载提示；`CLAW_MODULEPRELOAD=0` 关闭该路径，均不可用时返回原始页面。端口沿用 `PORT`/`AGENTDEV_VIEWER_PORT`（默认 14200/2026）；动态端口分配尚未实现，见“边界与非目标”。
 
 Windows x64 自解压安装器内嵌一个带校验和的 Zstandard 帧，帧内是 PAX tar；尾部记录压缩长度（小端 u64）与格式标记 `ACLAWZST`。构建端用系统 bsdtar 生成 tar、用 Node 24 压缩；安装端在清理旧版资产前流式校验，再流式解包，无需联网或调用系统 tar。主程序仍在安装目录根，服务资源仍落 `app/`。旧 ZIP 安装器自带其解码器，新版覆盖升级不读取旧安装包。
 
@@ -53,7 +53,7 @@ Windows x64 自解压安装器内嵌一个带校验和的 Zstandard 帧，帧内
 - **就绪判据不变**：仍是「监听器触发 `listening`」，`/protoclaw/health` 的 `appPort` 仍是 `PORT`（两种协议同一个端口），响应形状不变。桌面探测（`X-Claw-Desktop-Probe: 1` + 回环 + `Host` 为 `127.0.0.1:<端口>`）对明文与 TLS 连接分别成立。
 - **会话边界**：HTTPS 入口（直连 TLS 或反向代理终止 TLS，按浏览器侧协议判定）签发独立的 `__Host-claw_session`（Secure），HTTP 入口沿用 `claw_session`，两边登录态互不覆盖；远程连接器同时接受两种名字。
 
-`npm run pack:desktop` 在发布树内合并 `server.js` 及可静态解析的依赖，再用随包 Node 验证服务就绪、首屏响应和有序退出。框架包、网络代理依赖、Docker 和可选原生依赖保留为独立模块；动态发现的 Agent 与插件仍按原路径加载。合包只作用于桌面发布树，源码启动仍直接加载仓库里的 `server.js`。
+`npm run pack:desktop` 在发布树内合并 `server.js` 及可静态解析的依赖，预构建首屏静态资源，再用随包 Node 验证服务就绪、首屏响应（打包 HTML 与全部打包产物）和有序退出。框架包、网络代理依赖、Docker 和可选原生依赖保留为独立模块；动态发现的 Agent 与插件仍按原路径加载。合包与首屏预构建只作用于桌面发布树，源码启动仍直接加载仓库里的 `server.js`。
 
 同一打包流程还会裁剪发布树：导出时排除 `docs/`、`specs/`、`desktop-installer/` 等不参与运行的目录；`node_modules` 移除运行期不用的可选包（`highlight.js`、`cpu-features`）与原生扩展编译残留，并把前端 vendor 包收敛到页面实际引用的文件（`@highlightjs/cdn-assets`、`katex`）。这些裁剪同样只作用于桌面发布树，裁剪后的树经随包 Node 的隔离端口冒烟验证。
 

@@ -63,17 +63,14 @@ const DECLARATIONS_API = '/api/feature-ui/declarations';
 const APP_INFO_API = '/protoclaw/app_info';
 const AUTH_STATUS_API = '/protoclaw/auth/status';
 /**
- * 装载期请求集合（精确相等）。P4 批次把 debug-panel-host / voice-input 并入
- * kernel-entry 图后新增三项，都是模块求值期的真实请求：rail 面板偏好拉取
- * （ui-prefs）与语音提示音预载（静态资产）。
+ * 装载期请求集合（精确相等）：只有模块求值期真正发出的两项——认证状态探测
+ * （auth-client）与呈现配置读取（rail-customize，home 空间）。
+ * 品牌信息（app_info）、动态面板声明（declarations）与语音提示音预取不参与
+ * 首屏渲染，已由启动链在首屏可用后发出，不再属于装载期请求集合。
  */
 const EXPECTED_ENDPOINTS = [
-  DECLARATIONS_API,
-  APP_INFO_API,
   AUTH_STATUS_API,
   '/api/feature-ui/ui-prefs?agentId=home',
-  '/sounds/voice-recording-start.mp3',
-  '/sounds/voice-recording-stop.mp3',
 ];
 
 const jsonResponse = (payload) => ({ ok: true, status: 200, json: async () => payload });

@@ -48,6 +48,8 @@ import {
   currentWorkspaceScope,
   instanceKeyOf,
 } from './panel-instance-identity.js';
+// 首屏去重：与 rail-customize 共享同一份 ui-prefs 读取（两处拉的是同 URL 的同一份 JSON）。
+import { fetchUiPrefs, invalidateUiPrefs } from './ui-prefs-client.js';
 
 // ── 身份域（与 rail-customize 的 currentUiAgentId 同规则） ──────────
 
@@ -98,11 +100,9 @@ function ensureState() {
   return layoutState;
 }
 
-/** 布局加载（GET ui-prefs 一次取回三节，本模块只消费 layout）。 */
+/** 布局加载（GET ui-prefs 一次取回三节，本模块只消费 layout；读取与 rail-customize 共享）。 */
 function fetchLayout(agentId) {
-  return fetch('/api/feature-ui/ui-prefs?agentId=' + encodeURIComponent(agentId))
-    .then((res) => (res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status))))
-    .then((body) => (body && body.prefs && body.prefs.layout) || null);
+  return fetchUiPrefs(agentId).then((prefs) => (prefs && prefs.layout) || null);
 }
 
 /** 串行写（整节覆写；照 rail-customize 的 persistPresentation：首写立即发，后续链式，失败只告警）。 */
@@ -121,6 +121,8 @@ function persistLayout(agentId) {
   }).then((res) => {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     lastPersistedBodyByAgent[agentId] = body;
+    // 本页写改了这份 prefs：共享读取缓存作废，下一个读者重新取。
+    invalidateUiPrefs(agentId);
   });
   const previous = persistQueueByAgent[agentId];
   const write = (previous ? previous.catch(() => {}).then(send) : send()).catch((err) => {

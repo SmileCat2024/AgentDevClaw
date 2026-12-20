@@ -28,6 +28,7 @@ import { fileURLToPath } from 'url';
 import { FEATURE_DIRS } from './prebuilt-feature-dirs.mjs';
 import { killProcessTree } from '../server/shared/process-tree.js';
 import { writePackagedFirstPaintIndex } from '../server/shared/modulepreload.js';
+import { FRONTEND_VENDOR_MOUNTS, writePackagedFrontendBundle } from '../server/shared/frontend-bundle.js';
 import { bundleDesktopServer } from './bundle-desktop-server.mjs';
 import { slimNodeModulesForDesktop } from './desktop-staging-slim.mjs';
 import { PACKAGE_DIR_OVERRIDES, tgzFileName, gunzipFileToBuffer, untarBufferToDir, sha256File } from './pack-tgz-lib.mjs';
@@ -210,6 +211,16 @@ async function main() {
   // 8. Claw 本地构建（local-features + features）
   timeSync('local-features 构建', () => runShell('npm run build:local-features', stagingDir, 'local-features 构建'));
   timeSync('features 构建', () => runShell('npm run build:features', stagingDir, 'features 构建'));
+
+  // 8b. 首屏资源打包：发布树运行期没有 esbuild（devDependency 在 prune 后被清出），
+  //     在此用仓库根的 esbuild 对 staging/public 预构建落盘（public/__claw_bundle/
+  //     产物 + manifest.json + index.bundle.html），服务运行期只读这些文件。
+  const frontendEsbuild = await import('esbuild');
+  const bundleReport = await timeAsync('首屏资源打包', () => writePackagedFrontendBundle(stagingDir, {
+    vendorMounts: FRONTEND_VENDOR_MOUNTS,
+    esbuild: frontendEsbuild,
+  }));
+  log(`首屏资源打包: ${bundleReport.fileCount} 个产物，HTML ${bundleReport.htmlBytes} 字节`);
 
   // 9. 无损瘦身：剥离纯构建期依赖与运行时装饰文件（dist 已产出，发布树只读
   //    永不重建）。冒烟在 pruned 树上执行，剥离破坏运行时会被当场抓获。
@@ -407,12 +418,38 @@ async function smoke(staging, nodeBin) {
     log('health ready');
 
     if (process.env.CLAW_MODULEPRELOAD !== '0') {
+      const bundleEnabled = process.env.CLAW_FRONTEND_BUNDLE !== '0';
+      const htmlFile = bundleEnabled ? 'index.bundle.html' : 'index.preload.html';
       const doc = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(15_000) });
-      const expected = readFileSync(join(staging, 'index.preload.html'), 'utf8');
-      if (!doc.ok || !expected.includes('rel="modulepreload"') || await doc.text() !== expected) {
-        throw new Error('首屏冒烟失败：工作台没有返回打包生成的预加载 HTML');
+      const expected = readFileSync(join(staging, htmlFile), 'utf8');
+      const text = await doc.text();
+      if (!doc.ok || text !== expected) {
+        throw new Error(`首屏冒烟失败：工作台没有返回预生成的 ${htmlFile}`);
       }
-      log('首屏预加载 HTML 冒烟通过');
+      if (bundleEnabled) {
+        if (!text.includes('./src/__bundle_main.js')) {
+          throw new Error('首屏冒烟失败：打包 HTML 缺少主 bundle 入口');
+        }
+        const assetRoot = join(staging, 'public', '__claw_bundle');
+        const manifest = JSON.parse(readFileSync(join(assetRoot, 'manifest.json'), 'utf8'));
+        const urls = Object.keys(manifest.assets || {});
+        if (!urls.length) throw new Error('首屏冒烟失败：打包产物清单为空');
+        for (const urlPath of urls) {
+          const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, { signal: AbortSignal.timeout(15_000) });
+          if (!res.ok) throw new Error(`首屏冒烟失败：打包产物不可达 ${urlPath}（HTTP ${res.status}）`);
+          const served = Buffer.from(await res.arrayBuffer());
+          const expectedBody = readFileSync(join(assetRoot, ...manifest.assets[urlPath].split('/')));
+          if (!served.equals(expectedBody)) {
+            throw new Error(`首屏冒烟失败：${urlPath} 返回的不是打包产物（覆盖路由未生效或被源码接管）`);
+          }
+        }
+        log(`首屏打包 HTML 与 ${urls.length} 个打包产物冒烟通过`);
+      } else {
+        if (!expected.includes('rel="modulepreload"')) {
+          throw new Error('首屏冒烟失败：预加载 HTML 缺少 modulepreload');
+        }
+        log('首屏预加载 HTML 冒烟通过');
+      }
     }
 
     await fetch(`http://127.0.0.1:${port}/protoclaw/shutdown`, {

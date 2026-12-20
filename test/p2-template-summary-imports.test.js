@@ -47,18 +47,14 @@ const RENDER_ENTRY_STATE = 'public/src/modules/render-entry-state.js';
 const DECLARATIONS_API = '/api/feature-ui/declarations';
 const APP_INFO_API = '/protoclaw/app_info';
 /**
- * 装载期请求集合（精确相等，多一个少一个都算红）。P4 批次把更多模块并入
- * kernel-entry 图后新增了三项，都是模块求值期的真实请求：
- *   - ui-prefs?agentId=home：debug-panel-host 拉 rail 面板偏好；
- *   - /sounds/voice-recording-*.mp3：voice-input 预载提示音（静态资产）。
+ * 装载期请求集合（精确相等，多一个少一个都算红）：auth-client 的认证状态探测
+ * 与 rail-customize 的呈现配置读取（home 空间）。品牌信息（app_info）、
+ * 动态面板声明（declarations）与语音提示音预取不参与首屏渲染，已由启动链
+ * 在首屏可用后发出，不再属于装载期请求集合。
  */
 const LOAD_TIME_ENDPOINTS = [
-  DECLARATIONS_API,
-  APP_INFO_API,
   '/protoclaw/auth/status',
   '/api/feature-ui/ui-prefs?agentId=home',
-  '/sounds/voice-recording-start.mp3',
-  '/sounds/voice-recording-stop.mp3',
 ];
 
 /** 一份可真实加载的模板模块 URL（与 data: URL 同一实例，用于断言缓存命中）。 */

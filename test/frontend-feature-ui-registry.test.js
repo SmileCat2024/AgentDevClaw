@@ -140,7 +140,9 @@ describe('feature-ui-registry', () => {
     await ctx.window.ClawFW.featureUi.refresh();
     const panel = ctx.window.ClawHost.panels.get('demo-panel');
     assert.ok(panel, 'stub 应已注册');
-    assert.deepEqual(panel.binding, { level: 'workspace' },
+    // binding 由宿主（vm 沙箱 realm）归一化产出，与用例 realm 的对象字面量原型不同；
+    // 按值比较，不依赖跨 realm 的原型同一性。
+    assert.deepEqual(JSON.parse(JSON.stringify(panel.binding)), { level: 'workspace' },
       'server 下发的 binding 应出现在宿主占位上（实例登记按它分流）');
   });
 

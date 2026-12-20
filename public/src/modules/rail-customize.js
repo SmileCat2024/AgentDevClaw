@@ -39,6 +39,8 @@
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { setPresentationHidden } from './panel-layout-state.js';
 import { focusedAgentId } from './agent-store-state.js';
+// 首屏去重：与 panel-layout-store 共享同一份 ui-prefs 读取（该模块拉的是同 URL）。
+import { fetchUiPrefs, invalidateUiPrefs } from './ui-prefs-client.js';
 
 
 // ── 常量 ──────────────────────────────────────────────
@@ -190,12 +192,6 @@ function readLegacyConfig() {
   }
 }
 
-function fetchUiPrefs(agentId) {
-  return fetch('/api/feature-ui/ui-prefs?agentId=' + encodeURIComponent(agentId))
-    .then(function (res) { return res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status)); })
-    .then(function (body) { return (body && body.prefs) || {}; });
-}
-
 function persistPresentation(agentId, config) {
   var snapshot = arrayToSparse(config);
   var send = function () {
@@ -205,6 +201,8 @@ function persistPresentation(agentId, config) {
       body: JSON.stringify({ agentId: agentId, presentation: snapshot }),
     }).then(function (res) {
       if (!res.ok) throw new Error('HTTP ' + res.status);
+      // 本页写改了这份 prefs：共享读取缓存作废，下一个读者重新取。
+      invalidateUiPrefs(agentId);
     });
   };
   // 首次写立即发出；后续写等待前一请求完成，避免网络乱序让旧顺序最后落盘。

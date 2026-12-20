@@ -136,9 +136,10 @@ document.addEventListener('compositionend', (e) => {
 // from the local filesystem via PowerShell MediaPlayer.
 //
 // Lifecycle:
-//   1. Page load: prefetch raw ArrayBuffer, create the AudioContext (creation
-//      doesn't need a gesture — it just starts suspended) and decode into
-//      AudioBuffers, so the very first click can take the fast path.
+//   1. After first paint (startup chain calls prefetchVoiceCues): prefetch raw
+//      ArrayBuffer, create the AudioContext (creation doesn't need a gesture —
+//      it just starts suspended) and decode into AudioBuffers, so the first
+//      click can take the fast path.
 //   2. First user gesture (toggleVoiceRecording click): resume the suspended
 //      context (autoplay policy) — the only step that requires the gesture.
 //   3. Playback: instant via AudioBufferSourceNode.
@@ -166,7 +167,12 @@ function _decodeAudioCue(type) {
   }).catch(function() { /* decode failed, will fall back to new Audio() */ });
 }
 
-(function _prefetchAudioCueRaw() {
+/**
+ * 预取并解码提示音缓冲，让第一次点击语音按钮能走低延迟快路径。
+ * 由启动链在首屏可用之后调用：语音按钮在对话输入框里，首屏用不到，提前发出的
+ * 两个静态资产请求只会和首屏关键请求抢连接。
+ */
+export function prefetchVoiceCues() {
   for (const type of ['start', 'stop']) {
     const url = type === 'start'
       ? '/sounds/voice-recording-start.mp3'
@@ -179,7 +185,7 @@ function _decodeAudioCue(type) {
       })
       .catch(function() { /* prefetch is best-effort */ });
   }
-})();
+}
 
 // Must be called within a user gesture for AudioContext resume (autoplay policy).
 export function _initAudioCues() {

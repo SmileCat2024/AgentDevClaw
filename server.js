@@ -68,6 +68,7 @@ import {
 import { sanitizeSessionFragment, cleanSessionText, isWorkspaceSessionAgent, log, getAssemblyWorkspaceDir, normalizeClientAgentId, parseListField } from './server/shared/string-helpers.js';
 import { createMemorySampler, resolveSampleIntervalMs } from './server/shared/memory-diagnostics.js';
 import { createFirstPaintIndexRenderer } from './server/shared/modulepreload.js';
+import { FRONTEND_VENDOR_MOUNTS, createFrontendBundleService } from './server/shared/frontend-bundle.js';
 import { compareSemver, uniqueStrings } from './server/shared/feature-utils.js';
 import { readJson, readJsonSafe, ensureDir } from './server/shared/fs-helpers.js';
 import { openDirectoryInSystem } from './server/shared/system-opener.js';
@@ -1762,30 +1763,58 @@ const staticCacheHeaders = {
 // /vendor 白名单：仅暴露前端实际引用的包目录（精确到子目录，避免整包
 // 的 README/bin/package.json 一并可读），防止整个 node_modules 未登录可读。
 // 例外：cdn-assets 与 github-markdown-css 本身是纯前端资产包（根目录即
-// css/js 资产），挂包根。前端新增 vendor 引用时在此同步登记。
-const vendorMounts = {
-  '/vendor/marked/lib': 'marked/lib',
-  '/vendor/hljs': '@highlightjs/cdn-assets',
-  '/vendor/github-markdown-css': 'github-markdown-css',
-  '/vendor/katex/dist': 'katex/dist',
-  '/vendor/diff2html/bundles': 'diff2html/bundles',
-};
+// css/js 资产），挂包根。前端新增 vendor 引用时在 frontend-bundle.js 的
+// FRONTEND_VENDOR_MOUNTS 同步登记（打包与挂载共用同一份映射）。
+const vendorMounts = FRONTEND_VENDOR_MOUNTS;
 for (const [urlPath, packagePath] of Object.entries(vendorMounts)) {
   app.use(urlPath, express.static(path.join(__dirname, 'node_modules', packagePath), staticCacheHeaders));
 }
+// 首屏前端资源打包（首屏请求瘦身）：把首屏的 ESM 图 / CSS / classic / vendor 合并为
+// 少量文件。桌面发布包用打包期预生成产物；源码版在首个 HTML 请求时内存构建并按
+// mtime 签名失效。CLAW_FRONTEND_BUNDLE=0 关闭，回落 modulepreload / 静态直出。
+const frontendBundle = createFrontendBundleService({
+  publicDir: path.join(__dirname, 'public'),
+  vendorMounts,
+  enabled: process.env.CLAW_FRONTEND_BUNDLE !== '0',
+  logger: { warn: (message) => log('server', message, 'warn') },
+});
+// 打包产物覆盖路由：须先于静态直出。esbuild 产物沿用 /src/... 同形 URL（插件 / 面板
+// 入口按原 URL 动态 import 即命中打包产物），其余合并产物在 /__claw_bundle/ 下。
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    next();
+    return;
+  }
+  const asset = frontendBundle.serve(req.path);
+  if (!asset) {
+    next();
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type(asset.contentType);
+  // res.send 负责 ETag 与条件请求（no-cache + ETag：未变返回 304）。
+  res.send(asset.body);
+});
 // 桌面发布包直接用预生成 HTML；源码版按实时 import 图生成 modulepreload。
-// 只在根路径与 /index.html 生效；禁用（CLAW_MODULEPRELOAD=0）
-// 或生成失败时静默回落 express.static 直出——preload 只是提示，落空不影响页面行为。
+// 只在根路径与 /index.html 生效；打包与 modulepreload 都不可用（禁用 CLAW_MODULEPRELOAD=0 / 生成失败）
+// 时静默回落 express.static 直出——preload 只是提示，落空不影响页面行为。
 const firstPaintIndex = createFirstPaintIndexRenderer({
   publicDir: path.join(__dirname, 'public'),
   enabled: process.env.CLAW_MODULEPRELOAD !== '0',
 });
-app.get(['/', '/index.html'], (req, res, next) => {
+app.get(['/', '/index.html'], async (req, res, next) => {
   let html = null;
   try {
-    html = firstPaintIndex.render();
+    html = await frontendBundle.render();
   } catch (error) {
-    log('modulepreload 注入失败，回落静态直出：', error?.message || error);
+    log('server', `首屏资源打包失败，回落 modulepreload：${error?.message || error}`, 'warn');
+  }
+  if (!html) {
+    try {
+      html = firstPaintIndex.render();
+    } catch (error) {
+      log('server', `modulepreload 注入失败，回落静态直出：${error?.message || error}`, 'warn');
+    }
   }
   if (!html) {
     next();
@@ -2325,6 +2354,9 @@ async function main() {
   // 步骤共享事件循环拖慢就绪（真实数据上全量首建分钟级）。请求侧超时降级，
   // 预热完成后自然命中；失败只在函数内记日志，不影响启动。
   warmRelationsProjection();
+  // 首屏资源打包预热：构建需要数百毫秒，放在就绪之后执行，把成本从首个页面
+  // 请求里挪走（发布树直接读预生成产物，此处即刻返回）。失败自行回落，不影响启动。
+  void frontendBundle.warm();
   // memo boot 自启（工单 039）：定时器住 runtime，是提醒刚性的前提。
   // 内部自捕获失败（尽力而为，不阻断服务就绪）。
   memoAppController.bootMemoAppOnServerReady();

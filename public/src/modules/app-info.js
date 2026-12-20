@@ -64,7 +64,12 @@ export function renderBrandCard() {
   }
 }
 
-async function _initAppInfo() {
+/**
+ * 拉取品牌信息并填充名片 / 版本 chip。
+ * 不参与首屏渲染（chip 默认隐藏），由启动链在首屏可用之后调用：提前发出只会
+ * 和首屏关键数据请求抢 HTTP/1.1 连接。
+ */
+export async function initAppInfo() {
   try {
     const response = await fetch('/protoclaw/app_info');
     const payload = await response.json();
@@ -114,4 +119,3 @@ window.KernelState.claim('app-info', {
   set: (key, value) => { bridged[key] = value; },
 });
 
-_initAppInfo();

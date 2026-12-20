@@ -19,6 +19,9 @@ export function createApplicationStartup(host) {
     }
     await host.loadMcp(false);
     host.poll();
+    // 首屏可用之后才启动的非关键工作（品牌信息、动态面板声明、语音提示音预取）：
+    // 它们不参与首屏渲染，提前发出只会和上面这条关键路径抢 HTTP/1.1 连接。
+    host.startDeferredWork?.();
   }
   return { startApplication };
 }
