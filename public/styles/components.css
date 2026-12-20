@@ -122,6 +122,15 @@
 
 .role-badge { font-weight: 600; text-transform: uppercase; font-size: 11px; letter-spacing: 0.5px; }
 
+/* 消息行请求计时摘要（输出 token · 用时）：小号次要文字、等宽数字，明细在 title 悬停 */
+.message-timing {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+}
+
 .message-action {
   background: transparent;
   border: 1px solid var(--border-color);
@@ -8212,9 +8221,20 @@ body[data-theme="light"] .ccb-popup-inner {
   font-weight: 600;
   color: var(--text-primary);
   border-bottom: 1px solid var(--border-color);
+  /* 模型名 / preset 名可很长（中转 ID、自建别名）：在 max-width 内折行，不撑出弹层 */
+  overflow-wrap: anywhere;
 }
 .ccb-popup-section {
   padding: 8px 0;
+}
+/* 弹层分组标题（上下文 / 最近请求 / 会话累计）：轻量分组标签，低于行文字一级；
+   中文标题不加 text-transform / letter-spacing（见设计系统 §2.3） */
+.ccb-popup-group-title {
+  padding: 2px 16px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-secondary);
 }
 .ccb-popup-divider {
   height: 1px;
@@ -8236,6 +8256,17 @@ body[data-theme="light"] .ccb-popup-inner {
 .ccb-popup-value {
   color: var(--text-primary);
   text-align: right;
+  /* flex 项 min-width:auto + nowrap 会让长值拒不收缩、撑出弹层（历史越界）：
+     允许收缩并在任意断点折行；短值单行不变。 */
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* 单行省略变体（工作目录等路径类长值）：仍不折行，超宽时截断，完整值在 title */
+.ccb-popup-value.ccb-popup-value-path {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .ccb-popup-mono {
@@ -8254,6 +8285,7 @@ body[data-theme="light"] .ccb-popup-inner {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
 }
 .ccb-popup-copy-btn {
   display: inline-flex;

@@ -73,6 +73,8 @@ export function getEmptyOverviewSnapshot() {
       totalRequests: 0,
       totalCacheHitRequests: 0,
       lastRequestUsage: null,
+      timing: null,
+      lastRequestTiming: null,
     },
     runtime: {
       stage: 'idle',
@@ -116,6 +118,38 @@ function normalizeRuntimeSnapshot(snapshot) {
   };
 }
 
+// 计时聚合（请求数 / 请求时长 / 首字累计 / 输出 token 累计）：全量数值白名单，非法值归零
+function normalizeUsageTiming(timing) {
+  if (!timing || typeof timing !== 'object') return null;
+  const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  return {
+    requests: num(timing.requests),
+    requestMs: num(timing.requestMs),
+    ttftMs: num(timing.ttftMs),
+    ttftRequests: num(timing.ttftRequests),
+    outputTokens: num(timing.outputTokens),
+  };
+}
+
+// 单次请求计时（原始时刻 + 首片段类型 + 重试次数）：缺时刻锚即无效
+function normalizeRequestTiming(timing) {
+  if (!timing || typeof timing !== 'object') return null;
+  if (typeof timing.requestStartedAt !== 'number' || !Number.isFinite(timing.requestStartedAt)) return null;
+  if (typeof timing.completedAt !== 'number' || !Number.isFinite(timing.completedAt)) return null;
+  return {
+    requestStartedAt: timing.requestStartedAt,
+    ...(typeof timing.firstTokenAt === 'number' && Number.isFinite(timing.firstTokenAt) ? { firstTokenAt: timing.firstTokenAt } : {}),
+    ...(typeof timing.firstTokenKind === 'string' ? { firstTokenKind: timing.firstTokenKind } : {}),
+    completedAt: timing.completedAt,
+    ...(typeof timing.streamSegments === 'number' && Number.isFinite(timing.streamSegments) ? { streamSegments: timing.streamSegments } : {}),
+    ...(typeof timing.firstSegmentEndAt === 'number' && Number.isFinite(timing.firstSegmentEndAt) ? { firstSegmentEndAt: timing.firstSegmentEndAt } : {}),
+    ...(typeof timing.firstSegmentChars === 'number' && Number.isFinite(timing.firstSegmentChars) ? { firstSegmentChars: timing.firstSegmentChars } : {}),
+    ...(typeof timing.streamChars === 'number' && Number.isFinite(timing.streamChars) ? { streamChars: timing.streamChars } : {}),
+    ...(typeof timing.adapterRetries === 'number' && Number.isFinite(timing.adapterRetries) ? { adapterRetries: timing.adapterRetries } : {}),
+    ...(typeof timing.emptyRetries === 'number' && Number.isFinite(timing.emptyRetries) ? { emptyRetries: timing.emptyRetries } : {}),
+  };
+}
+
 export function normalizeOverviewSnapshot(snapshot) {
   const empty = getEmptyOverviewSnapshot();
   if (!snapshot || typeof snapshot !== 'object') {
@@ -147,6 +181,8 @@ export function normalizeOverviewSnapshot(snapshot) {
       totalRequests: typeof snapshot.usageStats?.totalRequests === 'number' ? snapshot.usageStats.totalRequests : 0,
       totalCacheHitRequests: typeof snapshot.usageStats?.totalCacheHitRequests === 'number' ? snapshot.usageStats.totalCacheHitRequests : 0,
       lastRequestUsage: snapshot.usageStats?.lastRequestUsage || null,
+      timing: normalizeUsageTiming(snapshot.usageStats?.timing),
+      lastRequestTiming: normalizeRequestTiming(snapshot.usageStats?.lastRequestTiming),
     },
     runtime: normalizeRuntimeSnapshot(snapshot.runtime),
     // 桥接期：定义于 session-view-state（会话视图域收敛时移除）

@@ -218,6 +218,124 @@ function getMessageActionButtonsHtml(msg, index) {
   return html;
 }
 
+// ── 请求计时（行内摘要：输出 token · 用时；悬停明细含首字 / 生成 / 速度） ──
+// 口径与框架 core 的 readRequestTiming 一致（两边必须同步）：
+//   首字延迟 = 首个流式片段 − 请求发出；解码时长 = 完成 − 首个片段；
+//   速度读数两种来源：
+//     - 多段（streamSegments >= 2）：丢弃含歧义的第一段（其 token 的生成时刻不可观测），
+//       后续段的 token 按字符占比估算，用时取「第一段结束 → 完成」；
+//       首片段为正文时隐藏推理 token 先从分子扣除。
+//     - 单段（整段到达）或旧数据无分段信息：整体吞吐下限 outputTokens ÷ 总耗时，
+//       展示加 > 前缀。
+// 非流式请求没有首片段时刻：只显示总耗时。
+function formatTimingDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return Math.round(ms) + 'ms';
+  if (ms < 10000) return (ms / 1000).toFixed(1) + 's';
+  return Math.round(ms / 1000) + 's';
+}
+
+function hasMessageTiming(msg) {
+  return !!(msg && msg.role === 'assistant' && msg.timing
+    && typeof msg.timing.requestStartedAt === 'number'
+    && typeof msg.timing.completedAt === 'number'
+    && Number.isFinite(msg.timing.requestStartedAt)
+    && Number.isFinite(msg.timing.completedAt));
+}
+
+// 速度读数（与框架 core readRequestTiming 同一口径）
+function resolveTimingSpeed(timing, outputTokens, reasoningTokens) {
+  if (typeof timing.firstTokenAt !== 'number' || !Number.isFinite(timing.firstTokenAt)) return null;
+  if (!(outputTokens > 0)) return null;
+  const streamSegments = (typeof timing.streamSegments === 'number' && Number.isFinite(timing.streamSegments))
+    ? timing.streamSegments : null;
+  if (
+    streamSegments !== null && streamSegments >= 2
+    && typeof timing.firstSegmentEndAt === 'number' && Number.isFinite(timing.firstSegmentEndAt)
+    && typeof timing.firstSegmentChars === 'number' && Number.isFinite(timing.firstSegmentChars)
+    && typeof timing.streamChars === 'number' && Number.isFinite(timing.streamChars) && timing.streamChars > 0
+  ) {
+    const restChars = timing.streamChars - timing.firstSegmentChars;
+    const restMs = Math.max(0, timing.completedAt - timing.firstSegmentEndAt);
+    const hiddenReasoning = timing.firstTokenKind === 'thinking' ? 0 : reasoningTokens;
+    const visibleTokens = Math.max(0, outputTokens - hiddenReasoning);
+    const restTokens = restChars > 0 ? visibleTokens * (restChars / timing.streamChars) : 0;
+    if (restMs > 0 && restTokens > 0) {
+      return {
+        mode: 'segments',
+        tokPerSec: restTokens / (restMs / 1000),
+        tokens: restTokens,
+        ms: restMs,
+        segments: streamSegments,
+      };
+    }
+  }
+  const requestMs = Math.max(0, timing.completedAt - timing.requestStartedAt);
+  if (requestMs <= 0) return null;
+  return {
+    mode: 'overall',
+    tokPerSec: outputTokens / (requestMs / 1000),
+    tokens: outputTokens,
+    ms: requestMs,
+    segments: streamSegments,
+  };
+}
+
+function formatTimingSpeed(speed) {
+  return (speed.mode === 'overall' ? '>' : '') + Math.round(speed.tokPerSec) + ' tok/s';
+}
+
+function getMessageTimingMetaHtml(msg) {
+  if (!hasMessageTiming(msg)) return '';
+  const timing = msg.timing;
+  const isZh = getCurrentLanguage() === 'zh';
+  const requestMs = Math.max(0, timing.completedAt - timing.requestStartedAt);
+  const hasFirst = typeof timing.firstTokenAt === 'number' && Number.isFinite(timing.firstTokenAt);
+  const ttftMs = hasFirst ? Math.max(0, timing.firstTokenAt - timing.requestStartedAt) : null;
+  const decodeMs = hasFirst ? Math.max(0, timing.completedAt - timing.firstTokenAt) : null;
+  const usage = msg.usage || {};
+  const outputTokens = typeof usage.outputTokens === 'number' ? usage.outputTokens : 0;
+  const reasoningTokens = typeof usage.reasoningTokens === 'number' ? usage.reasoningTokens : 0;
+  const speed = resolveTimingSpeed(timing, outputTokens, reasoningTokens);
+
+  // 行内摘要：输出 token 总数 · 用时（更细的时长拆分与速度仍在悬停明细）
+  let summaryParts = [];
+  if (outputTokens > 0) summaryParts.push(outputTokens + ' tok');
+  summaryParts.push(formatTimingDuration(requestMs));
+
+  // 悬停明细：总耗时 / 首字 / 生成 / 输出 / 重试
+  let detailLines = [];
+  detailLines.push(t('msg_timing_total') + ' ' + formatTimingDuration(requestMs));
+  if (ttftMs !== null) {
+    detailLines.push(t('msg_timing_ttft') + ' ' + formatTimingDuration(ttftMs)
+      + (timing.firstTokenKind === 'thinking' ? (isZh ? '（思考）' : ' (thinking)') : ''));
+    if (speed && speed.mode === 'segments') {
+      detailLines.push(t('msg_timing_decode') + ' ' + formatTimingDuration(speed.ms)
+        + ' · ' + Math.round(speed.tokPerSec) + ' tok/s'
+        + (isZh
+          ? '（估算：丢弃首段，取后 ' + (speed.segments - 1) + ' / ' + speed.segments + ' 段）'
+          : ' (estimate: first segment dropped, last ' + (speed.segments - 1) + ' of ' + speed.segments + ' segments)'));
+    } else if (speed && speed.mode === 'overall') {
+      detailLines.push(t('msg_timing_decode') + ' '
+        + (isZh ? '整段到达 · 整体吞吐（下限）' : 'single segment · overall (lower bound)')
+        + ' ' + formatTimingSpeed(speed));
+    } else if (decodeMs !== null) {
+      detailLines.push(t('msg_timing_decode') + ' ' + formatTimingDuration(decodeMs));
+    }
+  }
+  if (outputTokens > 0) {
+    detailLines.push(t('msg_timing_output') + ' ' + outputTokens + ' tok'
+      + (reasoningTokens > 0 ? ' · ' + t('msg_timing_reasoning') + ' ' + reasoningTokens + ' tok' : ''));
+  }
+  let retryParts = [];
+  if (timing.emptyRetries > 0) retryParts.push(t('msg_timing_retry_empty') + ' ×' + timing.emptyRetries);
+  if (timing.adapterRetries > 0) retryParts.push(t('msg_timing_retry_adapter') + ' ×' + timing.adapterRetries);
+  if (retryParts.length) detailLines.push(t('msg_timing_retries') + ' ' + retryParts.join(' · '));
+
+  return '<span class="message-timing" title="' + escapeHtml(detailLines.join('\n')) + '">'
+    + escapeHtml(summaryParts.join(' · ')) + '</span>';
+}
+
 // Read results are collapsed to 160px by default. Build only the first eight
 // lines until the user expands the message, instead of highlighting/mounting
 // every hidden line in every historical read. The original message stays intact.
@@ -410,7 +528,7 @@ function renderMessage(msg, index) {
   const role = msg.role;
   const msgId = `msg-${index}`;
   let contentHtml = '';
-  let metaHtml = `<div class="role-badge">${role}</div>` + getMessageActionButtonsHtml(msg, index);
+  let metaHtml = `<div class="role-badge">${role}</div>` + getMessageTimingMetaHtml(msg) + getMessageActionButtonsHtml(msg, index);
 
   if (role === 'user' || role === 'system') {
     let style = '';
@@ -1215,10 +1333,13 @@ function updateLastMessage(msg) {
     // 错误终态变化（流式正文 → execution 盖戳抵达）也走整行重建：重建经
     // renderMessage 单入口，红框判定不会因 patch 路径绕过。
     const errorStateMismatch = !!lastRow.querySelector('.tool-error') !== !!getAssistantErrorMeta(msg);
+    // 计时元信息在请求完成后才随消息抵达：末行 patch 路径只重建正文，需升级整行重建
+    const timingMetaMismatch = hasMessageTiming(msg) !== !!lastRow.querySelector('.message-timing');
     const needsStructuralRebuild =
       (Array.isArray(msg.toolCalls) ? msg.toolCalls.length : 0) !== callCountInRow
       || (!!msg.reasoning && !lastRow.querySelector('.reasoning-block'))
-      || errorStateMismatch;
+      || errorStateMismatch
+      || timingMetaMismatch;
     if (needsStructuralRebuild) {
       runWithSuppressedChatViewportObservers(() => {
         lastRow.insertAdjacentHTML('beforebegin', renderMessage(msg, lastIndex));
@@ -1559,7 +1680,7 @@ function render(messages, { followNewBaseline = false } = {}) {
     const msgId = `msg-${index}`;
     let contentHtml = '';
     let rowAttrs = '';
-    let metaHtml = `<div class="role-badge">${role}</div>` + getMessageActionButtonsHtml(msg, index);
+    let metaHtml = `<div class="role-badge">${role}</div>` + getMessageTimingMetaHtml(msg) + getMessageActionButtonsHtml(msg, index);
 
     if (role === 'user' || role === 'system') {
       let style = '';
@@ -1822,6 +1943,7 @@ function buildChatRenderSignature(messages) {
       toolCallId: msg.toolCallId || '',
       toolCalls: msg.toolCalls || null,
       images: msg.images || null,
+      timing: msg.timing || null,
     };
     const serialized = stableSerializeForChatSignature(renderState);
     parts.push(serialized.length + ':' + hashChatSignaturePart(serialized));
@@ -2168,6 +2290,9 @@ export {
   shouldShowChatWelcome,
   renderChatEmptyState,
   getMessageActionButtonsHtml,
+  getMessageTimingMetaHtml,
+  formatTimingDuration,
+  hasMessageTiming,
   getMessageRollbackEditActionHtml,
   renderToolResultBody,
   refreshReadResultForMessage,

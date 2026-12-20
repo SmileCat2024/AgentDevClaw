@@ -169,6 +169,9 @@ export function updateChatContextBar(viewState = window.readCurrentSessionViewSt
   detailData.reasoningTokens = totalUsage.reasoningTokens || 0;
   detailData.lastRequestUsage = lastReq;
   detailData.totalRequests = (overview.usageStats && overview.usageStats.totalRequests) || 0;
+  // 请求计时（首字 / 速度）：会话聚合 + 最近一次请求，随 overview 快照经白名单归一化透传
+  detailData.timing = (overview.usageStats && overview.usageStats.timing) || null;
+  detailData.lastRequestTiming = (overview.usageStats && overview.usageStats.lastRequestTiming) || null;
   // hover popup 的详情快照（模块私有状态；测试经命名导出读取同一绑定）。
   _ccbDetailData = detailData;
 
@@ -199,7 +202,63 @@ function _formatTokens(n) {
   return String(n);
 }
 
-function _buildCcbPopupHtml(d) {
+function _formatTimingDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return Math.round(ms) + 'ms';
+  if (ms < 10000) return (ms / 1000).toFixed(1) + 's';
+  return Math.round(ms / 1000) + 's';
+}
+
+function _formatTokPerSec(tokPerSec) {
+  return Math.round(tokPerSec) + ' tok/s';
+}
+
+// 速度读数展示：多段估算无前缀；整体吞吐下限加 > 前缀（口径见 _readRequestTiming.speed）
+function _formatTimingSpeed(speed) {
+  return (speed.mode === 'overall' ? '>' : '') + _formatTokPerSec(speed.tokPerSec);
+}
+
+// 单次请求计时的推导（口径与框架 core 的 readRequestTiming、chat-renderer 的消息行一致）：
+//   多段（streamSegments >= 2）：丢弃第一段，后续段 token 按字符占比估算，
+//     用时取「第一段结束 → 完成」；首片段是正文时隐藏推理 token 先从分子扣除；
+//   单段（整段到达）或旧数据无分段信息：整体吞吐下限 outputTokens ÷ 总耗时。
+function _readRequestTiming(timing, usage) {
+  if (!timing || typeof timing !== 'object') return null;
+  if (typeof timing.requestStartedAt !== 'number' || typeof timing.completedAt !== 'number') return null;
+  if (!Number.isFinite(timing.requestStartedAt) || !Number.isFinite(timing.completedAt)) return null;
+  const requestMs = Math.max(0, timing.completedAt - timing.requestStartedAt);
+  const hasFirst = typeof timing.firstTokenAt === 'number' && Number.isFinite(timing.firstTokenAt);
+  const ttftMs = hasFirst ? Math.max(0, timing.firstTokenAt - timing.requestStartedAt) : null;
+  const decodeMs = hasFirst ? Math.max(0, timing.completedAt - timing.firstTokenAt) : null;
+  const streamSegments = typeof timing.streamSegments === 'number' && Number.isFinite(timing.streamSegments)
+    ? timing.streamSegments : null;
+  const outputTokens = usage && typeof usage.outputTokens === 'number' ? usage.outputTokens : 0;
+  const reasoningTokens = usage && typeof usage.reasoningTokens === 'number' ? usage.reasoningTokens : 0;
+  let speed = null;
+  if (hasFirst && outputTokens > 0) {
+    if (
+      streamSegments !== null && streamSegments >= 2
+      && typeof timing.firstSegmentEndAt === 'number' && Number.isFinite(timing.firstSegmentEndAt)
+      && typeof timing.firstSegmentChars === 'number' && Number.isFinite(timing.firstSegmentChars)
+      && typeof timing.streamChars === 'number' && Number.isFinite(timing.streamChars) && timing.streamChars > 0
+    ) {
+      const restChars = timing.streamChars - timing.firstSegmentChars;
+      const restMs = Math.max(0, timing.completedAt - timing.firstSegmentEndAt);
+      const hiddenReasoning = timing.firstTokenKind === 'thinking' ? 0 : reasoningTokens;
+      const visibleTokens = Math.max(0, outputTokens - hiddenReasoning);
+      const restTokens = restChars > 0 ? visibleTokens * (restChars / timing.streamChars) : 0;
+      if (restMs > 0 && restTokens > 0) {
+        speed = { mode: 'segments', tokPerSec: restTokens / (restMs / 1000), tokens: restTokens, ms: restMs };
+      }
+    }
+    if (!speed && requestMs > 0) {
+      speed = { mode: 'overall', tokPerSec: outputTokens / (requestMs / 1000), tokens: outputTokens, ms: requestMs };
+    }
+  }
+  return { requestMs, ttftMs, decodeMs, streamSegments, speed };
+}
+
+export function _buildCcbPopupHtml(d) {
   let isZh = getCurrentLanguage() === 'zh';
   let cr = (Number.isFinite(d.compressRatio) && d.compressRatio > 0) ? d.compressRatio : DEFAULT_COMPRESS_RATIO;
   let pct = d.contextLength > 0 ? Math.min(100, Math.round((d.used / d.contextLength) * 100)) : 0;
@@ -210,6 +269,23 @@ function _buildCcbPopupHtml(d) {
   let thresholdPct = thresholdTokens > 0 ? Math.round((d.used / thresholdTokens) * 100) : 0;
   let thresholdTone = thresholdPct >= 100 ? 'compress' : thresholdPct >= 70 ? 'mid' : 'low';
 
+  const row = function(label, valueHtml, valueClass) {
+    return '<div class="ccb-popup-row"><span class="ccb-popup-label">' + escapeHtml(label) + '</span>'
+      + '<span class="ccb-popup-value' + (valueClass ? ' ' + valueClass : '') + '">' + valueHtml + '</span></div>';
+  };
+  const groupTitle = function(text) {
+    return '<div class="ccb-popup-group-title">' + escapeHtml(text) + '</div>';
+  };
+  const tokenParts = function(u) {
+    let parts = [];
+    if (u.inputTokens) parts.push((isZh ? '入 ' : 'in ') + _formatTokens(u.inputTokens));
+    if (u.outputTokens) parts.push((isZh ? '出 ' : 'out ') + _formatTokens(u.outputTokens));
+    if (u.cacheCreationTokens) parts.push((isZh ? '缓存写 ' : 'cw ') + _formatTokens(u.cacheCreationTokens));
+    if (u.cacheReadTokens) parts.push((isZh ? '缓存读 ' : 'cr ') + _formatTokens(u.cacheReadTokens));
+    if (u.reasoningTokens) parts.push((isZh ? '推理 ' : 'reasoning ') + _formatTokens(u.reasoningTokens));
+    return parts;
+  };
+
   let sections = [];
 
   // ── Model ──
@@ -217,64 +293,83 @@ function _buildCcbPopupHtml(d) {
     sections.push('<div class="ccb-popup-model">' + escapeHtml(d.modelName) + '</div>');
   }
 
-  // ── Context section ──
+  // ── 上下文：窗口 / 阈值 / 当前用量 / 接续守卫 ──
   let ctxRows = [];
   if (d.contextLength > 0) {
-    ctxRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '上下文窗口' : 'Context Window') + '</span><span class="ccb-popup-value">' + _formatTokens(d.contextLength) + '</span></div>');
-    ctxRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '压缩阈值' : 'Compress At') + '</span><span class="ccb-popup-value">' + cr + '% (' + _formatTokens(thresholdTokens) + ')</span></div>');
+    ctxRows.push(row(isZh ? '上下文窗口' : 'Context Window', escapeHtml(_formatTokens(d.contextLength))));
+    ctxRows.push(row(isZh ? '压缩阈值' : 'Compress At', cr + '% (' + _formatTokens(thresholdTokens) + ')'));
   }
   if (d.used > 0) {
-    ctxRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '当前用量' : 'Current Usage') + '</span><span class="ccb-popup-value ccb-popup-tone-' + tone + '">' + _formatTokens(d.used) + ' (' + pct + '%)</span></div>');
+    ctxRows.push(row(isZh ? '当前用量' : 'Current Usage', _formatTokens(d.used) + ' (' + pct + '%)', 'ccb-popup-tone-' + tone));
     if (thresholdTokens > 0) {
-      ctxRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '阈限进度' : 'Threshold Usage') + '</span><span class="ccb-popup-value ccb-popup-tone-' + thresholdTone + '">' + Math.min(999, thresholdPct) + '%</span></div>');
+      ctxRows.push(row(isZh ? '阈限进度' : 'Threshold Usage', Math.min(999, thresholdPct) + '%', 'ccb-popup-tone-' + thresholdTone));
     }
   }
   // 超阈值自动打断：badge 的只读详情（开关在进度条组末端的盾牌图标）
   if (d.guard) {
-    ctxRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '上下文接续' : 'Context rotation') + '</span><span class="ccb-popup-value">'
-      + (d.guard.mode === 'interrupt' ? (isZh ? '自动打断' : 'Auto-interrupt')
-        : d.guard.mode === 'rotate' ? (isZh ? '自动接续' : 'Auto-rotate') : (isZh ? '关闭' : 'Off'))
+    let guardText = (d.guard.mode === 'interrupt' ? (isZh ? '自动打断' : 'Auto-interrupt')
+      : d.guard.mode === 'rotate' ? (isZh ? '自动接续' : 'Auto-rotate') : (isZh ? '关闭' : 'Off'))
       + (d.guard.mode === 'rotate' && d.guard.strategy
         ? ' · ' + (d.guard.strategy === 'trim' ? (isZh ? '精简优先' : 'Trim first')
           : d.guard.strategy === 'summary' ? (isZh ? '摘要优先' : 'Summary first') : (isZh ? '自适应' : 'Adaptive'))
-        : '')
-      + '</span></div>');
+        : '');
+    ctxRows.push(row(isZh ? '上下文接续' : 'Context rotation', escapeHtml(guardText)));
     if (d.guard.trip && d.guard.trip.inputTokens && d.guard.trip.thresholdTokens) {
-      ctxRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '最近触发' : 'Last trigger') + '</span><span class="ccb-popup-value ccb-popup-mono">' + _formatTokens(d.guard.trip.inputTokens) + ' / ' + _formatTokens(d.guard.trip.thresholdTokens) + '</span></div>');
+      ctxRows.push(row(isZh ? '最近触发' : 'Last trigger',
+        _formatTokens(d.guard.trip.inputTokens) + ' / ' + _formatTokens(d.guard.trip.thresholdTokens), 'ccb-popup-mono'));
     }
   }
   if (ctxRows.length) {
-    sections.push('<div class="ccb-popup-section">' + ctxRows.join('') + '</div>');
+    sections.push('<div class="ccb-popup-section">' + groupTitle(isZh ? '上下文' : 'Context') + ctxRows.join('') + '</div>');
   }
 
-  // ── Token details section ──
-  let detailRows = [];
+  // ── 最近请求：该次请求的 token 用量与响应计时归在同一组 ──
+  let lastRows = [];
   if (d.lastRequestUsage) {
-    let lr = d.lastRequestUsage;
-    let lrParts = [];
-    if (lr.inputTokens) lrParts.push((isZh ? '入 ' : 'in ') + _formatTokens(lr.inputTokens));
-    if (lr.outputTokens) lrParts.push((isZh ? '出 ' : 'out ') + _formatTokens(lr.outputTokens));
-    if (lr.cacheCreationTokens) lrParts.push((isZh ? '缓存写 ' : 'cw ') + _formatTokens(lr.cacheCreationTokens));
-    if (lr.cacheReadTokens) lrParts.push((isZh ? '缓存读 ' : 'cr ') + _formatTokens(lr.cacheReadTokens));
-    if (lrParts.length) {
-      detailRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '最近请求' : 'Last Request') + '</span><span class="ccb-popup-value ccb-popup-mono">' + escapeHtml(lrParts.join(' · ')) + '</span></div>');
+    let lrParts = tokenParts(d.lastRequestUsage);
+    if (lrParts.length) lastRows.push(row('Token', escapeHtml(lrParts.join(' · ')), 'ccb-popup-mono'));
+  }
+  if (d.lastRequestTiming) {
+    let lastTiming = _readRequestTiming(d.lastRequestTiming, d.lastRequestUsage);
+    if (lastTiming) {
+      let timingParts = [];
+      if (lastTiming.ttftMs !== null) timingParts.push(_formatTimingDuration(lastTiming.ttftMs));
+      if (lastTiming.speed) timingParts.push(_formatTimingSpeed(lastTiming.speed));
+      if (timingParts.length) {
+        lastRows.push(row(isZh ? '首字 / 速度' : 'TTFT / Speed', escapeHtml(timingParts.join(' · ')), 'ccb-popup-mono'));
+      }
+      lastRows.push(row(isZh ? '用时' : 'Duration', escapeHtml(_formatTimingDuration(lastTiming.requestMs)), 'ccb-popup-mono'));
     }
   }
-  if (d.totalInput || d.totalOutput) {
-    detailRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '累计' : 'Total') + '</span><span class="ccb-popup-value ccb-popup-mono">' + (isZh ? '入 ' : 'in ') + _formatTokens(d.totalInput) + ' · ' + (isZh ? '出 ' : 'out ') + _formatTokens(d.totalOutput) + '</span></div>');
-  }
-  if (d.cacheRead) {
-    detailRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '缓存读取' : 'Cache Read') + '</span><span class="ccb-popup-value ccb-popup-mono">' + _formatTokens(d.cacheRead) + '</span></div>');
-  }
-  if (d.reasoningTokens) {
-    detailRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '推理' : 'Reasoning') + '</span><span class="ccb-popup-value ccb-popup-mono">' + _formatTokens(d.reasoningTokens) + '</span></div>');
-  }
-  if (d.totalRequests) {
-    detailRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">' + (isZh ? '请求次数' : 'Requests') + '</span><span class="ccb-popup-value">' + d.totalRequests + '</span></div>');
-  }
-  if (detailRows.length) {
+  if (lastRows.length) {
     sections.push('<div class="ccb-popup-divider"></div>');
-    sections.push('<div class="ccb-popup-section">' + detailRows.join('') + '</div>');
+    sections.push('<div class="ccb-popup-section">' + groupTitle(isZh ? '最近请求' : 'Last request') + lastRows.join('') + '</div>');
+  }
+
+  // ── 会话累计：整场会话的总用量与平均表现 ──
+  let sessionRows = [];
+  let totalParts = tokenParts({
+    inputTokens: d.totalInput,
+    outputTokens: d.totalOutput,
+    cacheCreationTokens: d.cacheCreation,
+    cacheReadTokens: d.cacheRead,
+    reasoningTokens: d.reasoningTokens,
+  });
+  if (totalParts.length) sessionRows.push(row('Token', escapeHtml(totalParts.join(' · ')), 'ccb-popup-mono'));
+  if (d.totalRequests) sessionRows.push(row(isZh ? '请求次数' : 'Requests', String(d.totalRequests)));
+  if (d.timing && d.timing.requests > 0) {
+    let agg = d.timing;
+    if (agg.ttftRequests > 0) {
+      sessionRows.push(row(isZh ? '平均首字' : 'Avg TTFT', escapeHtml(_formatTimingDuration(agg.ttftMs / agg.ttftRequests)), 'ccb-popup-mono'));
+    }
+    if (agg.requestMs > 0 && agg.outputTokens > 0) {
+      sessionRows.push(row(isZh ? '会话速度' : 'Session speed', escapeHtml('>' + _formatTokPerSec(agg.outputTokens / (agg.requestMs / 1000))), 'ccb-popup-mono'));
+    }
+    sessionRows.push(row(isZh ? 'LLM 用时' : 'LLM time', escapeHtml(_formatTimingDuration(agg.requestMs)), 'ccb-popup-mono'));
+  }
+  if (sessionRows.length) {
+    sections.push('<div class="ccb-popup-divider"></div>');
+    sections.push('<div class="ccb-popup-section">' + groupTitle(isZh ? '会话累计' : 'Session totals') + sessionRows.join('') + '</div>');
   }
 
   if (!sections.length) return '';
@@ -304,9 +399,29 @@ export function _showCcbPopup() {
   let rect = bar.getBoundingClientRect();
   // 左缘左偏 12px：badge 使 bar 右端有内容后，弹窗与触发区整体更协调
   // （bar 位于 header 右侧，左偏不会触到视口左缘）
-  _ccbPopup.style.left = (rect.left - 12) + 'px';
-  _ccbPopup.style.top = (rect.bottom + 8) + 'px';
+  _positionPopupWithinViewport(_ccbPopup, rect.left - 12, rect.bottom + 8);
   _ccbPopup.classList.add('visible');
+}
+
+/**
+ * 把弹层摆在 (left, top)，并按实际尺寸夹回视口内——header 右侧的触发区靠近
+ * 视口右缘时，弹层右缘不得越出视口。
+ */
+export function _positionPopupWithinViewport(popup, left, top) {
+  const margin = 8;
+  popup.style.left = left + 'px';
+  popup.style.top = top + 'px';
+  const box = popup.getBoundingClientRect();
+  let x = left;
+  let y = top;
+  if (box.width > 0 && box.right > window.innerWidth - margin) {
+    x = Math.max(margin, window.innerWidth - margin - box.width);
+  }
+  if (box.height > 0 && box.bottom > window.innerHeight - margin) {
+    y = Math.max(margin, window.innerHeight - margin - box.height);
+  }
+  popup.style.left = x + 'px';
+  popup.style.top = y + 'px';
 }
 
 function _hideCcbPopup() {
@@ -533,7 +648,7 @@ function _buildTitlePopupHtml(meta) {
   if (openDir) {
     statRows.push('<div class="ccb-popup-row"><span class="ccb-popup-label">'
       + (isZh ? '工作目录' : 'Directory')
-      + '</span><span class="ccb-popup-value" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;" title="'
+      + '</span><span class="ccb-popup-value ccb-popup-value-path" title="'
       + escapeHtml(openDir) + '">' + escapeHtml(openDir) + '</span></div>');
   }
 
@@ -648,8 +763,7 @@ function _showTitlePopup() {
   }
   _titlePopup.innerHTML = html;
   let rect = titleEl.getBoundingClientRect();
-  _titlePopup.style.left = rect.left + 'px';
-  _titlePopup.style.top = (rect.bottom + 8) + 'px';
+  _positionPopupWithinViewport(_titlePopup, rect.left, rect.bottom + 8);
   _titlePopup.classList.add('visible');
 }
 
