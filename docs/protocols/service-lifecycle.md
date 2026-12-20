@@ -55,6 +55,8 @@ Windows x64 自解压安装器内嵌一个带校验和的 Zstandard 帧，帧内
 
 `npm run pack:desktop` 在发布树内合并 `server.js` 及可静态解析的依赖，再用随包 Node 验证服务就绪、首屏响应和有序退出。框架包、网络代理依赖、Docker 和可选原生依赖保留为独立模块；动态发现的 Agent 与插件仍按原路径加载。合包只作用于桌面发布树，源码启动仍直接加载仓库里的 `server.js`。
 
+同一打包流程还会裁剪发布树：导出时排除 `docs/`、`specs/`、`desktop-installer/` 等不参与运行的目录；`node_modules` 移除运行期不用的可选包（`highlight.js`、`cpu-features`）与原生扩展编译残留，并把前端 vendor 包收敛到页面实际引用的文件（`@highlightjs/cdn-assets`、`katex`）。这些裁剪同样只作用于桌面发布树，裁剪后的树经随包 Node 的隔离端口冒烟验证。
+
 ## 状态
 
 | 状态 | 含义 |

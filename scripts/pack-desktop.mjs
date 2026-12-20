@@ -7,11 +7,11 @@
 //     仓库构建后各包 npm pack 出 tgz，staging 以 file:vendor/*.tgz 实体安装
 //     （npm 对 tgz 无 junction 语义，与 registry 实体等价）。
 //
-//   组装步骤：框架构建 → 工作区现状导出（排除 test/、desktop/ 等运行时
-//   不需要的仓库目录）→ 18 包 tgz + 声明改写（根 dependencies 与
+//   组装步骤：框架构建 → 工作区现状导出（排除 test/、desktop/、docs/、specs/、
+//   desktop-installer/ 等运行时不需要的仓库目录）→ 18 包 tgz + 声明改写（根 dependencies 与
 //   features/* 子包的 core devDep）→ 干净 install → 构建 local-features /
-//   features → 无损瘦身（剥离构建期依赖与 node_modules 装饰文件）→ 拷贝
-//   node.exe → 合并发布树的服务端入口 → 隔离端口冒烟（health ready → POST shutdown → 进程退出）。
+//   features → 无损瘦身（剥离构建期依赖、node_modules 装饰文件与运行期不用的包内容）
+//   → 拷贝 node.exe → 合并发布树的服务端入口 → 隔离端口冒烟（health ready → POST shutdown → 进程退出）。
 //
 // staging 必须位于本仓库内部深层目录：features 构建的 linkLocalCore 与
 // check-agentdev-local 都按 <root>/../AgentDev 探测相邻框架仓库，staging
@@ -29,6 +29,7 @@ import { FEATURE_DIRS } from './prebuilt-feature-dirs.mjs';
 import { killProcessTree } from '../server/shared/process-tree.js';
 import { writePackagedFirstPaintIndex } from '../server/shared/modulepreload.js';
 import { bundleDesktopServer } from './bundle-desktop-server.mjs';
+import { slimNodeModulesForDesktop } from './desktop-staging-slim.mjs';
 import { PACKAGE_DIR_OVERRIDES, tgzFileName, gunzipFileToBuffer, untarBufferToDir, sha256File } from './pack-tgz-lib.mjs';
 
 const root = resolve(fileURLToPath(import.meta.url), '..', '..');
@@ -82,8 +83,11 @@ function runShell(command, cwd, label) {
 // lock / dist 等 ignore 内容天然不进包（staging 自身在 dist/ 下，无自拷风险）。
 // staging 不需要的仓库目录前缀：test/ 是 node:test 开发测试；desktop/ 是
 // Tauri 壳源码（bundler 在源码树读取 tauri.conf.json 与 staging，包内副本
-// 是纯死重）。git ls-files 输出以 / 分隔，前缀带斜杠不会误伤 testxxx/ 类目录。
-const STAGING_EXCLUDE_PREFIXES = ['test/', 'desktop/'];
+// 是纯死重）；docs/ 与 specs/ 是文档与测试规格（运行时不读取，不参与静态
+// 服务——指南走独立的 guide/）；desktop-installer/ 只服务于安装器构建（构
+// 建脚本读取仓库根，不读 staging 副本）。git ls-files 输出以 / 分隔，前缀带
+// 斜杠不会误伤 testxxx/ 类目录。
+const STAGING_EXCLUDE_PREFIXES = ['test/', 'desktop/', 'docs/', 'specs/', 'desktop-installer/'];
 
 function exportWorkingTree(destDir) {
   const res = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
@@ -227,6 +231,19 @@ async function main() {
   timeSync('npm prune 运行时依赖', () => runShell('npm prune --omit=dev --no-audit --no-fund', stagingDir, 'prune 构建期依赖'));
   assertVendorEntities(stagingDir, agentdevDeps, versions);
   timeSync('node_modules 装饰文件剥离', () => stripNodeModulesDecorations(stagingDir));
+  timeSync('node_modules 运行期裁剪', () => {
+    const report = slimNodeModulesForDesktop(stagingDir);
+    let removedFiles = 0;
+    let removedBytes = 0;
+    for (const item of report) {
+      removedFiles += item.removedFiles;
+      removedBytes += item.removedBytes;
+      if (item.action === 'missing') { log(`裁剪 ${item.packageName}: 未安装，跳过`); continue; }
+      const verb = item.action === 'removed' ? '移除整包' : '裁剪运行文件';
+      log(`裁剪 ${item.packageName}: ${verb}，删除 ${item.removedFiles} 个文件，约 ${(item.removedBytes / 1048576).toFixed(1)}MB`);
+    }
+    log(`运行期裁剪合计: 删除 ${removedFiles} 个文件，约 ${(removedBytes / 1048576).toFixed(1)}MB`);
+  });
 
   // 10. 运行时 pinned 分发（node + npm，下载缓存在 dist/pack-cache，首次联网后离线可重跑）。
   //     npm 落 runtime/npm/（registry tgz 原生结构，bin/npm-cli.js 为入口），
