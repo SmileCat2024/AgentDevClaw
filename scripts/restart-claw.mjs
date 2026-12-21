@@ -17,6 +17,11 @@
  *   4. 等旧 server 退出、端口释放，用原 `npm start` 的环境与日志重新拉起；
  *   5. 等端口可连接，写日志 `restart finished {"ready":true}`。
  *
+ * 适用范围：仅 Linux 源码部署环境（仓库由 `npm start` / run-supervised 托管）。
+ * 脚本依赖 /proc 定位进程链、环境与日志，依赖 POSIX 的 setsid / SIGTERM 语义；
+ * Windows 源码部署请在终端停止后重新 `npm start`，桌面安装包（Tauri sidecar）
+ * 由桌面壳管理生命周期，两者都不走这条路径。
+ *
  * 用法（在 Claw 会话的 shell 里，一条命令）：
  *   cd <Claw仓库> && setsid -f node scripts/restart-claw.mjs
  *
@@ -73,6 +78,16 @@ function log(...args) {
 function fail(message) {
   log(`failed: ${message}`);
   process.exit(1);
+}
+
+// 适用范围守卫：以下所有自动发现都读 Linux /proc；且只有 POSIX 上 SIGTERM
+// 才会走到 server 的有序关闭（Windows 上 Node 的 process.kill(SIGTERM) 是
+// 强制终止，server 的清理钩子不会执行）。
+if (process.platform !== 'linux') {
+  fail(
+    `仅支持 Linux 源码部署环境（当前平台 ${process.platform}）。`
+    + ' Windows 源码部署请在终端停止服务后重新 npm start；桌面安装包请通过桌面壳退出并重新打开。',
+  );
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
