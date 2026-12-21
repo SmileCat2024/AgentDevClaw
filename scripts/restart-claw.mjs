@@ -250,6 +250,9 @@ try {
   if (!sessionId) fail('未找到当前会话 ID（需从 run-prebuilt-agent 进程或 --session 指定）');
 
   const serverEnv = readEnv(serverPid) || {};
+  // 必须在这里（关机之前）抄下环境：旧 npm start 会随 server 一起退出，
+  // 之后 /proc/<pid>/environ 就没了，读出来是空，重启会丢 PORT/开关等配置。
+  const npmStartEnv = npmStartPid ? readEnv(npmStartPid) : null;
   const port = Number.parseInt(options.port || serverEnv.PORT || '14200', 10);
   const snapshotPath = options.snapshot || await resolveSnapshotPath(agentId, sessionId);
   const appLogPath = readStdoutPath(npmStartPid) || path.join(repo, '.agentdev', 'app.log');
@@ -257,6 +260,7 @@ try {
   const plan = {
     serverPid, runtimePid, npmStartPid, port, agentId, sessionId,
     snapshotPath, appLogPath, logPath, waitTurnMs,
+    envSource: npmStartEnv ? 'npm-start' : (Object.keys(serverEnv).length ? 'server' : 'process'),
   };
   log('helper started', { ...plan, pid: process.pid });
 
@@ -299,8 +303,13 @@ try {
   }
   await sleep(500);
 
-  // 4) 用原 npm start 的环境（PORT / CLAW_HTTPS_ENABLED 等）与日志重新拉起。
-  let relaunchEnv = npmStartPid ? readEnv(npmStartPid) : null;
+  // 4) 用关机前抄下的原 npm start 环境（PORT / CLAW_HTTPS_ENABLED 等）与日志
+  // 重新拉起；旧进程已退出读不到时退到 server 的环境，最后才是当前进程。
+  let relaunchEnv = npmStartEnv;
+  if (!relaunchEnv && Object.keys(serverEnv).length) {
+    relaunchEnv = serverEnv;
+    log('npm start env unavailable; using captured server env');
+  }
   if (!relaunchEnv) {
     relaunchEnv = { ...process.env };
     for (const key of Object.keys(relaunchEnv)) {
