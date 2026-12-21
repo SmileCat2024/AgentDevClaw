@@ -408,6 +408,9 @@ export function createAgentStartupFns(deps) {
             creationOperationId: runtimeOptions?.creationOperationId,
             sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE || null,
             processGroupKey,
+            // 加入既有共享进程的记录：创建失败回滚时只收敛本侧记录、绝不杀进程。
+            // 冷启动记录同样携带 processGroupKey（供后续共享复用），不能用它判断。
+            joinedExistingSharedProcess: true,
           };
           managedAgents.set(sharedRuntime.key, sharedRuntime);
 
@@ -650,6 +653,7 @@ export function createAgentStartupFns(deps) {
       creationOperationId: runtimeOptions?.creationOperationId,
       sessionType: runtimeOptions?.extraEnv?.PROTOCLAW_SESSION_TYPE || null,
       processGroupKey: processGroupKey || null,
+      joinedExistingSharedProcess: false,
     };
 
     managedAgents.set(runtime.key, runtime);

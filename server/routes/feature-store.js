@@ -67,8 +67,6 @@ function storeScopes() {
 const INSTALL_ERROR_STATUS = {
   install_busy: 409,
   package_missing: 404,
-  npm_unavailable: 503,
-  network: 503,
   nothing_to_rebuild: 400,
 };
 
@@ -575,8 +573,8 @@ export function setupFeatureStoreRoutes(app, express, options = {}) {
     }
   });
 
-  // 安装（provision + 成功才写声明）。同步等待：provision 首次可能数十秒
-  // （联网拉传递依赖），桌面本地服务长连接可靠；进度流留待使用反馈再评估。
+  // 安装（provision + 成功才写声明）。同步等待：provision 是本地解包插件
+  // tgz + 链接宿主 @agentdevjs/* 包，不联网、不调用包管理器。
   // enabled:false = 禁用装配（只写声明不 provision；三态处置 API 面，暂无 UI）。
   app.post('/api/feature-store/install', express.json(), async (req, res) => {
     const { identity, packageName, version, enabled } = req.body || {};

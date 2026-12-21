@@ -31,7 +31,7 @@ import { writePackagedFirstPaintIndex } from '../server/shared/modulepreload.js'
 import { FRONTEND_VENDOR_MOUNTS, writePackagedFrontendBundle } from '../server/shared/frontend-bundle.js';
 import { bundleDesktopServer } from './bundle-desktop-server.mjs';
 import { slimNodeModulesForDesktop } from './desktop-staging-slim.mjs';
-import { PACKAGE_DIR_OVERRIDES, tgzFileName, gunzipFileToBuffer, untarBufferToDir, sha256File } from './pack-tgz-lib.mjs';
+import { PACKAGE_DIR_OVERRIDES, tgzFileName, gunzipFileToBuffer, untarBufferToDir } from './pack-tgz-lib.mjs';
 
 const root = resolve(fileURLToPath(import.meta.url), '..', '..');
 const frameworkRoot = resolve(process.env.AGENTDEV_LOCAL_PATH || join(root, '..', 'AgentDev'));
@@ -170,16 +170,6 @@ async function main() {
       log(`${name}@${version} -> vendor/${expected}`);
     }
   });
-  // vendor digest 清单：provisioner 的 dependency hash 以此为框架来源输入，
-  // 同版本 tgz 重打包（字节变化）时环境缓存正确失效
-  const manifest = {};
-  for (const [name, info] of versions) {
-    const digest = sha256File(join(vendorDir, info.tgz));
-    manifest[name] = { version: info.version, tgz: `vendor/${info.tgz}`, sha256: digest };
-  }
-  writeFileSync(join(vendorDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  log(`vendor/manifest.json 已生成（${versions.size} 包 digest 清单）`);
-
   // 5. 根声明改写为 vendor tgz + 移除开发 lock
   for (const name of agentdevDeps) {
     stagingPkg.dependencies[name] = `file:vendor/${versions.get(name).tgz}`;
@@ -258,7 +248,8 @@ async function main() {
 
   // 10. 运行时 pinned 分发（node + npm，下载缓存在 dist/pack-cache，首次联网后离线可重跑）。
   //     npm 落 runtime/npm/（registry tgz 原生结构，bin/npm-cli.js 为入口），
-  //     provisioner 以 process.execPath + npm-cli.js 调用，用户机器无需系统 npm。
+  //     仅供创作工坊安装 Remotion 引擎（server/creative-workshop/remotion.js）。
+  //     Feature 运行时环境不调用 npm：只做本地解包 + 宿主包链接（见 server/feature-runtime/provisioner.js）。
   const runtimeDir = join(stagingDir, 'runtime');
   mkdirSync(runtimeDir, { recursive: true });
   const nodeBin = await provisionPinnedNode(runtimeDir);
@@ -367,7 +358,7 @@ async function provisionPinnedNpm(runtimeDir) {
   if (!existsSync(join(npmDir, 'bin', 'npm-cli.js'))) {
     throw new Error('npm tgz 结构异常：解包后缺少 bin/npm-cli.js（tgz 内应为 package/ 前缀）');
   }
-  log(`npm runtime: ${PINNED_NPM_VERSION} (pinned) -> runtime/npm/（${files} 个文件）`);
+  log(`npm runtime: ${PINNED_NPM_VERSION} (pinned) -> runtime/npm/（${files} 个文件，仅创作工坊 Remotion 安装使用）`);
 }
 
 async function findFreePort() {

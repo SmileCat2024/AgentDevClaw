@@ -1,162 +1,86 @@
+/**
+ * provisioner.js — Feature 运行时环境制备（纯本地文件操作，不调用包管理器）
+ *
+ * 环境是内容寻址目录：runtime-envs/<agentId>/<hash>/
+ *   node_modules/<plugin package>/       插件自身文件（仓库 tgz 解包，strip package/）
+ *   node_modules/@agentdevjs/<package>   目录链接 → 宿主 node_modules 里的那一份
+ *   package.json                         最小清单（type: module）
+ *   runtime-lock.json                    就绪标记 + 特征依赖声明（lock 存在且可复用 = 环境完整）
+ *   agent-source/                        standalone agent 源码拷贝
+ *
+ * 规则（见 feature-dependencies.js）：
+ * - 插件运行时依赖只能是宿主提供的 @agentdevjs/* 包，或插件包内自带的依赖；
+ *   其余声明在制备阶段直接拒绝——运行期没有任何安装步骤能补上它们。
+ * - 宿主 node_modules/@agentdevjs 里已有的包由宿主统一提供：装配计划里同名的
+ *   条目解析到宿主那一份（版本必须一致），不从仓库 tgz 解包，避免与宿主形成
+ *   两份模块实例。
+ * - 宿主包以目录链接暴露，Node 跟随真实路径解析，与宿主加载到同一模块实例；
+ *   因此应用升级不需要重建环境，hash 只由插件包坐标与 archiveDigest 决定。
+ * - 环境先在临时目录构建，完成后整体重命名落位；并发进程同时构建同一 hash
+ *   时以先落位者为准，落败方丢弃临时目录。
+ */
+
 import crypto from 'crypto';
 import path from 'path';
 import process from 'process';
-import { existsSync, promises as fs, readFileSync } from 'fs';
+import { existsSync, promises as fs } from 'fs';
 
-import { AGENTDEV_ROOT, PROJECT_ROOT, AGENT_RUNTIME_ENVS_ROOT } from '../shared/constants.js';
-import { isExactSemver } from './schemas.js';
-
-function npmCommand() {
-  return process.platform === 'win32' ? 'npm.cmd' : 'npm';
-}
-
-// 打包树自带 npm（pack:desktop 从 registry pinned 下载解开到 runtime/npm/）。
-// 优先用宿主 runtime 自带 npm（process.execPath 即 bundled node，保证用户机器
-// 无需系统 Node/npm）；开发态无此目录，回退 PATH。
-function bundledNpmCliPath() {
-  return path.join(PROJECT_ROOT, 'runtime', 'npm', 'bin', 'npm-cli.js');
-}
-
-function npmInstallSpawnSpec() {
-  // fetch 重试收敛：npm 默认（retries=2, maxtimeout=60s）在断网下多包
-  // 重试链可达 8 分钟以上（E2E 实测），同步等待的安装语义不可接受；
-  // 收敛为 1 次重试、单次上限 15s，断网失败整体 <1 分钟暴露。
-  const args = [
-    'install', '--no-fund', '--no-audit', '--ignore-scripts',
-    '--fetch-retries=1', '--fetch-retry-mintimeout=5000', '--fetch-retry-maxtimeout=15000',
-  ];
-  const bundledCli = bundledNpmCliPath();
-  if (existsSync(bundledCli)) {
-    return { command: process.execPath, args: [bundledCli, ...args] };
-  }
-  if (process.platform !== 'win32') return { command: npmCommand(), args };
-  // npm.cmd cannot be directly spawned with shell:false on this Windows Node
-  // runtime. The command line is fixed (no caller-provided tokens), so cmd is
-  // only a compatibility launcher, not a user-controlled shell surface.
-  return { command: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', ['npm.cmd', ...args].join(' ')] };
-}
-
-function toFileDependencySpec(targetPath) {
-  return `file:${path.resolve(targetPath).replace(/\\/g, '/')}`;
-}
+import { AGENT_RUNTIME_ENVS_ROOT, PROJECT_ROOT } from '../shared/constants.js';
+import { gunzipBufferToBuffer, parseTarBuffer, untarBufferToDir } from '../shared/tgz-archive.js';
+import {
+  HOST_PACKAGE_PREFIX,
+  collectBundledHostPackages,
+  collectBundledVersions,
+  resolveHostPackages,
+  satisfiesSemverRange,
+  validateFeatureRuntimeDependencies,
+} from './feature-dependencies.js';
 
 /**
- * 框架包（@agentdevjs/core|llm|viewer|mcp）依赖来源：
- * - 开发态（相邻框架仓库存在）：以本地源码目录满足生态包 peer，改动即生效；
- * - 发布态：相邻仓库不存在，file: 会指向失效路径，改从宿主根声明读取
- *   确切版本走 registry。锁步包 exact pin 保证任一时刻只有一个版本语义。
+ * 环境布局版本：hash 输入与 runtime-lock.json 共用。改变环境内容形态（链接方式、
+ * 目录结构、lock 字段语义）时递增，旧环境因 hash 变化自然废弃，不做兼容读取。
  */
-const FRAMEWORK_PACKAGE_NAMES = ['@agentdevjs/core', '@agentdevjs/llm', '@agentdevjs/viewer', '@agentdevjs/mcp'];
+const RUNTIME_ENVIRONMENT_FORMAT = 2;
 
-export function resolveFrameworkDependencySpecs(projectRoot = PROJECT_ROOT, agentdevRoot = AGENTDEV_ROOT) {
-  const localCorePkg = path.join(agentdevRoot, 'packages', 'core', 'package.json');
-  if (existsSync(localCorePkg)) {
-    return {
-      specs: {
-        '@agentdevjs/core': toFileDependencySpec(path.join(agentdevRoot, 'packages', 'core')),
-        '@agentdevjs/llm': toFileDependencySpec(path.join(agentdevRoot, 'packages', 'llm')),
-        '@agentdevjs/viewer': toFileDependencySpec(path.join(agentdevRoot, 'packages', 'viewer')),
-        '@agentdevjs/mcp': toFileDependencySpec(path.join(agentdevRoot, 'packages', 'mcp')),
-      },
-      vendorDigests: null,
+/**
+ * 装配计划里的 repository feature 条目（按包名去重、排序）。
+ * 多 feature 包（manifest.features[]）在 plan 里占多条，它们共享同一个包与
+ * 存档；同包出现不同版本/存档属于计划自相矛盾，直接报错。
+ */
+function repositoryFeatureEntries(plan) {
+  const byPackage = new Map();
+  for (const feature of plan.features || []) {
+    if (feature.resolvedFrom !== 'repository') continue;
+    const packageName = String(feature.package || '').trim();
+    if (!packageName) throw new Error('Runtime plan 的 repository feature 缺少 package。');
+    const entry = {
+      package: packageName,
+      version: String(feature.version || '').trim(),
+      archivePath: feature.archivePath ? path.resolve(feature.archivePath) : '',
+      archiveDigest: String(feature.archiveDigest || '').trim(),
     };
-  }
-  const rootPkg = JSON.parse(readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
-
-  // vendor 声明形态：file:vendor/<file>.tgz（打包树，pack:desktop 产出）；
-  // 版本与 sha256 以 vendor/manifest.json 为准（pack 时与 tgz 同源生成）。
-  // 其余形态返回 null 走 registry 分支。
-  const vendorSpec = (name) => {
-    const declared = rootPkg.dependencies?.[name];
-    if (typeof declared !== 'string' || !/^file:vendor\/[\w.-]+\.tgz$/.test(declared)) return null;
-    const tgzRel = declared.slice('file:'.length);
-    const manifestPath = path.join(projectRoot, 'vendor', 'manifest.json');
-    let manifest;
-    try {
-      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    } catch {
-      throw new Error(
-        `打包树 vendor 声明 ${name}: ${declared} 需要 vendor/manifest.json（pack:desktop 产出），` +
-        `缺失或不可读：${manifestPath}`,
-      );
-    }
-    const entry = manifest[name];
-    if (!entry || entry.tgz !== tgzRel || typeof entry.sha256 !== 'string') {
-      throw new Error(
-        `vendor/manifest.json 与声明不匹配（${name} 应为 ${tgzRel}）；` +
-        '请用 npm run pack:desktop 重新组装发布树。',
-      );
-    }
-    if (!existsSync(path.join(projectRoot, tgzRel))) {
-      throw new Error(`vendor tgz 实体缺失: ${tgzRel}；发布树损坏，请重新组装。`);
-    }
-    return { spec: toFileDependencySpec(path.join(projectRoot, tgzRel)), sha256: entry.sha256 };
-  };
-  const registrySpec = (name) => {
-    const declared = rootPkg.dependencies?.[name];
-    if (typeof declared !== 'string' || !isExactSemver(declared)) {
-      throw new Error(
-        `发布态运行环境无法解析 ${name}：宿主根声明缺失或不是精确版本` +
-          `（当前值：${declared ?? '(缺声明)'}）。请先执行 npm run agentdev:published 切换到发布态。`
-      );
-    }
-    return declared;
-  };
-  const specs = {};
-  const vendorDigests = {};
-  let vendorCount = 0;
-  for (const name of FRAMEWORK_PACKAGE_NAMES) {
-    const vendor = vendorSpec(name);
-    if (vendor) {
-      specs[name] = vendor.spec;
-      vendorDigests[name] = vendor.sha256;
-      vendorCount++;
+    const existing = byPackage.get(packageName);
+    if (existing) {
+      if (existing.version !== entry.version || existing.archivePath !== entry.archivePath || existing.archiveDigest !== entry.archiveDigest) {
+        throw new Error(`Runtime plan 中 ${packageName} 出现互相冲突的仓库条目；同一环境只能装配一个版本。`);
+      }
       continue;
     }
-    specs[name] = registrySpec(name);
+    byPackage.set(packageName, entry);
   }
-  // 混合形态（部分 vendor 部分 registry）属于组装事故：pack:desktop 改写全部声明
-  if (vendorCount !== 0 && vendorCount !== FRAMEWORK_PACKAGE_NAMES.length) {
-    throw new Error(`宿主框架声明形态混合（${vendorCount}/${FRAMEWORK_PACKAGE_NAMES.length} 为 vendor）：发布树组装异常。`);
-  }
-  return { specs, vendorDigests: vendorCount ? vendorDigests : null };
-}
-
-function frameworkDependencySpecs() {
-  return resolveFrameworkDependencySpecs().specs;
-}
-
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (!value || typeof value !== 'object') return JSON.stringify(value);
-  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
-}
-
-function dependencyEntries(plan) {
-  return (plan.features || [])
-    .filter((feature) => feature.resolvedFrom === 'repository')
-    .map((feature) => ({
-      package: feature.package,
-      version: feature.version,
-      archivePath: path.resolve(feature.archivePath),
-      archiveDigest: feature.archiveDigest,
-    }))
-    .sort((left, right) => left.package.localeCompare(right.package));
+  return [...byPackage.values()].sort((left, right) => left.package.localeCompare(right.package));
 }
 
 export function computeRuntimeDependencyHash(plan) {
-  const resolved = resolveFrameworkDependencySpecs();
   const payload = {
-    agentdevRoot: path.resolve(AGENTDEV_ROOT),
-    // 框架依赖来源参与 hash：发布态下框架版本升级会改变该字段，触发环境重建，
-    // 避免「升级了框架但旧环境继续跑旧快照」；开发态下 file: 路径固定，hash 稳定。
-    frameworkSpecs: resolved.specs,
-    // vendor 分支（打包树）追加 tgz sha256：同版本重打包（字节变化）时
-    // file: 路径不变，靠 digest 保证环境缓存正确失效。
-    vendorDigests: resolved.vendorDigests,
-    dependencies: dependencyEntries(plan),
+    format: RUNTIME_ENVIRONMENT_FORMAT,
+    dependencies: repositoryFeatureEntries(plan).map((entry) => ({
+      package: entry.package,
+      version: entry.version,
+      archiveDigest: entry.archiveDigest,
+    })),
   };
-  return crypto.createHash('sha256').update(stableJson(payload)).digest('hex').slice(0, 24);
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 24);
 }
 
 export function getRuntimeEnvironmentRoot(agentId, dependencyHash, root = AGENT_RUNTIME_ENVS_ROOT) {
@@ -164,36 +88,13 @@ export function getRuntimeEnvironmentRoot(agentId, dependencyHash, root = AGENT_
   return path.join(root, safeId, dependencyHash);
 }
 
-async function runNpmInstall(cwd) {
-  const { spawn } = await import('child_process');
-  await new Promise((resolve, reject) => {
-    const spec = npmInstallSpawnSpec();
-    const child = spawn(spec.command, spec.args, {
-      cwd,
-      shell: false,
-      windowsHide: true,
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => { stdout += String(chunk); });
-    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
-    child.once('error', reject);
-    child.once('exit', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(stderr.trim() || stdout.trim() || `npm install exited with code ${code}`));
-    });
-  });
-}
-
 /**
- * Prepare a content-addressed node_modules environment for repository Features.
- * Development source overrides are deliberately not copied or installed: they are
- * loaded from their source project so Studio retains reload semantics.
+ * 拷贝 standalone Agent 源码（source override Feature 不走环境，直接从源码
+ * 工程加载以保留 Studio 重载语义）。返回相对 environmentDir 的入口路径；
+ * 追加挂载场景 plan.agent.entry 缺失时返回 null。
  */
 async function provisionAgentSource(plan, environmentDir) {
-  // plan.agent.entry 缺失 = 追加挂载场景（用户 $mount 装配）：宿主进程内已有
-  // 构造完毕的官方 agent，无 agent 源码需要拷贝，只准备依赖环境。
-  if (!plan.agent.entry) return { entry: null, copied: false };
+  if (!plan.agent.entry) return { relativeEntry: null, copied: false };
   const agentRoot = path.resolve(plan.agent.root || path.dirname(plan.agent.entry));
   const relativeEntry = path.relative(agentRoot, plan.agent.entry);
   if (relativeEntry.startsWith('..') || path.isAbsolute(relativeEntry)) {
@@ -208,56 +109,230 @@ async function provisionAgentSource(plan, environmentDir) {
       return name !== 'node_modules' && name !== '.agent-studio' && name !== '.git';
     },
   });
-  return { entry: path.join(targetRoot, relativeEntry), copied: true };
+  return { relativeEntry: relativeEntry.split(path.sep).join('/'), copied: true };
 }
 
-export async function provisionRuntimeEnvironment({ plan, root } = {}) {
+async function readLock(environmentDir) {
+  return fs.readFile(path.join(environmentDir, 'runtime-lock.json'), 'utf8')
+    .then((text) => JSON.parse(text))
+    .catch(() => null);
+}
+
+/**
+ * 锁定环境声明过、由宿主满足的运行时依赖（name → range）逐个对照当前宿主
+ * 版本。应用升级后宿主版本变化，不兼容在此明确报错——不再靠环境重建兜底，
+ * 因为链接指向的就是宿主当前那一份。
+ */
+function assertLockedRuntimeDependencies(lock, hostPackages) {
+  for (const feature of lock?.features || []) {
+    for (const [name, range] of Object.entries(feature?.hostDependencies || {})) {
+      const host = hostPackages.get(name);
+      if (!host) {
+        throw new Error(`插件包 ${feature.package}@${feature.version} 依赖 ${name}${range ? `@${range}` : ''}，但当前宿主不提供该包。`);
+      }
+      if (!range || !satisfiesSemverRange(host.version, range)) {
+        throw new Error(
+          `插件包 ${feature.package}@${feature.version} 声明 ${name}@${range || '(未声明范围)'}，`
+          + `与当前宿主提供的 ${name}@${host.version} 不兼容。`,
+        );
+      }
+    }
+  }
+}
+
+/** 环境结构是否完整可用：lock 匹配、插件文件在位、宿主链接指向当前宿主包。 */
+async function environmentReusable(environmentDir, lock, dependencyHash, hostPackages) {
+  if (!lock || lock.schemaVersion !== RUNTIME_ENVIRONMENT_FORMAT || lock.dependencyHash !== dependencyHash) return false;
+  const nodeModulesDir = path.join(environmentDir, 'node_modules');
+  if (!existsSync(nodeModulesDir)) return false;
+  for (const feature of lock.features || []) {
+    const packageJsonPath = path.join(nodeModulesDir, ...String(feature.package || '').split('/'), 'package.json');
+    if (!existsSync(packageJsonPath)) return false;
+  }
+  const hostScopeDir = path.join(nodeModulesDir, '@agentdevjs');
+  const linkedNames = await fs.readdir(hostScopeDir).catch(() => null);
+  if (!linkedNames) return false;
+  const expectedNames = [...hostPackages.keys()].map((name) => name.slice(HOST_PACKAGE_PREFIX.length)).sort();
+  if (JSON.stringify([...linkedNames].sort()) !== JSON.stringify(expectedNames)) return false;
+  for (const [name, host] of hostPackages) {
+    const linkPath = path.join(hostScopeDir, name.slice(HOST_PACKAGE_PREFIX.length));
+    const resolved = await fs.realpath(linkPath).catch(() => null);
+    if (!resolved || resolved !== host.realDir) return false;
+  }
+  return true;
+}
+
+/** 解包一个插件包到 staging 的 node_modules，校验包身份与运行时依赖。 */
+async function unpackRepositoryFeature(entry, stagingDir, hostPackages) {
+  const label = `${entry.package}@${entry.version}`;
+  if (!entry.archiveDigest) throw new Error(`仓库 Feature ${label} 缺少 archiveDigest，无法校验存档完整性。`);
+  if (!entry.archivePath || !existsSync(entry.archivePath)) {
+    throw new Error(`仓库 Feature ${label} 的存档不存在：${entry.archivePath || '(未声明路径)'}`);
+  }
+  const raw = await fs.readFile(entry.archivePath);
+  const digest = `sha256:${crypto.createHash('sha256').update(raw).digest('hex')}`;
+  if (digest !== entry.archiveDigest) {
+    throw new Error(`仓库 Feature ${label} 的存档内容与摘要不一致（期望 ${entry.archiveDigest}，实际 ${digest}）：${entry.archivePath}`);
+  }
+  let tarBuffer;
+  try {
+    tarBuffer = await gunzipBufferToBuffer(raw);
+  } catch (error) {
+    throw new Error(`仓库 Feature ${label} 不是有效的 gzip 存档：${error instanceof Error ? error.message : error}`, { cause: error });
+  }
+  const tarEntries = parseTarBuffer(tarBuffer);
+  const packageJsonEntry = tarEntries.find((item) => item.name === 'package/package.json');
+  if (!packageJsonEntry) throw new Error(`仓库 Feature ${label} 缺少 package/package.json。`);
+  let pkg;
+  try {
+    pkg = JSON.parse(packageJsonEntry.data.toString('utf8'));
+  } catch (error) {
+    throw new Error(`仓库 Feature ${label} 的 package/package.json 不可解析：${error instanceof Error ? error.message : error}`, { cause: error });
+  }
+  if (pkg?.name !== entry.package || pkg?.version !== entry.version) {
+    throw new Error(`仓库 Feature 存档的 package.json（${pkg?.name}@${pkg?.version}）与装配声明（${label}）不一致。`);
+  }
+  const bundledVersions = collectBundledVersions(tarEntries);
+  const problems = validateFeatureRuntimeDependencies(pkg, {
+    hostPackages,
+    bundledVersions,
+    bundledHostPackages: collectBundledHostPackages(tarEntries),
+  });
+  if (problems.length > 0) {
+    throw new Error(`插件包 ${label} 的运行时依赖不合规：\n- ${problems.join('\n- ')}`);
+  }
+  const targetDir = path.join(stagingDir, 'node_modules', ...entry.package.split('/'));
+  await fs.mkdir(path.dirname(targetDir), { recursive: true });
+  await untarBufferToDir(tarBuffer, targetDir, { prefix: 'package/', strip: 1 });
+  const hostDependencies = {};
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+    for (const [name, range] of Object.entries(pkg?.[field] || {})) {
+      if (hostPackages.has(name)) hostDependencies[name] = String(range ?? '').trim();
+    }
+  }
+  return { package: entry.package, version: entry.version, archiveDigest: entry.archiveDigest, hostOwned: false, hostDependencies };
+}
+
+/**
+ * 把 staging 目录整体重命名到内容寻址位置。目标已存在时：可复用（并发进程先
+ * 落位成功）则以对方为准并丢弃 staging；不可复用（旧的不完整残留）则清掉重试。
+ */
+async function promoteStagingDir(stagingDir, environmentDir, dependencyHash, hostPackages) {
+  await fs.mkdir(path.dirname(environmentDir), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await fs.rename(stagingDir, environmentDir);
+      return true;
+    } catch (error) {
+      const existingLock = await readLock(environmentDir);
+      if (await environmentReusable(environmentDir, existingLock, dependencyHash, hostPackages)) {
+        await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+        return false;
+      }
+      if (attempt === 0) {
+        await fs.rm(environmentDir, { recursive: true, force: true });
+        continue;
+      }
+      throw error;
+    }
+  }
+  return false;
+}
+
+/**
+ * Prepare a content-addressed node_modules environment for repository Features.
+ * Development source overrides are deliberately not copied or installed: they are
+ * loaded from their source project so Studio retains reload semantics.
+ */
+export async function provisionRuntimeEnvironment({ plan, root, projectRoot = PROJECT_ROOT } = {}) {
   if (!plan?.agent?.id) throw new Error('Runtime plan 缺少 agent.id。');
   const dependencyHash = computeRuntimeDependencyHash(plan);
-  const frameworkSpecs = frameworkDependencySpecs();
   const environmentDir = getRuntimeEnvironmentRoot(plan.agent.id, dependencyHash, root);
-  const packageJsonPath = path.join(environmentDir, 'package.json');
-  const lockPath = path.join(environmentDir, 'runtime-lock.json');
-  const dependencies = {
-    // 框架四包来源见 frameworkDependencySpecs()：开发态 file: 本地源码，
-    // 发布态从宿主根声明确切版本解析，保证 core 单例语义。
-    '@agentdevjs/core': frameworkSpecs['@agentdevjs/core'],
-    '@agentdevjs/llm': frameworkSpecs['@agentdevjs/llm'],
-    '@agentdevjs/viewer': frameworkSpecs['@agentdevjs/viewer'],
-    ...(plan.features.some((f) => f.package === '@agentdevjs/websearch-feature')
-      ? { '@agentdevjs/mcp': frameworkSpecs['@agentdevjs/mcp'] }
-      : {}),
-    ...Object.fromEntries(dependencyEntries(plan).map((entry) => [entry.package, toFileDependencySpec(entry.archivePath)])),
-  };
-  const lock = {
-    schemaVersion: 1,
-    dependencyHash,
-    agentId: plan.agent.id,
-    dependencies: dependencyEntries(plan),
-  };
+  const hostPackages = resolveHostPackages(projectRoot);
+  const entries = repositoryFeatureEntries(plan);
+  const dependencyNames = entries.map((entry) => entry.package);
 
-  const existingLock = await fs.readFile(lockPath, 'utf8').then(JSON.parse).catch(() => null);
-  if (existingLock?.dependencyHash === dependencyHash && existsSync(path.join(environmentDir, 'node_modules'))) {
+  const existingLock = await readLock(environmentDir);
+  if (await environmentReusable(environmentDir, existingLock, dependencyHash, hostPackages)) {
+    assertLockedRuntimeDependencies(existingLock, hostPackages);
     const agentSource = await provisionAgentSource(plan, environmentDir);
-    return { environmentDir, dependencyHash, installed: false, dependencies: Object.keys(dependencies), agentEntry: agentSource.entry, agentCopied: agentSource.copied };
+    return {
+      environmentDir,
+      dependencyHash,
+      installed: false,
+      dependencies: dependencyNames,
+      agentEntry: agentSource.relativeEntry ? path.join(environmentDir, 'agent-source', agentSource.relativeEntry) : null,
+      agentCopied: agentSource.copied,
+    };
   }
 
-  await fs.mkdir(environmentDir, { recursive: true });
-  await fs.writeFile(packageJsonPath, `${JSON.stringify({
-    name: `agentdev-runtime-${plan.agent.id}`.replace(/[^a-zA-Z0-9-]/g, '-'),
-    private: true,
-    type: 'module',
-    version: '0.0.0',
-    dependencies,
-  }, null, 2)}\n`, 'utf8');
+  const stagingDir = `${environmentDir}.staging-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  await fs.rm(stagingDir, { recursive: true, force: true });
+  await fs.mkdir(path.join(stagingDir, 'node_modules'), { recursive: true });
+  try {
+    for (const [name, host] of hostPackages) {
+      const linkPath = path.join(stagingDir, 'node_modules', ...name.split('/'));
+      await fs.mkdir(path.dirname(linkPath), { recursive: true });
+      await fs.symlink(host.dir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    }
 
-  // An incomplete environment must never be reused. It is safe to remove only
-  // this content-addressed directory, which no different dependency plan owns.
-  await fs.rm(path.join(environmentDir, 'node_modules'), { recursive: true, force: true });
-  await fs.rm(path.join(environmentDir, 'package-lock.json'), { force: true });
-  await fs.rm(lockPath, { force: true });
-  await runNpmInstall(environmentDir);
-  await fs.writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
-  const agentSource = await provisionAgentSource(plan, environmentDir);
-  return { environmentDir, dependencyHash, installed: true, dependencies: Object.keys(dependencies), agentEntry: agentSource.entry, agentCopied: agentSource.copied };
+    const lockFeatures = [];
+    for (const entry of entries) {
+      const host = hostPackages.get(entry.package);
+      if (host) {
+        // 宿主已携带同名 @agentdevjs/* 包：由宿主统一提供，不另解包一份副本
+        // （副本会与其第三方依赖、与宿主模块实例形成两份）。
+        if (entry.version && host.version !== entry.version) {
+          throw new Error(
+            `装配要求 ${entry.package}@${entry.version}，但宿主提供的是 ${entry.package}@${host.version}；`
+            + '宿主已携带的 @agentdevjs/* 包由宿主统一提供，不支持并行装配其他版本。',
+          );
+        }
+        lockFeatures.push({
+          package: entry.package,
+          version: host.version,
+          archiveDigest: entry.archiveDigest,
+          hostOwned: true,
+          hostDependencies: {},
+        });
+        continue;
+      }
+      lockFeatures.push(await unpackRepositoryFeature(entry, stagingDir, hostPackages));
+    }
+
+    await fs.writeFile(path.join(stagingDir, 'package.json'), `${JSON.stringify({
+      name: `agentdev-runtime-${plan.agent.id}`.replace(/[^a-zA-Z0-9-]/g, '-'),
+      private: true,
+      type: 'module',
+      version: '0.0.0',
+    }, null, 2)}\n`, 'utf8');
+    const agentSource = await provisionAgentSource(plan, stagingDir);
+    const lock = {
+      schemaVersion: RUNTIME_ENVIRONMENT_FORMAT,
+      dependencyHash,
+      agentId: plan.agent.id,
+      features: lockFeatures,
+      hostPackages: Object.fromEntries([...hostPackages].map(([name, host]) => [name, host.version])),
+    };
+    await fs.writeFile(path.join(stagingDir, 'runtime-lock.json'), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
+
+    const promoted = await promoteStagingDir(stagingDir, environmentDir, dependencyHash, hostPackages);
+    if (!promoted) {
+      const winnerLock = await readLock(environmentDir);
+      if (!winnerLock) throw new Error(`环境目录并发落位后缺少 runtime-lock.json：${environmentDir}`);
+      assertLockedRuntimeDependencies(winnerLock, hostPackages);
+    }
+    return {
+      environmentDir,
+      dependencyHash,
+      // 并发落位时落败方复用胜出方建好的环境，不算本次新建
+      installed: promoted,
+      dependencies: dependencyNames,
+      agentEntry: agentSource.relativeEntry ? path.join(environmentDir, 'agent-source', agentSource.relativeEntry) : null,
+      agentCopied: agentSource.copied,
+    };
+  } catch (error) {
+    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
 }

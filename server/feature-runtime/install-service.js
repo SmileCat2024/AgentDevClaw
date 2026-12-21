@@ -1,16 +1,17 @@
 /**
  * install-service.js — Feature 安装服务（安装前移的执行链）
  *
- * 「安装」与「激活」分离：安装（provision 环境，可能联网）发生在用户点击
+ * 「安装」与「激活」分离：安装（provision 环境：解包插件 tgz + 链接宿主
+ * @agentdevjs/* 包，纯本地文件操作，不联网、不调用包管理器）发生在用户点击
  * 商店按钮的此刻并即时反馈成败；激活（挂载）仍在 agent 启动时（快路径）。
- * 启动链的幂等自愈兜底保留（环境被删/框架升级后，启动期 provision 重建）。
+ * 启动链保留幂等自愈（环境被删后，启动期同一函数重建），同样是本地解包。
  *
  * plan 构造经 buildUserMountPlan 与启动链严格同构：安装产出的环境就是下次
  * 启动直接命中的环境（同 agent.id、同依赖集 → 同 hash），不会装两遍。
  *
- * 单飞纪律：同一时刻只允许一个 install/rebuild 在跑（provision 内部无锁，
- * 并发对同一环境目录操作会互相破坏）；冲突返回进行中任务的信息由调用方
- * 决定呈现。overview 经 getInstallState 暴露进行中状态。
+ * 单飞纪律：同一时刻只允许一个 install/rebuild 在跑（同一身份的声明写入与
+ * 环境制备串行）；冲突返回进行中任务的信息由调用方决定呈现。overview 经
+ * getInstallState 暴露进行中状态。
  */
 
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
@@ -164,12 +165,6 @@ export function classifyInstallError(error) {
   if (/仓库中不存在包|仓库中不存在 .*@|必须为 .* 指定精确版本/.test(message)) {
     return { code: 'package_missing', message };
   }
-  if (error?.code === 'ENOENT' && /npm/i.test(message)) {
-    return { code: 'npm_unavailable', message };
-  }
-  if (/(ETIMEDOUT|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|network|INTERNET)/i.test(message)) {
-    return { code: 'network', message };
-  }
   return { code: 'install_failed', message };
 }
 
@@ -220,7 +215,7 @@ function writeDeclaration(scope, sparse, key, packageName, version, resolvers, e
  * 成功才写 $mount 声明（失败不落盘）。声明已存在同版本时幂等（只 provision，
  * 用于「点重装/环境修复」语义）。
  * 第二参数为测试隔离注入口（catalogRoots/environmentRoot/resolvers 透传各
- * 权威函数；provision 替换执行链，单测不跑真 npm）。生产调用不传。
+ * 权威函数；provision 替换执行链，单测以 stub 验证调用关系）。生产调用不传。
  * @returns {{ installed: boolean, dependencyHash: string, durationMs: number, declared: boolean }}
  */
 export async function installFeature({ identity, packageName, version, enabled }, {

@@ -14,7 +14,8 @@ import {
 } from '../server/feature-runtime/install-service.js';
 
 // install-service：安装前移执行链的纯逻辑行为（provision 以 stub 替换，
-// 不跑真 npm——真实装配链由 user-feature-mount.test.js 与 staging E2E 覆盖）。
+// 只验证声明写入与调用关系——真实制备与挂载链由 user-feature-mount.test.js
+// 与 feature-runtime-env.test.js 覆盖）。
 
 /** 临时层 + 测试 resolvers（层文件路径指向临时目录，不触真实用户配置） */
 function makeScope() {
@@ -85,11 +86,11 @@ test('installFeature：成功写声明、plan 与启动链同构', async () => {
   } finally { scope.dispose(); }
 });
 
-test('installFeature：provision 失败 → 声明不落盘（原子性）+ 网络错误分类', async () => {
+test('installFeature：provision 失败 → 声明不落盘（原子性）+ 单飞槽位释放', async () => {
   const scope = makeScope();
   scope.writeLayer({ existing: 'untouched' });
   const catalogRoots = CATALOG_ROOTS;
-  const provision = async () => { throw new Error('npm install failed: request to https://registry.npmjs.org/ ETIMEDOUT'); };
+  const provision = async () => { throw new Error('插件包 @user/demo-feature@1.0.0 的运行时依赖不合规'); };
   try {
     await assert.rejects(
       installFeature({ identity: 'main', packageName: '@user/demo-feature', version: '1.0.0' },
@@ -238,9 +239,8 @@ test('classifyInstallError 分类表', () => {
   const cases = [
     [new Error('Feature 仓库中不存在包：@x/y'), 'package_missing'],
     [new Error('Feature 仓库中不存在 @x/y@1.0.0'), 'package_missing'],
-    [Object.assign(new Error('spawn npm.cmd ENOENT'), { code: 'ENOENT' }), 'npm_unavailable'],
-    [new Error('request to https://registry.npmjs.org/ failed, reason: connect ETIMEDOUT'), 'network'],
     [Object.assign(new Error('另一安装正在进行中'), { installErrorCode: 'install_busy' }), 'install_busy'],
+    [new Error('插件包 @x/y@1.0.0 的运行时依赖不合规'), 'install_failed'],
     [new Error('tsup build crash'), 'install_failed'],
   ];
   for (const [err, expected] of cases) {
@@ -526,6 +526,7 @@ test('installFeature 翻转语义：已禁用 → enabled:true 恢复启用并 p
       { resolvers: scope.resolvers, catalogRoots: CATALOG_ROOTS, provision },
     );
     assert.equal(result.installed, true, '恢复启用需要环境，走 provision');
+    assert.equal(calls.length, 1, '恢复启用调用一次 provision');
     assert.deepEqual(scope.readLayer()['demo-feature'].$mount, { package: '@user/demo-feature', version: '1.0.0' }, '启用态不写 enabled 键（声明形态最小）');
   } finally { scope.dispose(); }
 });

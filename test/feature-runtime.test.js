@@ -1,8 +1,31 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'fs/promises';
+import { gzipSync } from 'zlib';
 import os from 'os';
 import path from 'path';
+
+/** 最小 ustar tgz（只含普通文件），供假的 npm pack 产出可被校验的归档。 */
+function packTestTgz(files) {
+  const chunks = [];
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content);
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 'utf8');
+    header.write('0000644\0', 100, 'ascii');
+    header.write('0000000\0', 108, 'ascii');
+    header.write('0000000\0', 116, 'ascii');
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 'ascii');
+    header.write('0', 156, 'ascii');
+    header.write('ustar\0', 257, 'ascii');
+    header.write('00', 263, 'ascii');
+    chunks.push(header, data);
+    const padding = (512 - (data.length % 512)) % 512;
+    if (padding > 0) chunks.push(Buffer.alloc(padding));
+  }
+  chunks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(chunks));
+}
 
 import {
   isExactSemver,
@@ -79,7 +102,11 @@ describe('feature snapshot packager', () => {
       const pkg = JSON.parse(await readFile(path.join(cwd, 'package.json'), 'utf8'));
       assert.ok(pkg.files.includes('agentdev-feature.json'), 'manifest is included in npm pack selection');
       const filename = 'agentdevjs-demo-feature-1.0.0.tgz';
-      await writeFile(path.join(cwd, filename), await readFile(path.join(cwd, 'dist', 'index.js')));
+      await writeFile(path.join(cwd, filename), packTestTgz({
+        'package/package.json': JSON.stringify(pkg),
+        'package/agentdev-feature.json': await readFile(path.join(cwd, 'agentdev-feature.json'), 'utf8'),
+        'package/dist/index.js': await readFile(path.join(cwd, 'dist', 'index.js'), 'utf8'),
+      }));
       return {
         stdout: JSON.stringify([{ filename, files: pkg.files.map(file => ({ path: file })) }]),
         stderr: '',
@@ -97,6 +124,41 @@ describe('feature snapshot packager', () => {
     await writeFile(path.join(projectDir, 'dist', 'index.js'), 'export class DifferentFeature {}\n');
     await assert.rejects(() => packageFeatureProject({ projectDir, repositoryDir, commandRunner }), /不同内容/);
     assert.deepEqual(commands, Array(3).fill(['run build', 'pack --json']).flat());
+  });
+
+  it('rejects a snapshot whose third-party runtime dependency is not bundled into the tgz', async () => {
+    const base = await mkdtemp(path.join(os.tmpdir(), 'feature-runtime-packager-deps-'));
+    const projectDir = path.join(base, 'demo');
+    const repositoryDir = path.join(base, 'repository');
+    await mkdir(path.join(projectDir, 'dist'), { recursive: true });
+    await writeFile(path.join(projectDir, 'package.json'), JSON.stringify({
+      name: '@user/unbundled-feature',
+      version: '1.0.0',
+      type: 'module',
+      main: 'dist/index.js',
+      files: ['dist'],
+      dependencies: { lodash: '^4.17.0' },
+      scripts: { build: 'node -e ""' },
+    }));
+    await writeFile(path.join(projectDir, 'dist', 'index.js'), 'export class DemoFeature {};');
+    const commandRunner = async (_command, args, { cwd }) => {
+      if (args[0] === 'run') return { stdout: '', stderr: '' };
+      const pkg = JSON.parse(await readFile(path.join(cwd, 'package.json'), 'utf8'));
+      const filename = 'user-unbundled-feature-1.0.0.tgz';
+      await writeFile(path.join(cwd, filename), packTestTgz({
+        'package/package.json': JSON.stringify(pkg),
+        'package/agentdev-feature.json': await readFile(path.join(cwd, 'agentdev-feature.json'), 'utf8'),
+        'package/dist/index.js': await readFile(path.join(cwd, 'dist', 'index.js'), 'utf8'),
+      }));
+      return {
+        stdout: JSON.stringify([{ filename, files: pkg.files.map(file => ({ path: file })) }]),
+        stderr: '',
+      };
+    };
+    await assert.rejects(
+      () => packageFeatureProject({ projectDir, repositoryDir, commandRunner }),
+      /运行时依赖不合规[\s\S]*lodash/,
+    );
   });
 });
 

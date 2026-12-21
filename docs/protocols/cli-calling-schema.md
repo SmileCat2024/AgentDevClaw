@@ -275,7 +275,7 @@ claw run my-agent --goal "..."
 claw run my-agent --goal "..." --debug
 ```
 
-`claw run` 会为现代 Agent 在 `~/.agentdev/AgentDevClaw/runtime-envs/<id>/<dependency-hash>/` 准备隔离依赖环境（npm install `file:` tgz + agentdev junction，依赖不变则复用；Agent 源码复制进 `agent-source/`）。
+`claw run` 会为现代 Agent 在 `~/.agentdev/AgentDevClaw/runtime-envs/<id>/<dependency-hash>/` 准备隔离环境（仓库 Feature tgz 解包进 `node_modules/`，宿主携带的 `@agentdevjs/*` 包以目录链接共享宿主那一份；不调用包管理器，依赖不变则复用；Agent 源码复制进 `agent-source/`）。插件运行时依赖只能是宿主提供的 `@agentdevjs/*` 包或插件包内自带的依赖，其余声明在制备阶段即被拒绝。
 
 ---
 

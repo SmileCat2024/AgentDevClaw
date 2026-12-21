@@ -189,7 +189,7 @@ dev agent 注入技能：`agent-studio-workflow`（权威工作流）+ `agentdev
 
 上游 agent-studio 制造 Feature 与 Agent，下游 `claw` CLI / plain agent runner 消费。"Studio 验证过的装配 = 消费端运行的装配"由共享解析链保证，`claw run`（release / debug）、Studio agent-debug 模式、server 侧共用：
 
-`server/feature-runtime/`：`schemas.js`（校验，release 与注册时强制精确版本）→ `catalog.js`（扫描官方 `resources/features/` 与用户 `user-features/` 两个 tgz 仓库，同版本用户优先）→ `resolver.js`（release 全解析为 tgz；debug 允许 Studio 同名包源码覆盖）→ `provisioner.js`（内容寻址环境，依赖不变复用）→ `loader.js`（拓扑排序 mountFeature，重名 / 环 / 缺依赖直接报错）。
+`server/feature-runtime/`：`schemas.js`（校验，release 与注册时强制精确版本）→ `catalog.js`（扫描官方 `resources/features/` 与用户 `user-features/` 两个 tgz 仓库，同版本用户优先）→ `resolver.js`（release 全解析为 tgz；debug 允许 Studio 同名包源码覆盖）→ `provisioner.js`（内容寻址环境：插件 tgz 纯本地解包 + 宿主携带的 `@agentdevjs/*` 包以目录链接共享，**不调用包管理器**；hash 只由插件包坐标与 archiveDigest 决定，应用升级不重建）→ `loader.js`（拓扑排序 mountFeature，重名 / 环 / 缺依赖直接报错）。插件运行时依赖只能是宿主提供的 `@agentdevjs/*` 包或插件包内自带的依赖，其余声明在制备阶段拒绝（[feature-dependencies.js](server/feature-runtime/feature-dependencies.js)）。
 
 Studio 落盘布局与运行记录：目录环境清单 `agent-studio.json` + `.agent-studio/`（runs / runtime-sessions / runtime-plan），feature 注册表与工作空间状态在 `~/.agentdev/AgentDevClaw/workspaces/agent-studio/`。旧「项目」数据（projects.json + schema ≤ 4 档案）由服务启动迁移一次性换算（[server/routes/studio-feature-migration.js](server/routes/studio-feature-migration.js)，幂等）。
 

@@ -10,6 +10,36 @@ import {
 } from '../shared/constants.js';
 import { ensureFeatureProjectManifest } from '../routes/feature-repository.js';
 import { runCommand } from '../routes/fs-operations.js';
+import { gunzipFileToBuffer, parseTarBuffer } from '../shared/tgz-archive.js';
+import {
+  collectBundledHostPackages,
+  collectBundledVersions,
+  resolveHostPackages,
+  validateFeatureRuntimeDependencies,
+} from './feature-dependencies.js';
+
+/**
+ * 快照前校验打包产物的运行时依赖契约：运行期环境不执行安装，第三方依赖必须
+ * 打进 tgz（构建期 bundle 或 bundledDependencies），宿主只提供 @agentdevjs/*。
+ * 不合规的包在快照阶段拒绝，避免产出一个装不上的版本。
+ */
+async function assertPackagedRuntimeDependencies(archivePath) {
+  const entries = parseTarBuffer(await gunzipFileToBuffer(archivePath));
+  const pkgEntry = entries.find((entry) => entry.name === 'package/package.json');
+  if (!pkgEntry) throw new Error(`打包产物缺少 package/package.json：${archivePath}`);
+  const packedPkg = JSON.parse(pkgEntry.data.toString('utf8'));
+  const problems = validateFeatureRuntimeDependencies(packedPkg, {
+    hostPackages: resolveHostPackages(),
+    bundledVersions: collectBundledVersions(entries),
+    bundledHostPackages: collectBundledHostPackages(entries),
+  });
+  if (problems.length > 0) {
+    throw new Error(
+      `Feature 包 ${packedPkg.name}@${packedPkg.version} 的运行时依赖不合规`
+      + `（运行期环境不执行安装，第三方依赖必须打进 tgz）：\n- ${problems.join('\n- ')}`,
+    );
+  }
+}
 
 function packNpmCommand() {
   const nodePath = process.env.STUDIO_NODE_PATH;
@@ -74,6 +104,7 @@ export async function packageFeatureProject({
     if (!packed.files.includes(FEATURE_MANIFEST_NAME)) {
       throw new Error(`打包产物缺少 ${FEATURE_MANIFEST_NAME}：${sourceArchivePath}`);
     }
+    await assertPackagedRuntimeDependencies(sourceArchivePath);
     const archiveDigest = await sha256(sourceArchivePath);
     await fs.mkdir(targetRoot, { recursive: true });
     const existingDigest = await sha256(targetPath).catch(() => '');

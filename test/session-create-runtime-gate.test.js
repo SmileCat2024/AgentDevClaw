@@ -269,7 +269,7 @@ describe('POST /protoclaw/prebuilt_sessions 创建就绪闸门', () => {
     const { handler, deletes, exitWaits } = buildHarness({
       runtimeReadyWaitMs: 150,
       onStart: (agent, sessionId) => {
-        // 挂死进程：一直活着的冷 spawn 记录（无 processGroupKey）
+        // 挂死进程：一直活着的冷 spawn 记录
         registerRuntime(agent.id, sessionId, { ready: false });
       },
     });
@@ -288,6 +288,29 @@ describe('POST /protoclaw/prebuilt_sessions 创建就绪闸门', () => {
     assert.equal(exitWaits[0], runtime.process);
   });
 
+  test('冷 spawn 带 processGroupKey 超时 → 仍 kill 残留进程（不得用 processGroupKey 判共享 join）', async () => {
+    // 回归：shared-by-project 模式下冷 spawn 记录也带 processGroupKey（供后续
+    // 会话共享复用）。旧回滚逻辑据此误判为共享 join 而不杀进程，留下孤立
+    // 子进程在 identity 握手上超时退出。
+    const { handler, deletes, exitWaits } = buildHarness({
+      runtimeReadyWaitMs: 150,
+      onStart: (agent, sessionId) => {
+        registerRuntime(agent.id, sessionId, {
+          ready: false,
+          processGroupKey: 'programming-helper::d:/proj',
+          joinedExistingSharedProcess: false,
+        });
+      },
+    });
+    const { nextError } = await invoke(handler, { agentId: 'programming-helper', title: 'x' });
+    assert.ok(nextError);
+    assert.equal(nextError.code, 'runtime_start_timeout');
+    assert.equal(deletes.length, 1);
+    const runtime = managedAgents.get(getManagedRuntimeKey('programming-helper', 'session-new-1'));
+    assert.equal(runtime.process.killed, true, '冷 spawn 超时必须杀掉残留进程');
+    assert.equal(exitWaits.length, 1, 'kill 后必须等待退出');
+  });
+
   test('共享进程 add-session 被拒（startManagedAgent 抛错）→ 回滚但不动共享进程', async () => {
     let joinProcess = null;
     const { handler, deletes, exitWaits } = buildHarness({
@@ -297,6 +320,7 @@ describe('POST /protoclaw/prebuilt_sessions 创建就绪闸门', () => {
         const runtime = registerRuntime(agent.id, sessionId, {
           ready: false,
           processGroupKey: 'programming-helper::d:/proj',
+          joinedExistingSharedProcess: true,
         });
         joinProcess = runtime.process;
         throw new Error('add-session timeout after 10000ms');

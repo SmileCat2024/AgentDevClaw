@@ -1284,14 +1284,15 @@ setupTokenRefreshRoute(app, express);
   async function rollbackCreatedSession(agentId, sessionId) {
     const runtime = getAgentRuntime(agentId, sessionId);
     if (runtime && !runtime.stopped) {
-      if (runtime.processGroupKey) {
-        // 共享进程 join 记录：绝不杀共享进程（兄弟会话不受本次失败牵连）。
+      if (runtime.joinedExistingSharedProcess === true) {
+        // 加入既有共享进程的记录：绝不杀共享进程（兄弟会话不受本次失败牵连）。
         // add-session 失败路径 runtime 侧已自清（newSession.remove + 退出
         // sessions 表），此处只收敛本侧记录。
         managedAgents.delete(runtime.key);
       } else if (isChildProcessRunning(runtime.process)) {
         // 冷 spawn 超时残留：杀掉未就绪进程并等待退出，exit 处理器负责
-        // 记录收敛（stopped 标记先行，善后走"人为停止"分支）。
+        // 记录收敛（stopped 标记先行，善后走"人为停止"分支）。冷 spawn 记录
+        // 也带 processGroupKey（供后续会话共享复用），不能用它区分共享 join。
         runtime.stopped = true;
         runtime.process.kill('SIGTERM');
         await waitForProcessExit(runtime.process);
