@@ -362,25 +362,10 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
   }).join('')}</div>`;
 }
 
-const AGENT_ICONS = {
-  'home': 'home.svg',
-  'claw-guide': 'claw-guide.svg',
-  'flow-workspace': 'flow-workspace.svg',
-  'feature-repository': 'feature-repository.svg',
-  'feature-creator': 'feature-creator.svg',
-  'agent-studio': 'programming-helper.svg',
-  'qqbot': 'qqbot.svg',
-  'programming-helper': 'programming-helper.svg',
-  'coder': 'programming-helper.svg',
-  'memo': 'memo.svg',
-  'creative-workshop': 'creative-workshop.svg',
-};
-
-export function getAgentIconHtml(agentId) {
-  const iconFile = AGENT_ICONS[agentId];
-  if (!iconFile) return '';
-  return `<img class="agent-icon" src="images/agent-icons/${iconFile}" alt="" draggable="false" />`;
-}
+// 图标表已下沉到 agent-icons.js（首页桌面的应用入口组件共用）；这里的具名导出与
+// 桥键保持不变，消费方（dispatch-ui 悬置域与 window 晚绑定方）不受影响。
+import { getAgentIconHtml } from './agent-icons.js';
+export { getAgentIconHtml };
 
 export function renderAgentGroup(listElement, groupElement, countElement, agents, options = {}) {
   groupElement.style.display = agents.length ? '' : 'none';
@@ -595,9 +580,10 @@ export function createAgentSnapshotLoaderHost() {
       typeof window.ensurePhProjectEntitiesLoaded === 'function' ? window.ensurePhProjectEntitiesLoaded() : undefined,
       ensureCreativeWorkshopProjectsLoaded(),
     ]),
-    // 首页数据预载（可选能力）：home-dashboard 仍是 classic script，按窗口函数
-    // 存在性取用，调用形态与 loadProjects 一致。
-    preloadHome: () => typeof window.hdLoadData === 'function' ? window.hdLoadData(undefined, { render: false }) : undefined,
+    // 首页数据预载（可选能力）：首页桌面壳（home-desktop.js）把「装载小组件
+    // 提供方并各取一轮数据」登记在 ClawHost.widgets 的预载器上，按存在性取用，
+    // 调用形态与 loadProjects 一致。
+    preloadHome: () => window.ClawHost?.widgets?.preload?.(),
     schedule: (callback, delay) => window.setTimeout(callback, delay),
     diagnostic: (event) => { if (typeof window.queueSidebarDiagnosticEvent === 'function') window.queueSidebarDiagnosticEvent(event); },
     runtimeId: (agent) => window.getRuntimeId(agent),

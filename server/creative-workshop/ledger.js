@@ -17,7 +17,7 @@
 
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { PREBUILT_WORKSPACES_ROOT } from '../shared/constants.js';
@@ -220,6 +220,12 @@ export function createWorkshopLedger({ file = getCreativeWorkshopLedgerPath(), s
     return (await read()).projects[key] ?? { items: [] };
   }
 
+  // Every card's section as stored, keyed by project: the view across projects
+  // (what the home page shows). Same rule as `section`: callers check the files.
+  async function sections() {
+    return (await read()).projects;
+  }
+
   /**
    * 工程截图：PhotoCraft 的「看画面」是内存里的图片数据，不是磁盘文件。
    * 工坊把它存成自己的一张图，每份工程只留最新一张；画面没变就不重写。
@@ -244,5 +250,5 @@ export function createWorkshopLedger({ file = getCreativeWorkshopLedgerPath(), s
     return writing.then(() => record(key, { kind: 'work', tool: work.tool, name: work.name, file: work.file ?? work.name, dir: work.dir, shot: name, sessionId: work.sessionId }));
   }
 
-  return { record, attach, drop, setCover, section, shot, shotsDir: shots, shotPath: name => path.join(shots, name) };
+  return { record, attach, drop, setCover, section, sections, shot, shotsDir: shots, shotPath: name => path.join(shots, name) };
 }

@@ -37,6 +37,32 @@ export function resolveAgentPlugin(agentId) {
   return typeof entry === 'string' ? { id: key, url: entry } : { id: entry.id || key, url: entry.url };
 }
 
+// ── 首页桌面小组件提供方清单（ADR-0043）─────────────────────────────
+// 与 APP 界面插件同理：提供方模块在加载前无法自荐，清单由宿主持有。key 是提供方
+// id——工作空间的 agentId，或 `claw`（Claw 自己的系统组件）。一个工作空间要向
+// 首页桌面提供小组件，就在自己的 `public/src/widgets/<agentId>.js` 里导出描述符，
+// 并在这里登记一行；桌面壳按清单装载，不认识任何具体工作空间。
+// 声明顺序 = 未自定义布局时桌面卡片的默认分组顺序（提供方内按模块声明顺序）：
+// 先各工作空间自己的组件，Claw 的系统组件收尾（应用入口是宽卡，落在桌面底部，
+// 像手机桌面的 Dock）。用户整理后以布局数据为准。
+const ClawWidgetManifest = {
+  'programming-helper': { id: 'programming-helper', url: '/src/widgets/programming-helper.js' },
+  coder: { id: 'coder', url: '/src/widgets/coder.js' },
+  memo: { id: 'memo', url: '/src/widgets/memo.js' },
+  qqbot: { id: 'qqbot', url: '/src/widgets/qqbot.js' },
+  'agent-studio': { id: 'agent-studio', url: '/src/widgets/agent-studio.js' },
+  'creative-workshop': { id: 'creative-workshop', url: '/src/widgets/creative-workshop.js' },
+  claw: { id: 'claw', url: '/src/widgets/claw.js' },
+};
+
+/** 全部小组件提供方，按清单声明顺序。 */
+export function resolveWidgetProviders() {
+  return Object.keys(ClawWidgetManifest).map((key) => {
+    const entry = ClawWidgetManifest[key];
+    return { id: entry.id || key, url: entry.url };
+  });
+}
+
 const bridged = { resolveAgentPlugin };
 window.KernelState.defineKey('plugin-manifest', 'resolveAgentPlugin', bridged.resolveAgentPlugin);
 window.KernelState.claim('plugin-manifest', {

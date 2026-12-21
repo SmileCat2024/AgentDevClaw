@@ -1117,7 +1117,14 @@ describe('agent-lifecycle', () => {
       };
       mod.setupRoutes(app, { json: () => (req, res, next) => next() });
       assert.equal(responseStatus, 503);
-      assert.deepEqual(responseData, { ok: false, state: 'starting', pid: responseData.pid, appPort: responseData.appPort, viewerPort: responseData.viewerPort });
+      assert.deepEqual(responseData, {
+        ok: false, state: 'starting', pid: responseData.pid, appPort: responseData.appPort, viewerPort: responseData.viewerPort,
+        uptimeSeconds: responseData.uptimeSeconds, memoryMb: responseData.memoryMb,
+      });
+      // 诊断字段供首页「系统状态」小组件读取；未就绪时同样可得，不参与健康判定
+      assert.ok(Number.isInteger(responseData.uptimeSeconds) && responseData.uptimeSeconds >= 0);
+      assert.ok(Number.isInteger(responseData.memoryMb.rss) && responseData.memoryMb.rss > 0);
+      assert.ok(Number.isInteger(responseData.memoryMb.heapUsed) && responseData.memoryMb.heapUsed > 0);
     });
 
     it('managed and assembly waits reject a disconnected Viewer entry and accept a connected one', async () => {

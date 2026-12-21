@@ -71,6 +71,22 @@ test('作品页按账列出成品和工程：成品新的在前，文件确认�
   assert.deepEqual([(await page.get('works', { project: 'unknown' })).status, (await page.get('works', { project: 'cwp_short' })).status], [400, 400]);
 });
 
+test('首页的最近作品：跨项目读账，新的在前，带项目名；limit 小于总数时截断、大于总数时全列；只列成品，不核对文件', async t => {
+  const ledger = own('recent');
+  const project = await createCreativeWorkshopProject({ name: '纪录片' });
+  const dir = join(data, 'recent');
+  await ledger.record('', { kind: 'work', tool: 'photo', name: '海报.pcraft', file: '海报.pcraft', dir, at: 1 });
+  await ledger.record(project.id, { kind: 'work', tool: 'remotion', name: '片头', file: '片头', dir, at: 3 });
+  await ledger.record('', { kind: 'work', tool: 'photo', name: '第二张.pcraft', file: '第二张.pcraft', dir, at: 2 });
+  await ledger.record('', { kind: 'export', tool: 'photo', file: '旧图.png', dir, work: '海报.pcraft', at: 9 });
+  const page = await serve(t, dir, ledger);
+  const two = await (await page.get('recent_works', { limit: 2 })).json();
+  assert.deepEqual([two.ok, two.works.map(work => [work.name, work.project, work.projectName, work.tool])], [true,
+    [['片头', project.id, '纪录片', 'remotion'], ['第二张.pcraft', '', '', 'photo']]], '新的在前，成品带所在项目与项目名，产出不列');
+  const capped = await (await page.get('recent_works', { limit: 99 })).json();
+  assert.deepEqual([capped.works.length, Object.keys(capped.works[0]).sort()], [3, ['at', 'dir', 'file', 'id', 'name', 'project', 'projectName', 'tool']]);
+});
+
 test('封面：人选定的图优先；没选定取账上最新的一张图；账上没有图，退回目录里最新的图片；选定的图没了或卡片换了目录，回到自动并说明原因', async t => {
   const base = join(data, 'cover'), other = join(data, 'cover-other'), bare = join(data, 'cover-bare');
   for (const dir of [join(base, '片头', 'out'), join(base, '片头', 'out', '更深'), join(base, 'node_modules', 'pkg'), other, bare]) await mkdir(dir, { recursive: true });

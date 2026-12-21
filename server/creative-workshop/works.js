@@ -7,6 +7,9 @@
  *
  * 没经过官方工具的产出不在账上，作品页不列。
  *
+ * 首页小组件看的是跨项目的那一面（recent_works）：只读账、新的在前，带上项目
+ * 名；不核对文件（那是项目页打开时的事）。
+ *
  * 封面：人选定的一张图优先；没选就取账上最新的一张图（导出、抽帧、成片
  * 配图、工程截图都算）；账上没有图，退回旧办法——目录里最新的一张图片。
  * 人也可以把目录里的这张图固定下来。目录浏览有上限（两层、400 项）、
@@ -18,7 +21,7 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { authenticateInternalToken } from '../auth.js';
-import { getCreativeWorkshopProject } from '../routes/creative-workshop-projects.js';
+import { getCreativeWorkshopProject, listCreativeWorkshopProjects } from '../routes/creative-workshop-projects.js';
 import { createWorkshopLedger, isValidLedgerProject } from './ledger.js';
 
 // What the workshop shows itself. The other formats keep "copy the path".
@@ -195,6 +198,25 @@ export function setupWorkshopWorks(app, readWorkspaceState, express, { ledger = 
           outputs: outputs.filter(output => output.work === item.name && output.dir === item.dir).length });
       }
       res.set('Cache-Control', 'no-store').json({ ok: true, works, outputs, cover: said(await coverOf(key, dir, { cover, items })) });
+    } catch (e) { fail(res, e); }
+  });
+
+  // The newest finished works across every project: what the home page shows.
+  // A project page's `works` looks at one project; this one reads the book only
+  // and does not check the files (a project page does that when it opens).
+  // `limit` is 1–20, 6 by default.
+  app.get(`${prefix}/recent_works`, async (req, res) => {
+    try {
+      const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 6));
+      const found = [];
+      for (const [project, section] of Object.entries(await ledger.sections())) {
+        if (!isValidLedgerProject(project) || !Array.isArray(section?.items)) continue;
+        for (const item of section.items) if (item.kind === 'work') found.push({ project, item });
+      }
+      found.sort((a, b) => newest(a.item, b.item));
+      const names = new Map((await listCreativeWorkshopProjects()).map(project => [project.id, project.name]));
+      res.set('Cache-Control', 'no-store').json({ ok: true, works: found.slice(0, limit).map(({ project, item }) => ({
+        id: item.id, tool: item.tool, name: item.name, file: item.file, dir: item.dir, at: item.at, project, projectName: names.get(project) || '' })) });
     } catch (e) { fail(res, e); }
   });
 

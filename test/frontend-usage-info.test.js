@@ -435,7 +435,7 @@ describe('usage-info: usageInfoSmoothPath', () => {
 // ── 兼容面与状态归属（ESM 化后必须保持的协议）─────────────────────
 
 describe('usage-info: 兼容面', () => {
-  it('window.openUsageInfo 指向命名导出（classic app-ui / home-dashboard 协议）', () => {
+  it('window.openUsageInfo 指向命名导出（classic app-ui / 首页桌面壳 window 取用）', () => {
     assert.equal(typeof usage.openUsageInfo, 'function');
     assert.equal(window.openUsageInfo, usage.openUsageInfo);
   });

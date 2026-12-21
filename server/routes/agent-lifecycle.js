@@ -373,6 +373,9 @@ export function createAgentLifecycleModule(ctx) {
     app.get('/protoclaw/health', (_req, res) => {
       const state = serviceLifecycle?.getState?.() || 'ready';
       const ready = state === 'ready';
+      // uptimeSeconds / memoryMb 供首页「系统状态」小组件展示（ADR-0043），只是
+      // 进程自身的只读事实，不改变健康契约的判定字段（ok / state）。
+      const memory = process.memoryUsage();
       res.status(ready ? 200 : 503).json({
         ok: ready,
         state,
@@ -380,6 +383,11 @@ export function createAgentLifecycleModule(ctx) {
         pid: process.pid,
         appPort: APP_PORT,
         viewerPort: VIEWER_PORT,
+        uptimeSeconds: Math.floor(process.uptime()),
+        memoryMb: {
+          rss: Math.round(memory.rss / 1048576),
+          heapUsed: Math.round(memory.heapUsed / 1048576),
+        },
       });
     });
 
