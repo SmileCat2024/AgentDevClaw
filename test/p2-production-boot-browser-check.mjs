@@ -60,7 +60,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { checkChatHostContinuity, checkChatReloadContinuity, checkComposerClickWithSkill, checkThreadViewportHandoff, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
-import { createHomeDashboardResponses } from './claw-home-dashboard-mocks.mjs';
+import { createHomeDesktopResponses } from './claw-home-desktop-mocks.mjs';
 
 import { checkManualStopReload } from './manual-stop-reload-browser-case.mjs';
 import { countBridgeCalls } from '../scripts/frontend-bridge/debt.mjs';
@@ -285,7 +285,7 @@ function resetGate(paths = ['/src/modules/kernel-entry.js', '/src/modules/boot.j
  * 首页 Dashboard 的三张卡片数据面，形状托管在共用夹具里（见该文件头注）。
  * 会话切片用侧栏同一份 s1，让首页「最近活跃项目」与侧栏叶子不互相矛盾。
  */
-const homeDashboard = createHomeDashboardResponses({
+const homeDesktop = createHomeDesktopResponses({
   sessions: [{
     id: 's1',
     workspaceAgentId: 'main',
@@ -359,16 +359,12 @@ function createMockServer(override) {
       sendJson(res, { ok: true, projects: [] });
       return;
     }
-    // ── 首页 Dashboard 的三个数据面（modules/home-dashboard.js）──
+    // ── 首页桌面小组件的数据面（public/src/widgets/*.js，启动链预载即触发）──
     // 首页由启动链预载（sidebar-render 的 preloadHome）并在 rail「plan」面板
     // 同页求值，所以两轮都会请求它们；缺 mock 时 404 会让首页卡片空着、往
     // console 打 error，并被本脚本的零错误面与 unhandled 双面捕获。形状集中
-    // 维护在 test/claw-home-dashboard-mocks.mjs（同类脚本共用，避免各自过期）。
-    if (homeDashboard({ pathname, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
-    if (pathname === '/protoclaw/app_info') {
-      sendJson(res, { ok: true, version: '9.9.9-test', frameworkVersion: '9.9.9-test', links: [] });
-      return;
-    }
+    // 维护在 test/claw-home-desktop-mocks.mjs（同类脚本共用，避免各自过期）。
+    if (homeDesktop({ pathname, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
     if (pathname === '/api/mcp-info') {
       sendJson(res, { ok: true, servers: [] });
       return;

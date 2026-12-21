@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { createHomeDashboardResponses } from './claw-home-dashboard-mocks.mjs';
+import { createHomeDesktopResponses } from './claw-home-desktop-mocks.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -234,7 +234,7 @@ function createFixture(ordering, { presentationLast = false, holdFromBoot = fals
 }
 
 function createMockServer(fixture) {
-  const homeDashboard = createHomeDashboardResponses({ sessions: [], activeSessionId: null });
+  const homeDesktop = createHomeDesktopResponses({ sessions: [], activeSessionId: null });
   const sendSse = (res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     res.write(': connected\n\n');
@@ -255,8 +255,7 @@ function createMockServer(fixture) {
       if (p === '/protoclaw/workspace_settings/sidebar_layout') return sendJson(res, { ok: true });
       if (p === '/protoclaw/remote_catalog') return sendJson(res, { ok: true, sections: [] });
       if (p === '/protoclaw/ph_project/projects') return sendJson(res, { projects: [] });
-      if (homeDashboard({ pathname: p, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
-      if (p === '/protoclaw/app_info') return sendJson(res, { ok: true, version: '9.9.9-probe', frameworkVersion: '9.9.9-probe', links: [] });
+      if (homeDesktop({ pathname: p, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
       if (p === '/api/mcp-info') return sendJson(res, { ok: true, servers: [] });
       if (p === '/api/feature-ui/declarations') return sendJson(res, { ok: true, declarations: [] });
       if (p === '/api/feature-ui/ui-prefs') return sendJson(res, { ok: true, prefs: {} });

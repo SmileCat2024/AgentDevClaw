@@ -34,7 +34,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { createHomeDashboardResponses } from './claw-home-dashboard-mocks.mjs';
+import { createHomeDesktopResponses } from './claw-home-desktop-mocks.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -197,11 +197,11 @@ function serveFile(res, file) {
 }
 
 /**
- * 首页 Dashboard 的三张卡片数据面（形状托管在共用夹具里，见该文件头注）。
- * 本脚本不测首页，但首页由启动链预载，三个请求缺 mock 时首页卡片空着、
+ * 首页桌面小组件的数据面（形状托管在共用夹具里，见该文件头注）。
+ * 本脚本不测首页，但首页由启动链预载，这些请求缺 mock 时首页卡片空着、
  * console 打 error、路径进 unhandled——三处都会让本脚本的无关断言变红。
  */
-const homeDashboard = createHomeDashboardResponses({
+const homeDesktop = createHomeDesktopResponses({
   sessions: [{
     id: 's1',
     workspaceAgentId: 'main',
@@ -263,11 +263,18 @@ function createMockServer() {
       sendJson(res, { projects: [] });
       return;
     }
-    if (homeDashboard({ pathname, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
-    if (pathname === '/protoclaw/app_info') {
-      sendJson(res, { ok: true, version: '9.9.9-test', frameworkVersion: '9.9.9-test', links: [] });
+    // 侧栏按工坊项目分组会读项目镜像；首屏可用上报只回 204（对齐真实路由）。
+    if (pathname === '/protoclaw/creative_workshop/projects') {
+      sendJson(res, { ok: true, projects: [] });
       return;
     }
+    if (pathname === '/protoclaw/startup-report') {
+      req.resume();
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (homeDesktop({ pathname, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
     if (pathname === '/api/mcp-info') {
       sendJson(res, { ok: true, servers: [] });
       return;

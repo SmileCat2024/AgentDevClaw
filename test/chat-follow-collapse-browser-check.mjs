@@ -17,13 +17,13 @@
  *       PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH 可指定可执行文件。
  * 退出码 0 = 全部通过。
  */
-/* global document, requestAnimationFrame, followLatestEnabled */
+/* global document, requestAnimationFrame */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { createHomeDashboardResponses } from './claw-home-dashboard-mocks.mjs';
+import { createHomeDesktopResponses } from './claw-home-desktop-mocks.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -150,7 +150,6 @@ const JSON_ROUTES = {
   '/protoclaw/threads': { ok: true, threads: [] },
   '/protoclaw/remote_catalog': { ok: true, sections: [] },
   '/protoclaw/ph_project/projects': { projects: [] },
-  '/protoclaw/app_info': { ok: true, version: '9.9.9-test', frameworkVersion: '9.9.9-test', links: [] },
   '/api/mcp-info': { ok: true, servers: [] },
   '/api/logs': { scope: 'current', selectedAgentId: 'rt-a', total: 0, logs: [], truncation: null },
   '/api/feature-ui/declarations': { ok: true, declarations: [] },
@@ -163,7 +162,7 @@ const JSON_ROUTES = {
   '/protoclaw/feature-comms/request': { ok: true, requestType: 'unknown', payload: {} },
 };
 
-const homeDashboard = createHomeDashboardResponses();
+const homeDesktop = createHomeDesktopResponses();
 
 function createMockServer() {
   return http.createServer((req, res) => {
@@ -179,14 +178,31 @@ function createMockServer() {
       return;
     }
     // 首页小组件由启动链预载（sidebar-render 的 preloadHome），任何加载真实
-    // index.html 的脚本都会请求这三条；缺 mock 会打 console.error 并进
+    // index.html 的脚本都会请求这些接口；缺 mock 会打 console.error 并进
     // unhandled，污染本脚本与首页无关的断言。
-    if (homeDashboard({
+    if (homeDesktop({
       pathname, method: req.method, url: new URL(req.url, 'http://127.0.0.1'),
       sendJson: (body) => sendJson(res, body),
     })) return;
     if (/^\/protoclaw\/agents\/[^/]+\/ui-surfaces$/.test(pathname)) {
       sendJson(res, { ok: true, agentId: 'rt-a', revision: 1, surfaces: [] });
+      return;
+    }
+    // 右栏布局落盘 / 侧栏工坊项目镜像 / 首访上报：已提交的其他功能在首屏会发这些
+    // 请求；本脚本不测它们，缺替身会进 unhandled 并打 console error。
+    if (pathname === '/api/feature-ui/layout' && req.method === 'PUT') {
+      req.resume();
+      sendJson(res, { ok: true, layout: {} });
+      return;
+    }
+    if (pathname === '/protoclaw/creative_workshop/projects') {
+      sendJson(res, { ok: true, projects: [] });
+      return;
+    }
+    if (pathname === '/protoclaw/startup-report') {
+      req.resume();
+      res.writeHead(204);
+      res.end();
       return;
     }
     if (pathname in JSON_ROUTES) {
@@ -253,16 +269,18 @@ function settleFrames(page, frames = 3) {
 }
 
 /**
- * 读取跟随状态与视口几何。`followLatestEnabled` 是 app-core 的 classic 顶层
- * let（全局词法绑定，页面内可读、不是 window 属性）。
+ * 读取跟随状态与视口几何。跟随开关（followLatestEnabled）自 app-core 转 ESM 后是
+ * 模块私有，页面内读不到；用户可观察的同一事实是跟随按钮的 active 态
+ * （chat-viewport.js 用开关直接 toggle 该类）与视口是否钉在底部。
  */
 function readState(page) {
   return page.evaluate(() => {
     const container = document.getElementById('chat-container');
     const button = document.getElementById('follow-latest-btn');
+    const buttonActive = button?.classList.contains('active') === true;
     return {
-      follow: followLatestEnabled,
-      buttonActive: button?.classList.contains('active') === true,
+      follow: buttonActive,
+      buttonActive,
       buttonText: (button?.textContent || '').trim(),
       distanceToBottom: container.scrollHeight - container.scrollTop - container.clientHeight,
       scrollTop: container.scrollTop,
@@ -326,8 +344,7 @@ async function waitForPinnedFollow(page) {
   await page.waitForFunction((tolerance) => {
     const container = document.getElementById('chat-container');
     const button = document.getElementById('follow-latest-btn');
-    return followLatestEnabled === true
-      && Boolean(button) && button.classList.contains('active')
+    return Boolean(button) && button.classList.contains('active')
       && container.scrollHeight - container.scrollTop - container.clientHeight <= tolerance;
   }, PINNED_TOLERANCE, { timeout: 15000 });
   await settleFrames(page);

@@ -104,7 +104,7 @@ node scripts/isolated-claw.mjs stop --data-dir C:/Users/<you>/AppData/Local/Temp
 
 实测输出 `{"result":"pass","patchBytes":225,"snapshotBytes":18340}`，退出码 0。
 
-**共性根因（后续批次可复用）**：13 个里 12 个的失败都不是产品缺陷，而是夹具没跟上三项演进——①`7f4c2e63` 删除 `markdown-bootstrap.js`，且 `markdown-utils` 求值期强依赖 vendor `marked`；②大批模块迁 ESM 后被夹具仍以 classic `<script src>` 装载（浏览器静默跳过或报 `Unexpected token 'export'`），同时 classic 顶层同名声明会抢占 `defineKey` 要用的窗口属性；③输入面与右侧栏的 import 图会拉起应用 bootstrap 的大半，宿主工厂必须补。另有两类：首页三接口 mock（已抽成共用夹具 `test/claw-home-dashboard-mocks.mjs`）与 `timestamps` 形状。
+**共性根因（后续批次可复用）**：13 个里 12 个的失败都不是产品缺陷，而是夹具没跟上三项演进——①`7f4c2e63` 删除 `markdown-bootstrap.js`，且 `markdown-utils` 求值期强依赖 vendor `marked`；②大批模块迁 ESM 后被夹具仍以 classic `<script src>` 装载（浏览器静默跳过或报 `Unexpected token 'export'`），同时 classic 顶层同名声明会抢占 `defineKey` 要用的窗口属性；③输入面与右侧栏的 import 图会拉起应用 bootstrap 的大半，宿主工厂必须补。另有两类：首页三接口 mock（已抽成共用夹具 `test/claw-home-desktop-mocks.mjs`）与 `timestamps` 形状。
 
 做法：
 
