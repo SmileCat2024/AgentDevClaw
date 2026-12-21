@@ -440,7 +440,8 @@ try {
   const moveText = await page.locator('.ph-move-window').innerText();
   assert.ok(moveText.includes('默认项目'), 'directory default is a target');
   assert.ok(moveText.includes('Alpha') && moveText.includes('Beta'), 'same-directory projects are targets');
-  assert.ok(moveText.includes('跨目录'), 'cross-directory unsupported copy is shown');
+  assert.ok(moveText.includes('已选 1 个对话'), 'selected count is shown in the header');
+  assert.ok(moveText.includes(fixture.cwd), 'header directory line states the same-directory scope');
   assert.ok(await page.locator('.ph-move-target-item.disabled input[type="radio"][value="0"]').isDisabled(),
     'current ownership (directory default) disabled');
   await page.locator('.ph-move-window input[type="radio"][value="' + (await page.locator('.ph-move-target-item input[type="radio"]').evaluateAll(

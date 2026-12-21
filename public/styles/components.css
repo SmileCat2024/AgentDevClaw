@@ -10704,39 +10704,80 @@ button.ph-wb-row-main:hover { background: transparent; }
   border-radius: 10px;
 }
 
-/* ── 移动对话弹窗 ── */
-.ph-move-window { max-width: 480px; }
+/* ── 移动对话弹窗 ──
+   配方对齐「编辑项目」弹窗（ph-pj-window / ph-ep-body）：头部 = 标题（带已选数）
+   + 目录行，正文 = 单列目标列表（单选钮 + 头像 + 名称），底部 = 右对齐按钮组。
+   列表只列同目录目标；项目再多也在列表内部滚动（高度夹取与 ph-ep-body 同口径，
+   带 data-scroll-fade），弹窗壳不随内容撑出视口。 */
+.ph-move-window { width: min(100%, 480px); }
+.ph-move-window .feature-detail-head-left { flex: 1; min-width: 0; }
+.ph-move-window .feature-detail-head-left > div { flex: 1; min-width: 0; }
 .ph-move-target-list {
+  max-height: min(440px, calc(100vh - 276px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
+  margin: 0 -8px;   /* 行自带 8px 内距：整体外扩 8px，让头像 / 单选钮与标题、底部按钮边缘对齐 */
+  scrollbar-width: thin;
 }
+.ph-move-target-list.is-empty { min-height: 168px; }
 .ph-move-target-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 11px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
+  gap: 12px;
+  padding: 8px;
+  border-radius: 10px;
   cursor: pointer;
-  transition: border-color 0.12s, background 0.12s;
+  transition: background 0.12s;
 }
 .ph-move-target-item:hover { background: var(--hover-bg); }
-.ph-move-target-item.selected {
-  border-color: rgba(88,166,255,0.55);
-  background: rgba(88,166,255,0.08);
+.ph-move-target-item.selected { background: color-mix(in srgb, var(--code-accent) 12%, transparent); }
+.ph-move-target-item.disabled { opacity: 0.5; cursor: not-allowed; }
+.ph-move-target-item.disabled:hover { background: transparent; }
+/* 单选钮：与 .ph-pm-radio 同一配方（圆环 + 选中中心点），保留原生 input 的可访问性 */
+.ph-move-target-item input[type="radio"] {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  border: 2px solid var(--text-secondary);
+  border-radius: 50%;
+  background: transparent;
+  cursor: inherit;
+  transition: border-color 0.15s, background 0.15s;
 }
-.ph-move-target-item.disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.ph-move-target-item input[type="radio"]:checked {
+  border-color: var(--code-accent);
+  background: radial-gradient(circle at center, var(--code-accent) 40%, transparent 42%);
 }
-.ph-move-target-item input[type="radio"] { flex-shrink: 0; cursor: pointer; }
-.ph-move-note {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-  margin-top: 10px;
+.ph-move-target-item input[type="radio"]:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
 }
+.ph-move-target-item .ph-project-dropdown-avatar svg { display: block; }
+.ph-move-target-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.ph-move-target-name {
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-move-actions { justify-content: flex-end; }
+.ph-move-error { color: #f87171; font-size: 13px; padding: 0 2px; }
+body[data-theme="light"] .ph-move-error { color: #c62f3a; }
 
 /* ── PH Welcome (no project state) ── */
 .ph-welcome {
@@ -13114,10 +13155,6 @@ body[data-theme="light"] .ph-ep-impact-row.is-remove svg { color: #c62f3a; }
 .settings-btn-danger:hover:not(:disabled) { background: rgba(220,60,60,0.2); border-color: rgba(220,60,60,0.5); }
 body[data-theme="light"] .settings-btn-danger { background: rgba(220,60,60,0.08); color: #c62f3a; border-color: rgba(220,60,60,0.35); }
 body[data-theme="light"] .settings-btn-danger:hover:not(:disabled) { background: rgba(220,60,60,0.14); border-color: rgba(220,60,60,0.55); }
-/* 对话整理弹窗的错误行（原借用 .ph-new-project-error） */
-.ph-move-error { color: #f87171; font-size: 13px; padding: 6px 2px 0; }
-body[data-theme="light"] .ph-move-error { color: #c62f3a; }
-
 /* ── PH 设置·通知页签：沿用模型配置的行与分隔方式，控制列统一右对齐；
    标题和子项共用文字起点，以字重/字号区分层级，避免阶梯式缩进。 ── */
 .ph-notify-root { display: flex; flex-direction: column; gap: 16px; padding: 16px 24px 8px; }

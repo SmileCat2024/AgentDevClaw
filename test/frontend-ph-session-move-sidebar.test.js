@@ -256,8 +256,10 @@ describe('归属解析的服务端权威兜底（sessionId 精确过滤消费）
       assert.equal(alerts.length, 0, '归属解析成功时不得报错');
       const overlay = overlayOf(doc);
       assert.ok(overlay, '归属解析成功后弹出移动弹窗');
-      // 会话已归属该目录（ownerKey 归一后相等）：默认目录目标置灰
-      assert.match(overlay.innerHTML, /ph-move-target-item disabled/, 'directory ownerKey 归一后与默认目标一致');
+      // 会话已归属该目录（ownerKey 归一后相等）：唯一目标就是当前归属 → 没有可移动目标，空态
+      assert.match(overlay.innerHTML, /ph-move-target-list is-empty/, 'directory ownerKey 归一后与默认目标一致，无其他目标');
+      assert.doesNotMatch(overlay.innerHTML, /ph-move-target-item/, '当前归属不渲染为可选项');
+      assert.doesNotMatch(overlay.innerHTML, /type="submit"/, '空态不提供可提交的移动按钮');
       assert.match(overlay.innerHTML, /D:\\proj-a/);
     });
   });

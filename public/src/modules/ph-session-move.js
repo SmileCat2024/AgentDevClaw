@@ -24,10 +24,15 @@
  *
  * ESM 化：P2 W2-8（2026-11-17）。原位转换，对话归属解析、竞态守卫与提示文案零变化。
  *
- * 依赖（ESM）: project-data（浏览目标 / 目录上下文 / 同目录项目）、
+ * 弹窗视觉：对齐「编辑项目」弹窗的配方（feature-detail-window + ph-pj-dirline 目录行 +
+ *   ph-ep 行列表 + 右对齐动作组）；列表区内部滚动（同 ph-ep-body 的尺寸夹取），
+ *   项目再多也不撑出视口。类名 ph-move-* 与 ph-ep-* 的共用件（ph-pj-dirline /
+ *   ph-project-dropdown-avatar / ph-ep-flag / ph-ep-empty）见 components.css。
+ *
+ * 依赖（ESM）: project-data（浏览目标 / 目录上下文 / 同目录项目 / 目录名）、
  *   ph-project-actions（phLoadProjectSessions）、ph-session-list（phSearchRetry）、
  *   session-ui（getWorkspaceSessions）、render-entry-state（渲染缓存失效）、
- *   agent-snapshot-loader-host（loadAgents，侧栏重投影）、
+ *   agent-snapshot-loader-host（loadAgents，侧栏重投影）、scroll-fade（列表边缘渐隐）、
  *   toast-notify（ClawToast）、i18n-environment-state、markdown-utils、p2-bootstrap-ph-session。
  * 仍 classic（window 晚绑定）: app-main / app-ui（getCurrentAgentRecord /
  *   renderCurrentMainView / renderAgentList）、app-core（isPhStyleWorkspaceAgent）、
@@ -44,6 +49,7 @@ import { getWorkspaceSessions } from './session-ui.js';
 import { setLastRenderedWorkspaceHtml } from './render-entry-state.js';
 import { phSessionUi } from './p2-bootstrap-ph-session.js';
 import {
+  getPathLeaf,
   getPhBrowsingTarget,
   getPhCurrentDirectoryContext,
   getPhProjectsInDirectory,
@@ -52,6 +58,18 @@ import {
 import { phLoadProjectSessions } from './ph-project-actions.js';
 import { phSearchRetry } from './ph-session-list.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
+import { attachScrollFade } from './scroll-fade.js';
+
+// 弹窗图标（SVG 线稿，与「新建 / 编辑项目」弹窗同一套 lucide 路径）
+const _phMoveSvg = (inner, size, strokeWidth) => '<svg width="' + size + '" height="' + size
+  + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (strokeWidth || 1.7)
+  + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
+const _PH_MOVE_FOLDER_PATH = '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>';
+const _PH_MOVE_ICON = {
+  close: _phMoveSvg('<path d="m18 6-12 12M6 6l12 12"/>', 16, 2),
+  folder: (size) => _phMoveSvg(_PH_MOVE_FOLDER_PATH, size || 14),
+  grid: _phMoveSvg('<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>', 16),
+};
 
 // 多选状态容器（session-list-render 的渲染期和解 import 同一对象读取；
 // 只变异现有字段、从不整体重赋值，故命名导出的对象身份恒定）
@@ -243,22 +261,21 @@ export const phOpenSessionMoveDialog = async (sessionIds) => {
 
   const directoryOwnerKey = 'directory:' + sourceDirectory.replace(/\\/g, '/').toLowerCase();
   const projects = getPhProjectsInDirectory(sourceDirectory);
+  const projectMark = (name) => escapeHtml((String(name || '').trim()[0] || '?').toUpperCase());
   const moveTargets = {
     items: [
       {
         target: { type: 'directory', openDirectory: sourceDirectory },
         key: 'directory',
-        name: isZh ? '默认项目' : 'Directory Chats (default)',
-        path: sourceDirectory,
+        name: isZh ? '默认项目' : 'Default Project',
+        mark: _PH_MOVE_ICON.grid,
         disabled: allSameOwner(directoryOwnerKey),
       },
       ...projects.map((entity) => ({
         target: { type: 'project', id: entity.id },
         key: entity.id,
         name: entity.name,
-        path: entity.directorySource === 'managed'
-          ? (isZh ? '托管目录' : 'Managed directory')
-          : entity.openDirectory,
+        mark: projectMark(entity.name),
         disabled: allSameOwner('project:' + entity.id),
       })),
     ],
@@ -275,49 +292,56 @@ export const phOpenSessionMoveDialog = async (sessionIds) => {
   const overlay = document.createElement('div');
   overlay.className = 'feature-detail-overlay';
   const firstEnabled = moveTargets.items.findIndex((item) => !item.disabled);
+  const hasTarget = firstEnabled !== -1;
   const targetRows = moveTargets.items.map((item, index) => [
     '<label class="ph-move-target-item' + (item.disabled ? ' disabled' : '') + (index === firstEnabled ? ' selected' : '') + '">',
     '<input type="radio" name="ph-move-target" value="' + index + '"' + (item.disabled ? ' disabled' : '') + (index === firstEnabled ? ' checked' : '') + '>',
-    '<div class="ph-project-dropdown-info">',
-    '<div class="ph-project-dropdown-name">' + escapeHtml(item.name) + '</div>',
-    '<div class="ph-project-dropdown-path">' + escapeHtml(item.path) + '</div>',
-    '</div>',
+    '<span class="ph-project-dropdown-avatar">' + item.mark + '</span>',
+    '<span class="ph-move-target-info">',
+    '<span class="ph-move-target-name" title="' + escapeHtml(item.name) + '">' + escapeHtml(item.name) + '</span>',
+    item.disabled ? '<span class="ph-ep-flag">' + (isZh ? '当前' : 'Current') + '</span>' : '',
+    '</span>',
     '</label>',
   ].join(''));
+  // 列表区只在「有可移动目标」时渲染；目标全部是当前归属时给空态，不给可提交的「移动」按钮。
+  const bodyHtml = hasTarget
+    ? '<div class="ph-move-target-list" data-scroll-fade>' + targetRows.join('') + '</div>'
+    : '<div class="ph-move-target-list is-empty"><div class="ph-ep-empty">'
+      + '<div class="ph-ep-empty-icon">' + _PH_MOVE_ICON.folder(28) + '</div>'
+      + '<div class="ph-ep-empty-title">' + (isZh ? '这个目录下没有其他可移入的项目' : 'No other project to move into in this directory') + '</div>'
+      + '</div></div>';
+  const countFlag = '<span class="ph-ep-flag">'
+    + (isZh ? '已选 ' + ids.length + ' 个对话' : ids.length + ' selected') + '</span>';
+  const dirLine = '<div class="feature-detail-subtitle ph-pj-dirline">' + _PH_MOVE_ICON.folder(14)
+    + '<span class="ph-pj-dir-name">' + escapeHtml(getPathLeaf(sourceDirectory) || sourceDirectory) + '</span>'
+    + '<span class="ph-pj-dir-path" title="' + escapeHtml(sourceDirectory) + '">' + escapeHtml(sourceDirectory) + '</span></div>';
+  const actionsHtml = hasTarget
+    ? '<button type="button" class="settings-btn settings-btn-secondary ph-move-cancel">' + (isZh ? '取消' : 'Cancel') + '</button>'
+      + '<button type="submit" class="settings-btn settings-btn-primary">' + (isZh ? '移动' : 'Move') + '</button>'
+    : '<button type="button" class="settings-btn settings-btn-secondary ph-move-cancel">' + (isZh ? '关闭' : 'Close') + '</button>';
   overlay.innerHTML = [
-    '<form class="feature-detail-window ph-move-window" role="dialog" aria-modal="true" novalidate>',
+    '<form class="feature-detail-window ph-move-window" role="dialog" aria-modal="true" aria-labelledby="ph-move-title" novalidate>',
     '<div class="feature-detail-head">',
-    '<div>',
-    '<div class="feature-detail-title">' + (isZh ? '移动对话' : 'Move Conversations') + '</div>',
-    '<div class="feature-detail-subtitle">' + (isZh
-      ? '已选 ' + ids.length + ' 个对话。移动后归属立即改变，打开中的对话不受影响，历史消息不变。'
-      : ids.length + ' conversation(s) selected. Ownership changes immediately; open conversations keep running, history is untouched.') + '</div>',
+    '<div class="feature-detail-head-left"><div>',
+    '<div class="feature-detail-title" id="ph-move-title">' + (isZh ? '移动对话' : 'Move Conversations') + countFlag + '</div>',
+    dirLine,
+    '</div></div>',
+    '<button type="button" class="feature-detail-close ph-move-cancel" aria-label="' + (isZh ? '关闭' : 'Close') + '">' + _PH_MOVE_ICON.close + '</button>',
     '</div>',
-    '<button type="button" class="feature-detail-close ph-move-cancel">&times;</button>',
-    '</div>',
-    '<div class="settings-section">',
-    '<div class="settings-field">',
-    '<label>' + (isZh ? '移动到（仅同目录目标）' : 'Move to (same directory only)') + '</label>',
-    '<div class="ph-move-target-list">' + targetRows.join('') + '</div>',
-    '</div>',
-    '<div class="ph-move-note">' + (isZh
-      ? '仅支持同目录内移动：默认项目 ↔ 项目；跨目录移动暂不支持。已打开的对话继续使用当前配置，新项目的配置在下次打开时生效。'
-      : 'Same-directory moves only: directory chats ↔ projects. Cross-directory moves are not supported. Open conversations keep their current config; the new project\'s config applies on next open.') + '</div>',
+    bodyHtml,
     '<div class="ph-move-error" hidden></div>',
-    '</div>',
-    '<div class="settings-actions">',
-    '<button type="button" class="settings-btn settings-btn-secondary ph-move-cancel">' + (isZh ? '取消' : 'Cancel') + '</button>',
-    '<button type="submit" class="settings-btn settings-btn-primary">' + (isZh ? '移动' : 'Move') + '</button>',
-    '</div>',
+    '<div class="settings-actions ph-move-actions">' + actionsHtml + '</div>',
     '</form>',
   ].join('');
   host.appendChild(overlay);
 
   const errorEl = overlay.querySelector('.ph-move-error');
   const submitBtn = overlay.querySelector('button[type="submit"]');
+  const detachFade = attachScrollFade(overlay.querySelector('.ph-move-target-list'));
   const previousFocus = document.activeElement;
 
   const close = () => {
+    detachFade();
     overlay.remove();
     document.removeEventListener('keydown', onKeydown);
     if (previousFocus && previousFocus.isConnected) previousFocus.focus();
