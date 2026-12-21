@@ -108,7 +108,7 @@ body[data-theme="light"] .sidebar-resizer.dragging::after {
   position: relative;
 }
 
-.sidebar-title { font-weight: 700; font-size: 17px; }
+.sidebar-title { font-weight: 900; font-size: 17px; }
 
 /* ── Brand version chip + hover card（标题右侧版本标签 / 悬停名片）── */
 
@@ -120,16 +120,19 @@ body[data-theme="light"] .sidebar-resizer.dragging::after {
   cursor: pointer;
 }
 
+/* 回到 accent 色系（薰衣草紫底）：常态文字与勾边都用 --text-primary
+   （深色主题为白字白边）；勾边 1px 半透明，在淡紫底上不抢眼，字重 600 */
 .brand-version-chip {
   flex-shrink: 0;
-  padding: 2px 9px;
+  padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.02em;
   line-height: 1.5;
-  color: var(--accent-text);
+  color: var(--text-primary);
   background: var(--accent-bg);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 50%, transparent);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   transition: filter 0.15s ease;
@@ -139,14 +142,17 @@ body[data-theme="light"] .sidebar-resizer.dragging::after {
   filter: brightness(1.2);
 }
 
-/* 名片由点击 brand-area 切换（app-info.js 加减 .open；原悬停展开误触率高）；
-   left/right 收在 sidebar 内，避免被 .sidebar 的 overflow:hidden 裁剪 */
+/* 名片由点击 brand-area 切换（app-info.js 加减 .open；原悬停展开误触率高）。
+   名片是独立浮层：挂到 body 下用 fixed 定位（app-info.js 打开时按 brand-area /
+   sidebar-header 的视口坐标写 left/top），宽度由自身决定；留在 sidebar 里会被
+   backdrop-filter 建包含块、被 overflow:hidden 裁边，宽度被左栏牵着走 */
 .brand-card {
-  position: absolute;
-  top: calc(100% - 1px);
-  left: 12px;
-  right: 12px;
-  z-index: 40;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1100;
+  width: 320px;
+  max-width: calc(100vw - 24px);
   padding: 15px 16px;
   border-radius: var(--menu-radius);
   background: var(--menu-bg);
@@ -6483,11 +6489,11 @@ body[data-theme="light"] .project-docset-detail-empty {
   }
 }
 
-/* 行内代码强调色：取自《正文标注视觉方案》的薰衣草紫（深色 #a6a8e7，
-   即该方案的主 accent；亮色取同方案的中调紫 #69648d，保住白底对比度）。
-   与全局 --accent-text 解耦——那套靛紫服务选中态/设置页等 40 处 UI，不随此调整。 */
+/* 行内代码强调色：默认色走 base.css 的 --inline-code-accent（系统默认
+   #c2dcff，深浅共用），用户可在通用设置「外观」自定义（写 html 根内联变量）。
+   与全局 --accent-text 解耦——那套靛紫服务选中态/设置页等 UI，不随此调整。 */
 :is(.markdown-body, .general-setting-description) code.inline-code-accent {
-  color: var(--inline-code-accent, #a6a8e7) !important;
+  color: var(--inline-code-accent) !important;
   background: transparent !important;
   padding: 0 !important;
   border-radius: 0 !important;
@@ -6495,10 +6501,6 @@ body[data-theme="light"] .project-docset-detail-empty {
   font-family: inherit !important;
   font-weight: 600 !important;
   line-height: inherit !important;
-}
-
-body[data-theme="light"] :is(.markdown-body, .general-setting-description) code.inline-code-accent {
-  color: var(--inline-code-accent, #69648d) !important;
 }
 
 .markdown-body pre code {

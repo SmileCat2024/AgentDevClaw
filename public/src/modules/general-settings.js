@@ -12,24 +12,31 @@ const TABS = [
   { id: 'proxy', zh: '网络代理', en: 'Network proxy' },
 ];
 const APPEARANCE_KEY = 'agentdev-appearance';
+// 系统默认配色：与 base.css :root 的四项同名默认 token 保持一致。
+const DEFAULT_COLORS = {
+  inlineCodeColor: '#c2dcff',
+  linkColor: '#8fbfff',
+  linkHoverColor: '#1a85ff',
+  annotationColor: '#ffd761',
+};
 const COLOR_SETTINGS = {
   inlineCodeColor: {
-    property: '--inline-code-accent', defaultColor: () => getCurrentTheme() === 'light' ? '#69648d' : '#a6a8e7',
+    property: '--inline-code-accent', defaultColor: () => DEFAULT_COLORS.inlineCodeColor,
     zh: '代码强调色', en: 'Code accent color',
     description: (isZh) => isZh
       ? '用于反引号包裹的文字，如 <code class="inline-code-accent">`npm test`</code>。'
       : 'For text enclosed in backticks, such as <code class="inline-code-accent">`npm test`</code>.',
   },
   linkColor: {
-    property: '--chat-link-color', defaultColor: (style) => style.getPropertyValue('--text-primary').trim(),
+    property: '--chat-link-color', defaultColor: () => DEFAULT_COLORS.linkColor,
     zh: '链接颜色', en: 'Link color',
   },
   linkHoverColor: {
-    property: '--chat-link-hover-color', defaultColor: (style) => style.getPropertyValue('--code-accent').trim(),
+    property: '--chat-link-hover-color', defaultColor: () => DEFAULT_COLORS.linkHoverColor,
     zh: '链接悬停颜色', en: 'Link hover color',
   },
   annotationColor: {
-    property: '--annotation-underline-color', defaultColor: (style) => style.getPropertyValue('--warning-color').trim(),
+    property: '--annotation-underline-color', defaultColor: () => DEFAULT_COLORS.annotationColor,
     zh: '标注线颜色', en: 'Annotation line color',
   },
 };

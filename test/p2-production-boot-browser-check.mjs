@@ -1053,7 +1053,7 @@ async function checkAppearance(page) {
   await panel.locator('input[name="inlineCodeColor"]').fill('#123456');
   assert.equal(await codeColor(), 'rgb(18, 52, 86)');
   await panel.locator('[data-key="inlineCodeColor"]').click();
-  assert.equal(await codeColor(), 'rgb(166, 168, 231)');
+  assert.equal(await codeColor(), 'rgb(194, 220, 255)');
   await panel.locator('label[for="general-font-px"]').click();
   assert.ok(await px.evaluate(el => el === document.activeElement));
   await px.press('ArrowDown');
@@ -1074,8 +1074,8 @@ async function checkAppearance(page) {
   await px.fill('15');
   await px.press('Enter');
   assert.equal(await px.inputValue(), '15');
-  assert.equal(await normal.inputValue(), '#ededed');
-  assert.equal(await hover.inputValue(), '#58a6ff');
+  assert.equal(await normal.inputValue(), '#8fbfff');
+  assert.equal(await hover.inputValue(), '#1a85ff');
   await normal.fill('#abcdef');
   await hover.fill('#fedcba');
   await page.reload();
@@ -1094,16 +1094,16 @@ async function checkAppearance(page) {
   assert.deepEqual(await colors(), ['rgb(254, 220, 186)', 'rgb(254, 220, 186)']);
   await page.evaluate(() => window.ClawFW.actions.invoke('generalSettings.open', null, null, 'appearance'));
   await panel.locator('[data-key="linkColor"]').click();
-  assert.equal(await normal.inputValue(), '#ededed');
+  assert.equal(await normal.inputValue(), '#8fbfff');
   assert.equal(await hover.inputValue(), '#fedcba');
   await theme.click();
   await page.locator('.claw-select-panel.visible .claw-select-item').last().click();
-  assert.equal(await normal.inputValue(), '#121212');
+  assert.equal(await normal.inputValue(), '#8fbfff');
   assert.equal(await hover.inputValue(), '#fedcba');
   await panel.locator('[data-key="linkHoverColor"]').click();
-  assert.equal(await hover.inputValue(), '#0969da');
+  assert.equal(await hover.inputValue(), '#1a85ff');
   assert.equal(await px.inputValue(), '15');
-  assert.equal(await codeColor(), 'rgb(105, 100, 141)');
+  assert.equal(await codeColor(), 'rgb(194, 220, 255)');
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('agentdev-appearance')).chatFontPx), 15);
   assert.equal(await link.evaluate(el => {
     const zoom = Number(getComputedStyle(el.closest('.message-content')).zoom);
@@ -1111,9 +1111,9 @@ async function checkAppearance(page) {
   }), 15);
   await page.evaluate(() => window.ClawFW.actions.invoke('generalSettings.close'));
   await page.mouse.move(0, 0);
-  assert.deepEqual(await colors(), ['rgb(18, 18, 18)', 'rgb(18, 18, 18)']);
+  assert.deepEqual(await colors(), ['rgb(143, 191, 255)', 'rgb(143, 191, 255)']);
   await link.hover();
-  assert.deepEqual(await colors(), ['rgb(9, 105, 218)', 'rgb(9, 105, 218)']);
+  assert.deepEqual(await colors(), ['rgb(26, 133, 255)', 'rgb(26, 133, 255)']);
 
   for (const [stored, expected] of [[{ chatFontScale: -1 }, '14'], [{ chatFontSize: 16 }, '18'], [{ chatFontPx: 99 }, '20']]) {
     await page.evaluate(value => {

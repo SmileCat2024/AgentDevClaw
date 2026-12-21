@@ -971,14 +971,14 @@ body[data-theme="light"] .md-frontmatter {
   -moz-osx-font-smoothing: grayscale;
 }
 .message-row .markdown-body a[href] {
-  color: var(--chat-link-color, var(--text-primary));
+  color: var(--chat-link-color, #8fbfff);
   text-decoration: underline dotted color-mix(in srgb, currentColor 65%, transparent);
   text-decoration-thickness: 1px;
   text-decoration-skip-ink: none;
   text-underline-offset: 0.2em;
 }
 .message-row .markdown-body a[href]:is(:hover, :focus-visible) {
-  color: var(--chat-link-hover-color, var(--code-accent));
+  color: var(--chat-link-hover-color, #1a85ff);
   text-decoration-color: currentColor;
 }
 .message-row .markdown-body a[href] code.inline-code-accent {

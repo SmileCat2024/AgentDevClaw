@@ -69,6 +69,13 @@
   --ambient-glow-3: rgba(60, 180, 200, 0.05);
   --ambient-base: radial-gradient(ellipse 90% 75% at 55% 42%, #0b0e15 0%, #060709 55%, #050505 100%);
   --ambient-vignette: radial-gradient(ellipse 120% 105% at 50% 46%, transparent 55%, rgba(0, 0, 0, 0.32) 100%);
+  /* 聊天外观默认色（通用设置「外观」四项颜色的系统默认，深浅共用）。
+     用户自定义时 general-settings.js 在 html 根写内联变量覆盖；重置后回落
+     到这里。general-settings.js 的 DEFAULT_COLORS 与这组值保持一致。 */
+  --inline-code-accent: #c2dcff;
+  --chat-link-color: #8fbfff;
+  --chat-link-hover-color: #1a85ff;
+  --annotation-underline-color: #ffd761;
 }
 
 body[data-theme="light"] {
