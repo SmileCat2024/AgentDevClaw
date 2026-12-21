@@ -5,6 +5,7 @@
 //! ```
 //! 旧 ZIP 安装器自带旧解码器，无需在新安装器里保留 ZIP 读取路径。
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -75,6 +76,9 @@ pub struct Payload {
 pub struct Content {
     pub entries: u64,
     pub bytes: u64,
+    /// payload 在 `app/prebuilt-agents/official/` 下携带的顶层条目名。
+    /// 安装器据此清理旧版残留的工作空间目录（覆盖解压不会移除缺席文件）。
+    pub official_workspace_entries: HashSet<String>,
 }
 
 impl Payload {
@@ -116,7 +120,7 @@ impl Payload {
         decoder.window_log_max(23)?;
         let mut archive = tar::Archive::new(decoder);
         archive.set_preserve_mtime(false);
-        let mut content = Content { entries: 0, bytes: 0 };
+        let mut content = Content { entries: 0, bytes: 0, official_workspace_entries: HashSet::new() };
         let mut desktop = false;
         let mut server = false;
         for entry in archive.entries()? {
@@ -133,6 +137,9 @@ impl Payload {
             let is_desktop = relative == Path::new("agentdev-claw-desktop.exe") && kind.is_file();
             if !is_desktop && !relative.starts_with("app") {
                 return Err(invalid("安装数据条目不在 app/ 或桌面主程序路径内"));
+            }
+            if let Some(name) = official_workspace_entry(&relative) {
+                content.official_workspace_entries.insert(name.to_owned());
             }
             desktop |= is_desktop;
             server |= relative == Path::new("app/server.js") && kind.is_file();
@@ -161,6 +168,17 @@ impl Payload {
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// 从 `app/prebuilt-agents/official/<name>/...` 取出工作空间目录名。
+fn official_workspace_entry(relative: &Path) -> Option<&str> {
+    let rest = relative
+        .strip_prefix("app/prebuilt-agents/official")
+        .ok()?;
+    match rest.components().next()? {
+        Component::Normal(name) => name.to_str(),
+        _ => None,
+    }
 }
 
 fn validate_path(path: &Path) -> io::Result<PathBuf> {
@@ -249,6 +267,34 @@ mod tests {
         drop(payload);
         std::fs::remove_file(p).unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn collects_official_workspace_names_from_payload_paths() {
+        let root = test_dir().join("official-entries");
+        let p = test_dir().join("official-sfx.exe");
+        let files = [
+            ("agentdev-claw-desktop.exe", b"MZ-sample".as_slice()),
+            ("app/server.js", b"export {};".as_slice()),
+            ("app/prebuilt-agents/official/memo/metadata.json", b"{}".as_slice()),
+            ("app/prebuilt-agents/official/programming-helper/metadata.json", b"{}".as_slice()),
+            ("app/prebuilt-agents/other/ignored/metadata.json", b"{}".as_slice()),
+            ("app/public/index.html", b"<html></html>".as_slice()),
+        ];
+        let compressed = fixture(&files);
+        sfx(&p, &compressed, compressed.len() as u64);
+        let mut payload = Payload::open(&p).unwrap();
+        let content = payload.inspect().unwrap();
+        let mut names: Vec<&str> = content
+            .official_workspace_entries
+            .iter()
+            .map(String::as_str)
+            .collect();
+        names.sort();
+        drop(payload);
+        std::fs::remove_file(p).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(names, ["memo", "programming-helper"]);
     }
 
     /// 本地大包验收：用实际安装器解包路径，不写注册表或快捷方式。

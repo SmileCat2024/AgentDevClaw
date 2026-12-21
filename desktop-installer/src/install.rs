@@ -7,7 +7,9 @@
 //! <安装目录>\uninstall.exe               ← 集成阶段自拷
 //! ```
 //! 覆盖升级语义对齐原 NSIS 钩子：解压前清 `app\guide`（纯分发资产，
-//! 旧版残留会被指南目录树实时扫描成新旧混合侧栏）。
+//! 旧版残留会被指南目录树实时扫描成新旧混合侧栏），并按新 payload 的
+//! 工作空间清单清理旧版残留的官方预制工作空间目录（覆盖解压不移除缺席文件，
+//! 否则已下线的工作空间会被服务重新发现而复活在侧栏）。
 
 use crate::integrate;
 use crate::payload;
@@ -94,7 +96,8 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
 
     // 2. 校验完整帧与布局；损坏安装包不应先删除旧版资产。
     let mut payload = payload::Payload::open_self().map_err(|e| e.to_string())?;
-    let total_bytes = payload.inspect().map_err(|e| format!("安装数据损坏：{e}"))?.bytes;
+    let content = payload.inspect().map_err(|e| format!("安装数据损坏：{e}"))?;
+    let total_bytes = content.bytes;
 
     // 3. 覆盖升级清理（NSIS PREINSTALL 语义）
     let guide_dir = install_dir.join("app").join("guide");
@@ -105,6 +108,7 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
     // 覆盖解压不会移除新版 payload 中缺席的文件。旧预制 Agent 会被服务重新扫描，
     // 旧前端脚本也仍能通过静态路由访问；仅清安装目录内的分发文件，不碰用户数据根。
     remove_retired_work_group(&install_dir.join("app"))?;
+    prune_stale_official_workspaces(&install_dir.join("app"), &content.official_workspace_entries)?;
 
     // 4. 流式解压，进度按已落盘的内容字节计算。
     payload.extract(&install_dir, |path, done_bytes| {
@@ -139,6 +143,66 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
     Ok(())
 }
 
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// 清理旧版安装中仍留在 `app/prebuilt-agents/official/` 的目录：新版 payload
+/// 没有携带的条目（已下线工作空间）在覆盖解压后依然存在，会被服务扫描发现。
+/// payload 未携带任何官方工作空间条目时不做清理，避免坏包清空现有安装。
+fn prune_stale_official_workspaces(
+    app: &Path,
+    present: &std::collections::HashSet<String>,
+) -> Result<(), String> {
+    if present.is_empty() {
+        return Ok(());
+    }
+    let official = app.join("prebuilt-agents").join("official");
+    let meta = match std::fs::symlink_metadata(&official) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("检查旧工作空间目录失败 {official:?}：{error}")),
+    };
+    if is_link(&meta) {
+        return Err(format!("无法安全清理旧工作空间目录：{official:?} 是链接或重解析点"));
+    }
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(&official)
+        .map_err(|e| format!("读取旧工作空间目录失败 {official:?}：{e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取旧工作空间条目失败：{e}"))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if present.contains(name.as_ref()) {
+            continue;
+        }
+        let dest = entry.path();
+        let meta = std::fs::symlink_metadata(&dest)
+            .map_err(|e| format!("检查旧工作空间条目失败 {dest:?}：{e}"))?;
+        if is_link(&meta) {
+            return Err(format!("无法安全清理旧工作空间条目：{dest:?} 是链接或重解析点"));
+        }
+        let result = if meta.is_dir() {
+            std::fs::remove_dir_all(&dest)
+        } else {
+            std::fs::remove_file(&dest)
+        };
+        result.map_err(|e| format!("清理旧工作空间条目失败 {dest:?}：{e}"))?;
+    }
+    Ok(())
+}
+
 // 只删除旧版随包安装的目录与静态资源。逐级检查重解析点，避免覆盖升级沿
 // junction 或符号链接走到安装目录之外。
 fn remove_retired_work_group(app: &Path) -> Result<(), String> {
@@ -162,19 +226,6 @@ fn remove_retired_work_group(app: &Path) -> Result<(), String> {
         "public/src/modules/wg-threads-panel.js",
         "public/src/modules/wg-voice-input.js",
     ];
-
-    fn is_link(meta: &std::fs::Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        }
-        #[cfg(not(windows))]
-        {
-            meta.file_type().is_symlink()
-        }
-    }
 
     'assets: for (relative, is_dir) in DIRS.iter().map(|p| (p, true)).chain(FILES.iter().map(|p| (p, false))) {
         let mut dest = app.to_path_buf();
@@ -265,6 +316,41 @@ mod tests {
         second.unwrap();
         assert!(!retired_exists);
         assert!(kept_intact);
+    }
+
+    #[test]
+    fn prunes_retired_official_workspace_but_keeps_payload_ones() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::current_exe().unwrap().parent().unwrap()
+            .join(format!("claw-prune-test-{}-{nonce}", std::process::id()));
+        let app = root.join("app");
+        let retired = app.join("prebuilt-agents/official/dispatch-console/metadata.json");
+        let kept = [
+            app.join("prebuilt-agents/official/programming-helper/metadata.json"),
+            app.join("server.js"),
+        ];
+        for file in std::iter::once(&retired).chain(&kept) {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "fixture").unwrap();
+        }
+        let present: std::collections::HashSet<String> =
+            ["programming-helper".to_string()].into_iter().collect();
+        prune_stale_official_workspaces(&app, &present).unwrap();
+        let retired_exists = retired.exists();
+        let kept_intact = kept.iter().all(|file| std::fs::read(file).ok().as_deref() == Some(b"fixture"));
+        // 空清单不做清理（坏包保护）。
+        std::fs::create_dir_all(retired.parent().unwrap()).unwrap();
+        std::fs::write(&retired, "fixture").unwrap();
+        let empty = std::collections::HashSet::new();
+        prune_stale_official_workspaces(&app, &empty).unwrap();
+        let preserved_on_empty = retired.exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(!retired_exists);
+        assert!(kept_intact);
+        assert!(preserved_on_empty);
     }
 
     /// 锁定 UI invoke 的序列化契约：嵌套结构体字段按 serde 定义严格解析，
