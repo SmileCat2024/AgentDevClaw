@@ -115,6 +115,46 @@ test('template-map loads are explicit-runtime scoped, retain the prior map on em
   } finally { h.cleanup(); }
 });
 
+test('concurrent template-map requests share one fetch, and a map from a retired runtime is discarded', async () => {
+  const requests = [];
+  const pending = [];
+  let currentRuntime = 'runtime-a';
+  let map = null;
+  const h = await loadLoader({
+    currentRuntimeAgentId: () => currentRuntime,
+    fetch: (url) => {
+      requests.push(url);
+      const gate = deferred();
+      pending.push(gate);
+      return gate.promise;
+    },
+    setFeatureTemplateMap(value) { map = value; },
+  });
+  try {
+    const first = h.loader.loadFeatureTemplateMap();
+    const second = h.loader.loadFeatureTemplateMap();
+    assert.equal(requests.length, 1, 'concurrent loads for the same runtime share one request');
+    pending[0].resolve({ ok: true, json: async () => ({ read: '/read.js' }) });
+    assert.deepEqual(await Promise.all([first, second]), [true, true]);
+    assert.deepEqual(map, { read: '/read.js' });
+
+    // 请求在飞期间 runtime 切换：旧 runtime 的响应不得覆盖新 runtime 的映射
+    currentRuntime = 'runtime-b';
+    const stale = h.loader.loadFeatureTemplateMap();
+    currentRuntime = 'runtime-c';
+    pending[1].resolve({ ok: true, json: async () => ({ write: '/write.js' }) });
+    assert.equal(await stale, false);
+    assert.deepEqual(map, { read: '/read.js' });
+
+    // 新 runtime 的请求正常落地（旧请求的在途记录已释放）
+    const fresh = h.loader.loadFeatureTemplateMap();
+    assert.equal(requests.length, 3);
+    pending[2].resolve({ ok: true, json: async () => ({ write: '/write.js' }) });
+    assert.equal(await fresh, true);
+    assert.deepEqual(map, { write: '/write.js' });
+  } finally { h.cleanup(); }
+});
+
 test('agent detail uses the real SessionView commit to reject metadata from a prior visit', async () => {
   const gate = deferred();
   const requests = [];

@@ -177,37 +177,38 @@ describe('template-engine: background warmup', () => {
   it('does not rebuild a conversation without tool messages', async () => {
     await withEngineCase(async (c) => {
       const { engine, renders, renderEntry, storage } = createWarmupHarness(c, await loadTemplateEngine(c));
+      setFeatureTemplateMap(c, { fresh: WORKING_TEMPLATE_URL });
       storage.setCurrentMessages([{ role: 'user', content: 'hello' }]);
-      engine.warmTemplatesInBackground(['json'], 'runtime-a');
+      storage.setToolRenderConfigs({ probe: { render: { call: 'fresh', result: 'fresh' } } });
+      engine.warmTemplatesInBackground(['fresh'], 'runtime-a');
       await settle();
       assert.deepEqual(renders, []);
       assert.equal(renderEntry._lastRenderedChatSig, 'rendered');
+      // 模板确实装载进缓存，未重建是因为没有工具内容可修复
+      assert.equal(engine.getToolRenderTemplate('probe').result, workingTemplate.default.result);
     });
   });
 
   it('rebuilds history once when a new template replaces the JSON fallback', async () => {
     await withEngineCase(async (c) => {
       const { engine, renders, renderEntry, storage } = createWarmupHarness(c, await loadTemplateEngine(c));
-      // 先让 cached 模板真实进缓存（此时消息为空，不触发重建）
-      setFeatureTemplateMap(c, { cached: WORKING_TEMPLATE_URL });
-      storage.setCurrentMessages([]);
-      engine.warmTemplatesInBackground(['cached'], 'runtime-a');
+      setFeatureTemplateMap(c, { fresh: WORKING_TEMPLATE_URL });
+      storage.setToolRenderConfigs({ probe: { render: { call: 'fresh', result: 'fresh' } } });
+      // 预热前模板未缓存：渲染回退内置 JSON
+      assert.notEqual(engine.getToolRenderTemplate('probe').result, workingTemplate.default.result);
+      engine.warmTemplatesInBackground(['fresh'], 'runtime-a');
       await settle();
-      assert.deepEqual(renders, []);
-
-      // 有工具消息时 warm 一个仍未缓存的 json → 真实模板可用 → 重建一次
-      storage.setCurrentMessages([{ role: 'tool', content: 'result' }]);
-      engine.warmTemplatesInBackground(['cached', 'json'], 'runtime-a');
-      await settle();
+      assert.equal(engine.getToolRenderTemplate('probe').result, workingTemplate.default.result);
+      // 有工具消息 + 真实模板进缓存 → 清签名并重建一次
       assert.deepEqual(renders, ['render']);
       assert.equal(renderEntry._lastRenderedChatSig, '');
     });
   });
 
-  it('does not rebuild after a missing template falls back to JSON', async () => {
+  it('does not rebuild after a missing template fails to import', async () => {
     await withEngineCase(async (c) => {
       const { engine, renders, renderEntry } = createWarmupHarness(c, await loadTemplateEngine(c));
-      // 模板模块 import 抛错 → loadTemplate 的 catch 分支回退内置 JSON 且不写缓存
+      // 模板模块 import 抛错：不写缓存、不推进模板代次，因此不触发重建（留给轮询重试）
       setFeatureTemplateMap(c, { missing: BROKEN_TEMPLATE_URL });
       engine.warmTemplatesInBackground(['missing'], 'runtime-a');
       await settle();
@@ -220,13 +221,64 @@ describe('template-engine: background warmup', () => {
   it('discards a warmup after switching runtimes', async () => {
     await withEngineCase(async (c) => {
       const { engine, renders, renderEntry } = createWarmupHarness(c, await loadTemplateEngine(c));
-      engine.warmTemplatesInBackground(['json'], 'runtime-a');
+      setFeatureTemplateMap(c, { fresh: WORKING_TEMPLATE_URL });
+      engine.warmTemplatesInBackground(['fresh'], 'runtime-a');
       // 预热在飞期间切换 runtime：回调必须按代次与 runtime 双重判定丢弃
       c.read("currentRuntimeAgentId = 'runtime-b'");
       await settle();
       assert.deepEqual(renders, []);
       assert.equal(renderEntry._lastRenderedChatSig, 'rendered');
     });
+  });
+
+  it('bumps the template epoch when a real template is cached and when the cache is cleared', async () => {
+    await withEngineCase(async (c) => {
+      const { engine } = await loadTemplateEngine(c);
+      c.read("currentRuntimeAgentId = 'runtime-a'");
+      const before = engine.getTemplateEpoch();
+      // 内置模板恒可用，不进缓存、不推进代次
+      engine.warmTemplatesInBackground(['json'], 'runtime-a');
+      await settle();
+      assert.equal(engine.getTemplateEpoch(), before);
+      setFeatureTemplateMap(c, { fresh: WORKING_TEMPLATE_URL });
+      engine.warmTemplatesInBackground(['fresh'], 'runtime-a');
+      await settle();
+      const afterLoad = engine.getTemplateEpoch();
+      assert.equal(afterLoad, before + 1);
+      engine.clearFeatureTemplateCache();
+      assert.equal(engine.getTemplateEpoch(), afterLoad + 1);
+      assert.equal(engine.isTemplateAvailable('fresh'), false);
+    });
+  });
+});
+
+describe('template-engine: pending template loads', () => {
+  it('reports retryable work for an unloaded map or a failed import, and ignores templates absent from a loaded map', async () => {
+    await withEngineCase(async (c) => {
+      const { engine, storage } = await loadTemplateEngine(c);
+      assert.equal(engine.hasPendingTemplateLoads(), false, 'no focused runtime → nothing to retry');
+      c.read("currentRuntimeAgentId = 'runtime-a'");
+      assert.equal(engine.hasPendingTemplateLoads(), true, 'template map not loaded yet');
+      setFeatureTemplateMap(c, { broken: BROKEN_TEMPLATE_URL, ok: WORKING_TEMPLATE_URL });
+      storage.setToolRenderConfigs({
+        a: { render: { call: 'broken', result: 'broken' } },
+        b: { render: { call: 'ok', result: 'ok' } },
+        c: { render: { call: 'json', result: 'json' } },
+      });
+      engine.warmTemplatesInBackground(['broken', 'ok', 'json'], 'runtime-a');
+      await settle();
+      // ok 已缓存、json 是内置模板；broken 的 URL 在映射里但装载失败 → 可重试
+      assert.equal(engine.hasPendingTemplateLoads(), true);
+      // 工具配置不再需要 broken：已缓存与内置模板都已就绪 → 无可重试项
+      storage.setToolRenderConfigs({
+        b: { render: { call: 'ok', result: 'ok' } },
+        c: { render: { call: 'json', result: 'json' } },
+      });
+      assert.equal(engine.hasPendingTemplateLoads(), false);
+      // 映射已就绪却没有该条目属于装配缺陷：重拉映射不会改变，不进入轮询重试
+      storage.setToolRenderConfigs({ d: { render: { call: 'unknown', result: 'unknown' } } });
+      assert.equal(engine.hasPendingTemplateLoads(), false);
+    }, { allowedWarnings: [TEMPLATE_IMPORT_FAILED_WARN] });
   });
 });
 

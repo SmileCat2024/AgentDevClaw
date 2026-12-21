@@ -60,7 +60,7 @@ import { openPanelRequest } from './debug-panel-host.js';
 import {
   parseToolResult, renderJsonHighlight, applyTemplate,
   getToolDisplayName, getToolRenderTemplate, clearTruncatedHighlightData,
-  getTruncatedHighlightDataEntries, restoreTruncatedHighlightDataEntries,
+  getTruncatedHighlightDataEntries, restoreTruncatedHighlightDataEntries, getTemplateEpoch,
 } from './template-engine.js';
 import { canRollbackMessage, updateRollbackActionVisibility } from './input-actions.js';
 import { applyConversationProcessState } from './chat-process-visibility.js';
@@ -907,8 +907,9 @@ const _optimisticEchoRows = new WeakSet();
 // ── 全量渲染 HTML 复用 ──────────────────────────────────────────
 // 切换会话整段重建 DOM，同一会话来回切换时消息签名不变，marked /
 // highlight.js 的整段构建（744 条实测 0.3~0.6s）没有变化却每次重做。
-// 按会话上下文缓存构建结果与截断高亮数据（id 已固化在字符串里），签名与
-// 渲染环境（语言、子代理列表）任一变即重建；容量与视图缓存同量级。
+// 按会话上下文缓存构建结果与截断高亮数据（id 已固化在字符串里），渲染签名
+// （含模板代次、工具配置）与渲染环境（语言、子代理列表）任一变即重建；
+// 模板后到会改变模板代次 → 签名不同 → 缓存条目天然失效。容量与视图缓存同量级。
 const _renderHtmlCache = new Map();
 const MAX_CACHED_RENDER_HTML = 4;
 
@@ -1970,6 +1971,9 @@ function buildChatRenderSignature(messages) {
   const configKeys = Object.keys(toolRenderConfigs || {}).sort();
   const parts = [
     'messages=' + messages.length,
+    // 模板代次进入签名：真实模板晚于首屏到达时旧渲染（JSON 回退）的签名与
+    // 全量 HTML 缓存条目同时失效，重建由数据驱动而非依赖预热回调手动清签名。
+    'templates=' + getTemplateEpoch(),
     'toolConfigs=' + hashChatSignaturePart(configKeys.map(function(key) {
       return key + ':' + stableSerializeForChatSignature(toolRenderConfigs[key]);
     }).join('|')),

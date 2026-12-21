@@ -3,23 +3,38 @@
 export function createAgentLoader(host) {
   const loadedAgentDetailIds = host.loadedAgentDetailIds;
   const agentDetailPayloadCache = new Map();
+  // 同 runtime 的并发映射请求共用一次 fetch（loadAgentData / 预热 / 轮询会撞车）。
+  // 请求结束后立即释放，下一次调用重新取最新映射。
+  let templateMapRequest = null;
 
   async function loadFeatureTemplateMap() {
     const runtimeId = host.currentRuntimeAgentId();
     if (!runtimeId) return false;
-    try {
-      const response = await host.fetch(`/api/templates/feature?agentId=${encodeURIComponent(runtimeId)}`);
-      if (!response.ok) return false;
-      const data = await response.json().catch(() => ({}));
-      if (Object.keys(data).length > 0) {
-        host.setFeatureTemplateMap(data);
-        return true;
-      }
-      return false;
-    } catch (error) {
-      host.warn('[Viewer] Failed to load feature templates:', error);
-      return false;
+    if (templateMapRequest && templateMapRequest.runtimeId === runtimeId) {
+      return templateMapRequest.promise;
     }
+    const request = { runtimeId, promise: null };
+    request.promise = (async () => {
+      try {
+        const response = await host.fetch(`/api/templates/feature?agentId=${encodeURIComponent(runtimeId)}`);
+        if (!response.ok) return false;
+        const data = await response.json().catch(() => ({}));
+        // 请求在飞期间切走了 runtime：旧 runtime 的映射不得覆盖新 runtime。
+        if (host.currentRuntimeAgentId() !== runtimeId) return false;
+        if (Object.keys(data).length > 0) {
+          host.setFeatureTemplateMap(data);
+          return true;
+        }
+        return false;
+      } catch (error) {
+        host.warn('[Viewer] Failed to load feature templates:', error);
+        return false;
+      } finally {
+        if (templateMapRequest === request) templateMapRequest = null;
+      }
+    })();
+    templateMapRequest = request;
+    return request.promise;
   }
 
   function getAgentDetailPayload(agentId) {
@@ -100,8 +115,9 @@ export function createAgentLoader(host) {
     }
   }
 
+  // 映射刷新后的重试入口（poll-cycle 在模板链路有待处理项时调用）：重新取映射，
+  // 成功即对当前工具配置再做一次预热（装载失败过的模块在此重试）。
   async function reloadFeatureTemplateMap() {
-    host.log('[Viewer] Reloading feature templates...');
     const success = await loadFeatureTemplateMap();
     const runtimeId = host.currentRuntimeAgentId();
     if (success && runtimeId) {

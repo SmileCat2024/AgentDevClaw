@@ -270,6 +270,7 @@ async function withPollHarness({ blockStatus = true } = {}, fn) {
       fetch: fetchStub,
       attachMessagesTimestamps: (messages) => messages,
       reloadFeatureTemplateMap: async () => {},
+      hasPendingTemplateLoads: () => false,
       updateNotificationStatus: () => {},
       loadAgents: async () => {},
       refreshAgentCallStates: async () => {},

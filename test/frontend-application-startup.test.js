@@ -6,19 +6,19 @@ import { markWorkbenchStartup, reportWorkbenchInteractive } from '../public/src/
 function fixture(overrides = {}) {
   const calls = [];
   const host = {
-    waitViewer: async () => calls.push('viewer'), loadTemplates: async () => { calls.push('templates'); return false; },
+    waitViewer: async () => calls.push('viewer'),
     loadAgents: async () => calls.push('agents'), consumeDesktopOpen: async () => calls.push('desktop'),
-    reloadTemplates: async () => calls.push('reload'), loadMcp: async force => calls.push(['mcp', force]),
+    loadMcp: async force => calls.push(['mcp', force]),
     reportInteractive: () => calls.push('interactive'),
-    poll: () => calls.push('poll'), log() {}, ...overrides,
+    poll: () => calls.push('poll'), ...overrides,
   };
   return { ...createApplicationStartup(host), calls };
 }
 
-test('startup restores focus before desktop intent, retries missing templates and starts poll after MCP', async () => {
+test('startup restores focus before desktop intent and starts poll after MCP', async () => {
   const f = fixture();
   await f.startApplication();
-  assert.deepEqual(f.calls, ['viewer', 'templates', 'agents', 'interactive', 'desktop', 'reload', ['mcp', false], 'poll']);
+  assert.deepEqual(f.calls, ['viewer', 'agents', 'interactive', 'desktop', ['mcp', false], 'poll']);
 });
 
 test('deferred startup work starts after poll, off the first-paint critical path', async () => {
@@ -27,10 +27,20 @@ test('deferred startup work starts after poll, off the first-paint critical path
   assert.deepEqual(f.calls.slice(-2), ['poll', 'deferred']);
 });
 
-test('loaded templates are not retried and viewer readiness false does not block the established startup policy', async () => {
-  const f = fixture({ waitViewer: async () => false, loadTemplates: async () => true });
+test('viewer readiness false does not block the established startup policy', async () => {
+  const f = fixture({ waitViewer: async () => false });
   await f.startApplication();
   assert.deepEqual(f.calls, ['agents', 'interactive', 'desktop', ['mcp', false], 'poll']);
+});
+
+test('startup does not request feature templates before a runtime is focused', async () => {
+  const f = fixture({
+    loadAgents: async () => f.calls.push('agents'),
+    loadTemplates: () => { throw new Error('startup must not load templates without a runtime'); },
+    reloadTemplates: () => { throw new Error('startup must not reload templates without a runtime'); },
+  });
+  await f.startApplication();
+  assert.equal(f.calls.includes('agents'), true);
 });
 
 test('desktop intent must settle before MCP and poll start', async () => {
@@ -48,7 +58,7 @@ test('desktop intent must settle before MCP and poll start', async () => {
 test('startup failure propagates without starting a partial polling loop', async () => {
   const f = fixture({ loadAgents: async () => { throw new Error('agents failed'); } });
   await assert.rejects(f.startApplication(), /agents failed/);
-  assert.deepEqual(f.calls, ['viewer', 'templates']);
+  assert.deepEqual(f.calls, ['viewer']);
 });
 
 test('interactive report is only sent after loadAgents settles, never on a failed load', async () => {

@@ -186,6 +186,8 @@ if (_lastRenderedChatEmptyHtml === emptyHtml && container.querySelector('.empty-
 
 守卫（chat-renderer.js `appendNewMessages()`，与欢迎态转发、错误组升级同族）：`startIndex > 0` 且容器无历史行（排除乐观临时行——临时行与正式 user 行类名相同，判定按渲染器的 `_optimisticEchoRows` 登记表，见上一节；echo 不算历史行，全量重建后由 reconcile 的 isConnected 清理兜底）时升级 `render()` 全量构建。任何新增的增量 DOM 路径都要遵守同一前提：**渲染签名必须始终描述容器实际呈现的消息列表**，否则签名去重会把缺失的 DOM 判定为"已渲染"。
 
+**工具渲染模板与渲染签名（2026-12-21）**：工具模板模块经 `/res/...` 异步装载，常晚于首屏消息到达；模板缓存为空时首次全量渲染回落内置 JSON。修复不依赖预热回调手动清签名——`buildChatRenderSignature` 包含 `template-engine` 的模板代次（`getTemplateEpoch()`：真实模板装载成功或缓存清空时递增），使渲染去重与全量 HTML 缓存（`_renderHtmlCache` 的 `sig` 比较）同时失效并重建；任何渲染缓存键/签名都不得遗漏模板状态，否则旧 HTML 字符串会把 JSON 回退永久挡住。装载失败（映射缺失 / import 失败 / 模块无导出）不写负缓存也不推进代次，留给预热与轮询重试：`warmTemplatesInBackground` 负责映射未就绪时先取映射再单飞装入缺失模板，`hasPendingTemplateLoads()` 是轮询唯一的重试判据（映射未就绪，或映射给了 URL 但模板尚未可用；映射已就绪却缺条目属于装配缺陷，只告警一次、不进入重试）。模板装载不各自维护重试定时器，也不在 `loadTemplate` 内重拉映射。
+
 ---
 
 ## 3. `resetRuntimeBackedSurfaceState` — 切换时的状态清理

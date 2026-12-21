@@ -167,6 +167,7 @@ async function withPollHarness({ initialMessages = [], overview = {}, messagesRe
       // ── 未装载模块的宿主 seam（保持旧版注入面）──────────────────────
       attachMessagesTimestamps: (messages) => messages,
       reloadFeatureTemplateMap: async () => {},
+      hasPendingTemplateLoads: () => false,
       updateNotificationStatus: () => {},
       loadAgents: async () => {},
       refreshAgentCallStates: async () => {},

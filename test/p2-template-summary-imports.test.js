@@ -10,23 +10,22 @@
  *   1. 生产入口 `kernel-entry` 整图可求值，且两条新的具名边
  *      （template-engine → agent-loader-host 的环内边、debug-summary-upload →
  *      agent-loader-host）不引入 TDZ；两模块各自作为「首个求值入口」同样成立。
- *   2. 模板重试的真实行为：FEATURE_TEMPLATE_MAP 未就绪 → 500ms 后经具名 import
- *      重载映射 → 递归第二跳命中真实模板模块 → 缓存写入 → 预热重建主视图。
+ *   2. 模板预热的真实行为：FEATURE_TEMPLATE_MAP 未就绪 → 经具名 import 取映
+ *      射 → 装载真实模板模块 → 缓存写入 → 模板代次推进 → 预热重建主视图。
  *   3. 上传成功后的详情刷新：1s 后失效 detail 缓存 → 真实 agent_detail 请求 →
  *      其后重渲主视图（`loadAgentDetail(focusedAgentId)` 的调用点）。
  *   4. 摘要成功后的刷新：`loadAgents()` 走完真实端点链（connected 快照 +
  *      /api/agents）并重渲侧栏列表。
  *
- * 两条行为用例都把窗口桥键换成**抛错哨兵**：只要实现退回 `window.*`，重试或
- * 详情刷新就会被打断、断言直接失败——这是「已迁消费方一律走 import」的抓力。
+ * 两条行为用例都把窗口桥键换成**抛错哨兵**：只要实现退回 `window.*`，预热取映
+ * 射或详情刷新就会被打断、断言直接失败——这是「已迁消费方一律走 import」的抓力。
  *
- * 噪音纪律：console.warn / console.error 全部记录；只允许模板重试路径上一处
- * 已声明的「FEATURE_TEMPLATE_MAP 未就绪」warn，其余一律断言为空。端点按真实
- * 契约形状应答，未登记端点直接断言失败。
+ * 噪音纪律：console.warn / console.error 全部记录且断言为空（预热成功路径不发
+ * 告警）。端点按真实契约形状应答，未登记端点直接断言失败。
  *
- * 计时：不等待真实的 500ms / 1000ms。p2-esm-case 会把自己的 tracked 计时器装到
- * 沙箱与 globalThis 上（node:test 的 mock.timers 打不到那层闭包），所以用例在触发
- * 前把 setTimeout 换成可主动驱动的记录器，断言的是生产代码声明的延时值本身。
+ * 计时：不等待真实的 1000ms。p2-esm-case 会把自己的 tracked 计时器装到沙箱与
+ * globalThis 上（node:test 的 mock.timers 打不到那层闭包），所以用例在触发前把
+ * setTimeout 换成可主动驱动的记录器，断言的是生产代码声明的延时值本身。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -60,9 +59,6 @@ const LOAD_TIME_ENDPOINTS = [
 /** 一份可真实加载的模板模块 URL（与 data: URL 同一实例，用于断言缓存命中）。 */
 const WORKING_TEMPLATE_URL = 'data:text/javascript,export default { call: () => "ok", result: () => "ok" }';
 const workingTemplate = await import(WORKING_TEMPLATE_URL);
-
-/** 模板未就绪 warn（loadTemplate 的 retry 分支，生产原文）。 */
-const TEMPLATE_NOT_READY_WARN = /not found in FEATURE_TEMPLATE_MAP, waiting/;
 
 const jsonResponse = (payload) => ({ ok: true, status: 200, json: async () => payload });
 
@@ -396,9 +392,9 @@ test('debug-summary-upload 作为首个入口先求值：与 agent-loader-host �
   assertNoUnexpectedNoise(harness);
 });
 
-// ── 2. 模板重试（loadFeatureTemplateMap 具名 import）──────────────────
+// ── 2. 模板预热（loadFeatureTemplateMap 具名 import）──────────────────
 
-test('模板重试：映射未就绪时经具名 import 重载并完成预热重建', async () => {
+test('模板预热：映射未就绪时经具名 import 先取映射、再装载模板并完成重建', async () => {
   const harness = createHarness();
   await withHarness(harness, async (c) => {
     const engine = await c.load(TEMPLATE_ENGINE);
@@ -410,24 +406,19 @@ test('模板重试：映射未就绪时经具名 import 重载并完成预热重
     renderEntry.setLastRenderedChatSig('rendered');
     // FEATURE_TEMPLATE_MAP 未就绪：真实桥键 setter → agent-loader-host 的 live binding
     c.window.FEATURE_TEMPLATE_MAP = {};
-    // 窗口桥键换成抛错哨兵：实现退回 window.* 即打断重试
+    // 窗口桥键换成抛错哨兵：实现退回 window.* 即打断预热取映射
     c.window.loadFeatureTemplateMap = () => {
-      throw new Error('模板重载必须走具名 import，不得经 window 桥');
+      throw new Error('模板映射重载必须走具名 import，不得经 window 桥');
     };
 
-    const timers = installTimerControl(c);
     engine.warmTemplatesInBackground(['retry-template'], 'runtime-a');
     await settle();
 
-    // 第一次尝试：映射里没有该模板 → 500ms 后重载
-    assert.equal(timers.filter((entry) => entry.ms === 500).length, 1, '一次重试 = 一次 500ms 等待');
-    await fireDelay(timers, 500);
-
     assert.ok(
       harness.endpoints.some((url) => url.startsWith('/api/templates/feature?agentId=runtime-a')),
-      '重载经具名 import 打到真实的 feature 模板端点',
+      '预热在缺映射时经具名 import 打到真实的 feature 模板端点',
     );
-    // 递归第二跳命中真实模板模块并写入缓存
+    // 映射取回后命中真实模板模块并写入缓存
     storage.setToolRenderConfigs({ probe: { render: { call: 'retry-template', result: 'retry-template' } } });
     const picked = engine.getToolRenderTemplate('probe');
     assert.equal(picked.call, workingTemplate.default.call);
@@ -436,13 +427,7 @@ test('模板重试：映射未就绪时经具名 import 重载并完成预热重
     assert.deepEqual(harness.renders.mainView, ['renderCurrentMainView']);
     assert.equal(renderEntry._lastRenderedChatSig, '');
   });
-  // 唯一允许的噪音是重试路径自己声明的「模板映射未就绪」warn
-  assertNoUnexpectedNoise(harness, { allowedWarnings: [TEMPLATE_NOT_READY_WARN] });
-  assert.equal(
-    harness.warnings.filter((args) => TEMPLATE_NOT_READY_WARN.test(String(args[0]))).length,
-    1,
-    '未就绪 warn 恰好一次（后续递归已命中）',
-  );
+  assertNoUnexpectedNoise(harness);
 });
 
 // ── 3. 上传成功后的详情刷新（loadAgentDetail 具名 import）──────────────

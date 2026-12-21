@@ -1045,7 +1045,7 @@ function createPollCycleHost() {
       if (typeof window.maybeRefreshRemoteCatalog === 'function') window.maybeRefreshRemoteCatalog();
       if (typeof window.maybeRefreshRemoteHistory === 'function') window.maybeRefreshRemoteHistory();
     },
-    templates: () => window.FEATURE_TEMPLATE_MAP,
+    templatesPending: () => window.hasPendingTemplateLoads(),
     lastTemplateReload: () => pollHost.lastFeatureTemplateReloadAt,
     setTemplateReload: (value) => { pollHost.lastFeatureTemplateReloadAt = value; },
     reloadTemplates: () => window.reloadFeatureTemplateMap(),
@@ -1121,13 +1121,10 @@ document.addEventListener('visibilitychange', () => {
 
 function createApplicationStartupHost() {
   return {
-    loadTemplates: () => window.loadFeatureTemplateMap(),
     loadAgents: () => window.loadAgents(),
     consumeDesktopOpen: async () => { if (window.ClawDesktopOpen) await window.ClawDesktopOpen.consumeBootOpenRequest(); },
-    reloadTemplates: () => window.reloadFeatureTemplateMap(),
     loadMcp: (force) => window.loadMcpInfo(force),
     poll: () => window.poll(),
-    log: (...args) => console.log(...args),
   };
 }
 
