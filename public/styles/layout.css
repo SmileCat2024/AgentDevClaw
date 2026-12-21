@@ -1990,14 +1990,14 @@ body[data-theme="light"] .feature-detail-overlay {
 .feature-detail-window::before {
   content: '';
   position: absolute;
-  /* 铺满整个窗口：这团光的半径是横向 480px、竖向 300px，到七成处才透明。容器若只有
-     60% 宽、半个窗口高，渐变没淡完就被容器的右边和底边切断——矮弹窗在窗口中线
-     留一条横向分界、在 60% 宽度处留一条竖向分界。中心定在 9%（= 原 60% 宽的 15%）。 */
+  /* 光晕定义在 base.css 的 --window-glow（深浅成对、左上角）。伪元素铺满整个窗口：
+     渐变半径是横向 480px、竖向 300px，到七成处才透明。容器若只有 60% 宽、半个
+     窗口高，渐变没淡完就被容器的右边和底边切断——矮弹窗在窗口中线留一条横向分界、
+     在 60% 宽度处留一条竖向分界。任何「渐变 + 容器裁切」都按这条检查。 */
   inset: 0;
   pointer-events: none;
   border-radius: inherit;
-  background: radial-gradient(ellipse 480px 300px at 9% 0%,
-              rgba(35, 110, 230, 0.12) 0%, transparent 70%);
+  background: var(--window-glow);
   z-index: 0;
 }
 
@@ -2011,11 +2011,6 @@ body[data-theme="light"] .feature-detail-window {
   border-color: #e0e0e0;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15);
   scrollbar-color: rgba(0,0,0,0.15) transparent;
-}
-
-body[data-theme="light"] .feature-detail-window::before {
-  background: radial-gradient(ellipse 480px 300px at 9% 0%,
-              rgba(80, 130, 220, 0.06) 0%, transparent 70%);
 }
 
 /* ── 滚动渐隐（配方）──────────────────────────────────────────────────
@@ -2413,24 +2408,6 @@ body[data-theme="light"] .settings-input.invalid:focus {
   border-color: var(--glass-border);
   box-shadow: 0 28px 70px rgba(0, 0, 0, 0.5),
               inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-/* Echo the top-left ambient glow from the body background。
-   与 .feature-detail-window::before 同一写法：容器铺满，不让容器边切断渐变。 */
-.usage-info-window::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border-radius: inherit;
-  background: radial-gradient(ellipse 480px 300px at 9% 0%,
-              rgba(35, 110, 230, 0.12) 0%, transparent 70%);
-  z-index: 0;
-}
-
-.usage-info-window > * {
-  position: relative;
-  z-index: 1;
 }
 
 .usage-info-toolbar {
@@ -3040,11 +3017,6 @@ body[data-theme="light"] .usage-info-window {
   border-color: var(--glass-border);
   box-shadow: 0 28px 70px rgba(0, 0, 0, 0.18),
               inset 0 1px 0 rgba(255, 255, 255, 0.5);
-}
-
-body[data-theme="light"] .usage-info-window::before {
-  background: radial-gradient(ellipse 480px 300px at 9% 0%,
-              rgba(80, 130, 220, 0.06) 0%, transparent 70%);
 }
 
 body[data-theme="light"] .usage-info-segment,
@@ -3960,7 +3932,6 @@ body[data-theme="light"] .settings-group-meta {
 
 .general-settings-window > .feature-detail-head { position: relative; z-index: 1; }
 .general-settings-window > .feature-detail-head > .feature-detail-close { position: relative; z-index: 1; }
-.general-settings-window > .feature-detail-head::before { content: none; }
 
 .system-diagnostics-window { width: min(100%, 1040px); }
 .system-diagnostics-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }

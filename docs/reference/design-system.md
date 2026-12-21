@@ -39,7 +39,7 @@
 
 | 配方 | 类名 / 位置 | 关键属性 | 用途与规则 |
 |---|---|---|---|
-| 设置弹窗 | `.feature-detail-window`（layout.css feature-detail 区段） | `min(100%, 720px)` / radius 20 / 玻璃三件套 + saturate(1.3) / padding 24 / 顶部径向光 | **全部设置类弹窗的统一壳**。更大规格用同配方改宽：IDE 风格 `.ph-settings-window`（1040×820）、auth 520、登录卡 400。壳**不自带底部渐隐遮罩**：不透明色块叠在半透明玻璃上对不上色，恒显时还会压暗短表单的底部按钮；需要渐隐用下一行的配方。径向光的容器**铺满整个窗口**：这团光的半径是横向 480px、竖向 300px，到七成才透明，容器只要小于窗口，渐变就会在容器边被切断，留下直的分界（原写法 60% 宽、半个窗口高，矮弹窗在窗口中线有一条横线、在 60% 宽度处有一条竖线）。任何「渐变 + 容器裁切」的组合都按这条检查。 |
+| 设置弹窗 | `.feature-detail-window`（layout.css feature-detail 区段） | `min(100%, 720px)` / radius 20 / 玻璃三件套 + saturate(1.3) / padding 24 / 左上角径向光（`--window-glow`） | **全部设置类弹窗的统一壳**。更大规格用同配方改宽：IDE 风格 `.ph-settings-window`（1040×820）、auth 520、登录卡 400。壳**不自带底部渐隐遮罩**：不透明色块叠在半透明玻璃上对不上色，恒显时还会压暗短表单的底部按钮；需要渐隐用下一行的配方。光晕**只走 `--window-glow` token**（base.css，深浅成对）：统一壳的 `::before` 已引用它；不共壳的玻璃弹窗（`.trim-panel`、`.rail-cust-modal`、`.user-choice-card`）用同一配方——`inset: 0; border-radius: inherit; background: var(--window-glow)` 的伪元素铺满容器——**不得自造近似径向光**（颜色、半径、衰减以 token 为准）。径向光的容器**铺满整个窗口**：这团光的半径是横向 480px、竖向 300px，到七成左右才透明，容器只要小于窗口，渐变就会在容器边被切断，留下直的分界（原写法 60% 宽、半个窗口高，矮弹窗在窗口中线有一条横线、在 60% 宽度处有一条竖线）。任何「渐变 + 容器裁切」的组合都按这条检查。 |
 | 项目弹窗列表（编辑项目 / 移动对话） | `.ph-pj-window`（默认宽 520，重命名 420，移动对话 `.ph-move-window` 480）+ `.ph-pj-dirline` / `.ph-ep-body` 或 `.ph-move-target-list`（components.css PH 弹窗区段） | 头部 = 标题 + 目录行（图标 + 目录名 + 路径）；正文 = 单列行列表（头像 30 + 名称 14/600 + 尾部 `.ph-ep-flag` 标记），行高 46 / radius 10 / hover `--hover-bg`，选中行 `color-mix(--code-accent 12%)`；滚动区 `max-height: min(440px, calc(100vh - 276px))` + `data-scroll-fade`；底部 `settings-actions` 右对齐（取消 + 主按钮） | PH 项目类弹窗的统一正文形态：不要堆解释性文案（范围由目录行说明），不逐行重复路径；项目再多在正文区内部滚动，不撑出视口；没有可操作项时用 `.ph-ep-empty` 空态并只保留关闭按钮 |
 | 滚动渐隐 | `[data-scroll-fade]`（layout.css feature-detail 区段「滚动渐隐」）+ `scroll-fade.js` 的 `attachScrollFade(el)` | `mask-image` 竖向线性渐变，`--scroll-fade-top` 12 / `--scroll-fade-bottom` 20；状态类 `is-overflow` / `at-scroll-start` / `at-scroll-end` | 滚动内容区「上下还有内容」的提示。**加在真正滚动的元素上，不是弹窗壳**（mask 会连壳的底色和圆角一起淡掉）。只让内容变透明、露出容器自身底色，深浅主题都无缝；内容不溢出时没有任何渐隐。横向同类先例：`.md-table-wrap`。**不要再用不透明渐变色块盖在滚动区底部** |
 | 工作空间 banner | `.ph-banner`（components.css PH Banner 区段） | radius 20 / padding 24×28 / 多层径向光 + 深底 / blur(16px) saturate(1.2) / title 20px/750 | 工作空间首页的头部横幅，规格大气（比设置弹窗内卡片大一号）；窄屏响应式降 padding（媒体查询随配方） |
@@ -81,6 +81,7 @@ token 双主题成对定义（`:root` 深色 / `body[data-theme="light"]`），*
 - 面：`--panel-bg` / `--bg-secondary` / `--input-card-bg` + `--border-color`
 - 交互：`--hover-bg` / `--active-bg` / `--accent-bg` / `--accent-text`
 - 玻璃三件套：`--glass-bg` / `--glass-blur` / `--glass-border`
+- 弹窗光晕：`--window-glow`（base.css，深浅成对，完整 `radial-gradient` 值；配方与铺满容器规则见 §2.2「设置弹窗」）
 - 浮层菜单：`--menu-bg` / `--menu-border` / `--menu-item-hover` / `--menu-item-active` / `--menu-item-active-text` / `--menu-sep` / `--menu-danger`（深浅成对）+ 规格 `--menu-radius` / `--menu-item-radius` / `--menu-pad` / `--menu-flyout-gap`。这是全局唯一菜单表面，见 §2.2「浮层菜单」
 - 玻璃卡的**不透明近似值**：`--diff-gutter-bg`（横向滚动内容必须被不透明遮罩盖住的地方用，半透明底遮不住）
 - 背景光晕：`--ambient-glow-*` / `--ambient-base` / `--ambient-vignette`（只用于 body 背景，不抬升页面基色）

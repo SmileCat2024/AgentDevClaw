@@ -52,6 +52,13 @@
   --glass-bg: rgba(20, 20, 23, 0.72);
   --glass-blur: 20px;
   --glass-border: rgba(255, 255, 255, 0.06);
+  /* 弹窗窗口光晕（统一壳 feature-detail-window 与同款底板的独立弹窗壳共用，
+     配方见 design-system.md §2.2）：冷灰蓝、低饱和低透明，靠明度差给玻璃底
+     一层可见的层次，不走品牌蓝。深浅成对，引用方只写 var(--window-glow)。 */
+  --window-glow: radial-gradient(ellipse 480px 300px at 9% 0%,
+    rgba(124, 156, 214, 0.13) 0%,
+    rgba(100, 132, 185, 0.06) 40%,
+    transparent 72%);
   /* diff 行号栏（sticky 遮罩用）：玻璃卡面的不透明近似值，
      横向滑动的内容必须被它盖住，半透明底遮不住 */
   --diff-gutter-bg: #14151a;
@@ -91,6 +98,10 @@ body[data-theme="light"] {
   --glass-bg: rgba(240, 240, 242, 0.72);
   --glass-blur: 20px;
   --glass-border: rgba(0, 0, 0, 0.06);
+  --window-glow: radial-gradient(ellipse 480px 300px at 9% 0%,
+    rgba(108, 138, 192, 0.09) 0%,
+    rgba(92, 122, 168, 0.04) 40%,
+    transparent 72%);
   --diff-gutter-bg: #f1f1f3;
   /* ── ambient backdrop (light) ── */
   --ambient-glow-1: rgba(90, 125, 245, 0.05);
