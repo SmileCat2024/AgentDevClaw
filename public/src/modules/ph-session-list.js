@@ -94,7 +94,8 @@ function _phTopicHtmlByKey(key) {
     columns[index % 2].push(group);
   });
   return '<div class="ph-topic-list">' + columns.map((groups) => '<div class="ph-topic-column">' + groups.map((group) => {
-    // 卡片只呈现主题、简介与对话数；完整资料收进工作空间内的详情页。
+    // 卡片层次与对话卡一致：标题 / 简介 / 元信息行（日期 · 对话数）；完整资料
+    // 收进工作空间内的详情页。卡片整体可点开详情，不再额外写「查看详情」提示。
     const title = group.title || (isZh ? '未命名主题' : 'Untitled topic');
     const summary = group.summary || '';
     const threads = Array.isArray(group.threads) ? group.threads : [];
@@ -106,11 +107,12 @@ function _phTopicHtmlByKey(key) {
       : threads.length;
     return '<article class="ph-topic-card" draggable="true" data-topic-id="' + escapeHtml(group.id) + '"'
       + ' tabindex="0" data-action="phSessions.openTopic" data-event="click keydown" data-key-activate>'
-      + '<div class="ph-topic-card-head"><div class="ph-topic-card-title">' + escapeHtml(title) + '</div>'
-      + renderTopicConversationStatHtml('ph-topic-card-count', conversationCount, isZh) + '</div>'
+      + '<div class="ph-topic-card-title">' + escapeHtml(title) + '</div>'
       + '<p class="ph-topic-summary' + (summary ? '' : ' ph-topic-summary-empty') + '">' + escapeHtml(summary || (isZh ? '暂无简介' : 'No summary yet')) + '</p>'
-      + '<div class="ph-topic-card-footer"><span>' + escapeHtml(formatWorkspaceDate(group.updatedAt)) + '</span>'
-      + '<span class="ph-topic-card-open">' + escapeHtml(isZh ? '查看主题详情' : 'View topic') + '</span></div>'
+      + '<div class="ph-topic-card-footer">'
+      + '<span class="ph-topic-card-date">' + escapeHtml(formatWorkspaceDate(group.updatedAt)) + '</span>'
+      + renderTopicConversationStatHtml('ph-topic-card-count', conversationCount, isZh)
+      + '</div>'
       + '</article>';
   }).join('') + '</div>').join('') + '</div>';
 }

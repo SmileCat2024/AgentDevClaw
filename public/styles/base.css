@@ -288,7 +288,7 @@ body[data-theme="light"] .workspace-repo-warning {
   .ph-session-tab-bar, .ph-session-toolbar, .ph-session-select-controls,
   .ph-sessions-empty-card, .ph-session-empty, .ph-search-toolbar, .ph-search-status,
   .ph-search-match-role, .ph-search-snippet-title-only, .session-time-indicator,
-  .ph-topic-status, .ph-topic-card-open, .ph-search-result-item .workspace-history-meta,
+  .ph-topic-status, .ph-search-result-item .workspace-history-meta,
   .coder-threads-tabs, .coder-panel-kicker, .dispatch-trigger-tabs, .dispatch-list-tabs,
   /* 对话操作与状态，不覆盖工具参数、结果、错误详情 */
   .empty-welcome-title, .empty-welcome-hint, .message-meta, .tool-header,

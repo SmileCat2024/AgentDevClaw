@@ -223,6 +223,9 @@ describe('programming-helper Topic board', () => {
       // 对话数 = 气泡线稿 + 数字 + 单位（与详情页头同一套标记）
       assert.match(recentCard, /<div class="ph-topic-card-count"><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg><strong>2<\/strong><span>个对话<\/span><\/div>/);
       assert.doesNotMatch(recentCard, /参考文档|相关提交|对话列表|最近主题/);
+      // 卡片整体即详情入口，不写「查看主题详情」一类提示文案；对话数落在底部元信息行
+      assert.doesNotMatch(recentCard, /查看主题详情|View topic|ph-topic-card-open/);
+      assert.match(recentCard, /<div class="ph-topic-card-footer">[\s\S]*ph-topic-card-count[\s\S]*<\/div>/);
       assert.match(cardHtml('relation-older', 'relation-fourth'), /<strong>1<\/strong><span>个对话<\/span>/);
     });
   });
