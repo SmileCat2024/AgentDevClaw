@@ -67,6 +67,17 @@ renderer.code = function(code, langArg) {
     + '<button type="button" class="message-icon-action is-icon-copy" title="复制代码" data-action="markdown.copyCode"></button>'
     + '</div></div>\n';
 };
+// 图片：Markdown 渲染出的 <img> 统一挂 markdown.openImageZoom 动作（与消息附带
+// 图片的大图层同一实现，见 openImageZoom）。点击走分发器，不用内联 onclick。
+// 尺寸与居中由 CSS 决定（.markdown-body img），不在标签上写死——聊天、指南、
+// 便签各面板的正文宽度不同。
+renderer.image = function(token) {
+  const href = String(token?.href || '');
+  const title = token?.title ? ' title="' + escapeHtml(token.title) + '"' : '';
+  return '<img src="' + escapeHtml(href) + '" alt="' + escapeHtml(token?.text || '') + '"' + title
+    + ' data-action="markdown.openImageZoom" data-zoom-src="' + escapeHtml(href) + '"'
+    + ' loading="lazy" decoding="async">';
+};
 renderer.html = function(token) {
   const raw = String(token?.raw || '');
   // 公式占位标签由 extractMathBlocks 生成、renderMarkdown 回填，形状固定（前后缀必须一致）
@@ -156,6 +167,102 @@ export function extractMathBlocks(text) {
     }
     return null;
   }
+}
+
+// ── 本地图片路径改写：Markdown 图片指向 Claw 主机本地文件 ──────────
+//
+// 浏览器拿不到 Agent 主机的磁盘路径：![图](D:\work\out.png)、![图](/home/me/a.png)
+// 或相对路径 ![图](out.png) 直接交给 marked 后浏览器取不到（Windows 反斜杠还会先被
+// marked 当转义吃掉、带空格的路径解析不成图片）。这里在 marked 之前识别图片语法，
+// 把本地路径改写成同源路由 /protoclaw/local-image?path=...（相对路径附 base=会话
+// 工作目录，由服务端 path.resolve 解析），由服务端读文件返回；http(s) 外链、
+// data:/blob: 以及 /protoclaw/、/r/ 这类应用自有路由保持原样。
+// 围栏代码块与行内代码不处理（与数学公式摘出同一套跳法）；不限制可读目录。
+const LOCAL_IMAGE_ROUTE = '/protoclaw/local-image';
+const LOCAL_IMAGE_RESERVED_PREFIXES = ['/protoclaw/', '/r/'];
+const MARKDOWN_IMAGE_PATTERN = /!\[([^\]]*)\]\(((?:[^()\n]|\([^()\n]*\))*)\)/g;
+
+function parseFileUrlPath(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'file:') return '';
+    if (url.hostname && url.hostname !== 'localhost') return '';
+    let pathname = decodeURIComponent(url.pathname);
+    if (/^\/[A-Za-z]:\//.test(pathname)) pathname = pathname.slice(1);
+    return pathname;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 判断图片地址是否指向 Claw 主机本地文件。
+ * 命中返回 { path, baseDir? }（相对路径带 baseDir）；外链、data:/blob:、应用自有
+ * 路由与无法解析的地址返回 null。
+ */
+export function resolveLocalImageTarget(src, baseDir = '') {
+  const value = String(src ?? '').trim();
+  if (!value) return null;
+  if (value.startsWith('//')) return null;
+  if (/^file:\/\//i.test(value)) {
+    const filePath = parseFileUrlPath(value);
+    return filePath ? { path: filePath } : null;
+  }
+  if (/^[A-Za-z]:[\\/]/.test(value)) return { path: value };
+  if (/^\\\\[^\\]+\\/.test(value)) return { path: value };
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return null;
+  if (value.startsWith('/')) {
+    if (LOCAL_IMAGE_RESERVED_PREFIXES.some((prefix) => value.startsWith(prefix))) return null;
+    return { path: value };
+  }
+  const base = String(baseDir ?? '').trim();
+  return base ? { path: value, baseDir: base } : null;
+}
+
+export function buildLocalImageUrl(target) {
+  const query = `path=${encodeURIComponent(target.path)}`;
+  return target.baseDir
+    ? `${LOCAL_IMAGE_ROUTE}?${query}&base=${encodeURIComponent(target.baseDir)}`
+    : `${LOCAL_IMAGE_ROUTE}?${query}`;
+}
+
+/** ![alt](dest "title") 的括号内容拆成 { dest, rest }；支持尖括号包裹与带空格路径。 */
+function splitImageDestination(raw) {
+  const text = String(raw ?? '').trim();
+  if (text.startsWith('<')) {
+    const close = text.indexOf('>');
+    if (close !== -1) return { dest: text.slice(1, close), rest: text.slice(close + 1) };
+  }
+  const titled = text.match(/^(.*?)(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))$/);
+  if (titled && titled[1]) return { dest: titled[1].trim(), rest: titled[2] };
+  return { dest: text, rest: '' };
+}
+
+function rewriteImageSyntax(plain, baseDir) {
+  return plain.replace(MARKDOWN_IMAGE_PATTERN, (match, alt, rawDest, offset) => {
+    if (plain[offset - 1] === '\\') return match; // \![…] 转义，不是图片
+    const { dest, rest } = splitImageDestination(rawDest);
+    const target = resolveLocalImageTarget(dest, baseDir);
+    if (!target) return match;
+    return `![${alt}](${buildLocalImageUrl(target)}${rest})`;
+  });
+}
+
+/** 把 Markdown 中指向本机文件的图片地址改写为 /protoclaw/local-image 路由地址。 */
+export function rewriteLocalImages(text, options = {}) {
+  const source = String(text ?? '');
+  const baseDir = String(options.localImageBaseDir ?? '').trim();
+  return source.split(FENCE_SPLIT).map((segment) => {
+    if (!segment) return '';
+    if (segment.startsWith('```') || segment.startsWith('~~~')) return segment;
+    let output = '';
+    let cursor = 0;
+    for (const code of segment.matchAll(INLINE_CODE_SPLIT)) {
+      output += rewriteImageSyntax(segment.slice(cursor, code.index), baseDir) + code[0];
+      cursor = code.index + code[0].length;
+    }
+    return output + rewriteImageSyntax(segment.slice(cursor), baseDir);
+  }).join('');
 }
 
 // ── YAML frontmatter（SKILL.md 等文档开头的元数据）────────────────
@@ -385,7 +492,8 @@ export function renderMarkdown(text, options = {}) {
   // name/description 被并成一个大标题（SKILL.md 阅读页的典型表现）。
   const frontmatter = splitMarkdownFrontmatter(text);
   const source = frontmatter ? frontmatter.body : text;
-  const { markdown, blocks } = extractMathBlocks(source);
+  const { markdown: mathMarkdown, blocks } = extractMathBlocks(source);
+  const markdown = rewriteLocalImages(mathMarkdown, options);
   let html;
   if (options.fileLinks === true || options.renderFence) {
     const localRenderer = new marked.Renderer();
@@ -664,6 +772,44 @@ const openTableZoom = function(btn) {
   document.body.appendChild(overlay);
 };
 
+// 图片放大查看（消息附带图片与 Markdown 图片共用这一份实现：chat-renderer 的
+// chat.openImageZoom 经 ClawFW 转调到这里）。点背景关闭、Esc 关闭；滚轮缩放
+// 1x 为适配尺寸，放大上限 8x、缩小下限 0.2x。样式 .image-zoom-overlay 在 components.css。
+const openImageZoom = function(src) {
+  const url = String(src || '');
+  if (!url) return;
+  let existing = document.getElementById('image-zoom-overlay');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'image-zoom-overlay';
+  overlay.className = 'image-zoom-overlay';
+
+  const img = document.createElement('img');
+  img.src = url;
+  img.onclick = function(e) { e.stopPropagation(); };
+  overlay.appendChild(img);
+
+  let scale = 1;
+  overlay.addEventListener('wheel', function(e) {
+    e.preventDefault();
+    scale = Math.min(8, Math.max(0.2, scale * (e.deltaY < 0 ? 1.1 : 0.9)));
+    img.style.transform = 'scale(' + scale + ')';
+  }, { passive: false });
+
+  const onKey = function(e) {
+    if (e.key === 'Escape') close();
+  };
+  const close = function() {
+    document.removeEventListener('keydown', onKey);
+    overlay.remove();
+  };
+  overlay.onclick = close;
+  document.addEventListener('keydown', onKey);
+
+  document.body.appendChild(overlay);
+};
+
 // ── 代码块动作条：复制 ────────────────────────────────────────────
 
 // 复制代码块原文（hljs 高亮 span 不改变 textContent，读出的即源码原文；
@@ -811,6 +957,7 @@ window.ClawFW.actions.registerMany({
   'markdown.copyCode': (el) => copyMarkdownCode(el),
   'markdown.copyTable': (el) => copyMarkdownTable(el),
   'markdown.openTableZoom': (el) => openTableZoom(el),
+  'markdown.openImageZoom': (el) => openImageZoom(el?.dataset?.zoomSrc || el?.src),
 });
 
 window.addEventListener('load', () => {
@@ -826,6 +973,7 @@ export {
   findTableFromActionButton,
   copyMarkdownTable,
   openTableZoom,
+  openImageZoom,
   copyMarkdownCode,
   updateMarkdownTableFadeState,
   upgradeWideTable,

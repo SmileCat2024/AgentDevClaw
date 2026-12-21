@@ -51,10 +51,10 @@
  *   —— 逐键消费证据（含注销条件）见文件末尾注。
  * 分发器动作（data-action 命名空间 chat.*，注册见文件尾部）。
  */
-import { renderMarkdown, escapeHtml, enhanceMarkdownTables, enhanceMathInElement } from './markdown-utils.js';
+import { renderMarkdown, escapeHtml, enhanceMarkdownTables, enhanceMathInElement, openImageZoom } from './markdown-utils.js';
 import { fileReferenceIcon, fileReferenceLabel, normalizeFileReference } from './file-reference-format.js';
 import { createRichUiFenceRenderer, hasChatRichUi, mountChatRichUi, updateAssistantRichUiBody } from './chat-rich-ui.js';
-import { _sessionViewIdentity, _sessionViewGeneration } from './session-view-identity-state.js';
+import { _sessionMeta, _sessionViewIdentity, _sessionViewGeneration } from './session-view-identity-state.js';
 import { readConversationVisit } from './conversation-visit.js';
 import { openPanelRequest } from './debug-panel-host.js';
 import {
@@ -94,8 +94,14 @@ import {
 const container = document.getElementById('chat-container');
 let _optimisticEchoContextKey = '';
 
+// Markdown 图片里的本地路径按会话工作目录解析（服务端 /protoclaw/local-image
+// 读文件）。_sessionMeta 是当前所选会话的元数据，随会话切换同步更新。
+function chatMarkdownOptions() {
+  return { fileLinks: true, localImageBaseDir: String(_sessionMeta?.openDirectory || '') };
+}
+
 function renderAssistantMarkdown(content) {
-  return renderMarkdown(content, { fileLinks: true, renderFence: createRichUiFenceRenderer() });
+  return renderMarkdown(content, { ...chatMarkdownOptions(), renderFence: createRichUiFenceRenderer() });
 }
 
 function mountAssistantRichUi(scope) {
@@ -407,7 +413,7 @@ function getAssistantErrorMeta(msg) {
 // 是凭证恢复失败的终态（ADR-0028），内嵌"重新配置凭证"直达设置面板。
 function renderAssistantErrorBlock(msg) {
   const meta = getAssistantErrorMeta(msg);
-  if (!meta) return `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
+  if (!meta) return `<div class="markdown-body">${renderMarkdown(msg.content, chatMarkdownOptions())}</div>`;
   const facts = [];
   if (meta.category) facts.push(meta.category);
   if (meta.statusCode) facts.push('HTTP ' + meta.statusCode);
@@ -1442,7 +1448,8 @@ function markAssistantBirthProcessState(row) {
   if (!content) return;
   const hasVisibleChild = Array.from(content.children).some((child) => {
     if (child.classList.contains('markdown-body')) {
-      return String(child.textContent || '').trim().length > 0;
+      // 纯图片消息没有文字，但图片是可见内容，不能整行隐藏（隐藏过程模式）
+      return String(child.textContent || '').trim().length > 0 || Boolean(child.querySelector('img'));
     }
     if (child.classList.contains('reasoning-block')
       || child.classList.contains('tool-call-container')) {
@@ -1974,6 +1981,10 @@ function buildChatRenderSignature(messages) {
     // 模板代次进入签名：真实模板晚于首屏到达时旧渲染（JSON 回退）的签名与
     // 全量 HTML 缓存条目同时失效，重建由数据驱动而非依赖预热回调手动清签名。
     'templates=' + getTemplateEpoch(),
+    // Markdown 相对路径图片按会话工作目录（sessionMeta.openDirectory）改写，目录
+    // 可能晚于首屏到达（消息与 detail 并行加载）：进入签名才会触发重渲染，否则
+    // 图片地址停留在未改写的相对路径上。
+    'imageBase=' + hashChatSignaturePart(chatMarkdownOptions().localImageBaseDir),
     'toolConfigs=' + hashChatSignaturePart(configKeys.map(function(key) {
       return key + ':' + stableSerializeForChatSignature(toolRenderConfigs[key]);
     }).join('|')),
@@ -2244,39 +2255,8 @@ function renderFileReferenceChips(references) {
   return chips ? '<div class="message-session-refs">' + chips + '</div>' : '';
 }
 
-function openImageZoom(src) {
-  let existing = document.getElementById('image-zoom-overlay');
-  if (existing) existing.remove();
-
-  let overlay = document.createElement('div');
-  overlay.id = 'image-zoom-overlay';
-  overlay.className = 'image-zoom-overlay';
-
-  let img = document.createElement('img');
-  img.src = src;
-  img.onclick = function(e) { e.stopPropagation(); };
-  overlay.appendChild(img);
-
-  // 滚轮缩放：1x 即适配尺寸，向上放大、向下缩小，下限 0.2x 上限 8x
-  let scale = 1;
-  overlay.addEventListener('wheel', function(e) {
-    e.preventDefault();
-    scale = Math.min(8, Math.max(0.2, scale * (e.deltaY < 0 ? 1.1 : 0.9)));
-    img.style.transform = 'scale(' + scale + ')';
-  }, { passive: false });
-
-  let onKey = function(e) {
-    if (e.key === 'Escape') close();
-  };
-  let close = function() {
-    document.removeEventListener('keydown', onKey);
-    overlay.remove();
-  };
-  overlay.onclick = close;
-  document.addEventListener('keydown', onKey);
-
-  document.body.appendChild(overlay);
-};
+// 图片放大查看（openImageZoom）已下沉到 markdown-utils.js：Markdown 图片与消息附带
+// 图片共用同一份实现与同一个 overlay，这里经 chat.openImageZoom 动作转调。
 
 // ── 分发器动作（原模板内联事件收编，命名空间 chat.*）──────────────
 window.ClawFW.actions.registerMany({

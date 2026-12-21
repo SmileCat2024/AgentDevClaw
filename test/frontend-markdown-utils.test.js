@@ -149,6 +149,63 @@ describe('Markdown rendering', () => {
   }));
 });
 
+describe('local image rewriting', () => {
+  const baseDir = 'D:\\repo';
+  it('rewrites windows absolute paths that marked would otherwise mangle', async () => withMarkdown(({ renderMarkdown }) => {
+    const html = renderMarkdown('![图](D:\\work\\out.png)', { fileLinks: true, localImageBaseDir: baseDir });
+    assert.ok(html.includes(`<img src="/protoclaw/local-image?path=${encodeURIComponent('D:\\work\\out.png')}" alt="图"`));
+  }));
+  it('rewrites windows paths with spaces and keeps the title', async () => withMarkdown(({ renderMarkdown }) => {
+    const html = renderMarkdown('![图](C:\\Users\\me\\my file.png "标题")', { fileLinks: true });
+    assert.ok(html.includes(`<img src="/protoclaw/local-image?path=${encodeURIComponent('C:\\Users\\me\\my file.png')}" alt="图" title="标题"`));
+  }));
+  it('rewrites posix absolute paths and file urls', async () => withMarkdown(({ renderMarkdown }) => {
+    const posix = renderMarkdown('![p](/home/me/a.png)');
+    assert.ok(posix.includes(`path=${encodeURIComponent('/home/me/a.png')}"`));
+    const fileUrl = renderMarkdown('![f](file:///D:/x/f.png)');
+    assert.ok(fileUrl.includes(`path=${encodeURIComponent('D:/x/f.png')}"`));
+  }));
+  it('resolves relative paths against the session directory and leaves them alone without one', async () => withMarkdown(({ renderMarkdown }) => {
+    const withBase = renderMarkdown('![r](./out.png)', { fileLinks: true, localImageBaseDir: baseDir });
+    // src 是 HTML 属性值：& 转义成 &amp;，浏览器解码后才是路由地址
+    assert.ok(withBase.includes(`<img src="/protoclaw/local-image?path=${encodeURIComponent('./out.png')}&amp;base=${encodeURIComponent(baseDir)}" alt="r"`));
+    const withoutBase = renderMarkdown('![r](./out.png)', { fileLinks: true });
+    assert.ok(withoutBase.includes('<img src="./out.png" alt="r"'));
+  }));
+  it('leaves external urls and app routes untouched', async () => withMarkdown(({ renderMarkdown }) => {
+    const html = renderMarkdown('![w](https://example.com/a.png) ![l](/protoclaw/images/abc.png) ![r](/r/conn/protoclaw/images/abc.png) ![d](data:image/png;base64,AAAA)', { localImageBaseDir: baseDir });
+    assert.ok(html.includes('<img src="https://example.com/a.png" alt="w"'));
+    assert.ok(html.includes('<img src="/protoclaw/images/abc.png" alt="l"'));
+    assert.ok(html.includes('<img src="/r/conn/protoclaw/images/abc.png" alt="r"'));
+    assert.ok(html.includes('<img src="data:image/png;base64,AAAA" alt="d"'));
+    assert.ok(!html.includes('local-image'));
+  }));
+  // 契约：Markdown 图片点开的大图与消息附带图片是同一个 overlay（同一份 openImageZoom），
+  // 地址经 data-zoom-src 传入；alt 与 title 原样保留，HTML 属性全部转义。
+  it('wires every markdown image to the shared zoom action with an escaped src', async () => withMarkdown(({ renderMarkdown, escapeHtml }) => {
+    const html = renderMarkdown('![a&b](https://example.com/a.png?x=1&y=2 "t\\"q") ![<i>x</i>](./out.png)', { fileLinks: true, localImageBaseDir: baseDir });
+    assert.ok(html.includes('data-action="markdown.openImageZoom"'));
+    // src 与 data-zoom-src 都是 HTML 属性值：& 转义成 &amp;，浏览器解码后才是原地址
+    assert.ok(html.includes(`data-zoom-src="${escapeHtml('https://example.com/a.png?x=1&y=2')}"`));
+    assert.ok(html.includes('alt="a&amp;b" title="t&quot;q"'));
+    assert.ok(html.includes('alt="&lt;i&gt;x&lt;/i&gt;"'));
+    assert.ok(!html.includes('<i>'));
+  }));
+  it('skips inline code, fenced code and escaped image markers', async () => withMarkdown(({ renderMarkdown, rewriteLocalImages }) => {
+    const source = '`![a](D:\\x\\a.png)`\n\n```\n![b](D:\\x\\b.png)\n```\n\n\\![c](D:\\x\\c.png)';
+    assert.equal(rewriteLocalImages(source, {}), source);
+    const html = renderMarkdown(source, { localImageBaseDir: baseDir });
+    assert.ok(!html.includes('local-image'));
+  }));
+  it('recognizes only local targets', async () => withMarkdown(({ resolveLocalImageTarget }) => {
+    assert.deepEqual(resolveLocalImageTarget('./a.png', baseDir), { path: './a.png', baseDir });
+    assert.equal(resolveLocalImageTarget('./a.png'), null);
+    assert.equal(resolveLocalImageTarget('https://example.com/a.png', baseDir), null);
+    assert.equal(resolveLocalImageTarget('/protoclaw/images/a.png', baseDir), null);
+    assert.deepEqual(resolveLocalImageTarget('/home/me/a.png', baseDir), { path: '/home/me/a.png' });
+  }));
+});
+
 describe('frontmatter boundaries and rendering', () => {
   it('extracts metadata and retains the original source boundary', async () => withMarkdown(({ splitMarkdownFrontmatter }) => {
     const source = '---\nname: demo\ndescription: 一句话说明\n---\n\n# 标题\n';

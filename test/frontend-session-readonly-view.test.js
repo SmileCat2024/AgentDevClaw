@@ -173,7 +173,8 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
 }
 
 test('打开归档会话：只读挂载、不绑定 runtime、消息字段完整', async () => {
-  await withReadonlyView({}, async ({ c, readonly }) => {
+  // session_record 带 openDirectory：只读浏览的 Markdown 相对路径图片按它解析
+  await withReadonlyView({ payload: recordPayload({ openDirectory: 'D:\\work\\demo' }) }, async ({ c, readonly }) => {
     const result = await readonly.openReadOnlySession({ agentId: 'programming-helper', sessionId: SESSION_ID, archived: true });
     assert.equal(result.ok, true);
     // 无 runtime 态：只读视图不启动运行
@@ -183,6 +184,10 @@ test('打开归档会话：只读挂载、不绑定 runtime、消息字段完整
     const identity = c.read('readCurrentSessionViewState().identity');
     assert.deepEqual({ agentId: identity.agentId, sessionId: identity.sessionId },
       { agentId: 'programming-helper', sessionId: SESSION_ID });
+    // 会话元数据随记录落地（相对路径图片的 base 目录）
+    const meta = c.read('readCurrentSessionViewState().sessionMeta');
+    assert.equal(meta.openDirectory, 'D:\\work\\demo');
+    assert.equal(meta.sessionId, SESSION_ID);
 
     // 消息完整字段保留（渲染管线同形，不做有损映射）
     const messages = c.read('readCurrentSessionViewState().messages');

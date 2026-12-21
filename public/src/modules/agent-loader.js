@@ -60,11 +60,38 @@ export function createAgentLoader(host) {
     };
   }
 
+  // 当前所选会话的元数据（openDirectory 等）从已加载的 detail 同步进视图。
+  // 身份切换会把 sessionMeta 清空，而 detail 对每个 agent 只拉取一次：缓存命中
+  // 也必须同步，否则先浏览工作台（detail 已提前加载）再打开会话，sessionMeta
+  // 永远为空——Markdown 相对路径图片按 openDirectory 解析，拿不到就不改写。
+  // 同步执行：loadAgentData 里消息与 detail 并行加载、消息到达即渲染，这里要在
+  // 消息渲染之前落地；openDirectory 晚于首屏到达（detail 首次拉取）时重渲染一次
+  // （渲染签名含该目录，见 chat-renderer 的 buildChatRenderSignature）。
+  function syncSessionMetaFromDetail(agentId, sessionViewToken) {
+    const selectedIdentity = sessionViewToken?.identity;
+    if (!sessionViewToken?.runtimeId
+      || selectedIdentity?.agentId !== String(agentId || '').trim()) return;
+    const detail = getAgentDetailPayload(agentId);
+    if (!detail) return;
+    const sessionMeta = extractSessionMetaFromDetail(detail, selectedIdentity.sessionId);
+    if (!sessionMeta) return;
+    host.commitSessionViewPatch(sessionViewToken, { sessionMeta }, ({ previous, current }) => {
+      host.updateChatContextBar(current);
+      const baseChanged = String(current.sessionMeta?.openDirectory || '')
+        !== String(previous.sessionMeta?.openDirectory || '');
+      if (!current.messages.length || baseChanged) host.renderCurrentMainView(current);
+    });
+  }
+
   async function loadAgentDetail(agentId) {
-    if (!agentId || loadedAgentDetailIds.has(agentId)) return;
+    if (!agentId) return;
+    const sessionViewToken = host.captureSessionViewToken();
+    if (loadedAgentDetailIds.has(agentId)) {
+      syncSessionMetaFromDetail(agentId, sessionViewToken);
+      return;
+    }
     loadedAgentDetailIds.add(agentId);
     const sidebarSnapshotToken = host.captureSidebarSnapshotToken();
-    const sessionViewToken = host.captureSessionViewToken();
     let loaded = false;
     try {
       const ownership = host.getPhSessionOwnershipParams(
@@ -96,17 +123,7 @@ export function createAgentLoader(host) {
           });
         }
       }
-      const selectedIdentity = sessionViewToken?.identity;
-      const sessionMeta = selectedIdentity?.agentId === String(agentId || '').trim()
-        && sessionViewToken.runtimeId
-        ? extractSessionMetaFromDetail(detail, selectedIdentity.sessionId)
-        : null;
-      if (sessionMeta) {
-        host.commitSessionViewPatch(sessionViewToken, { sessionMeta }, ({ current }) => {
-          host.updateChatContextBar(current);
-          if (!current.messages.length) host.renderCurrentMainView(current);
-        });
-      }
+      syncSessionMetaFromDetail(agentId, sessionViewToken);
       loaded = true;
     } catch (error) {
       host.warn('[Viewer] Failed to load agent detail:', agentId, error);

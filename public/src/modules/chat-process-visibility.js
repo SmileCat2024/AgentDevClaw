@@ -88,7 +88,8 @@ function syncAssistantProcessOnlyRows(root = domRefs.container, fromIndex = 0) {
     );
     const visibleContent = Array.from(content.children).some((child) => {
       if (child.classList.contains('markdown-body')) {
-        return String(child.textContent || '').trim().length > 0;
+        // 纯图片消息没有文字，但图片是可见内容，不能整行隐藏（隐藏过程模式）
+        return String(child.textContent || '').trim().length > 0 || Boolean(child.querySelector('img'));
       }
       if (child.classList.contains('reasoning-block')) {
         return !child.classList.contains('process-hidden')

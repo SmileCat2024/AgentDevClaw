@@ -1270,6 +1270,10 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
             const ownerAgentId = String(nextAgent?.parent_id || activeAgent?.id || '').trim();
             if (ownerAgentId && (ownerAgentId !== 'programming-helper' || bindRuntimeId === currentRuntimeAgentId)) {
               window.applySessionViewPatch({ identity: { agentId: ownerAgentId, sessionId: targetSessionId } });
+              // 身份切换会清空 sessionMeta，而同 runtime 内切会话不经过 switchAgent /
+              // loadAgentData：按已缓存的 detail 同步回来（同步生效，先于下方渲染），
+              // Markdown 相对路径图片按其中的 openDirectory 解析。
+              window.loadAgentDetail?.(activeAgent.id);
             }
           }
         }

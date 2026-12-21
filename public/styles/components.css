@@ -6458,6 +6458,31 @@ body[data-theme="light"] .user-input-card:focus-within {
   cursor: not-allowed;
 }
 
+/* ── Markdown 正文里的图片（助手回复 ![图](…) 渲染出）────────────────
+   宽度固定取正文的 75%、块级靠左：聊天正文是一列长条，原图尺寸常远超
+   列宽，留出右侧空白既保留细节又不把一行文字挤散；高度按比例，小图也会
+   放到 75%（统一节奏，不按原图尺寸参差）。点击放大走 markdown.openImageZoom
+   （与缩略图同一大图层）。
+   只限定消息正文：指南、便签等面板宽度不同，不套这组尺寸。消息正文
+   有两种结构——用户消息是 .message-content.markdown-body 同一元素，助手
+   消息是 .message-content > .markdown-body 嵌套（chat-renderer renderMessage）
+   ——两条都要覆盖。助手侧用直接子选择器：思考块 .reasoning-content.markdown-body
+   嵌在 .reasoning-block 里、不是直接子，不套这组尺寸。 */
+.message-content.markdown-body img,
+.message-content > .markdown-body img {
+  display: block;
+  width: 75%;
+  max-width: 100%;
+  height: auto;
+  margin: 10px 0;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+.message-content.markdown-body a > img,
+.message-content > .markdown-body a > img {
+  cursor: pointer;
+}
+
 /* ── Image zoom lightbox ────────────────────────────────────────────── */
 
 .image-zoom-overlay {

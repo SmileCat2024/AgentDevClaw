@@ -240,6 +240,17 @@ export async function openReadOnlySession(options) {
       inputRequests: [],
       toolRenderConfigs: inheritedToolRenderConfigs,
       toolNames: inheritedToolNames,
+      // 会话元数据：Markdown 相对路径图片按 openDirectory 解析，只读浏览与存活
+      // runtime 同口径（session_record 已带目录）；其余字段该响应不提供，留空。
+      sessionMeta: {
+        sessionId,
+        sessionType: typeof data?.sessionType === 'string' ? data.sessionType : '',
+        workspaceAgentId: '',
+        createdAt: '',
+        updatedAt: '',
+        openDirectory: typeof data?.openDirectory === 'string' ? data.openDirectory : '',
+        messageCount: messages.length,
+      },
     };
     const commit = () => {
       clearChatLoadingSession();
