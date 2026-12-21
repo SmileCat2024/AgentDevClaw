@@ -310,7 +310,7 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
 - 改 `prebuilt-agents/*/agent.js` 或 `local-features/dist/*` → 重启对应 agent 即可生效
 - 改框架 dist（`AgentDev/dist/*`）或 Claw 前端 JS / CSS → **必须重启整个 Claw 服务**（server.js 才会重新 import / 重新 serve）
 - 整个服务的自重启按部署形态选法：
-  - **Linux 源码部署**（本仓库在开发容器 / 服务器上由 `npm start` 托管，会话 runtime 是 server 的子进程）→ 会话内执行 `cd <仓库> && setsid -f node scripts/restart-claw.mjs --from-pid=$PPID`（`setsid` 后辅助进程挂到 init 下、父链断开，`--from-pid=$PPID` 传 setsid 之前的 shell 进程号，脚本才能沿父链找到 server 与 `npm start`）。直接关服务会连同会话进程一起终止，所以脚本经 `setsid` 脱离服务进程树，自动定位 server、原 `npm start` 与会话快照，等本轮保存完成（`callState=idle`）后向旧 server 发 SIGTERM，再按原环境拉起新服务；`--dry-run` 只打印发现结果，进度日志在 `.agentdev/temp/self-restart.log`。发起重启的 runtime 会随服务关闭被终止，结果事后看日志确认
+  - **Linux 源码部署**（本仓库在开发容器 / 服务器上由 `npm start` 托管，会话 runtime 是 server 的子进程）→ 会话内执行 `cd <仓库> && setsid -f node scripts/restart-claw.mjs --from-pid=$PPID`（`setsid` 后辅助进程挂到 init 下、父链断开，`--from-pid=$PPID` 传 setsid 之前的 shell 进程号，脚本才能沿父链找到 server 与 `npm start`）。直接关服务会连同会话进程一起终止，所以脚本经 `setsid` 脱离服务进程树，在关机前抄下原 `npm start` 的环境与日志去向，等本轮结束（经 server 的 `runtime_status` → viewer notification 轮询 `callActive`；探测不可用才退回快照文件——快照只在 runtime 关闭时落盘，不能当轮次信号）后向旧 server 发 SIGTERM，再按原环境拉起新服务。发现完成后脚本自行把 stdio 切到 /dev/null：命令立即返回而不是挂成后台任务，且 runtime 随服务关闭退出后 helper 不会因继承的管道断开而崩溃（写 stderr 得 EPIPE，流 `error` 异步 emit，try/catch 挡不住）。`--dry-run` 只打印发现结果，进度日志在 `.agentdev/temp/self-restart.log`。发起重启的 runtime 会随服务关闭被终止，结果事后看日志确认
   - **Windows 源码部署** → 在终端停止服务后重新 `npm start`（`restart-claw.mjs` 读 `/proc`，只适用于 Linux）
   - **桌面安装包** → 由桌面壳（Tauri sidecar）管理生命周期，退出并重新打开桌面程序
   - **隔离测试实例** → `scripts/isolated-claw.mjs stop` / `start`（见 claw-test-isolation 技能）

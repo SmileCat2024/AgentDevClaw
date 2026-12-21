@@ -6,15 +6,16 @@
  * server 有序关闭时会向全部 runtime 子进程发 SIGTERM（其中就包含发起重启的
  * 会话进程本身），因此在 runtime 里直接关服务会连同自己一起杀掉，无法完成
  * "关掉之后重新拉起"。这个脚本由会话内的 shell 通过 `setsid -f` 脱离服务
- * 进程树启动（新会话、stdio 重定向 /dev/null），按以下顺序完成重启：
+ * 进程树启动，按以下顺序完成重启：
  *
  *   1. 从当前进程的父进程链自动定位：本会话的 runtime（sessionId / agentId）、
- *      server.js、原 `npm start`（复制它的环境与日志去向）；
- *   2. 轮询会话快照，等本轮结束（savedAt 更新且 runtime.callState === 'idle'），
- *      保证最终回复已落盘再关机；
+ *      server.js、原 `npm start`（关机前抄下它的环境与日志去向）；
+ *   2. 脱离从 bash 工具继承的 stdio（指向 /dev/null；见 detachInheritedStdio），
+ *      之后轮询 server 的轮次状态等本轮结束（callActive=false 且无排队输入），
+ *      保证最终回复已落盘再关机；探测不可用时退回快照文件；
  *   3. 向 server 发 SIGTERM，走 server 自己的有序关闭（落状态、关 SSE 与监听、
  *      给 runtime 子进程发 SIGTERM、关 ViewerWorker）；supervisor 随之退出；
- *   4. 等旧 server 退出、端口释放，用原 `npm start` 的环境与日志重新拉起；
+ *   4. 等旧 server 退出、端口释放，用抄下的原 `npm start` 环境与日志重新拉起；
  *   5. 等端口可连接，写日志 `restart finished {"ready":true}`。
  *
  * 适用范围：仅 Linux 源码部署环境（仓库由 `npm start` / run-supervised 托管）。
@@ -27,7 +28,8 @@
  *
  * setsid -f 会把辅助进程挂到 init 下（父进程链断开），所以必须用 --from-pid
  * 传 setsid 之前的进程号：shell 的 $PPID 就是本会话的 runtime 进程，从这里
- * 向上沿父链找得到 server.js 与 npm start。
+ * 向上沿父链找得到 server.js 与 npm start。命令在 helper 脱离 stdio 后即返回
+ * （bash 工具见到管道 EOF），不会挂成后台任务；进度只写日志文件。
  *
  * 常用选项：
  *   --dry-run              只打印自动发现的结果，不执行任何关闭/启动
@@ -47,6 +49,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -84,6 +87,35 @@ function log(...args) {
 function fail(message) {
   log(`failed: ${message}`);
   process.exit(1);
+}
+
+/**
+ * 脱离从父进程继承的 stdio，并把进度输出切到只写日志文件。
+ *
+ * 本脚本通常由会话的 bash 工具经 `setsid -f` 启动：setsid 只切断父链、进程组
+ * 与会话，stdin/stdout/stderr 仍是 bash 工具的三根管道。两个后果：
+ *   1. 本进程握着管道写端，bash 工具要等它退出才见到 EOF——表现为命令"超时
+ *      转后台"，整个等待期间都挂着；
+ *   2. server 有序关闭会终止本会话 runtime，管道读端随之消失；之后任何一次写
+ *      stderr 都是 EPIPE，而流上的 error 事件是异步 emit 的，log() 里的 try/catch
+ *      挡不住，进程以未捕获异常退出——恰好死在"server stopped"之后、拉起新服务
+ *      之前（历史事故：两次自重启都停在这一步，服务没有起来）。
+ * 所以在发现结果输出完（dry-run 需要终端可见）之后调用：先给流挂 error 监听
+ * 兜底，再把 fd 0/1/2 指向 /dev/null——bash 工具立即拿到 EOF，之后写入永远成功。
+ */
+function detachInheritedStdio() {
+  for (const stream of [process.stdout, process.stderr]) {
+    stream?.on?.('error', () => { /* 读端已关闭属预期；诊断已落日志文件 */ });
+  }
+  for (const [fd, flags] of [[0, 'r'], [1, 'w'], [2, 'w']]) {
+    try { fs.closeSync(fd); } catch { /* 本就不是有效 fd */ }
+    try {
+      const got = fs.openSync('/dev/null', flags);
+      // POSIX 保证 open 返回最小可用 fd，正常情况下 got === fd。被并发打开的
+      // fd 抢位时不再勉强，上面的 error 监听保证后续写入不致命。
+      if (got !== fd) fs.closeSync(got);
+    } catch { /* /dev/null 不可得：保留现状，error 监听兜底 */ }
+  }
 }
 
 // 适用范围守卫：以下所有自动发现都读 Linux /proc；且只有 POSIX 上 SIGTERM
@@ -207,6 +239,55 @@ function readSnapshot(snapshotPath) {
   } catch { return null; }
 }
 
+// ---- 轮次状态探测（经 server HTTP；token 与 runtime 调 server 用的是同一把） ----
+
+/**
+ * server 的 internal bearer token：runtime 是 server 的子进程，env 里带着
+ * PROTOCLAW_INTERNAL_TOKEN，本进程再从 bash 工具继承；拿不到时退到数据目录
+ * 的 auth.json（server 无条件落盘，ADR-0037）。
+ */
+function readServiceToken(serverEnv) {
+  const fromEnv = (process.env.PROTOCLAW_INTERNAL_TOKEN || '').trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const dataDir = (serverEnv.AGENTDEV_DATA_DIR || '').trim()
+      || path.join(os.homedir(), '.agentdev', 'AgentDevClaw');
+    const parsed = JSON.parse(fs.readFileSync(path.join(dataDir, 'auth.json'), 'utf8'));
+    return typeof parsed?.serviceToken === 'string' ? parsed.serviceToken.trim() : '';
+  } catch { return ''; }
+}
+
+async function fetchJson(port, pathname, token) {
+  const response = await fetch(`http://127.0.0.1:${port}${pathname}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal: AbortSignal.timeout(1500),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status} ${pathname}`);
+  return response.json();
+}
+
+/**
+ * 与 server/routes/ph-projects.js 的 _probeRuntimeBusy 同源：先定位本会话 runtime
+ * 的 viewer agent id，再读 viewer notification 的 callActive（整轮在位，含工具
+ * 执行阶段）与 queued-inputs。任何一步读不到都按 busy 处理并带出原因（fail-closed）。
+ * 快照文件的 savedAt / callState 不能当这个信号：它只在 runtime 关闭等时机落盘，
+ * 轮次正常结束并不刷新（实测两次自重启都等满 60 秒超时后才关机）。
+ */
+async function probeTurnState(port, token, agentId, sessionId) {
+  const status = await fetchJson(
+    port,
+    `/protoclaw/runtime_status?agentId=${encodeURIComponent(agentId)}&sessionId=${encodeURIComponent(sessionId)}`,
+    token,
+  );
+  const viewerAgentId = status?.status?.viewerAgentId || '';
+  if (!viewerAgentId) return { busy: true, reason: status?.lifecycle || 'runtime_not_ready' };
+  const notif = await fetchJson(port, `/api/agents/${encodeURIComponent(viewerAgentId)}/notification`, token);
+  if (notif?.callActive === true) return { busy: true, reason: 'call_active' };
+  const queued = await fetchJson(port, `/api/agents/${encodeURIComponent(viewerAgentId)}/queued-inputs`, token);
+  if (Array.isArray(queued) && queued.length > 0) return { busy: true, reason: 'queued_inputs' };
+  return { busy: false };
+}
+
 function probePort(port, timeoutMs = 800) {
   return new Promise((resolve) => {
     const socket = net.connect({ host: '127.0.0.1', port });
@@ -270,18 +351,37 @@ try {
     process.exit(0);
   }
 
+  log('detaching inherited stdio; progress continues in log file', { logPath });
+  detachInheritedStdio();
+
   // 1) 等本轮结束：最终回复已落盘、没有在途调用才关机，避免丢掉本轮的保存。
-  const initial = readSnapshot(snapshotPath);
-  let settled = null;
-  if (waitTurnMs > 0 && initial) {
-    log('waiting for current turn to settle', initial);
-    const idleDeadline = Date.now() + waitTurnMs;
-    while (Date.now() < idleDeadline) {
-      const snap = readSnapshot(snapshotPath);
-      if (snap && snap.savedAt > initial.savedAt && snap.callState === 'idle') { settled = snap; break; }
+  if (waitTurnMs > 0) {
+    const deadline = Date.now() + waitTurnMs;
+    const token = readServiceToken(serverEnv);
+    const initial = readSnapshot(snapshotPath);
+    let mode = 'runtime-status';
+    let idleStreak = 0;
+    let settled = null;
+    log('waiting for current turn to settle', { mode, waitTurnMs });
+    while (Date.now() < deadline) {
+      if (mode === 'runtime-status') {
+        try {
+          const state = await probeTurnState(port, token, agentId, sessionId);
+          // 连续两次 idle 才算落定：避免恰好落在两次调用的空隙里。
+          idleStreak = state.busy ? 0 : idleStreak + 1;
+          if (idleStreak >= 2) { settled = { mode, waitedMs: waitTurnMs - (deadline - Date.now()) }; break; }
+        } catch (error) {
+          mode = 'snapshot';
+          log('turn probe unavailable; falling back to snapshot (it only refreshes on runtime close, expect the full wait)', String(error?.message || error));
+        }
+      } else if (initial) {
+        const snap = readSnapshot(snapshotPath);
+        if (snap && snap.savedAt > initial.savedAt && snap.callState === 'idle') { settled = { mode, ...snap }; break; }
+      }
       await sleep(300);
     }
-    log('turn settle wait finished', settled || { timeout: true });
+    if (settled) log('turn settle wait finished', settled);
+    else log('turn settle wait timed out; shutting down anyway, the current turn may be interrupted', { mode, waitTurnMs });
   }
 
   // 2) 有序关闭旧服务；shutdown 会 kill 本会话 runtime，detached helper 自身存活。
@@ -319,6 +419,7 @@ try {
   }
   const npmBinCandidate = path.join(path.dirname(process.execPath), 'npm');
   const npmBin = fs.existsSync(npmBinCandidate) ? npmBinCandidate : 'npm';
+  try { fs.mkdirSync(path.dirname(appLogPath), { recursive: true }); } catch { /* 已存在或不可建，open 时报错 */ }
   const outFd = fs.openSync(appLogPath, 'a');
   const relaunched = spawn(npmBin, ['start'], {
     cwd: repo,
