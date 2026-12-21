@@ -37,7 +37,6 @@ const SUSPENDED_BASENAMES = new Set([
   'dispatch-ui.js',
   'dispatch-actions.js',
   'flow-editor.js',
-  'home-dashboard.js',
   'action-dispatcher.js', // 头注释里的 onclick="fn(...)" 是文档示例
 ]);
 

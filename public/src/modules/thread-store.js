@@ -997,7 +997,7 @@ window.addEventListener('claw:conversation-handoff-changed', () => {
 //   - refreshThreads         ← workspace-actions（activate / 归档 / 接力后强刷）/
 //                              persistent-input / trim-page / ctx-menu-items /
 //                              threads-domain / im-actions / ph-session-move / app-main
-//   - getThreadById          ← thread-store-domain / ctx-menu-items / home-dashboard（悬置域）/
+//   - getThreadById          ← thread-store-domain / ctx-menu-items /
 //                              plugins/coder
 //   - getThreadForSession    ← thread-store-domain / session-list-render / session-readonly-view /
 //                              ctx-menu-items / app-main

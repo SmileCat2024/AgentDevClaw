@@ -15,12 +15,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { readdirSync, statSync, existsSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PREBUILT_DIR = path.join(ROOT, 'prebuilt-agents');
-const APP_UI = path.join(ROOT, 'public', 'src', 'app-ui.js');
 const MANIFEST = path.join(ROOT, 'public', 'src', 'modules', 'plugin-manifest.js');
 
 async function readText(file) {
@@ -50,17 +49,33 @@ async function collectDeclaredBlockTypes() {
   return declared;
 }
 
-/** 宿主基础组件清单：app-ui.js 中 registerPrimitive('xxx', ...) 静态提取 */
+/** 宿主基础组件清单：public/src 内 registerPrimitive('xxx', ...) 静态提取（app-ui.js 之外的模块也可注册，如 home-desktop.js 的 desktop） */
 async function collectPrimitiveTypes() {
-  const source = await readText(APP_UI);
-  const types = new Set([...source.matchAll(/registerPrimitive\('([^']+)',/g)].map((m) => m[1]));
+  const types = new Set();
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = path.join(dir, entry);
+      if (statSync(full).isDirectory()) {
+        if (entry === 'plugins' || entry === 'widgets' || entry === 'react-panels-dist') continue;
+        walk(full);
+      } else if (entry.endsWith('.js')) {
+        const source = readFileSync(full, 'utf8');
+        for (const m of source.matchAll(/registerPrimitive\('([^']+)',/g)) types.add(m[1]);
+      }
+    }
+  };
+  walk(path.join(ROOT, 'public', 'src'));
   return types;
 }
 
 /** 已登记插件的 blocks 声明：manifest 的 agentId → 插件文件 → blocks 键 */
 async function collectPluginBlockTypes() {
   const source = await readText(MANIFEST);
-  const entries = [...source.matchAll(/url:\s*'([^']+)'/g)].map((m) => m[1]);
+  // 只扫 APP 插件表（ClawPluginManifest）。同文件里的 ClawWidgetManifest 是首页
+  // 小组件提供方清单（契约是 widgets，不声明 blocks），不属于本测试的核查范围。
+  const pluginTable = source.match(/const ClawPluginManifest\s*=\s*\{([\s\S]*?)\n\};/);
+  assert.ok(pluginTable, 'plugin-manifest.js 缺少 ClawPluginManifest 表');
+  const entries = [...pluginTable[1].matchAll(/url:\s*'([^']+)'/g)].map((m) => m[1]);
   const blocksByPlugin = new Map();
   for (const url of entries) {
     const file = path.join(ROOT, 'public', url.replace(/^\//, '').replace(/\//g, path.sep));

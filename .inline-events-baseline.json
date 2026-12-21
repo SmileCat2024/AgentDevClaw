@@ -6,7 +6,6 @@
     "dispatch-ui.js",
     "dispatch-actions.js",
     "flow-editor.js",
-    "home-dashboard.js",
     "action-dispatcher.js"
   ]
 }

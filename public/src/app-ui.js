@@ -1245,11 +1245,6 @@ window.ClawHost.blocks.registerPrimitive('config-editor', (agent, block) => (
 window.ClawHost.blocks.registerPrimitive('flow-editor', (agent, block) => renderFlowEditorBlock(agent, block));
 
 export function renderWorkspaceSurface(agent = window.getCurrentAgentRecord()) {
-  // Home agent — render the new Dashboard instead of legacy blocks
-  if (agent?.id === 'home' && typeof window.renderHomeDashboard === 'function') {
-    return window.renderHomeDashboard();
-  }
-
   // 工作空间二级页（主题详情）：打开时替换整个首页——横幅、项目栏、会话分页都
   // 不渲染。它不需要首页的 blocks，所以排在懒装载与插件逻辑之前。
   const subPageHtml = renderOpenPhTopicDetailPage();
@@ -2364,7 +2359,7 @@ window.ClawFW.actions.registerMany({
 
 // ── 桥接期兼容面（domain `app-ui`）─────────────────────────────────────
 // 本文件迁 ESM 后，classic 消费方（app-main / app-core / claw-host / 悬置域
-// wg-* · im-* · dispatch-* · home-dashboard · resources-viewer）与被仍 classic 的
+// wg-* · im-* · dispatch-* · resources-viewer）与被仍 classic 的
 // 文件晚绑定的 ESM 消费方（63 个文件的 renderCurrentMainView 等）都经这些桥键
 // 取用；workspace-surface-host（导航宿主装配）在首调时经
 // createWorkspaceSurfaceHost 键取用（静态环，见该文件头注）。

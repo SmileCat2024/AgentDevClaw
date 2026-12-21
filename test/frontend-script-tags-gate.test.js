@@ -48,8 +48,6 @@ const SUSPENDED_TAGS = [
   './src/modules/dispatch-actions.js',
   // flow（悬置）
   './flow-editor.js',
-  // home（转门户小组件工程）
-  './src/modules/home-dashboard.js',
 ];
 
 // module 入口逐条登记；入口删除时同步注销。路径忽略 ./ 前缀。
@@ -143,7 +141,7 @@ test('悬置域标签集合固化：只许整体删除，不许新增', async ()
   const unexpected = suspended.filter((t) => !SUSPENDED_TAGS.includes(t));
   assert.deepEqual(unexpected, []);
   // 固化清单里的前缀不许出现清单外的新变体（如新增 wg-*.js）
-  const suspendedPrefixes = ['wg-', 'im-', 'dispatch-', 'flow-', 'home-dashboard'];
+  const suspendedPrefixes = ['wg-', 'im-', 'dispatch-', 'flow-'];
   const outside = tags.filter(
     (t) =>
       suspendedPrefixes.some((p) => path.basename(t).startsWith(p)) &&

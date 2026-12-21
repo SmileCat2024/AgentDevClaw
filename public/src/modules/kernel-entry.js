@@ -143,6 +143,11 @@ import './input-render.js'; // 桥 notifyInputSurfaceChanged ← session-view-st
 // 装载期消费方 workspace-surface-host 在同一相内随后求值（具名 import）。
 import '../app-ui.js'; // 桥 domain app-ui（14 键）；createWorkspaceSurfaceHost ← workspace-surface-host
 import './workspace-surface-host.js'; // 导航宿主装配（求值期取 app-ui 的 createWorkspaceSurfaceHost）
+// 首页桌面壳（ADR-0043）：注册 primitive block `desktop`（home metadata 声明该
+// block，取代 app-ui 里按 agent.id 的特判）、登记 widgets 预载器、挂 document 级
+// 拖放委托与动作。求值期只读 ClawHost / ClawFW（classic，已在模块相之前执行）；
+// 小组件提供方模块按清单动态 import，不进首屏模块图。
+import './home-desktop.js';
 
 // ═══ P2 段（原 p2-entry.js）═══
 // ── 1. 批次入口（按批号顺序；批内顺序见各自头注） ──

@@ -104,7 +104,7 @@
   <link rel="stylesheet" href="./styles/workshop-home.css">
   <link rel="stylesheet" href="./styles/toast.css">
   <link rel="stylesheet" href="./flow-editor.css">
-  <link rel="stylesheet" href="./styles/home-dashboard.css">
+  <link rel="stylesheet" href="./styles/home-desktop.css">
   <link rel="stylesheet" href="./styles/annotations.css">
   <link rel="stylesheet" href="./styles/surface-tabs.css">
   <link rel="stylesheet" href="./styles/guide.css">
@@ -415,8 +415,9 @@
        ① 新模块不进静态预载——APP 界面走 ClawHost 插件（plugin-manifest 登记），
          宿主底座新增需在测试更新基线并说明理由；
        ② 删模块必须同步删标签（死标签检测）；
-       ③ 悬置/大工程域（wg-* / im-* / dispatch-* / flow-editor / home-dashboard /
-         resources-viewer）改为按需装载（src/modules/lazy-domains.js），不再有静态标签；
+       ③ 悬置/大工程域（wg-* / im-* / dispatch-* / flow-editor / resources-viewer）
+         改为按需装载（src/modules/lazy-domains.js），不再有静态标签；首页桌面是宿主
+         ESM 模块（home-desktop.js，kernel-entry 装载），小组件提供方按清单动态 import；
          要改回静态装载需同步更新 lazy-domains 的域清单与 gate 基线，不许各自为政。 -->
   <!-- i18n 已迁 ESM（P4 T1 原料层）：classic 标签删除，由 kernel-entry 的
        i18n-host 装载并注册 t 桥键。 -->
@@ -489,7 +490,6 @@
   <!-- memo APP 界面改为按需动态装载（src/plugins/memo/index.js），
        不再静态挂载，卸载后无残留 -->
   <!-- memo 设置弹窗随 memo 插件装载（plugins/memo/settings.js），不再静态挂载 -->
-  <script src="./src/modules/home-dashboard.js"></script>
   <!-- todo-plan 已迁 ESM（P4 L1）：classic 标签删除，由 p4-entry 装载；6 个桥键供
        app-ui / app-core / app-main / session-view-state 使用。 -->
   <!-- bg-panel 已迁 ESM（P4 L3）：classic 标签删除，由 p4-entry 装载；

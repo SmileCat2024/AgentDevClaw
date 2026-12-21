@@ -42,7 +42,7 @@ const SAMPLE_HTML = [
   '  <script type="module" src="./src/app-core.js"></script>',
   '  <link rel="stylesheet" href="./styles/base.css">',
   '  <link rel="stylesheet" href="./flow-editor.css">',
-  '  <script src="./src/modules/home-dashboard.js"></script>',
+  '  <script src="./src/modules/right-panel-registry.js"></script>',
   '  <script type="module" src="./src/modules/boot.js"></script>',
   '</head>',
 ].join('\n');
@@ -50,7 +50,7 @@ const SAMPLE_HTML = [
 test('collectFirstPaintAssets 按文档顺序分类首屏资源，带 id 的 vendor 样式不参与合并', () => {
   const assets = collectFirstPaintAssets(SAMPLE_HTML);
   assert.deepEqual(assets.moduleEntries, ['./src/app-core.js', './src/modules/boot.js']);
-  assert.deepEqual(assets.classicScripts, ['./src/modules/claw-host.js', './src/modules/home-dashboard.js']);
+  assert.deepEqual(assets.classicScripts, ['./src/modules/claw-host.js', './src/modules/right-panel-registry.js']);
   assert.deepEqual(assets.vendorScripts, ['./vendor/marked/lib/marked.umd.js', './vendor/hljs/highlight.min.js']);
   assert.deepEqual(assets.ownStyles, ['./styles/base.css', './flow-editor.css']);
   assert.deepEqual(assets.vendorStylesMerged, ['./vendor/katex/dist/katex.min.css', './vendor/diff2html/bundles/css/diff2html.min.css']);

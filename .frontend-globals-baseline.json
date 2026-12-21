@@ -211,33 +211,6 @@
       "GitGraph"
     ]
   },
-  "public/src/modules/home-dashboard.js": {
-    "state": [
-      "HD_TTL",
-      "hdState"
-    ],
-    "behavior": [
-      "hdFindThreadLabel",
-      "hdFormatTokens",
-      "hdGetAgent",
-      "hdGetIMChannelLabel",
-      "hdGetIMLines",
-      "hdGetPHSessions",
-      "hdGetUsageGroups",
-      "hdGetUsageTotals",
-      "hdIsStale",
-      "hdLoadData",
-      "hdNavigate",
-      "hdOpenSession",
-      "hdOpenSettings",
-      "hdOpenUsageInfo",
-      "hdTimeAgo",
-      "renderHomeDashboard",
-      "renderIMCard",
-      "renderSessionsSection",
-      "renderUsageCard"
-    ]
-  },
   "public/src/modules/im-actions.js": {
     "state": [
       "_creatingReceptionistSession",
@@ -326,6 +299,12 @@
     "state": [],
     "behavior": [
       "NavigationCore"
+    ]
+  },
+  "public/src/modules/panel-layout-store.js": {
+    "state": [],
+    "behavior": [
+      "ClawFW"
     ]
   },
   "public/src/modules/ph-thread-history.js": {

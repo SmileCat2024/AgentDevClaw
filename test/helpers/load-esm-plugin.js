@@ -47,8 +47,11 @@ export function transformEsmPluginSource(source) {
     named.push(name);
     return 'function ' + name;
   });
-  if (/\bexport\b/.test(out)) {
-    throw new Error('存在未处理的 export 形态：' + out.match(/.*\bexport\b.*/)[0].trim());
+  // 残留导出检查只看代码：字符串字面量里的 "export"（如错误文案）不是导出形态。
+  const codeOnly = out
+    .replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, '""');
+  if (/\bexport\b/.test(codeOnly)) {
+    throw new Error('存在未处理的 export 形态：' + codeOnly.match(/.*\bexport\b.*/)[0].trim());
   }
   out += `\nwindow.__pluginModule = { __pluginDefault, ${[...new Set(named)].join(', ')} };`;
   return out;

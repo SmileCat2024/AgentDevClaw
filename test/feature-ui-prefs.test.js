@@ -19,9 +19,12 @@ import {
   sanitizePresentation,
   sanitizePanelPrefs,
   sanitizeLayout,
+  sanitizeDesktopLayout,
   readUiPrefs,
   setupFeatureUiPrefsRoutes,
 } from '../server/routes/feature-ui-prefs.js';
+
+const EMPTY_DESKTOP = { order: [], sizes: {}, hidden: [], added: [], widgetState: {} };
 
 // ── 路由测试设施（真实 Express + 随机端口；IO 注入内存 Map） ────────
 
@@ -205,22 +208,50 @@ describe('sanitizeLayout', () => {
   });
 });
 
+describe('sanitizeDesktopLayout（首页桌面布局节，ADR-0043）', () => {
+  it('非法形态按空处理；id 去重且不含路径分隔符；尺寸只认列×行六档（旧命名档换算成新名）；added 同 hidden 规则；widgetState 过大整条丢弃', () => {
+    assert.deepEqual(sanitizeDesktopLayout(null), EMPTY_DESKTOP);
+    assert.deepEqual(sanitizeDesktopLayout('junk'), EMPTY_DESKTOP);
+    const clean = sanitizeDesktopLayout({
+      order: ['claw.apps', 'claw.apps', 'bad/id', '', 'memo.reminders'],
+      sizes: { 'claw.apps': '4x1', 'claw.usage': '3x2', 'memo.reminders': 'xl', 'x/y': '1x1', 'qqbot.lines': 'md' },
+      hidden: ['claw.usage', 'claw.usage'],
+      added: ['qqbot.line-tiles', 'qqbot.line-tiles', 'bad/id'],
+      widgetState: {
+        'claw.apps': { order: ['memo', 'coder'] },
+        'memo.reminders': 'x'.repeat(20 * 1024),
+        bad: undefined,
+      },
+    });
+    assert.deepEqual(clean, {
+      order: ['claw.apps', 'memo.reminders'],
+      sizes: { 'claw.apps': '4x1', 'claw.usage': '3x2', 'qqbot.lines': '2x1' },
+      hidden: ['claw.usage'],
+      added: ['qqbot.line-tiles'],
+      widgetState: { 'claw.apps': { order: ['memo', 'coder'] } },
+    });
+  });
+});
+
 // ── readUiPrefs（真实文件路径经 root 注入隔离） ────────────────────
 
 describe('readUiPrefs', () => {
-  it('文件缺失返回空形态；正常文件读取后 sanitize（含 layout 节）', async () => {
+  it('文件缺失返回空形态且不带 desktop 节（没有自定义过，前端套系统默认布局）；正常文件读取后 sanitize（含 layout 节）', async () => {
     const { mkdtempSync, writeFileSync, mkdirSync } = await import('fs');
     const { tmpdir } = await import('os');
     const { join } = await import('path');
     const root = mkdtempSync(join(tmpdir(), 'ui-prefs-test-'));
     try {
-      assert.deepEqual(readUiPrefs('nobody', { root }), { presentation: {}, panelPrefs: {}, layout: { openPage: null, instances: {} } });
+      const missing = readUiPrefs('nobody', { root });
+      assert.deepEqual(missing, { presentation: {}, panelPrefs: {}, layout: { openPage: null, instances: {} } });
+      assert.equal('desktop' in missing, false, 'desktop 节缺席时不补空布局');
       const dir = join(root, 'workspaces', 'nobody', 'feature-config');
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'ui-prefs.json'), JSON.stringify({
         presentation: { p: { visible: false, order: 1 } },
         panelPrefs: { p: { pageSize: 10 } },
         layout: { openPage: { page: 'ws:nobody', panel: 'files' }, instances: { 'files@ws:nobody': { panelId: 'files', scope: { level: 'workspace', agentId: 'nobody' } } } },
+        desktop: { order: ['claw.apps', 'memo.reminders'], sizes: { 'claw.apps': 'wide' }, hidden: [], added: ['qqbot.line-tiles'], widgetState: { 'claw.apps': { order: ['memo', 'coder'] } } },
       }));
       assert.deepEqual(readUiPrefs('nobody', { root }), {
         presentation: { p: { visible: false, order: 1 } },
@@ -229,6 +260,8 @@ describe('readUiPrefs', () => {
           openPage: { page: 'ws:nobody', panel: 'files' },
           instances: { 'files@ws:nobody': { panelId: 'files', scope: { level: 'workspace', agentId: 'nobody' } } },
         },
+        // 文件里的旧命名档 'wide' 读入即换算成列×行
+        desktop: { order: ['claw.apps', 'memo.reminders'], sizes: { 'claw.apps': '4x1' }, hidden: [], added: ['qqbot.line-tiles'], widgetState: { 'claw.apps': { order: ['memo', 'coder'] } } },
       });
     } finally {
       const { rmSync } = await import('fs');
@@ -245,7 +278,12 @@ describe('readUiPrefs', () => {
       const dir = join(root, 'workspaces', 'broken', 'feature-config');
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'ui-prefs.json'), '{not-json');
-      assert.deepEqual(readUiPrefs('broken', { root }), { presentation: {}, panelPrefs: {}, layout: { openPage: null, instances: {} } });
+      const broken = readUiPrefs('broken', { root });
+      assert.deepEqual(broken, { presentation: {}, panelPrefs: {}, layout: { openPage: null, instances: {} } });
+      assert.equal('desktop' in broken, false);
+      // desktop 节存在但不是对象：视同没有，不返回该键
+      writeFileSync(join(dir, 'ui-prefs.json'), JSON.stringify({ desktop: 'junk' }));
+      assert.equal('desktop' in readUiPrefs('broken', { root }), false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -363,6 +401,46 @@ describe('feature-ui-prefs routes', () => {
         body: JSON.stringify({ agentId: '../evil', layout: { openPage: null, instances: {} } }),
       });
       assert.equal(badRes.status, 400);
+    } finally {
+      await httpApp.close();
+    }
+  });
+
+  it('PUT desktop-layout 整节覆写并回读；相邻 layout 节覆写不抹掉它；危险身份 400', async () => {
+    const httpApp = makeHttpApp();
+    try {
+      const port = await httpApp.listen();
+      const put = (agentId, desktop) => fetch(`http://127.0.0.1:${port}/api/feature-ui/desktop-layout`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId, desktop }),
+      });
+      const okRes = await put('desktop-test', {
+        order: ['claw.apps', 'claw.usage', 'claw.usage'],
+        sizes: { 'claw.apps': '4x1', 'claw.usage': 'huge' },
+        hidden: ['memo.reminders'],
+        added: ['qqbot.line-tiles', 'qqbot.line-tiles'],
+        widgetState: { 'claw.apps': { order: ['coder', 'memo'] } },
+      });
+      assert.equal(okRes.status, 200);
+      assert.deepEqual((await okRes.json()).desktop, {
+        order: ['claw.apps', 'claw.usage'],
+        sizes: { 'claw.apps': '4x1' },
+        hidden: ['memo.reminders'],
+        added: ['qqbot.line-tiles'],
+        widgetState: { 'claw.apps': { order: ['coder', 'memo'] } },
+      });
+      // 另一节的编排层整节覆写：desktop 节必须原样保留
+      const layoutRes = await fetch(`http://127.0.0.1:${port}/api/feature-ui/layout`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: 'desktop-test', layout: { openPage: null, instances: {} } }),
+      });
+      assert.equal(layoutRes.status, 200);
+      const prefs = (await (await fetch(`http://127.0.0.1:${port}/api/feature-ui/ui-prefs?agentId=desktop-test`)).json()).prefs;
+      assert.deepEqual(prefs.desktop.order, ['claw.apps', 'claw.usage']);
+      assert.deepEqual(prefs.layout, { openPage: null, instances: {} });
+      assert.equal((await put('../evil', EMPTY_DESKTOP)).status, 400);
     } finally {
       await httpApp.close();
     }

@@ -20,7 +20,7 @@
  *   子面板经宿主面 getter 读取；语音预设编辑态归 speech-settings（命名导出读写）。
  *   settingsOpen / settingsTab 仍留 ClawFW（classic app-ui 读写）。
  * openSettings / closeSettings / renderSettingsOverlay 三个键供 classic 消费方
- * （app-ui / home-dashboard / chat-renderer）经 KernelState 受控桥访问。
+ * （app-ui / chat-renderer / 首页桌面壳经 window 取用）经 KernelState 受控桥访问。
  */
 
 import { escapeHtml } from './markdown-utils.js';
@@ -1897,7 +1897,7 @@ async function saveSettingsConfig() {
 //                     syncBaseEndpointBadge / onProviderChangeUpdateThinking
 //   speech-settings ← renderSettingsOverlay
 // openSettings / closeSettings / renderSettingsOverlay 另经文件末尾的
-// KernelState 受控桥服务 classic 消费方（app-ui / home-dashboard / chat-renderer）。
+// KernelState 受控桥服务 classic 消费方（app-ui / chat-renderer / 首页桌面壳经 window 取用）。
 // OpenCode 基址常量不可变，作为宿主面取值传入，不再作为跨模块导出。
 // 面板内交互已全部走 data-action="modelSettings.*" 分发，不再经 window。
 const switchSettingsTab = function(tab) {
