@@ -299,6 +299,7 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
 
 - 改 `prebuilt-agents/*/agent.js` 或 `local-features/dist/*` → 重启对应 agent 即可生效
 - 改框架 dist（`AgentDev/dist/*`）或 Claw 前端 JS / CSS → **必须重启整个 Claw 服务**（server.js 才会重新 import / 重新 serve）
+- 会话内优雅重启整个服务：`cd <仓库> && setsid -f node scripts/restart-claw.mjs`。会话的 runtime 是 server 的子进程，直接关服务会连同自己一起终止，所以脚本经 `setsid` 脱离服务进程树，自动定位 server、原 `npm start` 与会话快照，等本轮保存完成（`callState=idle`）后向旧 server 发 SIGTERM，再按原环境拉起新服务；`--dry-run` 只打印发现结果，进度日志在 `.agentdev/temp/self-restart.log`。发起重启的 runtime 会在服务关闭时被终止，结果事后看日志确认。
 
 ## 测试体系
 
