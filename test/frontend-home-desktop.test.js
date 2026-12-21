@@ -56,6 +56,7 @@ function makeDesktop(options = {}) {
     currentAgent = { id: 'home' },
     lang = 'zh',
     responses = {},
+    defaultLoader = false,
   } = options;
   const calls = { fetch: [], puts: [], renders: 0, navigate: [], logs: [] };
   const listeners = new Map();
@@ -115,13 +116,16 @@ function makeDesktop(options = {}) {
   const clawModule = loadEsm(ctx, 'public/src/widgets/claw.js');
   const shell = loadEsm(ctx, 'public/src/modules/home-desktop.js');
   // 模块装载器（生产里是动态 import）：返回带 default 的模块命名空间；值是 Error 时模拟装载失败
-  shell.setWidgetModuleLoader((url) => {
-    if (url === '/src/widgets/claw.js') return Promise.resolve({ default: clawModule.__pluginDefault });
-    const mod = modules[url];
-    if (mod instanceof Error) return Promise.reject(mod);
-    if (!mod) return Promise.reject(new Error(`Cannot find module ${url}`));
-    return Promise.resolve({ default: mod.module });
-  });
+  // defaultLoader 保留生产默认装载器，用于验证装载入口的 base-path 映射。
+  if (!defaultLoader) {
+    shell.setWidgetModuleLoader((url) => {
+      if (url === '/src/widgets/claw.js') return Promise.resolve({ default: clawModule.__pluginDefault });
+      const mod = modules[url];
+      if (mod instanceof Error) return Promise.reject(mod);
+      if (!mod) return Promise.reject(new Error(`Cannot find module ${url}`));
+      return Promise.resolve({ default: mod.module });
+    });
+  }
 
   // 宿主桥：整页重渲染入口与导航
   ctx.window.renderCurrentMainView = () => {
@@ -211,6 +215,24 @@ const DEFAULT_CARDS = [
 ];
 
 describe('首页桌面壳 · 装载与数据链', () => {
+  it('提供方装载必经 base-path 映射：清单的应用内路径先过 __PROTOCLAW_APP_URL__', async () => {
+    const seen = [];
+    const desk = makeDesktop({
+      defaultLoader: true,
+      providers: [{ id: 'claw', url: '/src/widgets/claw.js' }],
+    });
+    desk.ctx.window.__PROTOCLAW_APP_URL__ = (url) => {
+      seen.push(url);
+      return '/advclaw' + url;
+    };
+    desk.shell.__homeDesktopInternals.ensureProviders();
+    await flush();
+    assert.deepEqual(seen, ['/src/widgets/claw.js'], 'helper 收到清单声明的应用内路径（相对站点根）');
+    const state = desk.shell.__homeDesktopInternals.providerStates.get('claw');
+    assert.equal(state.state, 'failed');
+    assert.match(String(state.error?.message || state.error), /dynamic import callback/, '映射后的 URL 传给 import（沙箱无动态 import 回调而失败）');
+  });
+
   it('首屏：先骨架，布局落定后按清单稳定序画卡（required 页头最前、应用入口收尾）；数据到达后重绘画出内容；全程只读布局不写', async () => {
     const memo = memoModule();
     const desk = makeDesktop({

@@ -53,6 +53,25 @@ function checkDynamicImport(content) {
   return hits;
 }
 
+/**
+ * 规则：动态 import 用变量作说明符时，调用点附近须出现 base-path 映射。
+ * 字面量规则拦不到「清单里存应用内路径、调用处 import(url)」的形态
+ * （历史事故：首页桌面小组件提供方装载在子路径部署下脱离前缀 404）；
+ * 合法出路与 claw-host loadPlugin / template-engine 相同——先把值过
+ * __PROTOCLAW_APP_URL__ 再 import。
+ */
+function checkDynamicImportVariable(content) {
+  const re = /\bimport\s*\(\s*(?![`'"])([A-Za-z_$])/g;
+  const hits = [];
+  for (const m of content.matchAll(re)) {
+    const start = Math.max(0, m.index - 400);
+    const window = content.slice(start, m.index + 200);
+    if (window.includes(HELPER)) continue;
+    hits.push({ line: lineOf(content, m.index), snippet: content.slice(m.index, m.index + 80).split('\n')[0] });
+  }
+  return hits;
+}
+
 /** 规则：new EventSource(...) 首参不允许根路径字面量。 */
 function checkEventSource(content) {
   const re = /new\s+EventSource\s*\(\s*(['"`])\//g;
@@ -112,6 +131,7 @@ function checkStaticImport(content) {
 
 const RULES = [
   { id: 'dynamic-import', check: checkDynamicImport },
+  { id: 'dynamic-import-variable', check: checkDynamicImportVariable },
   { id: 'event-source', check: checkEventSource },
   { id: 'send-beacon', check: checkSendBeacon },
   { id: 'web-socket', check: checkWebSocket },
@@ -125,6 +145,15 @@ describe('base-path 门禁规则自测（规则的辨别力，防规则写坏导
     assert.equal(checkDynamicImport(`await import(${HELPER}?.(path) || path)`).length, 0);
     assert.equal(checkDynamicImport("import('./settings.js')").length, 0, '相对路径合法');
     assert.equal(checkDynamicImport('import("https://cdn.example/x.js")').length, 0, '完整 URL 合法');
+  });
+
+  it('动态 import 变量说明符：未经 base-path 映射命中，窗口内过 helper 或字面量放行', () => {
+    assert.equal(checkDynamicImportVariable('const mod = await import(url);').length, 1, '裸变量说明符应命中');
+    assert.equal(checkDynamicImportVariable('import(panelUrl).then(use)').length, 1, 'then 链变量说明符应命中');
+    assert.equal(checkDynamicImportVariable(`const u = window.${HELPER}?.(url) || url;\nconst mod = await import(u);`).length, 0, '先过 helper 再 import 合法');
+    assert.equal(checkDynamicImportVariable(`await import(window.${HELPER}?.(url) || url)`).length, 0, '调用内过 helper 合法');
+    assert.equal(checkDynamicImportVariable("import('./settings.js')").length, 0, '字面量由 dynamic-import 规则管辖');
+    assert.equal(checkDynamicImportVariable('const m = import()').length, 0, '非调用的文本不命中');
   });
 
   it('EventSource：根路径字面量命中（含模板串），相对路径放行', () => {

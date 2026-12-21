@@ -64,7 +64,13 @@ const providers = resolveWidgetProviders();
 const providerRank = new Map(providers.map((provider, index) => [provider.id, index]));
 // providerId → { state: 'loading' | 'ready' | 'failed', promise, error }
 const providerStates = new Map();
-let moduleLoader = (url) => import(url);
+// 子路径部署收口（docs/plans/2026-11-14-frontend-basepath-unification.md）：
+// 清单声明的是应用内路径（相对站点根），动态 import 不经 window.fetch patch、
+// 也不跟随 <base>，须在此统一过 base-path 映射，否则脱离部署前缀 404。
+function importProviderModule(url) {
+  return import(window.__PROTOCLAW_APP_URL__?.(url) || url);
+}
+let moduleLoader = importProviderModule;
 
 // widgetId → { data, hasData, error, loading, loadedAt, generation, pending }
 const runtime = new Map();
@@ -82,7 +88,7 @@ let store = null;
 
 /** 测试注入：替换提供方模块的动态 import。 */
 export function setWidgetModuleLoader(loader) {
-  moduleLoader = (typeof loader === 'function') ? loader : ((url) => import(url));
+  moduleLoader = (typeof loader === 'function') ? loader : importProviderModule;
 }
 
 /** 测试用：清空模块级状态（页面生命周期内不会调用）。 */
