@@ -109,7 +109,14 @@ export function createHomeDesktopResponses(options = {}) {
       return true;
     }
 
-    // 最近作品组件（widgets/creative-workshop.js）：跨项目读账的只读路由。
+    // 最近项目组件（widgets/creative-workshop.js）：跨项目读账的只读路由；封面图走
+    // cover_file（没有封面时组件不会请求），空列表下不会触发。
+    if (pathname === '/protoclaw/creative_workshop/recent_projects') {
+      sendJson({ ok: true, projects: [] });
+      return true;
+    }
+
+    // 作品封面墙组件（widgets/creative-workshop.js，默认不上桌）：跨项目读产出账。
     if (pathname === '/protoclaw/creative_workshop/recent_works') {
       sendJson({ ok: true, works: [] });
       return true;

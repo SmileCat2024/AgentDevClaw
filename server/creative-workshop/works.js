@@ -7,8 +7,9 @@
  *
  * 没经过官方工具的产出不在账上，作品页不列。
  *
- * 首页小组件看的是跨项目的那一面（recent_works）：只读账、新的在前，带上项目
- * 名；不核对文件（那是项目页打开时的事）。
+ * 首页小组件看的是跨项目的那一面：recent_projects 是最近在用的项目卡片（按最近
+ * 活动排，带封面来源），recent_works 是跨项目最近的成品（只读账、新的在前，带上
+ * 项目名）；两者都不核对文件（那是项目页打开时的事），封面图由 cover_file 按项目取。
  *
  * 封面：人选定的一张图优先；没选就取账上最新的一张图（导出、抽帧、成片
  * 配图、工程截图都算）；账上没有图，退回旧办法——目录里最新的一张图片。
@@ -22,6 +23,7 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { authenticateInternalToken } from '../auth.js';
 import { getCreativeWorkshopProject, listCreativeWorkshopProjects } from '../routes/creative-workshop-projects.js';
+import { readSessionIndexShared } from '../shared/session-access.js';
 import { createWorkshopLedger, isValidLedgerProject } from './ledger.js';
 
 // What the workshop shows itself. The other formats keep "copy the path".
@@ -201,7 +203,7 @@ export function setupWorkshopWorks(app, readWorkspaceState, express, { ledger = 
     } catch (e) { fail(res, e); }
   });
 
-  // The newest finished works across every project: what the home page shows.
+  // The newest finished works across every project: what a cover wall shows.
   // A project page's `works` looks at one project; this one reads the book only
   // and does not check the files (a project page does that when it opens).
   // `limit` is 1–20, 6 by default.
@@ -217,6 +219,40 @@ export function setupWorkshopWorks(app, readWorkspaceState, express, { ledger = 
       const names = new Map((await listCreativeWorkshopProjects()).map(project => [project.id, project.name]));
       res.set('Cache-Control', 'no-store').json({ ok: true, works: found.slice(0, limit).map(({ project, item }) => ({
         id: item.id, tool: item.tool, name: item.name, file: item.file, dir: item.dir, at: item.at, project, projectName: names.get(project) || '' })) });
+    } catch (e) { fail(res, e); }
+  });
+
+  // The cards a person was last in, newest first: what the home page's desktop
+  // shows. "Last in" is the latest of what happened on a card — one of its chats
+  // was updated, something was made in it, or the card's own record changed —
+  // so a project with nothing made yet still sorts by its chats. The Default
+  // card is listed like the others, under an empty id and name. Each comes with
+  // whether it has a cover picture (`cover` and `stale`, the answer `cover`
+  // gives); the picture itself is asked for by `cover_file`. `limit` is 1–20,
+  // 4 by default.
+  app.get(`${prefix}/recent_projects`, async (req, res) => {
+    try {
+      const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 4));
+      const when = value => (typeof value === 'number' ? value : Date.parse(value)) || 0;
+      const chats = new Map();
+      for (const session of (await readSessionIndexShared('creative-workshop')).sessions) {
+        const key = isValidLedgerProject(session.workshopProjectId) ? session.workshopProjectId : '';
+        chats.set(key, Math.max(chats.get(key) || 0, when(session.updatedAt)));
+      }
+      const sections = await ledger.sections();
+      const found = [{ id: '', name: '' }, ...await listCreativeWorkshopProjects()].map(item => {
+        const items = sections[item.id]?.items;
+        const made = Array.isArray(items) ? items.reduce((latest, entry) => Math.max(latest, when(entry.at)), 0) : 0;
+        return { item, at: Math.max(made, chats.get(item.id) || 0, when(item.updatedAt), when(item.createdAt)) };
+      });
+      found.sort((a, b) => b.at - a.at);
+      const projects = [];
+      for (const { item, at } of found.slice(0, limit)) {
+        const key = keyOf(item.id);
+        const cover = await coverOf(key, await folder(key), await present(key));
+        projects.push({ id: item.id, name: item.name, at, cover: cover.source, stale: cover.stale });
+      }
+      res.set('Cache-Control', 'no-store').json({ ok: true, projects });
     } catch (e) { fail(res, e); }
   });
 

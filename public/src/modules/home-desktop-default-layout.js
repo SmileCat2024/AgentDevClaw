@@ -23,7 +23,7 @@ export function defaultDesktopLayout() {
       'programming-helper.recent',
       'claw.apps',
       'memo.reminders',
-      'creative-workshop.works',
+      'creative-workshop.projects',
       'claw.usage-trend',
       'qqbot.lines',
       'claw.system',

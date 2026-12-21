@@ -18,7 +18,8 @@ import { escapeHtml, formatMb, formatTokens, formatUptime, icon, smoothLinePath 
 
 // ── 页头 claw.hero · 无边界、不可删除的系统组件 ─────────────────────
 // 占网格位置（4×1 / 4×2）但在外观上没有卡片边线：标题 + slogan + 内部按钮
-// （添加组件 / 整理桌面）。required 由桌面布局的合成规则保证恒在最前、不可移除。
+// （添加组件 / 整理桌面）。required 由桌面布局的合成规则保证恒在最前、不可移除，
+// 因此它独占网格第一行（4×2 连第二行），行高按内容定而不套卡片的 200px。
 // 文字左右边线与卡片正文同一条内边线（home-desktop.css 的 is-borderless 规则）。
 
 const HERO_SLOGAN = {
@@ -36,8 +37,8 @@ function greetWords(now, zh) {
   return zh ? '晚上好' : 'Good evening';
 }
 
-// 构图：左侧文字块（4×2 多一行问候）与右侧按钮同一行、整体垂直居中——
-// 标题与 slogan 左缘对齐卡片正文内边线（home-desktop.css 的 is-borderless 规则）。
+// 构图：左侧文字块（4×2 多一行问候）与右侧按钮同一行，整体在自己那一行里垂直
+// 居中——留白平分在文字上下，不再全部堆在标题上方。
 function renderHero(data, ctx) {
   const tall = ctx.span.rows >= 2;
   const now = new Date(Number.isFinite(data) ? data : Date.now());
@@ -136,7 +137,8 @@ const clockWidget = {
   render: renderClock,
 };
 
-// ── claw.usage · 今日模型用量（1×1 / 2×1 / 2×2：上各模型用量条、下今日分时）──
+// ── claw.usage · 今日模型用量（1×1 / 2×1 / 2×2：上各模型用量条、下今日分时；
+//    条数按卡片可用高度算，见 usageRowCount）──────────────────────────────
 
 function todayRange() {
   const now = new Date();
@@ -172,15 +174,27 @@ function modelLabelOf(group, zh) {
   return String(group?.label || group?.modelName || group?.key || (zh ? '未知' : 'unknown'));
 }
 
-function modelBarsHtml(groups, limit, zh) {
+/**
+ * 模型用量条：按用量降序最多 limit 行。fold 为真时，放不下的合并成末行「另 N 个模型」
+ * （合计），不再静默丢弃。
+ */
+function modelBarsHtml(groups, limit, zh, { fold = false } = {}) {
   if (groups.length === 0) return `<div class="hd-sub">${escapeHtml(zh ? '暂无今日用量' : 'No usage today')}</div>`;
   const max = Number(groups[0]?.totals?.totalTokens) || 1;
-  return '<div class="hd-bars">' + groups.slice(0, limit).map((group) => {
-    const tokens = Number(group?.totals?.totalTokens) || 0;
+  const row = (label, tokens) => {
     const percent = Math.max(4, Math.round((tokens / max) * 100));
-    return `<div class="hd-bar-row"><span class="hd-bar-label">${escapeHtml(modelLabelOf(group, zh))}</span>`
+    return `<div class="hd-bar-row"><span class="hd-bar-label">${escapeHtml(label)}</span>`
       + `<span class="hd-bar-track"><i style="width:${percent}%"></i></span><span class="hd-bar-val">${formatTokens(tokens)}</span></div>`;
-  }).join('') + '</div>';
+  };
+  const foldable = fold && groups.length > limit;
+  const shown = foldable ? groups.slice(0, limit - 1) : groups.slice(0, limit);
+  const rest = groups.slice(shown.length);
+  const rows = shown.map((group) => row(modelLabelOf(group, zh), Number(group?.totals?.totalTokens) || 0));
+  if (foldable) {
+    const restTokens = rest.reduce((sum, group) => sum + (Number(group?.totals?.totalTokens) || 0), 0);
+    rows.push(row(zh ? `另 ${rest.length} 个模型` : `${rest.length} more model${rest.length > 1 ? 's' : ''}`, restTokens));
+  }
+  return '<div class="hd-bars">' + rows.join('') + '</div>';
 }
 
 /** 今日事件按小时分桶（24 格，tokens 合计）；events 由 usage summary 附带回传（最多最近 1000 条）。 */
@@ -204,11 +218,16 @@ const HOURS_LABELS = [0, 6, 12, 18, 23];
  * 今日分时折线图：24 个小时各一点（无用量的小时落在基线上），平滑曲线与用量
  * 信息页的趋势图同一算法。每小时一条透明命中区承载 tooltip 与悬停参考线（纯
  * CSS，不需要 JS）；当前小时的参考线常显、数据点为蓝色。
+ *
+ * box 给出时按卡片正文的像素尺寸 1:1 出图（viewBox 即像素，文字与线条不缩放），
+ * svg 以内联高度落位；不给时沿用 400×112 按宽等比缩放。
  */
-function hoursChartHtml(events, nowHour, zh) {
+function hoursChartHtml(events, nowHour, zh, box = null) {
   const buckets = hourlyBuckets(events);
   const max = Math.max(...buckets, 1);
-  const { width, height, left, right, top, bottom } = HOURS_CHART;
+  const { left, right, top, bottom } = HOURS_CHART;
+  const width = box?.width > 0 ? Math.round(box.width) : HOURS_CHART.width;
+  const height = box?.height > 0 ? Math.round(box.height) : HOURS_CHART.height;
   const plotWidth = width - left - right;
   const plotHeight = height - top - bottom;
   const xFor = (hour) => left + (hour / 23) * plotWidth;
@@ -237,9 +256,10 @@ function hoursChartHtml(events, nowHour, zh) {
     const anchor = hour === 0 ? 'start' : hour === 23 ? 'end' : 'middle';
     return `<text class="hd-line-label" x="${xFor(hour).toFixed(2)}" y="${height - 4}" text-anchor="${anchor}">${String(hour).padStart(2, '0')}</text>`;
   }).join('');
+  const sizing = box ? ` style="aspect-ratio: auto; height: ${height}px"` : '';
   return `<div class="hd-hours-wrap">`
     + `<div class="hd-sub">${escapeHtml(zh ? '今日分时（24 小时）' : 'Hourly today (24h)')}</div>`
-    + `<svg class="hd-line" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(zh ? '今日分时用量折线图' : 'Hourly usage line chart')}">`
+    + `<svg class="hd-line"${sizing} viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(zh ? '今日分时用量折线图' : 'Hourly usage line chart')}">`
       + grid + columns
       + `<path class="hd-line-path" d="${smoothLinePath(points)}"></path>`
       + dots + labels
@@ -248,6 +268,44 @@ function hoursChartHtml(events, nowHour, zh) {
 }
 
 // 卡片不重复放「详情」链接：打开用量信息页是卡头右上角的悬停按钮（open + openLabel）。
+
+/**
+ * 2×2 的纵向预算与 2×1 的行数上限（CSS px）。各常量与 home-desktop.css 的对应规则是
+ * 一份约定（改一侧必须改另一侧）：标题 14×1.4、正文间距 8、大数字 28×1.1、正文间距 8；
+ * 分栏上边距 2、分栏间距 12、图表小标题 12×1.5、小标题与图的间距 6；模型条每行 16px、
+ * 行距 6px，没有模型时是「暂无今日用量」一行。分时图填满列表与卡底之间的剩余高度，
+ * 夹在上下限之间（太矮读不出刻度；空数据时列表只剩一行，图不至于撑成一整张空图）。
+ */
+const USAGE_ROWS = {
+  above: 14 * 1.4 + 8 + 28 * 1.1 + 8,
+  chartBlock: 2 + 12 + 12 * 1.5 + 6,
+  chartMin: 96,
+  chartMax: 180,
+  emptyLine: 12 * 1.5,
+  rowHeight: 16,
+  rowGap: 6,
+  max: 6,
+};
+
+/** 放得下几行模型条：正文高度减去标题、大数字与（chart 时）分时图整块按最小高度，再按行取整。 */
+function usageRowCount(ctx, { chart = false } = {}) {
+  const box = ctx?.box;
+  if (!box || !(box.height > 0)) return chart ? 5 : 3;
+  const fixed = USAGE_ROWS.above + (chart ? USAGE_ROWS.chartBlock + USAGE_ROWS.chartMin : 0);
+  // 减 2 作字体度量误差的余量；放不下整行就少一行
+  const rows = Math.floor((box.height - fixed - 2 + USAGE_ROWS.rowGap) / (USAGE_ROWS.rowHeight + USAGE_ROWS.rowGap));
+  return Math.min(USAGE_ROWS.max, Math.max(1, rows));
+}
+
+/** 分时图高度：正文高度减去标题、大数字、图表小标题与列表后的剩余，夹在上下限之间。 */
+function usageChartHeight(ctx, listRows, empty) {
+  const box = ctx?.box;
+  if (!box || !(box.height > 0)) return null;
+  const listHeight = empty ? USAGE_ROWS.emptyLine : listRows * (USAGE_ROWS.rowHeight + USAGE_ROWS.rowGap) - USAGE_ROWS.rowGap;
+  const rest = box.height - USAGE_ROWS.above - USAGE_ROWS.chartBlock - listHeight - 2;
+  return Math.round(Math.min(USAGE_ROWS.chartMax, Math.max(USAGE_ROWS.chartMin, rest)));
+}
+
 function renderUsage(data, ctx) {
   const zh = ctx.isZh;
   const totals = usageTotalsOf(data);
@@ -259,19 +317,21 @@ function renderUsage(data, ctx) {
   const groups = usageGroupsOf(data);
   if (ctx.span.rows >= 2) {
     const nowHour = new Date().getHours();
+    const limit = usageRowCount(ctx, { chart: true });
+    const empty = groups.length === 0;
+    const chartHeight = usageChartHeight(ctx, Math.min(groups.length, limit), empty);
+    const chartBox = ctx.box?.width > 0 && chartHeight ? { width: ctx.box.width, height: chartHeight } : null;
     return `<h3 class="hd-title">${escapeHtml(zh ? '今日模型用量' : 'Model usage today')}</h3>`
       + `<div class="hd-stat"><strong>${formatTokens(totals.totalTokens)}</strong><small>${escapeHtml(zh ? `tokens · ${totals.requests} 请求 · 缓存 ${cacheRate}` : `tokens · ${totals.requests} req · cache ${cacheRate}`)}</small></div>`
       + '<div class="hd-usage-split">'
-        + '<div class="hd-usage-models">'
-          + `<div class="hd-sub">${escapeHtml(zh ? '各模型用量' : 'By model')}</div>`
-          + modelBarsHtml(groups, 6, zh)
-        + '</div>'
-        + `<div class="hd-usage-hours">${hoursChartHtml(data?.events, nowHour, zh)}</div>`
+        // 条目不另起小标题：卡头标题已说明「模型用量」，省下的一行留给条目
+        + `<div class="hd-usage-models">${modelBarsHtml(groups, limit, zh, { fold: true })}</div>`
+        + `<div class="hd-usage-hours">${hoursChartHtml(data?.events, nowHour, zh, chartBox)}</div>`
       + '</div>';
   }
   return `<h3 class="hd-title">${escapeHtml(zh ? '今日模型用量' : 'Model usage today')}</h3>`
     + `<div class="hd-stat"><strong>${formatTokens(totals.totalTokens)}</strong><small>${escapeHtml(zh ? `tokens · ${totals.requests} 请求 · 缓存 ${cacheRate}` : `tokens · ${totals.requests} req · cache ${cacheRate}`)}</small></div>`
-    + modelBarsHtml(groups, 3, zh);
+    + modelBarsHtml(groups, usageRowCount(ctx), zh);
 }
 
 const usageWidget = {

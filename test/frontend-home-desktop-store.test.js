@@ -135,6 +135,20 @@ describe('resolveDesktopCards', () => {
     assert.deepEqual(layout.order, ['ghost.thing', 'memo.reminders', 'claw.usage']);
   });
 
+  it('改过名的组件（replaces）：存档里的旧 id 按新 id 读，位置与尺寸沿用、hidden 里的旧 id 仍生效；存档本身不改写；切换去留落在同一项上', () => {
+    const renamed = entry('memo.notes', { providerId: 'memo', sizes: ['1x1', '2x1'], defaultSize: '1x1', replaces: ['memo.older', 'memo.oldest'], index: 1 });
+    const list = entries.map((item) => (item.def.id === 'memo.notes' ? renamed : item));
+    const layout = { order: ['memo.reminders', 'memo.older', 'claw.usage'], sizes: { 'memo.older': '2x1', 'memo.oldest': '2x1' } };
+    assert.deepEqual(resolveDesktopCards(layout, list).map((card) => [card.id, card.size]), [
+      ['claw.hero', '4x1'], ['memo.reminders', '2x1'], ['memo.notes', '2x1'], ['claw.usage', '2x1'], ['claw.apps', '4x1'],
+    ], '旧 id 在存档里的位置与尺寸就是新组件的');
+    assert.deepEqual(layout.order, ['memo.reminders', 'memo.older', 'claw.usage'], '存档本身不改写');
+    const hiddenOld = { hidden: ['memo.oldest'] };
+    assert.equal(isOnDesktop(hiddenOld, renamed.def), false, '存档里移除的是旧 id，新组件仍不上桌');
+    assert.equal(isOnDesktop(toggleWidget(hiddenOld, renamed.def, true), renamed.def), true, '放回桌面时移除的是同一项');
+    assert.deepEqual(resolveDesktopCards({ order: ['memo.older', 'memo.notes'] }, list).map((card) => card.id), ['claw.hero', 'memo.notes', 'claw.usage', 'memo.reminders', 'claw.apps'], '新旧 id 同时在存档里只画一张，其余按注册表序追加');
+  });
+
   it('尺寸取存档值；不在组件声明集内时退回默认档', () => {
     const layout = { sizes: { 'claw.usage': '1x1', 'memo.notes': '4x2' } };
     const cards = resolveDesktopCards(layout, entries);
@@ -152,23 +166,23 @@ describe('resolveDesktopCards', () => {
 });
 
 describe('cardBox · 卡片正文可用尺寸', () => {
-  it('1136 宽桌面：4 列 275px，4×1 正文 1102×142，3×2 正文 815×354', () => {
+  it('1136 宽桌面：4 列 266px，4×1 正文 1102×142，3×2 正文 812×366', () => {
     assert.deepEqual(cardBox(SIZE_SPAN['4x1'], 1136), { width: 1102, height: 142 });
-    assert.deepEqual(cardBox(SIZE_SPAN['2x1'], 1136), { width: 528, height: 142 });
-    assert.deepEqual(cardBox(SIZE_SPAN['2x2'], 1136), { width: 528, height: 354 });
-    assert.deepEqual(cardBox(SIZE_SPAN['3x2'], 1136), { width: 815, height: 354 });
+    assert.deepEqual(cardBox(SIZE_SPAN['2x1'], 1136), { width: 522, height: 142 });
+    assert.deepEqual(cardBox(SIZE_SPAN['2x2'], 1136), { width: 522, height: 366 });
+    assert.deepEqual(cardBox(SIZE_SPAN['3x2'], 1136), { width: 812, height: 366 });
   });
 
   it('折列断点按桌面容器宽度：≤700 两列、≤480 一列；跨度不超过网格列数；无测量值按基准宽', () => {
-    // 四列：(835 - 3×12) / 4 = 199.75 一列，4 列卡占满整行，减边线 2 与左右内边距 32
+    // 四列：(835 - 3×24) / 4 = 190.75 一列，4 列卡占满整行，减边线 2 与左右内边距 32
     assert.deepEqual(cardBox(SIZE_SPAN['4x1'], 835), { width: 801, height: 142 });
-    // 701 仍是四列：一列卡 = 166.25 → 取整后减 34
-    assert.deepEqual(cardBox(SIZE_SPAN['1x1'], 701), { width: 132, height: 142 });
-    // 700 折两列：一列卡 = (700 - 12) / 2 = 344；两列卡占满整行
-    assert.deepEqual(cardBox(SIZE_SPAN['1x1'], 700), { width: 310, height: 142 });
+    // 701 仍是四列：一列卡 = (701 - 72) / 4 = 157.25，减 34 后取整
+    assert.deepEqual(cardBox(SIZE_SPAN['1x1'], 701), { width: 123, height: 142 });
+    // 700 折两列：一列卡 = (700 - 24) / 2 = 338；两列卡占满整行
+    assert.deepEqual(cardBox(SIZE_SPAN['1x1'], 700), { width: 304, height: 142 });
     assert.deepEqual(cardBox(SIZE_SPAN['2x1'], 650), { width: 616, height: 142 });
-    // 480 折一列：两列卡被钳到一列，宽 = 容器宽 - 34；两行高 = 2×200 + 12 - 58
-    assert.deepEqual(cardBox(SIZE_SPAN['2x2'], 450), { width: 416, height: 354 });
+    // 480 折一列：两列卡被钳到一列，宽 = 容器宽 - 34；两行高 = 2×200 + 24 - 58
+    assert.deepEqual(cardBox(SIZE_SPAN['2x2'], 450), { width: 416, height: 366 });
     assert.deepEqual(cardBox(SIZE_SPAN['4x1'], 0), { width: 1102, height: 142 }, '无测量值退回 1136 基准');
   });
 });

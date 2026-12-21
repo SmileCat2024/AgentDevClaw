@@ -203,12 +203,29 @@ describe('claw.usage · 今日模型用量', () => {
     assert.match(usageWidget.render(body, ctx({ widgetId: 'claw.usage', size: '2x1', isZh: false, lang: 'en' })), /Model usage today/);
   });
 
-  it('2×2：上各模型用量（至多六条）、下今日 24 小时折线；当前小时高亮', () => {
+  it('2×2：上各模型用量（行数按卡片可用高度取整，放不下的合并成「另 N 个模型」）、下今日 24 小时折线（按正文像素 1:1 出图、填满剩余高度）；当前小时高亮', () => {
+    // 正文 460×354 的纵向预算：标题 14×1.4 + 间距 8 + 大数字 28×1.1 + 间距 8 = 66.4；
+    // 分栏上边距 2 + 间距 12 + 图表小标题 18 + 6 = 38；图表下限 96；余 354 − 66.4 − 38 − 96 − 2 = 151.6，
+    // 按行 16 + 距 6 取整得 7 行，封顶 6 → 五个模型 + 一个合并行（列表 6×22 − 6 = 126）；
+    // 图表拿剩余：354 − 66.4 − 38 − 126 − 2 = 121.6 → 122
     const html = usageWidget.render(body, ctx({ widgetId: 'claw.usage', size: '2x2', box: { width: 460, height: 354 } }));
     assert.match(html, /class="hd-usage-split"/);
     assert.ok(html.indexOf('hd-usage-models') < html.indexOf('hd-usage-hours'), '模型条在上、分时在下');
-    assert.equal((html.match(/hd-bar-row/g) || []).length, 6, '各模型用量至多 6 行');
+    assert.equal((html.match(/hd-bar-row/g) || []).length, 6, '模型条行数 = 可用高度放得下的整行数（封顶 6）');
+    assert.match(html, /hd-bar-label">另 2 个模型<\/span><span class="hd-bar-track"><i style="width:\d+%"><\/i><\/span><span class="hd-bar-val">1\.5K<\/span>/, '放不下的两个模型合并成末行（合计 800 + 700）');
     assert.match(html, /今日分时（24 小时）/);
+    assert.match(html, /<svg class="hd-line" style="aspect-ratio: auto; height: 122px" viewBox="0 0 460 122"/, '按正文像素 1:1 出图，高度填满列表与卡底之间');
+    // 桌面拉满（正文 522×366）行数相同，图表拿到 366 − 66.4 − 38 − 126 − 2 = 133.6 → 134
+    assert.match(usageWidget.render(body, ctx({ widgetId: 'claw.usage', size: '2x2', box: { width: 522, height: 366 } })), /height: 134px" viewBox="0 0 522 134"/);
+    // 只有五个模型时全画、不合并，省下的一行给图表：366 − 66.4 − 38 − (5×22 − 6) − 2 = 155.6 → 156
+    const allFit = usageWidget.render({ ...body, groups: body.groups.slice(0, 5) }, ctx({ widgetId: 'claw.usage', size: '2x2', box: { width: 454, height: 366 } }));
+    assert.equal((allFit.match(/hd-bar-row/g) || []).length, 5, '五个模型都放得下时全画');
+    assert.doesNotMatch(allFit, /另 \d+ 个模型/);
+    assert.match(allFit, /height: 156px" viewBox="0 0 454 156"/);
+    // 没有正文尺寸（兜底路径，ctx() 会把 null 换成默认尺寸，所以在外层覆盖）：五条、400×112 按宽等比的图
+    const noBox = usageWidget.render(body, { ...ctx({ widgetId: 'claw.usage', size: '2x2' }), box: null });
+    assert.equal((noBox.match(/hd-bar-row/g) || []).length, 5);
+    assert.match(noBox, /<svg class="hd-line" viewBox="0 0 400 112"/);
     const cols = [...html.matchAll(/<g class="hd-line-col( is-now)?"[^>]*><rect class="hd-line-hit"[^>]*><title>(\d\d):00 · ([^<]+)<\/title>/g)];
     assert.equal(cols.length, 24, '24 个小时各一条命中区（悬停提示按小时）');
     assert.equal(cols.filter((m) => m[1]).length, 1, '只有当前小时高亮');
@@ -218,14 +235,15 @@ describe('claw.usage · 今日模型用量', () => {
     const dots = [...html.matchAll(/<circle class="hd-line-point( is-now)?" cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"/g)];
     assert.equal(dots.length, 2, '只有有用量的小时画数据点（夹具两条事件）');
     assert.equal(dots.filter((m) => m[1]).length, 1, '当前小时的数据点高亮');
-    // 几何：绘图区 top=10、高 84；最大值小时贴顶，当前小时是最大值的 1/4 → y = 10 + 0.75 × 84
+    // 几何（viewBox 460×122）：绘图区 top=10、高 122 − 10 − 18 = 94；最大值小时贴顶，
+    // 当前小时是最大值的 1/4 → y = 10 + 0.75 × 94 = 80.5
     assert.ok(dots.some((m) => m[3] === '10.00'), '最大值小时的数据点贴绘图区顶部');
-    assert.equal(dots.find((m) => m[1])[3], '73.00', '当前小时数据点高度按比例落位');
+    assert.equal(dots.find((m) => m[1])[3], '80.50', '当前小时数据点高度按比例落位');
     assert.match(html, /<text class="hd-line-axis" x="30" y="13\.00">400\.0K<\/text>/, 'Y 轴顶刻度为最大值（缩写）');
-    assert.match(html, /<text class="hd-line-axis" x="30" y="97\.00">0<\/text>/, 'Y 轴底刻度为 0');
-    assert.match(html, /<text class="hd-line-label" x="36\.00" y="108" text-anchor="start">00<\/text>/);
-    assert.match(html, /<text class="hd-line-label" x="[\d.]+" y="108" text-anchor="middle">06<\/text>/);
-    assert.match(html, /<text class="hd-line-label" x="392\.00" y="108" text-anchor="end">23<\/text>/);
+    assert.match(html, /<text class="hd-line-axis" x="30" y="107\.00">0<\/text>/, 'Y 轴底刻度为 0（绘图区底 104 + 3）');
+    assert.match(html, /<text class="hd-line-label" x="36\.00" y="118" text-anchor="start">00<\/text>/);
+    assert.match(html, /<text class="hd-line-label" x="[\d.]+" y="118" text-anchor="middle">06<\/text>/);
+    assert.match(html, /<text class="hd-line-label" x="452\.00" y="118" text-anchor="end">23<\/text>/, 'X 轴末刻度贴绘图区右缘 460 − 8');
   });
 
   it('分时桶：事件按时间戳落到小时格，合计 tokens；不可解析的事件忽略', () => {

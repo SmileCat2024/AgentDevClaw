@@ -100,7 +100,7 @@ token 双主题成对定义（`:root` 深色 / `body[data-theme="light"]`），*
 | `.hd-stat` | 大数字（1 列卡的计数） | `<strong>` 28px/650 + `<small>` 12px 次级 |
 | `.hd-sub` | 说明文字 / 空态 | 12px / 1.5 / 次级 |
 | `.hd-bars` > `.hd-bar-row` | 用量条形 | `.hd-bar-label` / `.hd-bar-track` / `.hd-bar-val` |
-| `.hd-covers` > `.hd-cover` | 作品封面 | 2 格或 4 格（`.n2` / `.n4`），封面缺失回退类型图标 |
+| `.hd-projects` > `.hd-project` | 项目封面（创意工坊「最近的项目」） | 2 列或 4 列（`.is-c2` / `.is-c4`），每格一张封面铺满、名称与时间压在底部（有图的 `.is-cover` 压一层暗渐变）；没有封面用 `.tone-1…6` 色阶、文字按常规颜色 |
 | `.hd-foot` > `.hd-meta` / `.hd-chip` | 卡底一行（脚注、渠道标签） | `.hd-chip` 细边胶囊（padding 2×7） |
 | `.hd-link` | 卡底文字动作（"打开设置""用量详情"） | 无边框文字按钮 + `data-action` |
 

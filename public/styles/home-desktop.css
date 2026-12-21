@@ -8,8 +8,11 @@
    改一侧必须同步另一侧。
 
    对齐原则：卡片正文的一条内边线 = 1px 边框 + 16px 左右内边距；上下是 14px /
-   12px。无边界组件（页头）用 15px / 17px / 13px 的内边距把文字的实际边线
-   对到邻卡正文的同一位置。
+   12px。无边界组件（页头）左右 17px 内边距把文字的实际边线对到邻卡正文的同一
+   位置；上下不留内边距，它在自己那一行里垂直居中。
+
+   留白的去向：页头行高按内容定（不套内容卡片的 200px），省下的空间分给
+   24px 的卡间距；卡片底色减淡，保留常驻细边线区分卡片与桌面背景。
    ───────────────────────────────────────────────────────────────────── */
 
 #chat-container:has(.hd-desk) {
@@ -86,18 +89,21 @@ body[data-theme="light"] .hd-picker {
   gap: 7px;
   height: var(--wb-btn-h, 34px);
   padding: 0 13px;
-  border: 1px solid var(--wb-line);
+  /* 静息态无边无底（次级色文字）：页头里两个常驻的围框按钮会比 slogan 还重；
+     悬停才出框 */
+  border: 1px solid transparent;
   border-radius: 9px;
-  background: var(--wb-over);
-  color: var(--text-primary);
+  background: transparent;
+  color: var(--wb-dim);
   font-size: 13px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .hd-btn:hover {
   background: var(--wb-line);
   border-color: var(--wb-dim);
+  color: var(--text-primary);
 }
 .hd-btn svg {
   width: 16px;
@@ -115,9 +121,17 @@ body[data-theme="light"] .hd-picker {
 .hd-board {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* 第一行恒为页头（合成规则保证它恒在最前、占满整行）：行高按页头内容定，不套
+     内容卡片的 200px。auto 上限让骨架 / 空态文案落在这行时不被裁 */
+  grid-template-rows: minmax(114px, auto);
   grid-auto-rows: 200px;
   grid-auto-flow: dense;
-  gap: 12px;
+  /* 与 home-desktop-store.js 的 GRID.gap 是一份约定：改一侧必须改另一侧 */
+  gap: 24px;
+}
+/* 4×2 页头：第二行同样只有它自己，按内容定高（合计 248px），不再套一行 200px */
+.hd-board:has(> .hd-size-4x2.is-borderless) {
+  grid-template-rows: minmax(114px, auto) minmax(110px, auto);
 }
 .hd-size-1x1 { grid-column: span 1; grid-row: span 1; }
 .hd-size-2x1 { grid-column: span 2; grid-row: span 1; }
@@ -136,12 +150,12 @@ body[data-theme="light"] .hd-picker {
   padding: 14px 16px 12px;
   border: 1px solid var(--wb-line);
   border-radius: 16px;
-  background: var(--wb-card);
+  background: color-mix(in srgb, var(--wb-card) 72%, transparent);
   backdrop-filter: blur(18px) saturate(1.2);
   color: var(--text-primary);
   transition: border-color 0.15s, background 0.15s, opacity 0.15s;
 }
-.hd-card:hover { border-color: var(--wb-dim); }
+.hd-card:hover { border-color: var(--wb-dim); background: var(--wb-card); }
 .hd-card.is-editing { cursor: grab; border-style: dashed; }
 .hd-card.is-editing:active { cursor: grabbing; }
 .hd-card.is-editing .hd-body { pointer-events: none; }
@@ -153,7 +167,7 @@ body[data-theme="light"] .hd-picker {
 
 /* 无边界组件（页头）：占网格位置，但没有卡片外观，不可移除 */
 .hd-card.is-borderless {
-  padding: 15px 17px 13px;
+  padding: 0 17px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -192,7 +206,10 @@ body[data-theme="light"] .hd-picker {
 }
 .hd-prov > svg { width: 15px; height: 15px; }
 .hd-prov-name { overflow: hidden; text-overflow: ellipsis; }
+/* 「系统组件」标签不常驻卡头：提供方名已经说明了来源（添加组件弹窗里也按来源
+   分组），少画一个围框比画得更淡更安静 */
 .hd-tag {
+  display: none;
   margin-left: 2px;
   padding: 1px 6px;
   border: 1px solid var(--wb-line);
@@ -233,8 +250,7 @@ body[data-theme="light"] .hd-picker {
 .hd-icon-btn.is-danger:hover { color: var(--wb-bad); }
 .hd-edit-ctl { display: none; align-items: center; gap: 2px; }
 .hd-card.is-editing .hd-edit-ctl { display: inline-flex; }
-/* 整理态下卡片头要放尺寸 / 移除 / 拖柄，标签与图标让位（弹窗里仍标明来源） */
-.hd-card.is-editing .hd-tag { display: none; }
+/* 整理态下卡片头要放尺寸 / 移除 / 拖柄，提供方图标让位 */
 .hd-card.is-editing .hd-prov > svg { display: none; }
 .hd-size-btn { width: auto; padding: 0 7px; gap: 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .hd-lock {
@@ -378,12 +394,12 @@ button.hd-row:hover { background: var(--wb-over); }
 .hd-seg strong { display: block; font-size: 20px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .hd-seg span { font-size: 11px; color: var(--wb-dim); }
 
-/* ── 页头组件（claw.hero）：无边界；文字块与按钮都靠底对齐，按钮在右 ───────── */
+/* ── 页头组件（claw.hero）：无边界；文字块与按钮同一行、整体垂直居中 ─────── */
 .hd-hero {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 24px;
 }
@@ -401,18 +417,19 @@ button.hd-row:hover { background: var(--wb-over); }
 }
 .hd-hero-title {
   margin: 0;
+  /* layout.css 的全局 h1 规则（顶栏标题用）带 overflow: hidden / flex: 1 / min-width: 0：
+     大号字形的下伸部（g / y）会伸出 1.2 倍行盒，被它裁平——这里复位 */
+  flex: none;
+  min-width: 0;
+  overflow: visible;
   /* 行高留出下伸部：1.1 会把 g / y 的尾巴切掉 */
-  font-size: clamp(42px, 4.4vw, 56px);
+  /* 46px / 600：保留品牌辨识度，但不再像宣传横幅——下面是每天用的工作台 */
+  font-size: clamp(32px, 4vw, 46px);
   line-height: 1.2;
-  font-weight: 750;
+  font-weight: 600;
   letter-spacing: -0.035em;
 }
 .hd-hero.is-tall .hd-hero-text { gap: 10px; }
-.hd-hero.is-tall .hd-hero-title {
-  font-size: clamp(48px, 5.4vw, 68px);
-  line-height: 1.12;
-  letter-spacing: -0.045em;
-}
 .hd-hero-slogan {
   margin: 0;
   font-size: 14px;
@@ -433,7 +450,13 @@ button.hd-row:hover { background: var(--wb-over); }
   font-variant-numeric: tabular-nums;
 }
 .hd-clock-sub { font-size: 12px; line-height: 1.4; color: var(--wb-dim); white-space: nowrap; }
-.hd-clock.is-wide { align-items: center; justify-content: space-between; gap: 12px; }
+.hd-clock.is-wide {
+  align-items: center;
+  /* 时间 + 日期与表盘作为一个整体居中：space-between 会把表盘推到卡片右缘、与文字块之间
+     空出一大段，读起来像贴边的孤立元素 */
+  justify-content: center;
+  gap: 28px;
+}
 .hd-clock-digital { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .hd-clock-time {
   font-size: 46px;
@@ -443,14 +466,24 @@ button.hd-row:hover { background: var(--wb-over); }
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.hd-clock-face { width: 92px; height: 92px; flex: none; color: var(--text-primary); }
+/* 表盘随卡片高度走（2×1 正文 142px → 112px），上下各留一段与卡头、卡底的呼吸 */
+.hd-clock-face {
+  height: min(100%, 112px);
+  width: auto;
+  aspect-ratio: 1;
+  flex: none;
+  color: var(--text-primary);
+}
 .hd-clock-face svg { width: 100%; height: 100%; }
 
 /* ── 用量组件：2×2 的上下两段（上：各模型用量条；下：今日分时）─────────── */
 .hd-usage-split {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 14px;
+  /* 分时图拿足自然高度（auto），模型条用剩余空间：条数再多也裁不到图表。条数由组件按
+     这里的纵向预算算（claw.js usageRowCount），放不下的合并成末行「另 N 个模型」；
+     这里的裁切只是兜底 */
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 12px;
   flex: 1;
   min-height: 0;
   margin-top: 2px;
@@ -464,7 +497,9 @@ button.hd-row:hover { background: var(--wb-over); }
   min-height: 0;
   overflow: hidden;
 }
-.hd-usage-models .hd-bars { gap: 8px; }
+/* 行高定死 16px、行距 6px：组件按这组数算放得下几行，改一侧必须改另一侧 */
+.hd-usage-models .hd-bars { gap: 6px; }
+.hd-usage-models .hd-bar-row { line-height: 16px; }
 .hd-hours-wrap { display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 0; }
 .hd-line {
   display: block;
@@ -534,30 +569,47 @@ button.hd-row:hover { background: var(--wb-over); }
   white-space: nowrap;
 }
 
-/* ── 作品格（creative-workshop.works 复用）────────────────────────── */
-.hd-covers { display: grid; gap: 8px; flex: 1; min-height: 0; }
-.hd-covers.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
-.hd-covers.n4 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
-.hd-cover {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
+/* ── 项目格（creative-workshop.projects）：封面铺满格子，名称与时间压在底部 ───── */
+/* 格子间距 8 与 .hd-covers / .hd-tiles 同；文字 12 / 11 与 .hd-cover、.hd-meta 同。 */
+.hd-projects { display: grid; gap: 8px; flex: 1; min-height: 0; }
+.hd-projects.is-c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+.hd-projects.is-c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); }
+.hd-project {
+  position: relative;
+  display: block;
   min-width: 0;
   min-height: 0;
-  padding: 8px;
+  padding: 0;
   border: 1px solid var(--wb-line);
   border-radius: 12px;
+  overflow: hidden;
   background: var(--wb-over);
-  color: var(--wb-dim);
+  color: var(--text-primary);
   cursor: pointer;
-  transition: border-color 0.15s, color 0.15s;
+  text-align: left;
+  transition: border-color 0.15s;
 }
-.hd-cover:hover { border-color: var(--wb-dim); color: var(--text-primary); }
-.hd-cover svg { width: 20px; height: 20px; }
-.hd-cover b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; color: var(--text-primary); }
-.hd-cover small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.hd-project:hover { border-color: var(--wb-dim); }
+.hd-project:focus-visible { outline: 2px solid var(--wb-blue); outline-offset: -2px; }
+.hd-project-cover { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+.hd-project-text {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+.hd-project-text b,
+.hd-project-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hd-project-text b { font-size: 12px; font-weight: 500; line-height: 1.35; color: var(--text-primary); }
+.hd-project-text small { font-size: 11px; line-height: 1.4; color: var(--wb-dim); font-variant-numeric: tabular-nums; }
+/* 有封面的格子：文字落在画面上，压一层由透明到深的渐变保证任何画面都读得清 */
+.hd-project.is-cover .hd-project-text { padding-top: 20px; background: linear-gradient(to top, rgba(0, 0, 0, 0.66), rgba(0, 0, 0, 0)); }
+.hd-project.is-cover .hd-project-text b { color: #fff; }
+.hd-project.is-cover .hd-project-text small { color: rgba(255, 255, 255, 0.74); }
 
 /* ── 封面墙（creative-workshop.covers）────────────────────────────── */
 .hd-wall { display: grid; gap: 8px; flex: 1; min-height: 0; }
@@ -579,12 +631,13 @@ button.hd-row:hover { background: var(--wb-over); }
   transition: border-color 0.15s;
 }
 .hd-cover-tile:hover { border-color: var(--wb-dim); }
-.hd-cover-tile.tone-1 { background: linear-gradient(140deg, color-mix(in srgb, var(--text-primary) 16%, transparent), transparent 72%); }
-.hd-cover-tile.tone-2 { background: linear-gradient(140deg, color-mix(in srgb, var(--wb-blue) 26%, transparent), transparent 74%); }
-.hd-cover-tile.tone-3 { background: linear-gradient(160deg, color-mix(in srgb, var(--text-primary) 9%, transparent) 20%, color-mix(in srgb, var(--text-primary) 22%, transparent)); }
-.hd-cover-tile.tone-4 { background: radial-gradient(120% 120% at 20% 15%, color-mix(in srgb, var(--wb-blue) 18%, transparent), transparent 60%), var(--wb-over); }
-.hd-cover-tile.tone-5 { background: linear-gradient(200deg, color-mix(in srgb, var(--text-primary) 20%, transparent), transparent 78%); }
-.hd-cover-tile.tone-6 { background: linear-gradient(120deg, color-mix(in srgb, var(--text-primary) 12%, transparent), color-mix(in srgb, var(--wb-blue) 16%, transparent)); }
+/* 没有画面的格子的色阶：封面墙与项目格共用（桌面是黑白灰调性，只做微弱层次，不叠彩色渐变） */
+.hd-cover-tile.tone-1, .hd-project.tone-1 { background: linear-gradient(140deg, color-mix(in srgb, var(--text-primary) 16%, transparent), transparent 72%); }
+.hd-cover-tile.tone-2, .hd-project.tone-2 { background: linear-gradient(140deg, color-mix(in srgb, var(--wb-blue) 26%, transparent), transparent 74%); }
+.hd-cover-tile.tone-3, .hd-project.tone-3 { background: linear-gradient(160deg, color-mix(in srgb, var(--text-primary) 9%, transparent) 20%, color-mix(in srgb, var(--text-primary) 22%, transparent)); }
+.hd-cover-tile.tone-4, .hd-project.tone-4 { background: radial-gradient(120% 120% at 20% 15%, color-mix(in srgb, var(--wb-blue) 18%, transparent), transparent 60%), var(--wb-over); }
+.hd-cover-tile.tone-5, .hd-project.tone-5 { background: linear-gradient(200deg, color-mix(in srgb, var(--text-primary) 20%, transparent), transparent 78%); }
+.hd-cover-tile.tone-6, .hd-project.tone-6 { background: linear-gradient(120deg, color-mix(in srgb, var(--text-primary) 12%, transparent), color-mix(in srgb, var(--wb-blue) 16%, transparent)); }
 .hd-cover-glyph { padding: 8px 10px 0; color: var(--wb-dim); }
 .hd-cover-glyph svg { width: 20px; height: 20px; }
 .hd-cover-name {
@@ -823,12 +876,21 @@ button.hd-row:hover { background: var(--wb-over); }
   .hd-board-skeleton, .hd-board-empty { grid-column: span 2; }
 }
 @container desktop (max-width: 480px) {
-  .hd-board { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; grid-auto-flow: row; }
+  .hd-board,
+  .hd-board:has(> .hd-size-4x2.is-borderless) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+    grid-auto-flow: row;
+  }
   .hd-size-1x1, .hd-size-2x1, .hd-size-2x2, .hd-size-3x2, .hd-size-4x1, .hd-size-4x2 {
     grid-column: auto;
     grid-row: auto;
     min-height: 172px;
   }
+  /* 一列时页头的文字与按钮上下排：标题是不可折行的单词，与两个按钮同一行放不下 */
+  .hd-hero { flex-direction: column; align-items: flex-start; justify-content: center; gap: 14px; }
+  .hd-card.is-borderless { padding: 14px 17px 20px; }
   .hd-covers.n2, .hd-covers.n4 { grid-template-rows: none; }
   .hd-cover { min-height: 78px; }
   .hd-board-skeleton, .hd-board-empty { grid-column: auto; }

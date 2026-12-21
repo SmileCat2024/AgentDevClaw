@@ -15,7 +15,11 @@ process.env.AGENTDEV_DATA_DIR = data;
 const { setupWorkshopWorks } = await import('../server/creative-workshop/works.js');
 const { createWorkshopLedger } = await import('../server/creative-workshop/ledger.js');
 const { createCreativeWorkshopProject, setCreativeWorkshopProjectDirectory } = await import('../server/routes/creative-workshop-projects.js');
-test.after(() => rm(data, { recursive: true, force: true }));
+test.after(async () => {
+  // Windows 下打开的 db 句柄会让 rm 报 EBUSY（「最近项目」用例写了会话索引）
+  (await import('../server/shared/session-access.js')).closeAllSessionDbs();
+  await rm(data, { recursive: true, force: true });
+});
 
 const png = Buffer.from('89504e470d0a1a0a0d0a', 'hex');
 const mp4 = Buffer.alloc(300000, 7);
@@ -85,6 +89,41 @@ test('首页的最近作品：跨项目读账，新的在前，带项目名；li
     [['片头', project.id, '纪录片', 'remotion'], ['第二张.pcraft', '', '', 'photo']]], '新的在前，成品带所在项目与项目名，产出不列');
   const capped = await (await page.get('recent_works', { limit: 99 })).json();
   assert.deepEqual([capped.works.length, Object.keys(capped.works[0]).sort()], [3, ['at', 'dir', 'file', 'id', 'name', 'project', 'projectName', 'tool']]);
+});
+
+test('首页的最近项目：按最近活动排——对话更新、产出、项目记录三者取最晚；含「默认」；各带封面来源；limit 截断', async t => {
+  const base = join(data, 'projects'), other = join(data, 'projects-other'), bare = join(data, 'projects-bare');
+  for (const dir of [base, other, bare]) await mkdir(dir, { recursive: true });
+  await writeFile(join(base, '海报.png'), png);
+  await writeFile(join(other, '封面.jpg'), 'jpg');
+  const ledger = own('projects');
+  const { writeSessionIndex } = await import('../server/shared/session-access.js');
+  // Four cards, each "last used" at a different moment: 有产出 / 默认有产出 / 只有对话 / 刚建好（没有图片）。
+  const before = Date.now();
+  const made = await createCreativeWorkshopProject({ name: '有产出' });
+  await setCreativeWorkshopProjectDirectory(made.id, other);
+  const chatted = await createCreativeWorkshopProject({ name: '只有对话' });
+  const fresh = await createCreativeWorkshopProject({ name: '刚建好' });
+  await setCreativeWorkshopProjectDirectory(fresh.id, bare);
+  const now = Date.now();
+  await ledger.record(made.id, { kind: 'export', tool: 'photo', file: '封面.jpg', dir: other, work: '海报.pcraft', at: now + 20000 });
+  await ledger.record('', { kind: 'export', tool: 'photo', file: '海报.png', dir: base, work: '海报.pcraft', at: now + 10000 });
+  const session = (project, at) => ({ id: `s-${project || 'default'}`, title: '对话', updatedAt: new Date(at).toISOString(),
+    ...(project ? { workshopProjectId: project } : {}) });
+  await writeSessionIndex('creative-workshop', { revision: 1, activeSessionId: null, sessions: [session(chatted.id, now + 5000)] });
+  const page = await serve(t, base, ledger);
+  const listed = await (await page.get('recent_projects')).json();
+  assert.deepEqual([listed.ok, listed.projects.map(p => [p.id, p.name, p.cover])], [true,
+    [[made.id, '有产出', 'auto'], ['', '', 'auto'], [chatted.id, '只有对话', 'auto'], [fresh.id, '刚建好', 'none']]],
+    '产出最晚的在前，其次有产出的「默认」，再是只有对话的（沿用工坊目录，有图），刚建好且目录里没图的垫底');
+  assert.deepEqual(Object.keys(listed.projects[0]).sort(), ['at', 'cover', 'id', 'name', 'stale']);
+  assert.deepEqual(listed.projects.map(p => p.at), [now + 20000, now + 10000, now + 5000, listed.projects[3].at], 'at 是三者取最晚；刚建好的取项目记录的时间');
+  assert.ok(listed.projects[3].at >= before, '刚建好的项目按自己的记录时间排');
+  assert.equal((await (await page.get('recent_projects', { limit: 2 })).json()).projects.length, 2, 'limit 截断');
+  // A chat newer than anything made brings its card to the front; a chat with no project is the Default's.
+  await writeSessionIndex('creative-workshop', { revision: 2, activeSessionId: null, sessions: [session(chatted.id, now + 5000), session(fresh.id, now + 30000), session('', now + 25000)] });
+  const after = (await (await page.get('recent_projects')).json()).projects.map(p => p.id);
+  assert.deepEqual(after, [fresh.id, '', made.id, chatted.id], '对话更新比产出更晚的项目排到最前，直属对话算「默认」的');
 });
 
 test('封面：人选定的图优先；没选定取账上最新的一张图；账上没有图，退回目录里最新的图片；选定的图没了或卡片换了目录，回到自动并说明原因', async t => {

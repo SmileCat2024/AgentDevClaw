@@ -56,7 +56,7 @@ export function normalizeSize(value) {
 // cardBox 据此把「卡片占几列几行」换算成卡片正文可用的像素尺寸，提供给组件
 // （ctx.box）做分页与分档——组件不自己猜卡片几何。
 // 折列断点按桌面容器宽度（CSS 侧是 .hd-desk 上的容器查询，改一侧必须改另一侧）。
-const GRID = { cols: 4, gap: 12, rowHeight: 200, stackBreakpoint: 700, singleBreakpoint: 480 };
+const GRID = { cols: 4, gap: 24, rowHeight: 200, stackBreakpoint: 700, singleBreakpoint: 480 };
 const CARD_CHROME = { border: 2, padX: 32, padY: 26, head: 22, gap: 8 };
 
 /** 卡片正文可用尺寸：由尺寸档与桌面容器宽度算出（宽度 ≤700 折两列、≤480 折一列）。 */
@@ -135,6 +135,32 @@ export function sanitizeDesktopLayout(raw) {
 }
 
 /**
+ * 组件改过名时（描述符 replaces 列出旧 id），存档里的旧 id 按现在的 id 读：位置、
+ * 尺寸与去留都沿用，用户不必重新摆放。只换读法，不改存档本身；首次重排时存档
+ * 写回的就是新 id。
+ */
+function withRenamedWidgets(raw, entries) {
+  const rename = new Map();
+  for (const entry of entries) {
+    for (const old of Array.isArray(entry?.def?.replaces) ? entry.def.replaces : []) {
+      if (isWidgetId(old) && old !== entry.def.id && !rename.has(old)) rename.set(old, entry.def.id);
+    }
+  }
+  if (!rename.size || !raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const swap = (id) => rename.get(id) || id;
+  const list = (value) => (Array.isArray(value) ? value.map(swap) : value);
+  return {
+    ...raw,
+    order: list(raw.order),
+    hidden: list(raw.hidden),
+    added: list(raw.added),
+    sizes: raw.sizes && typeof raw.sizes === 'object' && !Array.isArray(raw.sizes)
+      ? Object.fromEntries(Object.entries(raw.sizes).map(([id, size]) => [swap(id), size]))
+      : raw.sizes,
+  };
+}
+
+/**
  * 把布局与注册表合成桌面卡片清单。
  *
  * 这张卡在不在桌面上由描述符与布局共同裁决：
@@ -150,7 +176,7 @@ export function sanitizeDesktopLayout(raw) {
  * 返回 [{ id, def, entry, size, span }]。
  */
 export function resolveDesktopCards(layout, entries) {
-  const safe = sanitizeDesktopLayout(layout);
+  const safe = sanitizeDesktopLayout(withRenamedWidgets(layout, entries));
   const hidden = new Set(safe.hidden);
   const added = new Set(safe.added);
   const byId = new Map(entries.map((entry) => [entry.def.id, entry]));
@@ -194,7 +220,7 @@ export function resolveDesktopCards(layout, entries) {
 export function isOnDesktop(layout, def) {
   if (!def) return false;
   if (def.required) return true;
-  const safe = sanitizeDesktopLayout(layout);
+  const safe = sanitizeDesktopLayout(withRenamedWidgets(layout, [{ def }]));
   return def.defaultHidden ? safe.added.includes(def.id) : !safe.hidden.includes(def.id);
 }
 
@@ -205,13 +231,15 @@ export function isOnDesktop(layout, def) {
  */
 export function toggleWidget(layout, def, force) {
   if (!def || def.required) return layout;
+  // 存档里若还记着旧 id（hidden / added），先按现在的 id 读，切换才落得到同一项上
+  const current = withRenamedWidgets(layout, [{ def }]);
   if (def.defaultHidden) {
-    const added = new Set(Array.isArray(layout.added) ? layout.added : []);
+    const added = new Set(Array.isArray(current.added) ? current.added : []);
     const next = typeof force === 'boolean' ? force : !added.has(def.id);
     if (next) added.add(def.id); else added.delete(def.id);
-    return { ...layout, added: [...added] };
+    return { ...current, added: [...added] };
   }
-  return toggleHidden(layout, def.id, typeof force === 'boolean' ? !force : undefined);
+  return toggleHidden(current, def.id, typeof force === 'boolean' ? !force : undefined);
 }
 
 /** 注册表条目的稳定序：提供方按清单声明顺序，提供方内按模块声明顺序。 */

@@ -315,9 +315,17 @@ describe('Agent Studio · Feature', () => {
   });
 });
 
-describe('创意工坊 · 作品与封面墙', () => {
-  const widget = workshopInternals.worksWidget;
+describe('创意工坊 · 最近的项目与作品封面墙', () => {
+  const widget = workshopInternals.projectsWidget;
   const covers = workshopInternals.coversWidget;
+  // 服务端 recent_projects 的形状：按最近活动排好、带封面来源；「默认」卡片 id 与 name 都为空
+  const projects = [
+    { id: '', name: '', at: 1703000000000, cover: 'auto' },
+    { id: 'cwp_abc', name: '片头 <b>', at: 1702000000000, cover: 'pinned' },
+    { id: 'cwp_def', name: '纪录片', at: 1701000000000, cover: 'none' },
+    { id: 'cwp_ghi', name: '海报', at: 1700000000000, cover: 'auto' },
+    ...Array.from({ length: 4 }, (_, i) => ({ id: `cwp_${i}`, name: `项目 ${i}`, at: 1600000000000 + i, cover: 'none' })),
+  ];
   const works = Array.from({ length: 9 }, (_, i) => ({
     id: `w${i}`,
     name: i === 0 ? '片头 <b>' : `作品 ${i}`,
@@ -327,30 +335,48 @@ describe('创意工坊 · 作品与封面墙', () => {
     projectName: i === 1 ? '纪录片' : '',
   }));
 
-  it('取数：跨项目的最近 8 件成品，没有名字的不列', async () => {
-    const fetch = stubFetch([['/protoclaw/creative_workshop/recent_works', 200, { works: [{ id: 'w1', name: '海报' }, { id: 'w0' }] }]]);
+  it('取数：跨项目最近 8 个项目（服务端已按最近活动排好），丢掉没有 id 的坏记录', async () => {
+    const fetch = stubFetch([['/protoclaw/creative_workshop/recent_projects', 200, { projects: [{ id: 'cwp_a', name: 'A' }, { name: 'no id' }, null] }]]);
     try {
       const data = await widget.load();
-      assert.equal(fetch.calls[0], '/protoclaw/creative_workshop/recent_works?limit=8');
-      assert.deepEqual(data.works.map((w) => w.id), ['w1']);
+      assert.equal(fetch.calls[0], '/protoclaw/creative_workshop/recent_projects?limit=8');
+      assert.deepEqual(data.projects.map((p) => p.id), ['cwp_a']);
     } finally { fetch.restore(); }
   });
 
-  it('作品 2×1：标题 + 两个作品格（名称转义、工具图标随工具、项目名默认「默认」）；2×2 画四格；卡身不放入口链接与排序说明', () => {
+  it('最近的项目 2×1：标题 + 两格；封面铺满格子（图按项目取）、名称转义、「默认」由界面命名、时间走 timeAgo；没有封面的格子用色阶且不请求图', () => {
     const ctx = makeCtx(widget);
-    const wide = widget.render({ works }, ctx);
-    assert.match(wide, /<h3 class="hd-title">最近作品<\/h3>/);
-    assert.equal((wide.match(/<button class="hd-cover"/g) || []).length, 2);
-    assert.match(wide, /title="片头 &lt;b&gt;"[\s\S]*?<b>片头 &lt;b&gt;<\/b>[\s\S]*?海报 · 默认/, '名称转义、默认项目显示「默认」');
-    assert.match(wide, /title="作品 1"[\s\S]*?<b>作品 1<\/b>[\s\S]*?视频 · 纪录片/);
-    assert.match(wide, /data-action="creative-workshop\.works\.open"/, '作品格本身可点开工坊');
-    assert.doesNotMatch(wide, /hd-foot|进入创意工坊|按最近更新/, '打开工坊走卡头悬停按钮');
-    assert.ok(wide.includes(icon('image')), 'photo 作品用图片图标（图标词表归 widget-ui）');
-    assert.ok(wide.includes(icon('video')), 'remotion 作品用视频图标');
-    const square = widget.render({ works }, makeCtx(widget, { size: '2x2' }));
-    assert.equal((square.match(/<button class="hd-cover"/g) || []).length, 4);
-    assert.match(square, /class="hd-covers n4"/);
-    assert.match(widget.render({ works: [] }, ctx), /还没有作品/);
+    const html = widget.render({ projects }, ctx);
+    assert.match(html, /<h3 class="hd-title">最近的项目<\/h3>/);
+    const tiles = html.match(/<button class="hd-project[^"]*" type="button" data-action="creative-workshop\.projects\.open" title="[^"]*">[\s\S]*?<\/button>/g) || [];
+    assert.equal(tiles.length, 2, '2×1 画两格');
+    assert.match(tiles[0], /^<button class="hd-project is-cover" type="button" data-action="creative-workshop\.projects\.open" title="默认">/, '有封面的格子标 is-cover，提示文字是名字');
+    assert.match(tiles[0], /<img class="hd-project-cover" src="\/protoclaw\/creative_workshop\/cover_file\?project=" alt="" loading="lazy">/, '「默认」的封面按空 id 取');
+    assert.match(tiles[0], /<b>默认<\/b><small>t:1703000000000<\/small>/, '「默认」由界面命名；最近活动时间走 timeAgo');
+    assert.match(tiles[1], /title="片头 &lt;b&gt;"[\s\S]*cover_file\?project=cwp_abc[\s\S]*<b>片头 &lt;b&gt;<\/b>/, '名称转义，图按项目 id 取');
+    const blank = widget.render({ projects: projects.slice(2, 3) }, ctx);
+    assert.match(blank, /^<h3 class="hd-title">最近的项目<\/h3><div class="hd-projects is-c2"><button class="hd-project tone-1" type="button"/, '没有封面的格子用桌面色阶、不带 is-cover');
+    assert.doesNotMatch(blank, /<img/, '没有封面不请求图');
+    assert.match(blank, /<b>纪录片<\/b><small>t:1701000000000<\/small>/);
+    assert.doesNotMatch(html, /hd-foot|进入创意工坊/, '打开工坊走卡头悬停按钮');
+  });
+
+  it('尺寸档：2×1 两格一行；2×2 四格两行；4×2 八格四列；由「最近作品」改名而来，空态有说明', () => {
+    assert.deepEqual([widget.sizes, widget.defaultSize, widget.replaces], [['2x1', '2x2', '4x2'], '2x1', ['creative-workshop.works']]);
+    const count = (size) => (widget.render({ projects }, makeCtx(widget, { size })).match(/<button class="hd-project/g) || []).length;
+    assert.deepEqual([count('2x1'), count('2x2'), count('4x2')], [2, 4, 8]);
+    assert.match(widget.render({ projects }, makeCtx(widget, { size: '2x2' })), /class="hd-projects is-c2"/);
+    assert.match(widget.render({ projects }, makeCtx(widget, { size: '4x2' })), /class="hd-projects is-c4"/);
+    assert.match(widget.render({ projects: [] }, makeCtx(widget)), /还没有项目/);
+  });
+
+  it('作品封面墙取数：跨项目最近 8 件成品，没有名字的不列', async () => {
+    const fetch = stubFetch([['/protoclaw/creative_workshop/recent_works', 200, { works: [{ id: 'w1', name: '海报' }, { id: 'w0' }] }]]);
+    try {
+      const data = await covers.load();
+      assert.equal(fetch.calls[0], '/protoclaw/creative_workshop/recent_works?limit=8');
+      assert.deepEqual(data.works.map((w) => w.id), ['w1']);
+    } finally { fetch.restore(); }
   });
 
   it('封面墙（默认不上桌）声明：2×1 / 2×2（默认）/ 4×2，格数随尺寸 2 / 4 / 8', () => {
@@ -369,7 +395,7 @@ describe('创意工坊 · 作品与封面墙', () => {
     assert.match(eight, /hd-cover-name">片头 &lt;b&gt;<\/span>/, '封面墙上名称压在图上且转义');
   });
 
-  it('交互：点作品或封面进创意工坊工作空间', async () => {
+  it('交互：点项目格或封面进创意工坊工作空间', async () => {
     const ctx = makeCtx(widget);
     await widget.actions.open({}, null, ctx);
     await covers.actions.open({}, null, ctx);
@@ -386,7 +412,7 @@ describe('提供方模块契约', () => {
     'qqbot.lines': ['1x1', '2x1'],
     'qqbot.line-tiles': ['2x1'],
     'agent-studio.features': ['1x1'],
-    'creative-workshop.works': ['2x1', '2x2'],
+    'creative-workshop.projects': ['2x1', '2x2', '4x2'],
     'creative-workshop.covers': ['2x1', '2x2', '4x2'],
   };
 

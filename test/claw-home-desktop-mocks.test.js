@@ -5,7 +5,7 @@
  * 的 `queryUsageSummary`、`server/routes/agent-lifecycle.js` 的 health / app_info、
  * `server/routes/im-workspace-bundle.js` 的 `buildIMWorkspaceBundle`、
  * `server/routes/session.js` 的 prebuilt_sessions 信封、`server/routes/memo-app.js`
- * 的 reminders、`server/creative-workshop/works.js` 的 recent_works），而消费方是
+ * 的 reminders、`server/creative-workshop/works.js` 的 recent_projects / recent_works），而消费方是
  * 浏览器回归脚本里的页面。形状漂移在浏览器回归里只表现为首页卡片空着，归因
  * 成本高；这里把「有没有回、回的哪一条、关键字段在不在」钉住。
  *
@@ -112,13 +112,17 @@ test('memo-app/reminders 回 ok 信封与 reminders 数组', () => {
   assert.deepEqual(body.reminders, []);
 });
 
-test('creative_workshop/recent_works 回 ok 信封与 works 数组，不接管同前缀的其他路由', () => {
+test('creative_workshop/recent_projects 与 recent_works 回 ok 信封与空列表，不接管同前缀的其他路由（封面图走真实路由）', () => {
   const responses = createHomeDesktopResponses();
+  const projects = call(responses, '/protoclaw/creative_workshop/recent_projects');
+  assert.equal(projects.handled, true);
+  assert.deepEqual([projects.body.ok, projects.body.projects], [true, []]);
   const { handled, body } = call(responses, '/protoclaw/creative_workshop/recent_works');
   assert.equal(handled, true);
   assert.equal(body.ok, true);
   assert.deepEqual(body.works, []);
   assert.equal(call(responses, '/protoclaw/creative_workshop/projects').handled, false);
+  assert.equal(call(responses, '/protoclaw/creative_workshop/cover_file?project=x').handled, false);
 });
 
 test('不认识的路径不接管，调用方继续走自己的分支表', () => {
