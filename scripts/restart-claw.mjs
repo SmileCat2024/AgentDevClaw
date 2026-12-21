@@ -23,10 +23,16 @@
  * 由桌面壳管理生命周期，两者都不走这条路径。
  *
  * 用法（在 Claw 会话的 shell 里，一条命令）：
- *   cd <Claw仓库> && setsid -f node scripts/restart-claw.mjs
+ *   cd <Claw仓库> && setsid -f node scripts/restart-claw.mjs --from-pid=$PPID
+ *
+ * setsid -f 会把辅助进程挂到 init 下（父进程链断开），所以必须用 --from-pid
+ * 传 setsid 之前的进程号：shell 的 $PPID 就是本会话的 runtime 进程，从这里
+ * 向上沿父链找得到 server.js 与 npm start。
  *
  * 常用选项：
  *   --dry-run              只打印自动发现的结果，不执行任何关闭/启动
+ *   --from-pid=<pid>       自动发现父进程链的起点（默认当前进程的父进程；
+ *                          setsid 启动时父链已断，必须传）
  *   --wait-turn-ms=<ms>    等待本轮结束的最长毫秒数，默认 60000；0 表示不等
  *   --server-pid=<pid>     手动指定要停止的 server.js 进程
  *   --runtime-pid=<pid>    手动指定本会话 runtime 进程
@@ -135,9 +141,9 @@ function readStdoutPath(pid) {
 
 // ---- 进程链自动发现 ----
 
-function buildParentChain() {
+function buildParentChain(startPid) {
   const chain = [];
-  let cursor = process.ppid;
+  let cursor = startPid;
   for (let i = 0; i < 16 && cursor > 1; i += 1) {
     const argv = readArgv(cursor);
     if (!argv) break;
@@ -149,8 +155,8 @@ function buildParentChain() {
   return chain;
 }
 
-function discover() {
-  const chain = buildParentChain();
+function discover(startPid) {
+  const chain = buildParentChain(startPid);
 
   let runtime = null;
   let serverPid = 0;
@@ -230,14 +236,17 @@ async function waitPidGone(pid, timeoutMs) {
 // ---- 主流程 ----
 
 try {
-  const found = discover();
+  const fromPid = Number.parseInt(options['from-pid'] || '', 10) || process.ppid;
+  const found = discover(fromPid);
   const runtimePid = Number.parseInt(options['runtime-pid'] || '', 10) || found.runtime?.pid || 0;
   const serverPid = Number.parseInt(options['server-pid'] || '', 10) || found.serverPid;
   const npmStartPid = found.npmStartPid;
   const agentId = found.runtime?.agentId || '';
   const sessionId = options.session || found.runtime?.sessionId || '';
 
-  if (!serverPid) fail('未在父进程链中找到 server.js，请用 --server-pid 指定');
+  if (!serverPid) {
+    fail('未在父进程链中找到 server.js。setsid 启动后父链会断开：请带上 --from-pid=$PPID（setsid 前的 shell），或用 --server-pid 指定');
+  }
   if (!sessionId) fail('未找到当前会话 ID（需从 run-prebuilt-agent 进程或 --session 指定）');
 
   const serverEnv = readEnv(serverPid) || {};
