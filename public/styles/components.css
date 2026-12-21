@@ -4157,13 +4157,13 @@ body[data-theme="light"] .im-new-chat-btn {
   top: calc(100% + 6px);
   left: 0;
   min-width: 100%;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  padding: 6px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
+  padding: var(--menu-pad);
   display: none;
   z-index: 100;
-  box-shadow: 0 10px 30px var(--shadow-color);
+  box-shadow: var(--dropdown-shadow);
 }
 
 .im-dropdown.open .im-dropdown-menu {
@@ -4175,7 +4175,7 @@ body[data-theme="light"] .im-new-chat-btn {
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: var(--menu-item-radius);
   cursor: pointer;
   color: var(--text-primary);
   font-size: 13px;
@@ -4183,12 +4183,12 @@ body[data-theme="light"] .im-new-chat-btn {
 }
 
 .im-dropdown-item:hover {
-  background: var(--hover-bg);
+  background: var(--menu-item-hover);
 }
 
 .im-dropdown-item.active {
-  background: rgba(99,145,255,0.15);
-  color: #8ab4ff;
+  background: var(--menu-item-active);
+  color: var(--menu-item-active-text);
 }
 
 .im-dropdown-item .im-channel-icon {
@@ -7302,7 +7302,6 @@ body[data-theme="light"] .user-choice-card:focus-within {
   --wb-line: rgba(255, 255, 255, 0.095);
   --wb-over: rgba(255, 255, 255, 0.055);
   --wb-pick: rgba(99, 145, 255, 0.14);
-  --wb-pop: rgba(25, 26, 30, 0.99);
   --wb-blue: #91b4ff;
   --wb-bad: #ff9095;
   /* 按钮配方（页头、工具条、下拉里的文字按钮共用）：同一档字号、圆角、边线和
@@ -7367,11 +7366,11 @@ body[data-theme="light"] .user-choice-card:focus-within {
   z-index: 300;
   min-width: 248px;
   max-width: min(320px, calc(100vw - 24px));
-  background: var(--wb-pop);
-  border: 1px solid var(--wb-line);
-  border-radius: 13px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
-  padding: 6px;
+  padding: var(--menu-pad);
   display: flex;
   flex-direction: column;
 }
@@ -7385,7 +7384,7 @@ body[data-theme="light"] .user-choice-card:focus-within {
   user-select: none;
 }
 .ph-runtime-mode-item:hover,
-.ph-runtime-mode-item:focus-visible { background: var(--wb-over); outline: none; }
+.ph-runtime-mode-item:focus-visible { background: var(--menu-item-hover); outline: none; }
 .ph-runtime-mode-item-icon {
   flex: 0 0 auto;
   display: flex;
@@ -8250,16 +8249,13 @@ body[data-theme="light"] .ci-badge.warn { color: #b45309; }
   pointer-events: auto;
 }
 .ccb-popup-inner {
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   padding: 0;
   min-width: 240px;
   max-width: 360px;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
-}
-body[data-theme="light"] .ccb-popup-inner {
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--dropdown-shadow);
 }
 .ccb-popup-model {
   padding: 12px 16px;
@@ -8487,24 +8483,21 @@ body[data-theme="light"] .cex-format-btn.active {
 }
 /* 弹窗卡片包裹层：来源分页 tab 与模型列表同属一张卡（tab 不再悬在列表卡片外） */
 .ccb-model-dropdown-card {
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
   overflow: hidden;
 }
 .ccb-model-dropdown-card .ccb-model-dropdown-list { border: 0; border-radius: 0; box-shadow: none; background: transparent; }
-body[data-theme="light"] .ccb-model-dropdown-card { box-shadow: 0 12px 36px rgba(0, 0, 0, 0.15); }
-/* 亮色下内层列表须保持无影（源序在后的 light 列表规则会重新上影，需显式压掉） */
-body[data-theme="light"] .ccb-model-dropdown-card .ccb-model-dropdown-list { box-shadow: none; }
 .ccb-model-dropdown-list {
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
   overflow-y: auto;
   max-height: 320px;
-  padding: 4px;
+  padding: var(--menu-pad);
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
@@ -8516,27 +8509,24 @@ body[data-theme="light"] .ccb-model-dropdown-card .ccb-model-dropdown-list { box
   border-right: 3px solid transparent;
   background-clip: padding-box;
 }
-body[data-theme="light"] .ccb-model-dropdown-list {
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.15);
-}
 .ccb-md-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
   color: var(--text-primary);
   cursor: pointer;
   transition: background 0.1s;
 }
 .ccb-md-item:hover {
-  background: var(--hover-bg);
+  background: var(--menu-item-hover);
 }
 .ccb-md-item.active {
-  background: var(--accent-bg);
-  color: var(--accent-text);
+  background: var(--menu-item-active);
+  color: var(--menu-item-active-text);
   font-weight: 600;
 }
 .ccb-md-left {
@@ -10272,13 +10262,13 @@ button.ph-wb-trigger {
   top: calc(100% + 6px);
   left: 0;
   width: min(332px, calc(100vw - 32px));
-  /* 面板里是要读的文字：底色比玻璃底更实，不透出下面的列表 */
-  background: var(--wb-pop);
-  border: 1px solid var(--wb-line);
-  border-radius: 13px;
+  /* 面板里是要读的文字：底色比玻璃底更实，不透出下面的列表（全局菜单配方） */
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
   z-index: 200;
-  padding: 6px;
+  padding: var(--menu-pad);
   /* 屏幕较矮时仍限制在视口内；头尾两段不滚，只有行列表滚 */
   max-height: min(480px, calc(100vh - 120px));
 }
@@ -10340,7 +10330,7 @@ button.ph-wb-trigger {
   white-space: nowrap;
   cursor: pointer;
 }
-.ph-wb-head-action:hover { background: var(--wb-over); }
+.ph-wb-head-action:hover { background: var(--menu-item-hover); }
 
 /* 行列表：在头尾之间的剩余空间内滚动 */
 .ph-dir-menu-options,
@@ -10361,9 +10351,14 @@ button.ph-wb-trigger {
   background: var(--wb-line);
   border-radius: 999px;
 }
-/* 目录列表隐藏滚动条（内容仍可滚）：与右侧悬停的项目子面板衔接处不被打断 */
-.ph-dir-selector .ph-dir-menu-options { scrollbar-width: none; -ms-overflow-style: none; }
-.ph-dir-selector .ph-dir-menu-options::-webkit-scrollbar { display: none; }
+/* 目录列表保留一条细滚动条：目录多时用户能看到还能往下滚。此前为了和贴边的
+   项目子面板衔接而隐藏滚动条，现在子面板是独立浮窗，不再需要让位。 */
+.ph-dir-selector .ph-dir-menu-options {
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-line) transparent;
+}
+.ph-dir-selector .ph-dir-menu-options::-webkit-scrollbar { width: 6px; }
+.ph-dir-selector .ph-dir-menu-options::-webkit-scrollbar-thumb { background: var(--wb-line); border-radius: 999px; }
 
 /* 行：主体按钮占满一行，行尾是对勾 / 展开提示 / 「…」。当前项淡蓝底 + 加粗，
    行的标记随之转蓝；其余都是灰阶。 */
@@ -10374,8 +10369,10 @@ button.ph-wb-trigger {
   border-radius: 8px;
 }
 .ph-wb-row:hover,
-.ph-wb-row:focus-within { background: var(--wb-over); }
-.ph-wb-row.is-active { background: var(--wb-pick); }
+.ph-wb-row:focus-within { background: var(--menu-item-hover); }
+.ph-wb-row.is-active { background: var(--menu-item-active); }
+/* 目录行的子面板打开期间（指针在子面板里）父行保持高亮，标明这批项目属于哪个目录 */
+.ph-dir-nav-group.is-submenu-open > .ph-wb-row:not(.is-active) { background: var(--menu-item-hover); }
 .ph-wb-row-main {
   display: flex;
   align-items: center;
@@ -10436,7 +10433,7 @@ button.ph-wb-row-main:hover { background: transparent; }
   transition: opacity 0.12s, background 0.12s, color 0.12s;
 }
 .ph-wb-more:hover,
-.ph-wb-more.is-menu-open { background: var(--wb-over); color: var(--text-primary); }
+.ph-wb-more.is-menu-open { background: var(--menu-item-hover); color: var(--text-primary); }
 .ph-wb-row:is(:hover, :focus-within, .is-active) .ph-wb-more,
 .ph-wb-more.is-menu-open,
 .ph-wb-more:focus-visible { opacity: 1; }
@@ -10459,7 +10456,7 @@ button.ph-wb-row-main:hover { background: transparent; }
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
-.ph-dropdown-open-folder:hover { background: var(--wb-over); color: var(--text-primary); }
+.ph-dropdown-open-folder:hover { background: var(--menu-item-hover); color: var(--text-primary); }
 .ph-dropdown-open-folder svg { display: block; }
 
 /* 底部：与列表用一条细线分隔的动作（当前项目设置 / 已归档项目 / 模型配置…） */
@@ -10472,7 +10469,7 @@ button.ph-wb-row-main:hover { background: transparent; }
   flex: none;
   margin-top: 5px;
   padding-top: 5px;
-  border-top: 1px solid var(--wb-line);
+  border-top: 1px solid var(--menu-sep);
 }
 .ph-wb-foot-btn {
   display: flex;
@@ -10489,42 +10486,67 @@ button.ph-wb-row-main:hover { background: transparent; }
   white-space: nowrap;
   cursor: pointer;
 }
-.ph-wb-foot-btn:hover { background: var(--wb-over); }
+.ph-wb-foot-btn:hover { background: var(--menu-item-hover); }
 .ph-wb-foot-btn svg { color: var(--wb-dim); }
 
-/* 目录行的悬停项目子面板：脚本把它挂到 body 并按视口定位，贴在目录菜单右缘
-   （左上是直角，右边圆角）；窄屏改挂在菜单正下方时脚本把四角都设为圆角。
-   面板宽度由脚本内联给出。 */
+/* 目录行的悬停项目子面板：独立的圆角浮窗（全局菜单配方），脚本把它挂到 body
+   并按视口定位，贴目录菜单右侧留 --menu-flyout-gap 的间隙，高度与宿主菜单
+   等高；项目多时在面板内部滚动，宿主菜单目录多时同理。窄屏放不下时改挂在
+   菜单正下方、随目录行就地展开（见下方 .ph-dir-nav-group > 规则）。
+   面板宽度与高度由脚本内联给出。 */
 .ph-dir-nav-group { position: relative; }
-/* 目录菜单的第二列（贴右侧时）：与宿主菜单等高（高度由脚本按菜单给出），同一
-   块面上用左边的 1px 边线隔开；自带小标题，与左列「最近目录」同一基线；行与左
-   列按同一网格对齐（同样的左内边距、图标位宽、间距）。项目多时在列内滚动。 */
+/* 子面板自带小标题，与左列「最近目录」同一基线；行与左列按同一网格对齐
+   （同样的左内边距、图标位宽、间距）。项目多时在列内滚动。 */
 .ph-dir-subprojects {
   display: none;
   position: fixed;
   max-width: calc(100vw - 24px);
-  overflow: hidden;
-  padding: 6px;
-  background: var(--wb-pop);
-  border: 1px solid var(--wb-line);
-  border-radius: 0 13px 13px 0;
+  max-height: min(480px, calc(100vh - 24px));
+  /* 面板本身不裁剪：圆角由背景 / 边框自己呈现，内容都缩在 6px 内衬里；
+     留 visible 才能让下面的 4px 悬停桥接区收到指针（overflow:hidden 会裁掉它）。 */
+  overflow: visible;
+  padding: var(--menu-pad);
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
   z-index: 210;
 }
+/* 悬停桥：面板左侧 4px 间隙也算面板的命中区，指针从目录行横移过来时
+   不会先落进空隙触发关闭计时（伪元素的事件目标就是面板本身）。 */
+.ph-dir-subprojects::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc((var(--menu-flyout-gap) + 1px) * -1);
+  width: var(--menu-flyout-gap);
+}
+.ph-dir-nav-group > .ph-dir-subprojects::before { display: none; }
 .ph-dir-subprojects.open { display: flex; flex-direction: column; }
-.ph-dir-subprojects-rows { min-height: 0; overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; }
-.ph-dir-subprojects-rows::-webkit-scrollbar { display: none; }
+/* 项目行区在面板内部滚动：面板与宿主菜单等高，项目再多也不把浮窗撑出视口；
+   保留细滚动条提示下方还有内容。 */
+.ph-dir-subprojects-rows {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--wb-line) transparent;
+}
+.ph-dir-subprojects-rows::-webkit-scrollbar { width: 6px; }
+.ph-dir-subprojects-rows::-webkit-scrollbar-thumb { background: var(--wb-line); border-radius: 999px; }
 /* 右侧放不下子面板时（脚本按菜单右边的剩余空间判定）在这个目录行正下方
    就地展开：缩进一段、一条竖线标出层级，不另起底色和投影，看起来是菜单里的
    一段；随行列表一起滚动。这里不显示小标题。 */
 .ph-dir-nav-group > .ph-dir-subprojects.open {
   position: static;
   width: auto;
+  max-height: none;
   margin: 0 0 4px 14px;
   padding: 2px 0 2px 6px;
   background: transparent;
   border: 0;
-  border-left: 1px solid var(--wb-line);
+  border-left: 1px solid var(--menu-sep);
   border-radius: 0;
   box-shadow: none;
 }
@@ -10548,10 +10570,10 @@ button.ph-wb-row-main:hover { background: transparent; }
   flex-direction: column;
   width: 188px;
   max-width: calc(100vw - 16px);
-  padding: 6px;
-  background: var(--wb-pop);
-  border: 1px solid var(--wb-line);
-  border-radius: 13px;
+  padding: var(--menu-pad);
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
 }
 .ph-wb-menu-item {
@@ -10572,10 +10594,10 @@ button.ph-wb-row-main:hover { background: transparent; }
   cursor: pointer;
 }
 .ph-wb-menu-item svg { flex: none; color: var(--wb-dim); }
-.ph-wb-menu-item:hover { background: var(--wb-over); }
+.ph-wb-menu-item:hover { background: var(--menu-item-hover); }
 .ph-wb-menu-item.is-danger,
-.ph-wb-menu-item.is-danger svg { color: var(--wb-bad); }
-.ph-wb-menu-sep { margin: 5px 0; border-top: 1px solid var(--wb-line); }
+.ph-wb-menu-item.is-danger svg { color: var(--menu-danger); }
+.ph-wb-menu-sep { margin: 5px 0; border-top: 1px solid var(--menu-sep); }
 
 /* 主按钮「新建对话」：前景色反色，是悬浮栏里唯一的实心按钮。它同时带
     .ph-banner-btn（悬停菜单的挂载约定），在这里覆盖掉描边与阴影；页头按钮配方
@@ -10848,7 +10870,6 @@ body[data-theme="light"] .ph-wb-row-menu {
   --wb-line: rgba(18, 22, 41, 0.125);
   --wb-over: rgba(16, 24, 41, 0.047);
   --wb-pick: rgba(99, 145, 255, 0.114);
-  --wb-pop: #ffffff;
   --wb-blue: #2856bc;
   --wb-bad: #b52237;
 }
@@ -11651,9 +11672,9 @@ body[data-theme="light"] .claw-select-trigger:focus-visible {
   z-index: 9100;
   display: none;
   min-width: 180px;
-  /* 默认蓝色系（配置面板） */
-  --cs-hover-bg: rgba(99, 145, 255, 0.1);
-  --cs-active-bg: rgba(99, 145, 255, 0.15);
+  /* 默认蓝色系（配置面板）：悬停走全局菜单配方，选中态保留品牌色 */
+  --cs-hover-bg: var(--menu-item-hover);
+  --cs-active-bg: var(--menu-item-active);
   --cs-active-text: #8ab4ff;
 }
 
@@ -11663,19 +11684,19 @@ body[data-theme="light"] .claw-select-trigger:focus-visible {
 
 /* 紫色系变体（第一优先级 UI） */
 .claw-select-panel.accent {
-  --cs-hover-bg: var(--hover-bg);
+  --cs-hover-bg: var(--menu-item-hover);
   --cs-active-bg: var(--accent-bg);
   --cs-active-text: var(--accent-text);
 }
 
 .claw-select-panel-inner {
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
   overflow-y: auto;
   max-height: 280px;
-  padding: 4px;
+  padding: var(--menu-pad);
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
@@ -11700,7 +11721,7 @@ body[data-theme="light"] .claw-select-trigger:focus-visible {
   display: flex;
   align-items: center;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
   color: var(--text-primary);
   cursor: pointer;
@@ -12617,11 +12638,11 @@ body[data-theme="light"] .fs-category-tabs .fs-category-tab.active { color: var(
   bottom: calc(100% + 6px);
   z-index: 60;
   min-width: 132px;
-  padding: 4px;
-  border-radius: 10px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-secondary, rgba(30, 30, 36, 0.98));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  padding: var(--menu-pad);
+  border-radius: var(--menu-radius);
+  border: 1px solid var(--menu-border);
+  background: var(--menu-bg);
+  box-shadow: var(--dropdown-shadow);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -12632,14 +12653,14 @@ body[data-theme="light"] .fs-category-tabs .fs-category-tab.active { color: var(
   gap: 8px;
   padding: 8px 10px;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--menu-item-radius);
   background: transparent;
   color: var(--text-primary);
   font-size: 13px;
   cursor: pointer;
   text-align: left;
 }
-.attach-menu-item:hover { background: var(--hover-bg); }
+.attach-menu-item:hover { background: var(--menu-item-hover); }
 .attach-menu-item svg { color: var(--text-secondary); flex-shrink: 0; }
 
 /* 引用 pill（附件预览区内，与图片缩略图同排）：
@@ -13042,25 +13063,23 @@ body[data-theme="light"] .ph-np-name-combo:focus-within { border-color: #6391ff;
    挂在页面级浮层（#ph-project-menu-portal）里 fixed 定位，不占列表滚动区；z-index 高于弹窗遮罩（1000）。 */
 .ph-ep-menu {
   position: fixed; z-index: 1100;
-  display: flex; flex-direction: column; gap: 1px; min-width: 204px; padding: 6px;
-  background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 8px;
-  box-shadow: 0 10px 30px var(--shadow-color);
+  display: flex; flex-direction: column; gap: 1px; min-width: 204px; padding: var(--menu-pad);
+  background: var(--menu-bg); border: 1px solid var(--menu-border); border-radius: var(--menu-radius);
+  box-shadow: var(--dropdown-shadow);
 }
 .ph-ep-menu-item {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px;
-  border: 0; border-radius: 8px; background: transparent; color: var(--text-primary);
+  border: 0; border-radius: var(--menu-item-radius); background: transparent; color: var(--text-primary);
   font: inherit; font-size: 13px; font-weight: 500; text-align: left; cursor: pointer;
   transition: background 0.12s;
 }
-.ph-ep-menu-item:hover { background: var(--hover-bg); }
+.ph-ep-menu-item:hover { background: var(--menu-item-hover); }
 .ph-ep-menu-item:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
 .ph-ep-menu-item svg { flex-shrink: 0; color: var(--text-secondary); }
 .ph-ep-menu-item:hover svg { color: inherit; }
-.ph-ep-menu-item.is-danger { color: #f87171; }
+.ph-ep-menu-item.is-danger { color: var(--menu-danger); }
 .ph-ep-menu-item.is-danger svg { color: currentColor; }
-body[data-theme="light"] .ph-ep-menu-item.is-danger { color: #c62f3a; }
-.ph-ep-menu-sep { height: 1px; margin: 4px 6px; background: rgba(255,255,255,0.08); }
-body[data-theme="light"] .ph-ep-menu-sep { background: rgba(0,0,0,0.08); }
+.ph-ep-menu-sep { height: 1px; margin: 4px 6px; background: var(--menu-sep); }
 /* 空目录（在固定高度的正文区里垂直居中；中间已有「新建项目」，右上有关闭，底部不放按钮） */
 .ph-ep-empty {
   display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px;

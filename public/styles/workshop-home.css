@@ -196,10 +196,10 @@ dialog.cw-view[open] { width: min(880px, 94vw); }
 .cw-home .cw-new-chat { flex: none; height: 36px; padding: 0 14px; border-radius: 10px; font-size: 14px; font-weight: 600; color: var(--accent-text); background: var(--accent-bg); transition: background .15s; }
 .cw-home .cw-new-chat:hover { background: var(--accent-bg); filter: brightness(1.25); }
 .cw-new-chat svg { width: 16px; height: 16px; }
-.cw-menu { position: fixed; inset: auto; margin: 0; width: min(270px, 94vw); max-height: 50vh; overflow: auto; background: var(--bg-secondary); color: var(--text-primary); padding: 6px; border: 1px solid var(--border-color); border-radius: 12px; }
+.cw-menu { position: fixed; inset: auto; margin: 0; width: min(270px, 94vw); max-height: 50vh; overflow: auto; background: var(--menu-bg); color: var(--text-primary); padding: var(--menu-pad); border: 1px solid var(--menu-border); border-radius: var(--menu-radius); box-shadow: var(--dropdown-shadow); }
 .cw-home .cw-menu button { width: 100%; justify-content: space-between; font-size: 14px; padding: 11px; }
 .cw-home .cw-menu button[aria-pressed=true] { color: var(--accent-text); background: var(--accent-bg); }
-.cw-menu hr { border: none; border-top: 1px solid var(--border-color); margin: 5px; }
+.cw-menu hr { border: none; border-top: 1px solid var(--menu-sep); margin: 5px; }
 /* A heading row with a rule under it. The home puts its page title and the
    workshop's tools in it; the project page puts the 作品 / 工程 switcher and the "对话" label. */
 .cw-heading { padding-bottom: 12px; font-size: 13px; color: var(--text-secondary); border-bottom: 1px solid var(--border-color); }

@@ -611,6 +611,8 @@ function _phCloseDirectorySubmenus() {
   // 先隐藏再复位：顺序颠倒会让仍带 .open 的面板在样式清空的瞬间以
   // 无定位状态在 (0,0) 闪现一帧（关闭闪烁的历史 bug）。
   document.querySelectorAll('.ph-dir-subprojects.open').forEach((menu) => menu.classList.remove('open'));
+  document.querySelectorAll('.ph-dir-nav-group.is-submenu-open').forEach((group) => group.classList.remove('is-submenu-open'));
+  document.querySelectorAll('.ph-dir-item[aria-expanded="true"]').forEach((item) => item.setAttribute('aria-expanded', 'false'));
   document.querySelectorAll('.ph-dir-subprojects[data-floating="true"]').forEach((menu) => {
     menu.removeAttribute('data-floating');
     menu.style.removeProperty('position');
@@ -651,12 +653,21 @@ const phOpenDirectorySubmenu = (group) => {
   document.querySelectorAll('.ph-dir-subprojects.open').forEach((item) => {
     if (item !== sub) item.classList.remove('open');
   });
+  document.querySelectorAll('.ph-dir-nav-group.is-submenu-open').forEach((item) => {
+    if (item !== group) {
+      item.classList.remove('is-submenu-open');
+      item.querySelector('.ph-dir-item')?.setAttribute('aria-expanded', 'false');
+    }
+  });
+  group.classList.add('is-submenu-open');
   const menuRect = hostMenu.getBoundingClientRect();
   // 贴右侧需要真的放得下一个可读的子面板，所以按「菜单右边还剩多少」判断，
   // 不按视口宽度：内容区被侧栏 / 右栏挤窄时菜单本身已经占满，视口再宽也没地方
   // （按视口判断会把子面板挤成只剩图标的一条）。放不下就在这个目录行正下方
   // 就地展开——悬停展开时指针从目录行直接走进它的项目列表，不经过别的目录行。
-  const sideRoom = window.innerWidth - menuRect.right - 12;
+  // 浮窗与菜单之间留缝隙（与全局菜单配方 --menu-flyout-gap 一致）。
+  const sideGap = 4;
+  const sideRoom = window.innerWidth - menuRect.right - sideGap - 8;
   const side = sideRoom >= 180;
   sub.setAttribute('data-mode', side ? 'side' : 'inline');
   if (side) {
@@ -667,12 +678,13 @@ const phOpenDirectorySubmenu = (group) => {
     const panelWidth = Math.min(208, sideRoom);
     sub.style.width = panelWidth + 'px';
     sub.style.maxWidth = (window.innerWidth - 24) + 'px';
-    // 与宿主菜单等高：第二列的形态，悬停不同目录行时面板不上下跳；项目多时在列内滚动
-    sub.style.height = menuRect.height + 'px';
-    // 面板与宿主菜单右缘无缝衔接（右贴），不越过视口
-    sub.style.left = Math.min(menuRect.right - 1, Math.max(8, window.innerWidth - panelWidth - 8)) + 'px';
+    // 独立圆角浮窗：顶部与宿主菜单对齐，高度与宿主菜单等高（悬停不同目录行时
+    // 面板不上下跳，指针从目录行横移进面板也不会先穿过一片空白而丢失指向）。
+    // 项目多时在面板内部滚动，宿主菜单自己也在目录多时内部滚动，两侧同步受控。
+    sub.style.left = Math.min(menuRect.right + sideGap, Math.max(8, window.innerWidth - panelWidth - 8)) + 'px';
     sub.style.top = menuRect.top + 'px';
-    sub.style.borderRadius = '0 13px 13px 0';
+    sub.style.height = menuRect.height + 'px';
+    sub.style.maxHeight = menuRect.height + 'px';
   } else {
     // 就地展开：挂进目录行所在的组、紧贴行下方，随行列表一起滚动；
     // 清掉上一次作为浮层留下的内联定位，形态交给样式表
@@ -689,7 +701,7 @@ const phScheduleDirectorySubmenuClose = () => {
     const hovered = document.querySelector('.ph-dir-nav-group:hover, .ph-dir-subprojects:hover');
     const focused = document.activeElement?.closest?.('.ph-dir-nav-group, .ph-dir-subprojects');
     if (!hovered && !focused) _phCloseDirectorySubmenus();
-  }, 120);
+  }, 160);
 }
 
 document.addEventListener('pointerover', (e) => {

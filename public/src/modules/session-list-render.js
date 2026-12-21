@@ -799,9 +799,10 @@ function _renderProgrammingHelperSessionList(agent, block, ctx) {
       + '</div></div>';
   };
   // 每个目录都有右侧项目面板：无项目目录的面板只含「默认项目」，悬停切换时
-  // 行为统一（不会出现有的行展开、有的行不展开）。面板是菜单的第二列：与菜单
-  // 等高、同一条面上用一条竖线隔开，自带小标题（与左列「最近目录」同一基线），
-  // 悬停不同目录时面板不动、只有内容变。项目多时在列内滚动。
+  // 行为统一（不会出现有的行展开、有的行不展开）。面板是独立的圆角浮窗（全局
+  // 菜单配方），贴在菜单右侧留一条间隙、高度与菜单等高，自带小标题（与左列
+  // 「最近目录」同一基线），悬停不同目录时只换内容与父行高亮。项目多时在
+  // 面板内部滚动；目录多时菜单自身同理。
   const dirSubmenuItems = dirNavEntries.map((entry) => {
     const rows = [{ isDefault: true, dirId: entry.id }]
       .concat(entry.projects.map((entity) => ({ id: entity.id, name: entity.name })));

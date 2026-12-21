@@ -31,6 +31,23 @@
   --file-ref-text: #f2bb74;
   --thread-handoff-color: #ffa347;
   --dropdown-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  /* ── 浮层菜单（右键菜单 / 下拉 / 弹出面板的唯一表面，配方见 design-system.md §2.2）──
+     菜单挂 body 也能继承这里的 token，不需要在各表面重复声明色阶。 */
+  --menu-bg: #191a1e;
+  --menu-border: rgba(255, 255, 255, 0.095);
+  --menu-item-hover: rgba(255, 255, 255, 0.06);
+  --menu-item-active: rgba(99, 145, 255, 0.14);
+  --menu-item-active-text: #91b4ff;
+  --menu-sep: rgba(255, 255, 255, 0.095);
+  /* 危险项文字红：沿用右键菜单原始的 #dc3545（色相 353° / HSV 饱和度约 75%），
+     只把明度抬一档——菜单底 #191a1e 比旧底 #111114 亮一档，红同步抬一档才保持
+     原来的对比（约 4.2:1）。不要换成 #ff9095 / #f87171 这类高明度的粉红：
+     HSV 饱和度只有 43%～54%，在深色菜单上会读成淡粉或禁用态。 */
+  --menu-danger: #e6394d;
+  --menu-radius: 12px;
+  --menu-item-radius: 8px;
+  --menu-pad: 6px;
+  --menu-flyout-gap: 4px;
   /* ── glass variables ── */
   --glass-bg: rgba(20, 20, 23, 0.72);
   --glass-blur: 20px;
@@ -87,6 +104,13 @@ body[data-theme="light"] {
   --file-ref-text: #784400;
   --thread-handoff-color: #9b4a00;
   --dropdown-shadow: 0 12px 36px rgba(0, 0, 0, 0.15);
+  --menu-bg: #ffffff;
+  --menu-border: rgba(18, 22, 41, 0.12);
+  --menu-item-hover: rgba(16, 24, 41, 0.05);
+  --menu-item-active: rgba(99, 145, 255, 0.114);
+  --menu-item-active-text: #2856bc;
+  --menu-sep: rgba(18, 22, 41, 0.12);
+  --menu-danger: #c62f3a;
 }
 
 body[data-theme="light"] .workspace-hero {

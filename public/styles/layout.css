@@ -148,9 +148,9 @@ body[data-theme="light"] .sidebar-resizer.dragging::after {
   right: 12px;
   z-index: 40;
   padding: 15px 16px;
-  border-radius: 10px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
+  border-radius: var(--menu-radius);
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
   box-shadow: var(--dropdown-shadow);
   display: flex;
   flex-direction: column;
@@ -687,11 +687,11 @@ body[data-theme="light"] .agent-entry.has-active-runtime > .agent-item:not(.acti
   display: none;
   flex-direction: column;
   gap: 4px;
-  padding: 5px;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  background: var(--panel-bg);
-  box-shadow: 0 10px 30px var(--shadow-color);
+  padding: var(--menu-pad);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
+  background: var(--menu-bg);
+  box-shadow: var(--dropdown-shadow);
 }
 
 .todo-color-picker.open {
@@ -846,11 +846,11 @@ body[data-theme="light"] .agent-icon {
 .context-menu {
   position: fixed;
   min-width: 160px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: 0 10px 30px var(--shadow-color);
-  padding: 6px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
+  box-shadow: var(--dropdown-shadow);
+  padding: var(--menu-pad);
   z-index: 1000;
   display: none;
 }
@@ -863,16 +863,16 @@ body[data-theme="light"] .agent-icon {
   background: transparent;
   color: var(--text-primary);
   text-align: left;
-  padding: 9px 10px;
-  border-radius: 6px;
+  padding: 8px 10px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
   cursor: pointer;
 }
 .context-menu-item:hover {
-  background: var(--hover-bg);
+  background: var(--menu-item-hover);
 }
 .context-menu-item.danger {
-  color: var(--error-color);
+  color: var(--menu-danger);
 }
 .context-menu-item:disabled {
   color: var(--text-secondary);
@@ -884,11 +884,11 @@ body[data-theme="light"] .agent-icon {
 .ctx-menu {
   position: fixed;
   min-width: 170px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: 0 10px 30px var(--shadow-color);
-  padding: 6px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
+  box-shadow: var(--dropdown-shadow);
+  padding: var(--menu-pad);
   z-index: 1100;
   display: none;
 }
@@ -899,8 +899,8 @@ body[data-theme="light"] .agent-icon {
   background: transparent;
   color: var(--text-primary);
   text-align: left;
-  padding: 9px 10px;
-  border-radius: 6px;
+  padding: 8px 10px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
   cursor: pointer;
   font-family: inherit;
@@ -909,31 +909,48 @@ body[data-theme="light"] .agent-icon {
   justify-content: space-between;
   gap: 8px;
 }
-.ctx-menu .ctx-menu-item:hover { background: var(--hover-bg); }
-.ctx-menu .ctx-menu-item.danger { color: var(--error-color); }
+.ctx-menu .ctx-menu-item:hover { background: var(--menu-item-hover); }
+.ctx-menu .ctx-menu-item.danger { color: var(--menu-danger); }
 .ctx-menu .ctx-menu-item:disabled { color: var(--text-secondary); cursor: not-allowed; opacity: 0.6; }
 .ctx-menu .ctx-menu-item.disabled { color: var(--text-secondary); cursor: not-allowed; opacity: 0.6; }
-.ctx-menu .ctx-menu-sep { height: 1px; background: var(--border-color); margin: 4px 2px; }
+.ctx-menu .ctx-menu-sep { height: 1px; background: var(--menu-sep); margin: 4px 2px; }
 .ctx-menu .ctx-menu-arrow { font-size: 14px; opacity: 0.5; }
 .ctx-menu .ctx-menu-item.has-submenu { position: relative; }
+/* 子菜单是独立圆角面板：与父菜单之间留 --menu-flyout-gap 的间隙。
+   顶部对齐父项（而不是菜单顶部），父项在下方时子面板不会跑到很远的地方；
+   间隙用 ::before 做悬停桥，指针从父项横移过去时 :hover 不断，面板不会闪没。 */
 .ctx-menu .ctx-menu-item.has-submenu > .ctx-sub {
   display: none;
   position: absolute;
-  left: 100%;
-  top: -6px;
+  left: calc(100% + var(--menu-pad) + 1px + var(--menu-flyout-gap));
+  top: 0;
   min-width: 140px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: 0 10px 30px var(--shadow-color);
-  padding: 6px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
+  box-shadow: var(--dropdown-shadow);
+  padding: var(--menu-pad);
   z-index: 1100;
+}
+/* 悬停桥覆盖「父项右缘 → 子面板左缘」的整段距离（父菜单内衬 + 边线 + 间隙），
+   不是只盖住那 4px 空隙；否则指针进入菜单内衬时父项就失去 :hover，子面板先消失。 */
+.ctx-menu .ctx-menu-item.has-submenu > .ctx-sub::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc((var(--menu-pad) + 1px + var(--menu-flyout-gap) + 1px) * -1);
+  width: calc(var(--menu-pad) + 1px + var(--menu-flyout-gap));
 }
 .ctx-menu .ctx-menu-item.has-submenu:hover > .ctx-sub,
 .ctx-menu .ctx-menu-item.has-submenu:focus-within > .ctx-sub { display: block; }
 .ctx-menu.flip-submenu .ctx-menu-item.has-submenu > .ctx-sub {
   left: auto;
-  right: 100%;
+  right: calc(100% + var(--menu-pad) + 1px + var(--menu-flyout-gap));
+}
+.ctx-menu.flip-submenu .ctx-menu-item.has-submenu > .ctx-sub::before {
+  left: auto;
+  right: calc((var(--menu-pad) + 1px + var(--menu-flyout-gap) + 1px) * -1);
 }
 
 /* Main Content */
@@ -2797,10 +2814,10 @@ body[data-theme="light"] .settings-input.invalid:focus {
   min-width: 160px;
   max-height: 320px;
   overflow-y: auto;
-  padding: 4px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  padding: var(--menu-pad);
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
   scrollbar-width: thin;
   opacity: 0;
@@ -2823,17 +2840,13 @@ body[data-theme="light"] .settings-input.invalid:focus {
   background-clip: padding-box;
 }
 
-body[data-theme="light"] .usage-info-menu {
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.15);
-}
-
 .usage-info-menu-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
   color: var(--text-primary);
   cursor: pointer;
@@ -2841,12 +2854,12 @@ body[data-theme="light"] .usage-info-menu {
 }
 
 .usage-info-menu-item:hover {
-  background: var(--hover-bg);
+  background: var(--menu-item-hover);
 }
 
 .usage-info-menu-item.active {
-  background: var(--accent-bg);
-  color: var(--accent-text);
+  background: var(--menu-item-active);
+  color: var(--menu-item-active-text);
   font-weight: 600;
 }
 
@@ -5771,11 +5784,11 @@ body.rail-drag-active .rail-button {
   right: 100%;
   bottom: 0;
   min-width: 160px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: 0 10px 30px var(--shadow-color);
-  padding: 6px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
+  box-shadow: var(--dropdown-shadow);
+  padding: var(--menu-pad);
   z-index: 1000;
   display: none;
 }
@@ -7671,10 +7684,10 @@ body[data-theme="light"] .git-sub-chev {
   min-width: 220px;
   max-height: 320px;
   overflow-y: auto;
-  padding: 4px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  padding: var(--menu-pad);
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
   scrollbar-width: thin;
 }
@@ -7693,7 +7706,7 @@ body[data-theme="light"] .git-sub-chev {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
   color: var(--text-primary);
   cursor: pointer;
@@ -7702,12 +7715,12 @@ body[data-theme="light"] .git-sub-chev {
 
 .git-rm-item:hover,
 .git-fm-item:hover {
-  background: var(--hover-bg);
+  background: var(--menu-item-hover);
 }
 
 .git-rm-item.active {
-  background: var(--accent-bg);
-  color: var(--accent-text);
+  background: var(--menu-item-active);
+  color: var(--menu-item-active-text);
   font-weight: 600;
 }
 
@@ -8104,10 +8117,10 @@ body[data-theme="light"] .git-file-action:hover {
   min-width: 220px;
   max-height: 320px;
   overflow-y: auto;
-  padding: 4px;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  padding: var(--menu-pad);
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
   scrollbar-width: thin;
 }
@@ -8125,7 +8138,7 @@ body[data-theme="light"] .git-file-action:hover {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
   color: var(--text-primary);
   cursor: pointer;
@@ -8133,12 +8146,12 @@ body[data-theme="light"] .git-file-action:hover {
 }
 
 .git-bm-item:hover {
-  background: var(--hover-bg);
+  background: var(--menu-item-hover);
 }
 
 .git-bm-item.active {
-  background: var(--accent-bg);
-  color: var(--accent-text);
+  background: var(--menu-item-active);
+  color: var(--menu-item-active-text);
   font-weight: 600;
 }
 
@@ -8169,7 +8182,7 @@ body[data-theme="light"] .git-file-action:hover {
 }
 
 .git-bm-item.active .git-bm-hint {
-  color: var(--accent-text);
+  color: currentColor;
   opacity: 0.75;
 }
 
@@ -8615,11 +8628,11 @@ body[data-theme="light"] .git-commit-files {
 .slash-menu {
   position: fixed;
   z-index: 9100;
-  background: var(--panel-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  border-radius: var(--menu-radius);
   box-shadow: var(--dropdown-shadow);
-  padding: 4px;
+  padding: var(--menu-pad);
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -8631,10 +8644,6 @@ body[data-theme="light"] .git-commit-files {
   border-radius: 3px;
   border-right: 3px solid transparent;
   background-clip: padding-box;
-}
-
-body[data-theme="light"] .slash-menu {
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.15);
 }
 
 /* 表单态：容器不滚（padding 归零），由 .slash-form-body 管理滚动，footer 常驻 */
@@ -8650,7 +8659,7 @@ body[data-theme="light"] .slash-menu {
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--menu-item-radius);
   font-size: 13px;
   color: var(--text-primary);
   cursor: pointer;
@@ -8658,7 +8667,7 @@ body[data-theme="light"] .slash-menu {
 }
 
 .slash-menu-item:hover {
-  background: var(--hover-bg);
+  background: var(--menu-item-hover);
 }
 
 .slash-menu-item.is-active {

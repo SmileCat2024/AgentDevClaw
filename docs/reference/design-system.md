@@ -46,6 +46,7 @@
 | 桌面卡片 | `.hd-card`（home-desktop.css） | radius 16 / padding 14×16×12 / 1px `--wb-line` + `--wb-card` 纯色玻璃底 / blur(18) saturate(1.2)；4 列网格、行高 200、`grid-auto-flow: dense`，尺寸档按列×行：1×1 / 2×1 / 2×2 / 3×2 / 4×1 / 4×2（桌面容器宽 ≤700 折两列、≤480 折一列，容器查询与 `cardBox` 同口径） | 首页桌面小组件的卡（[ADR-0043](../adr/0043-home-portal-widgets.md)）。卡头由桌面壳统一画（提供方名 + 系统组件标签 + 打开箭头；整理态换成尺寸 / 移除 / 拖柄），卡身由组件用 §2.6 的原子画。**不要用 `<header>` 元素做页头或卡头**：layout.css 有全局 `header { height: 56px; 玻璃底; 底边线 }` 规则（应用顶栏），会把元素套成顶栏——首页桌面的页头与卡头都是 `<div>`，标题语义交给内部 `h1` |
 | 玻璃胶囊 | `.call-elapsed-capsule`（components.css 调用状态区段） | radius 999 / padding 4×11 / 13px/500 / 玻璃底 + saturate(1.3) / inset 1px 白描边 | 悬浮于滚动内容之上的状态胶囊（时长、计数类）；accent 变体叠靛蓝半透明。承载它的 `.input-meta-bar` 绝对定位在输入槽位上方，不撑高槽位；显隐不改变欢迎标题、输入卡及跟随按钮位置 |
 | 悬浮几何基线 | `#user-input-container`（components.css composer 区段） | `position: absolute; bottom: var(--composer-bottom)`（50px）/ z-index 1000 / 钉主内容列 | 主内容列底部悬浮输入条（对话 composer、APP 首页快记条）的统一几何：**不进滚动内容流**（进内容流会随内容高度被推走）；整条空白带 `pointer-events: none`、可交互体恢复 `auto`；滚动容器按悬浮体最大高度留底 padding 让位。**无消息欢迎/加载态例外**：composer 作为主内容列的固定尺寸 flex 子项参与排版（仍在聊天容器外），欢迎区使用其上方剩余空间；底部间距仍取同一 `--composer-bottom`，与消息态输入卡坐标一致；有消息后恢复悬浮几何 |
+| 浮层菜单（右键 / 下拉 / 弹出面板） | `base.css` 的 `--menu-*` token，作用于 `.context-menu` / `.ctx-menu` / `.settings-flyout-menu` / `.ph-project-dropdown-menu` / `.ph-dir-subprojects` / `.ph-wb-row-menu` / `.ph-runtime-mode-menu` / `.ph-ep-menu` / `.im-dropdown-menu` / `.attach-menu-popover` / `.usage-info-menu` / `.git-repo-menu` / `.git-branch-menu` / `.slash-menu` / `.ccb-model-dropdown-card` / `.ccb-model-dropdown-list` / `.ccb-popup-inner` / `.claw-select-panel-inner` / `.cw-menu` / `.brand-card` / `.todo-color-picker` | 底 `--menu-bg` / 1px `--menu-border` / 圆角 `--menu-radius`（12）/ `--dropdown-shadow` / 内衬 `--menu-pad`（6）；菜单项圆角 `--menu-item-radius`（8）、hover `--menu-item-hover`、选中底 `--menu-item-active` / 选中字 `--menu-item-active-text`、危险项 `--menu-danger`；分隔线 `--menu-sep`；子菜单是独立圆角面板，与父菜单留 `--menu-flyout-gap`（4）间隙；通用 `.ctx-sub` 顶部对齐父项，并用 `::before` 悬停桥覆盖间隙；PH 目录子面板额外与父菜单等高，内容超出时面板内部滚动 | **全部右键菜单、下拉与弹出面板的唯一表面配方**。深色是比页面高一档的实心底、浅色白底，不用玻璃（菜单里是待读文字，半透明会透出底下内容）。菜单挂到 `body` 也能继承 `:root` 的 `--menu-*`，不要靠父容器传色阶。**不得在具体菜单里自造底色、圆角、投影或 hover 值**；新增菜单直接引用这组 token。子菜单展开期间触发它的父项保持高亮，标明层级归属；PH 目录子面板的等高保证指针从父行横移进子面板时始终有可落点，内部滚动保证目录或项目再多也不失控 |
 
 ### 2.3 区段与文字结构
 
@@ -79,10 +80,11 @@ token 双主题成对定义（`:root` 深色 / `body[data-theme="light"]`），*
 - 面：`--panel-bg` / `--bg-secondary` / `--input-card-bg` + `--border-color`
 - 交互：`--hover-bg` / `--active-bg` / `--accent-bg` / `--accent-text`
 - 玻璃三件套：`--glass-bg` / `--glass-blur` / `--glass-border`
+- 浮层菜单：`--menu-bg` / `--menu-border` / `--menu-item-hover` / `--menu-item-active` / `--menu-item-active-text` / `--menu-sep` / `--menu-danger`（深浅成对）+ 规格 `--menu-radius` / `--menu-item-radius` / `--menu-pad` / `--menu-flyout-gap`。这是全局唯一菜单表面，见 §2.2「浮层菜单」
 - 玻璃卡的**不透明近似值**：`--diff-gutter-bg`（横向滚动内容必须被不透明遮罩盖住的地方用，半透明底遮不住）
 - 背景光晕：`--ambient-glow-*` / `--ambient-base` / `--ambient-vignette`（只用于 body 背景，不抬升页面基色）
 - 语义色：`--success-color` / `--error-color` / `--warning-color`
-- 黑白灰纯色玻璃色阶 `--wb-*`（**不在 base.css，按表面各声明一份**，深浅成对）：`--wb-dim`（次级文字）/ `--wb-line`（细边线）/ `--wb-over`（悬停底）/ `--wb-pick`（选中底）/ `--wb-pop`（弹窗底）/ `--wb-card`（卡底）/ `--wb-blue` `--wb-bad` `--wb-ok`（小面积强调），按钮规格 `--wb-btn-h` / `--wb-btn-px` / `--wb-btn-radius` / `--wb-btn-fs`。现有两处声明：components.css 的编程小助手表面、home-desktop.css 的首页桌面表面。新表面要用这套调性就照样声明一份，不跨表面引用
+- 黑白灰纯色玻璃色阶 `--wb-*`（**不在 base.css，按表面各声明一份**，深浅成对）：`--wb-dim`（次级文字）/ `--wb-line`（细边线）/ `--wb-over`（悬停底）/ `--wb-pick`（选中底）/ `--wb-card`（卡底）/ `--wb-blue` `--wb-bad` `--wb-ok`（小面积强调），按钮规格 `--wb-btn-h` / `--wb-btn-px` / `--wb-btn-radius` / `--wb-btn-fs`。现有两处声明：components.css 的编程小助手表面、home-desktop.css 的首页桌面表面。新表面要用这套调性就照样声明一份，不跨表面引用。**菜单表面不使用 `--wb-*`**：统一走全局 `--menu-*`（home-desktop.css 仍保留 `--wb-pop` 给首页桌面的添加组件弹窗底）
 
 ### 2.6 首页桌面小组件原子（home-desktop.css「组件原子」节）
 
