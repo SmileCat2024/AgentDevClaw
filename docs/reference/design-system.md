@@ -33,6 +33,7 @@
 | 工作空间 hero 按钮 | `.workspace-action`（components.css workspace 区段） | radius 8 / padding 8×16 / 13px/500 / 半透明底 | 工作空间首页 hero 的动作钮，`.secondary` 弱化。与 `.ph-banner-btn` 是**并行的两族 banner 按钮**——按所在 surface 选族，不要互相照抄 |
 | 返回/关闭按钮 | `.feature-detail-close`（layout.css feature-detail 区段） | **32×32 / radius 999px 圆形 / 玻璃微底 / SVG 图标 / 内容由配方居中** | 弹窗与二级页的返回、关闭。**最高频违反项**：不要自造 `‹ 返回` 文字按钮或幽灵矩形按钮，先例遍布 feature-store、模型配置、MCP 网关等弹窗。图标在圆心是配方自己保证的（flex 居中、内边距 0），SVG 图标与文字字符都适用；调用处**不要**再用内联 `font-size` / `margin` 或局部覆盖去挪图标——全站按钮内边距为 0，块级图标放进没有居中声明的圆钮会贴左侧内缘、整体偏左 |
 | 悬浮动作按钮 | `.settings-fab`（components.css 设置区段） | 沿用主按钮蓝配方 + `position: absolute; right: 48px; bottom: 44px` | 设置弹窗右下角主动作。right 48 = 窗口 padding 24 + 内容 padding 24（对齐列表右缘，不是随手数字）；存在时内容区需预留 padding-bottom 防遮挡（配套 `:has()` 规则） |
+| 桌面按钮 | `.hd-btn`（home-desktop.css） | 高 `var(--wb-btn-h, 34px)` / padding 0 13 / radius 9 / 13px / 1px `--wb-line` 边 + `--wb-over` 底；`.is-on` 是前景色反色（`--text-primary` 底 + `--panel-bg` 字 / 600） | 首页桌面页头的动作（添加组件 / 整理桌面）。黑白灰调性下"主态"用反色而不是蓝；蓝只做小面积强调（`--wb-blue`：选中边线、链接）。**不要把 `.settings-btn-primary` 的蓝主按钮搬进首页桌面** |
 
 ### 2.2 容器
 
@@ -42,6 +43,7 @@
 | 滚动渐隐 | `[data-scroll-fade]`（layout.css feature-detail 区段「滚动渐隐」）+ `scroll-fade.js` 的 `attachScrollFade(el)` | `mask-image` 竖向线性渐变，`--scroll-fade-top` 12 / `--scroll-fade-bottom` 20；状态类 `is-overflow` / `at-scroll-start` / `at-scroll-end` | 滚动内容区「上下还有内容」的提示。**加在真正滚动的元素上，不是弹窗壳**（mask 会连壳的底色和圆角一起淡掉）。只让内容变透明、露出容器自身底色，深浅主题都无缝；内容不溢出时没有任何渐隐。横向同类先例：`.md-table-wrap`。**不要再用不透明渐变色块盖在滚动区底部** |
 | 工作空间 banner | `.ph-banner`（components.css PH Banner 区段） | radius 20 / padding 24×28 / 多层径向光 + 深底 / blur(16px) saturate(1.2) / title 20px/750 | 工作空间首页的头部横幅，规格大气（比设置弹窗内卡片大一号）；窄屏响应式降 padding（媒体查询随配方） |
 | 首页卡片 | `.workspace-launch-card`（components.css workspace 区段） | radius 20 / padding 24 / min-height 220 / 顶部 2px 高光线 / inset 顶光 | 工作空间首页功能卡；`.primary` 变体加蓝色径向光 |
+| 桌面卡片 | `.hd-card`（home-desktop.css） | radius 16 / padding 14×16×12 / 1px `--wb-line` + `--wb-card` 纯色玻璃底 / blur(18) saturate(1.2)；4 列网格、行高 200、`grid-auto-flow: dense`，尺寸档按列×行：1×1 / 2×1 / 2×2 / 3×2 / 4×1 / 4×2（桌面容器宽 ≤700 折两列、≤480 折一列，容器查询与 `cardBox` 同口径） | 首页桌面小组件的卡（[ADR-0043](../adr/0043-home-portal-widgets.md)）。卡头由桌面壳统一画（提供方名 + 系统组件标签 + 打开箭头；整理态换成尺寸 / 移除 / 拖柄），卡身由组件用 §2.6 的原子画。**不要用 `<header>` 元素做页头或卡头**：layout.css 有全局 `header { height: 56px; 玻璃底; 底边线 }` 规则（应用顶栏），会把元素套成顶栏——首页桌面的页头与卡头都是 `<div>`，标题语义交给内部 `h1` |
 | 玻璃胶囊 | `.call-elapsed-capsule`（components.css 调用状态区段） | radius 999 / padding 4×11 / 13px/500 / 玻璃底 + saturate(1.3) / inset 1px 白描边 | 悬浮于滚动内容之上的状态胶囊（时长、计数类）；accent 变体叠靛蓝半透明。承载它的 `.input-meta-bar` 绝对定位在输入槽位上方，不撑高槽位；显隐不改变欢迎标题、输入卡及跟随按钮位置 |
 | 悬浮几何基线 | `#user-input-container`（components.css composer 区段） | `position: absolute; bottom: var(--composer-bottom)`（50px）/ z-index 1000 / 钉主内容列 | 主内容列底部悬浮输入条（对话 composer、APP 首页快记条）的统一几何：**不进滚动内容流**（进内容流会随内容高度被推走）；整条空白带 `pointer-events: none`、可交互体恢复 `auto`；滚动容器按悬浮体最大高度留底 padding 让位。**无消息欢迎/加载态例外**：composer 作为主内容列的固定尺寸 flex 子项参与排版（仍在聊天容器外），欢迎区使用其上方剩余空间；底部间距仍取同一 `--composer-bottom`，与消息态输入卡坐标一致；有消息后恢复悬浮几何 |
 
@@ -80,6 +82,24 @@ token 双主题成对定义（`:root` 深色 / `body[data-theme="light"]`），*
 - 玻璃卡的**不透明近似值**：`--diff-gutter-bg`（横向滚动内容必须被不透明遮罩盖住的地方用，半透明底遮不住）
 - 背景光晕：`--ambient-glow-*` / `--ambient-base` / `--ambient-vignette`（只用于 body 背景，不抬升页面基色）
 - 语义色：`--success-color` / `--error-color` / `--warning-color`
+- 黑白灰纯色玻璃色阶 `--wb-*`（**不在 base.css，按表面各声明一份**，深浅成对）：`--wb-dim`（次级文字）/ `--wb-line`（细边线）/ `--wb-over`（悬停底）/ `--wb-pick`（选中底）/ `--wb-pop`（弹窗底）/ `--wb-card`（卡底）/ `--wb-blue` `--wb-bad` `--wb-ok`（小面积强调），按钮规格 `--wb-btn-h` / `--wb-btn-px` / `--wb-btn-radius` / `--wb-btn-fs`。现有两处声明：components.css 的编程小助手表面、home-desktop.css 的首页桌面表面。新表面要用这套调性就照样声明一份，不跨表面引用
+
+### 2.6 首页桌面小组件原子（home-desktop.css「组件原子」节）
+
+小组件提供方（`public/src/widgets/*.js`）的 `render` 只用这组类拼卡身，不自造同类控件，也不在卡身里再画卡头或外框；字符串拼装走 `public/src/modules/widget-ui.js`（`rowHtml` / `dotHtml` / `escapeHtml` / `timeAgo` 等）。颜色只经 `--wb-*`。
+
+| 原子 | 用途 | 形态 |
+|---|---|---|
+| `.hd-title` > `.hd-status` + `.hd-dot` | 卡身首行状态（"运行正常""门户未启动"） | 14px/600；状态点 `is-on` 绿 / `is-bad` 红 / `is-todo` 空心 / `is-idle` 灰 |
+| `.hd-list` > `.hd-row` | 条目列表（会话、线程、提醒、线路） | 行最小高 28、hover 底；可点击的行是 `button.hd-row` + `data-action`，不可点击的是 `div`；左侧固定标签 `.hd-row-label`（52px）、主文 `.hd-row-main` > `.hd-row-title`（可省略号，`.is-dim` 弱化）、右侧 `.hd-meta`（11px 等宽数字；`.is-bad` 红） |
+| `.hd-stat` | 大数字（1 列卡的计数） | `<strong>` 28px/650 + `<small>` 12px 次级 |
+| `.hd-sub` | 说明文字 / 空态 | 12px / 1.5 / 次级 |
+| `.hd-bars` > `.hd-bar-row` | 用量条形 | `.hd-bar-label` / `.hd-bar-track` / `.hd-bar-val` |
+| `.hd-covers` > `.hd-cover` | 作品封面 | 2 格或 4 格（`.n2` / `.n4`），封面缺失回退类型图标 |
+| `.hd-foot` > `.hd-meta` / `.hd-chip` | 卡底一行（脚注、渠道标签） | `.hd-chip` 细边胶囊（padding 2×7） |
+| `.hd-link` | 卡底文字动作（"打开设置""用量详情"） | 无边框文字按钮 + `data-action` |
+
+按尺寸档取舍：1 列（sm）卡只放一个大数字或一行状态加一行说明，不放列表；2 列（md）放至多 4 行；2×2（lg）放全量列表或封面格；4 列（wide）是通栏（应用入口 Dock 用它）。
 
 ## 3. 场景参照系（何时用哪套）
 
@@ -90,8 +110,9 @@ token 双主题成对定义（`:root` 深色 / `body[data-theme="light"]`），*
 | 设置弹窗内部 | `.feature-detail-window` | 紧凑：radius 10~12 / padding 12~20 / 12~13px 文字 | `.settings-btn-*` | 模型配置、MCP 网关、auth 弹窗 |
 | 工作空间首页 | 页面级 | 大气：radius 20 / padding 24×28 / title 20px/750 | `.workspace-action`（hero 内）/ `.ph-banner-btn`（PH banner 内） | 编程小助手 banner、workspace 卡片 |
 | 对话流内 | `.message-row`（800px 列） | 跟随消息卡规格 | 胶囊与行内操作 | 工具卡、时长胶囊 |
+| 首页桌面 | `.hd-desk`（居中 1136；页头是无边界系统组件 `claw.hero`：标题 + slogan 贴底、按钮在同一底线右侧，4×2 多一行时段问候） | 平铺：radius 16 / padding 14×16 / 纯色玻璃 + 细边线，不叠彩色渐变 | `.hd-btn`（反色主态） | home-desktop.css：`.hd-card` 小组件卡（卡头「打开」按钮 `.hd-card-open` 右上角、悬停卡片才现、触屏常显）、`.hd-app` 应用入口（单行档 52px 圆角 15 的图标砖为主体 + 11.5px 次级色名称作说明，固定宽格左对齐分页，悬停反馈只落在图标砖；双行档 30px 芯片 + 单行 12px 完整名） |
 
-判断口径：弹窗是"操作台"，密度优先；工作空间首页是"门户"，气势优先。不确定时找同场景先例对齐，不要跨场景照搬。
+判断口径：弹窗是"操作台"，密度优先；工作空间首页是"门户"，气势优先；首页桌面是"桌面"，平铺优先——卡与卡同规格，靠尺寸档与留白分层，不靠光晕。不确定时找同场景先例对齐，不要跨场景照搬。
 
 ## 4. 节奏表（现有代码的事实分布）
 

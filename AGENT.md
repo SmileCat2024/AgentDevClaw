@@ -122,6 +122,16 @@ app-core.js 全局状态纪律：全局状态区只减不增。新增前端状�
 
 ## 当前工作空间
 
+### 首页桌面（home）★
+
+入口 `prebuilt-agents/official/home/`（`kind: workspace`、`launchMode: ui-only`，metadata 声明一个 primitive block `type: 'desktop'`）。首页是一张桌面：工作空间入口、各工作空间提供的小组件、Claw 系统组件，像手机 OS 的首页（[ADR-0043](docs/adr/0043-home-portal-widgets.md)，实施记录与修订在文末）。三件事、三个主人：
+
+- **桌面壳只管摆放**：[home-desktop.js](public/src/modules/home-desktop.js)（block 渲染、整理模式、添加组件弹窗）+ [home-desktop-store.js](public/src/modules/home-desktop-store.js)（布局 `{ order, sizes, hidden, added, widgetState }` 存 `workspaces/home/feature-config/ui-prefs.json` 的 `desktop` 节，唯一写入口 `apply(mutator)`：校验 → 落盘 → 重绘）。壳不认识任何工作空间 id、端点或导航目标，唯一例外是清单的登记行。网格折列断点按桌面容器宽度（容器查询），与 store 的 `cardBox` 同口径——不能用视口媒体查询，否则组件算出的每页容量与真实卡宽不符。系统默认布局是产品数据，单独放 [home-desktop-default-layout.js](public/src/modules/home-desktop-default-layout.js)（首次打开、「恢复默认布局」、读取失败都用它；它引用的组件 id 由清单生产图测试守护）。服务端只在存档确有 `desktop` 节时才返回这个键，不补空布局——否则前端分不清「没有存档」与「自定义成空」，默认布局永不生效。
+- **工作空间自己提供小组件**：`public/src/widgets/<agentId>.js` default export `{ id, label, icon, widgets: [...] }`，widget 描述符 `{ id: '<provider>.<name>', title, sizes, defaultSize, load(ctx), render(data, ctx), refreshMs?, actions? }`；在 [plugin-manifest.js](public/src/modules/plugin-manifest.js) 的 `ClawWidgetManifest` 登记一行即上桌面。模块只依赖注入 ctx 与 [widget-ui.js](public/src/modules/widget-ui.js)（图标、格式化、行 / 状态点原子），不 import 桌面壳、不知道别的组件；端点与数据形状归提供方（首页只读，写操作回各工作空间做）。尺寸词表按列×行（`1x1 / 2x1 / 2x2 / 3x2 / 4x1 / 4x2`）归桌面所有，提供方按 `ctx.span`（几列几行）决定显示多少条，按容器分页的组件读 `ctx.box`；同一内容的第二种形态可声明 `defaultHidden`（默认不上桌，从「添加组件」加）。
+- **Claw 系统组件走同一契约、同一注册表**（`public/src/widgets/claw.js`，经 `registerPrimitive` 登记在内置层）：页头、时钟、今日模型用量、用量趋势、系统状态、运行时、应用入口。页头是 `required` + `borderless` 的组件（标题 + slogan + 「添加组件 / 整理桌面」按钮，恒在最前、不可移除），桌面没有独立页头。应用入口是系统组件：内容从工作空间清单投影（按隐藏清单与 on-demand 可见性过滤，不另维护名单），四档都恒显示工作空间名、按 `ctx.box` 分页，图标顺序可拖动，存 `widgetState['claw.apps']`。「系统组件」标签由 provider 派生，桌面不写特判。
+
+易错：预载在启动链触发（首次 `loadAgents()` 即 `ClawHost.widgets.preload()`，与当前打开哪个工作空间无关），所以任何加载真实 `index.html` 的浏览器回归都会请求小组件数据面——形状集中在 [test/claw-home-desktop-mocks.mjs](test/claw-home-desktop-mocks.mjs)，新脚本先接它。工作空间缺数据面时在自己的路由文件里补只读端点（先例：`GET /protoclaw/creative_workshop/recent_works`），不在桌面侧建聚合 API。
+
 ### 编程小助手（programming-helper）★
 
 入口 `prebuilt-agents/official/programming-helper/`。用户交互式编程 Agent：Shell / Web 搜索 / MCP 完整工具链（LSP 与 Playwright 浏览器为官方可选插件，在设置里装配），会话分支、trim / compact / summary 精简、checkpoint / rollback、AI 标题、语音输入。
@@ -318,6 +328,7 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
   ES 模块插件（如 `public/src/plugins/memo/*.js`）不能走沙箱，用 [test/helpers/memo-plugin-loader.js](test/helpers/memo-plugin-loader.js)
   动态 `import()` + 注入 presenter（`mount(host)`），每个用例唯一 query 绕开模块缓存
 - 加载顺序是真实依赖：`ClawPanels` 委托给 `ClawHost.panels`，测右栏注册表必须先 `loadSource('claw-host.js')`
+- 加载真实 `index.html` 的浏览器回归（`test/*-browser-check.mjs`）必须先接 [test/claw-home-desktop-mocks.mjs](test/claw-home-desktop-mocks.mjs)：首页桌面在启动链预载即请求小组件数据面，缺 mock 会让首页卡片画失败态并打 console.error、路径进 unhandled，污染与首页无关的断言
 
 超时只用于检测挂死，不是性能预算。运行时长取决于机器、负载和并发，测试作者控制不了：不写时长规范，不把时长当验收，用例"慢"不按 bug 排查。超时上限的原则是正确的用例在任何负载下都碰不到；需要上限时由测试运行层统一设，用例不各自设 `timeout`（被测行为本身就是超时语义的除外）。觉得套件慢就去测量并修根因，不靠调 timeout。`oauth-codex`（设备码 interval 下限 + 网络退避）和 `feature-runtime`（真实子进程生命周期）天然要等真实时间，不是问题。
 
@@ -340,6 +351,7 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
 前端插件宿主（[modules/claw-host.js](public/src/modules/claw-host.js)，`window.ClawHost`）：APP 界面以 ES 模块插件形式按需装载，不再依赖 index.html 静态标签。
 
 - **分层心智**：`blocks.registerPrimitive` 是宿主基础组件（启动即注册、全生命周期可用、插件不可覆盖）；`blocks.register` 是 APP 组件（插件装载时注册、随卸载移除）。两者寿命不同，存两张表，卸载只清插件层。
+- **小组件宿主**（`ClawHost.widgets`）：与 blocks 同构的两层注册表（内置 / 插件），按 owner 成组注册与摘除，单卡渲染或取数失败只画失败卡；首页桌面的装配面，见「首页桌面」一节。
 - **插件协议**：模块 default 导出 `{ id, blocks?, refreshers?, actions?, mount?(host), unmount?() }`；`loadPlugin(id, url)` 经动态 `import()` 装载并调用 `mount(host)`，`unloadPlugin(id)` 先调插件 `unmount()`，再按 owner 兜底摘除它注册的 block / refresher / action——插件自己漏清理也不留悬空项。
 - **清单**：[modules/plugin-manifest.js](public/src/modules/plugin-manifest.js) 声明 `agentId → 模块 URL`（URL 相对站点根，不随调用点漂移）。新增 APP 插件在此登记；装载失败有显式错误态且不自动重试（渲染是高频路径，重试会造成请求风暴），恢复靠刷新页面。
 - **宿主能力注入**：插件一律经 `host.env`（语言、escapeHtml、markdown 工具）与 `host.workspace.*` 取用宿主能力，不裸引用宿主内部实现。为什么仍要注入而不是裸用全局：classic script 的顶层 `let`/`const`（如 `currentLanguage`）**可以被模块的裸标识符解析到**（全局词法环境在模块作用域链上），但**不会成为 `window` 属性**，所以 `window.currentLanguage` 恒为 `undefined`；顶层 `function`/`var` 两者都可见。裸引用因此能得到值，却把插件耦合到宿主内部符号名，宿主改名即静默失效；注入把这个面固定在一处，宿主实现变更只改 claw-host.js。实测（Chrome）：模块内裸写 `probeLet`（classic script 顶层 `let`）得值，`window.probeLet` 为 `undefined`。
