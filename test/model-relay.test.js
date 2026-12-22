@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { gzipSync } from 'node:zlib';
 import { after, before, test } from 'node:test';
 import express from 'express';
 
@@ -220,6 +221,25 @@ test('every key reaches the native formats; deleting one key leaves the others w
   const aborted = once(signal, 'abort', { signal: AbortSignal.timeout(1000) });
   controller.abort();
   await aborted;
+});
+
+test('gzip-encoded model request bodies are decompressed and forwarded unchanged', async () => {
+  await signIn();
+  await admin({ enabled: true });
+  const key = (await sharingOf(await admin(undefined, '/keys', 'POST'))).keys.at(-1).key;
+  const model = JSON.parse(await (await models(key)).text()).data.find((item) => item.displayName === 'C');
+  const payload = { model: model.modelName, messages: [{ role: 'user', content: 'x'.repeat(80_000) }] };
+  const compressed = gzipSync(Buffer.from(JSON.stringify(payload)));
+  const res = await fetch(base + MODEL_API_PATH + '/messages', {
+    method: 'POST',
+    headers: { ...auth(key), 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'X-Claw-Model-Id': model.id },
+    body: compressed,
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal(captured.path, '/v1/messages');
+  assert.deepEqual(captured.body, { model: 'same-upstream-name', messages: payload.messages });
+  assert.equal(captured.headers['content-encoding'], undefined);
 });
 
 test('a key saved by the single-key version keeps working and survives the switch to the list', async () => {

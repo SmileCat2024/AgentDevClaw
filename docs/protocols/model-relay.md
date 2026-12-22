@@ -20,6 +20,8 @@
 
 - `GET /models`：`Authorization: Bearer <共享 Key>`。返回 `object: "list"` 和 `data`。每项有 `id`（寻址 ID）、`displayName`（共享端预设名）、`modelName`（共享端预设的模型名）、`protocol`；OpenAI 模型还有 `apiSurface`（`chat` 或 `responses`）。`responsesProfile: "codex"` 表示 Codex 原生 Responses 请求，不等同于通用 Responses。
 - `POST /chat/completions`、`POST /responses`、`POST /messages`：按目录格式发送原生 JSON。寻址 ID 放在 `X-Claw-Model-Id` 请求头，头存在时只按 ID 匹配；没有该头时，`model` 可填目录 `id` 或共享端预设名。Anthropic Messages 也接受 `x-api-key`。其他路径不转发。服务端使用预设对应的上游地址和凭证，替换 `model`，正常响应按原格式返回，不转换流式事件。
+
+请求体也接受标准 HTTP 的 `Content-Encoding: gzip`（Express 默认解压），解压后仍是同一份原生 JSON；使用端对远程 Claw 预设会自动 gzip 压缩请求体。共享端经反向代理暴露时，代理的请求体上限需按模型请求规模放开（如 nginx `client_max_body_size` 对齐服务端 `32mb` 上限）。
 - 模型 ID 对应共享端的具名预设；增、删、改名 Key 都不会改变 ID。共享端删掉或重命名预设后，旧 ID 不会回退到默认模型。凭证失效、格式不匹配和连接失败显式报错；中转端不重发模型请求。
 
 维护入口：`server/routes/model-relay.js`（管理、目录、调用），`server/model-preset-resolver.js`（预设连接权威），`public/src/modules/model-settings.js`（配置页）。

@@ -691,6 +691,7 @@ describe('remote Claw preset resolution', () => {
     });
     assert.equal(resolved.config.model, 'GLM-5');
     assert.equal(resolved.config.baseUrl, origin + '/model-api/v1');
+    assert.equal(resolved.config.requestCompression, 'gzip');
     assert.deepEqual(resolved.config.customHeaders.at(-1), { key: 'X-Claw-Model-Id', value: id, valueMode: 'static' });
   });
 

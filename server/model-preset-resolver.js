@@ -139,6 +139,9 @@ export function resolveModelPresetConfig(presetName, overrides, options = {}) {
         thinkingBudgetTokens: preset.thinkingBudgetTokens ?? undefined, maxTokens: preset.maxTokens ?? undefined,
         providerOptions: normalizeProviderOptions(preset.providerOptions, protocol, preset.apiSurface),
         customHeaders,
+        // 共享端可能部署在请求体上限较小的反向代理后（如 nginx 默认 1 MiB）；
+        // 传输层 gzip 让纯文本请求的可用字节成倍增加，共享端 express.json 默认透明解压。
+        requestCompression: 'gzip',
         vision: preset.vision === true, ...pickPresetCallPolicy(preset) };
       const meta = { modelName: preset.model, presetName, providerName: 'ADV Claw', provider: protocol, protocol,
         apiSurface: preset.apiSurface, baseUrl, vision: config.vision, thinkingEffort: config.thinkingEffort ?? null,
