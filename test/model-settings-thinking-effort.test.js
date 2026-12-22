@@ -225,6 +225,10 @@ describe('模型设置编辑表单渲染', () => {
       assert.ok(sharingPage.includes('设置 · 模型共享'), '进入模型共享子页');
       assert.ok(sharingPage.includes('data-action="modelSettings.closeRelaySharing"'), '子页有返回按钮');
       assert.ok(sharingPage.includes('data-action="modelSettings.toggleRelaySharing"'), '子页有共享开关');
+      assert.ok(sharingPage.includes('id="settings-relay-media-hosting"'), '子页有图片托管开关');
+      assert.ok(sharingPage.includes('data-action="modelSettings.toggleRelayMediaHosting"'), '图片托管走开关动作');
+      assert.ok(sharingPage.includes('class="proxy-switch"'), '图片托管复用设置页开关配方');
+      assert.ok(!sharingPage.includes('关闭图片托管') && !sharingPage.includes('开启图片托管'), '图片托管不再用文字动作按钮');
       assert.ok(sharingPage.includes('data-action="modelSettings.addSharingKey"'), '子页可添加 Key');
       assert.ok(sharingPage.includes('默认'), 'Key 按显示名列出');
       assert.ok(!sharingPage.includes('claw_local_secret'), 'Key 默认掩码，不回显明文');

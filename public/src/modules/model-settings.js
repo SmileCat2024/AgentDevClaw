@@ -591,14 +591,19 @@ function renderRelaySharing(isZh) {
     + '<div class="oauth-action-row">' + button('toggleRelaySharing', sharing.enabled ? label('关闭共享', 'Stop sharing') : label('开启共享', 'Start sharing'))
     + button('copyRelayAddress', label('复制工作台地址', 'Copy workbench address')) + '</div>'
     + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '')
+    + '<div class="settings-divider"></div>'
+    + '<div class="proxy-toggle-row">'
+    + '<label class="proxy-toggle-label" for="settings-relay-media-hosting">'
+    + '<div>' + label('图片托管', 'Image hosting') + '</div>'
+    + '<div class="settings-connection-description">' + label('允许其他设备先把图片传送到本机，由本机在调用模型时一并发送，图片较多的对话也能顺畅进行。图片按共享 Key 分开保存、自动清理，仅持有该 Key 的设备可访问。', 'Let other devices upload images ahead of a model call so conversations with many images keep working. Images are stored per shared key, expire automatically, and are only accessible with that key.') + '</div>'
+    + (!sharing.enabled ? '<div class="settings-catalog-status">' + label('共享开启后，图片托管才会生效。', 'Image hosting starts working once sharing is on.') + '</div>' : '')
+    + '</label>'
+    + '<label class="proxy-switch">'
+    + '<input type="checkbox" id="settings-relay-media-hosting"' + (sharing.mediaHosting ? ' checked' : '') + disabled + ' data-action="modelSettings.toggleRelayMediaHosting" data-event="change">'
+    + '<span class="proxy-switch-slider"></span>'
+    + '</label>'
     + '</div>'
-    + '<div class="settings-section settings-connection-card">'
-    + '<div class="settings-connection-row"><div>'
-    + '<div class="settings-connection-title">' + label('图片托管', 'Image hosting') + '</div>'
-    + '<div class="settings-connection-description">' + label('允许使用端把图片按需传送到本机，由本机在发给模型前还原。图片按共享 Key 隔离、可清理，不提供公网读取；共享端未开启时使用端不会发起媒体调用。', 'Allows clients to upload images on demand and lets this Claw restore them before calling the model. Images are isolated per shared key and reclaimable; no public downloads.') + '</div>'
     + '</div>'
-    + button('toggleRelayMediaHosting', sharing.mediaHosting ? label('关闭图片托管', 'Turn off image hosting') : label('开启图片托管', 'Turn on image hosting'))
-    + '</div></div>'
     + '<div class="settings-section"><div class="settings-catalog-toolbar"><div class="settings-section-title">API Keys</div>'
     + button('addSharingKey', label('添加 Key', 'Add key')) + '</div>'
     + (keys.length && !sharing.enabled ? '<div class="settings-catalog-status">' + label('共享已关闭，以下 Key 暂时不可用。', 'Sharing is off, so these keys are inactive.') + '</div>' : '')
@@ -1417,11 +1422,11 @@ function renderSettingsEditForm(editIdx, presets, isZh) {
       '<div class="settings-field">',
       '<div class="settings-checkbox">',
       '<input type="checkbox" id="settings-preset-remote-media" ' + (preset.remoteMedia === true ? 'checked' : '') + '>',
-      '<label for="settings-preset-remote-media">' + (isZh ? '图片托管' : 'Image hosting') + '</label>',
+      '<label for="settings-preset-remote-media">' + (isZh ? '启用图片托管' : 'Enable image hosting') + '</label>',
       '</div>',
       '<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">' + (isZh
-        ? '共享端未开启或不支持时明确报错，不退回内联图片'
-        : 'Requires hosting on the shared Claw; errors explicitly without inline fallback') + '</div>',
+        ? '图片经共享端中转，图片较多的对话也能稳定发送；需共享端已开启图片托管'
+        : 'Routes images through the shared Claw so conversations with many images keep working; requires image hosting on that Claw') + '</div>',
       '</div>',
     ] : []),
     '</div>',
@@ -1972,7 +1977,7 @@ window.ClawFW.actions.registerMany({
   'modelSettings.openRelaySharing': () => openRelaySharing(),
   'modelSettings.closeRelaySharing': () => closeRelaySharing(),
   'modelSettings.toggleRelaySharing': () => updateRelay('/sharing', { enabled: !relaySettings?.sharing?.enabled }),
-  'modelSettings.toggleRelayMediaHosting': () => updateRelay('/sharing', { mediaHosting: !relaySettings?.sharing?.mediaHosting }),
+  'modelSettings.toggleRelayMediaHosting': (el) => updateRelay('/sharing', { mediaHosting: el.checked === true }),
   'modelSettings.addSharingKey': () => updateRelay('/keys', undefined, 'POST'),
   'modelSettings.copySharingKey': (el) => copyRelayValue(sharingKeyOf(el)?.key),
   // 子路径部署时工作台地址 = 域名 + 挂载前缀；只复制 origin 会让使用端拿到错误地址。
