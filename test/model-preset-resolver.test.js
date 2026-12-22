@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'fs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { once } from 'node:events';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -722,9 +723,12 @@ describe('remote Claw model calls', () => {
   it('sends the catalog id header and the display name on a real request', async () => {
     const received = [];
     const server = createServer((req, res) => {
-      let raw = '';
-      req.on('data', (chunk) => { raw += chunk; });
+      const chunks = [];
+      req.on('data', (chunk) => { chunks.push(chunk); });
       req.on('end', () => {
+        // 远程 Claw 预设默认以 Content-Encoding: gzip 发送请求体（协议文档「调用」一节）
+        const rawBody = Buffer.concat(chunks);
+        const raw = (req.headers['content-encoding'] === 'gzip' ? gunzipSync(rawBody) : rawBody).toString('utf8');
         received.push({ headers: req.headers, body: raw ? JSON.parse(raw) : {} });
         res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'close' });
         res.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1,

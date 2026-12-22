@@ -179,6 +179,10 @@ describe('flattenModelPresets', () => {
     assert.equal(flat[0].remoteModelId, id);
     assert.equal(flat[0].model, 'GLM-5');
     assert.equal(flat[0].baseUrl, 'https://claw.example.com/model-api/v1');
+    assert.equal(flat[0].remoteMedia, false);
+    // 远程预设的图片托管开关随预设持久化并可回读
+    const hosted = flattenModelPresets(buildStructuredModelPresets([{ ...flat[0], remoteMedia: true }]));
+    assert.equal(hosted[0].remoteMedia, true);
   });
 
   it('flattens structured presets with provider endpoint lookup', () => {

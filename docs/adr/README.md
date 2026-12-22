@@ -68,6 +68,8 @@
 - [0012 远程会话历史统一呈现](0012-remote-session-history-unified-presentation.md)
 - [0068 同端口 HTTP/HTTPS 并存监听](0068-same-port-http-https-listener.md) — 显式启用、共用 PORT、原生首字节分流（内部 server listen 内部 IPC 以保超时语义，该端点拒绝一切业务流量）、证书按需生成且不静默换证、会话 Cookie 按入口分名、升级鉴权与有界停机
 
+- [0076 远程 Claw 模型共享与按需媒体托管](0076-model-relay-media-hosting.md) — 远程模型适配器按需补传，共享端按 Key 隔离并还原图片（Accepted，已实施）
+
 ## 前端呈现
 
 - [0010 侧栏统一投影](0010-sidebar-unified-projection.md) — 工作空间 → 项目目录 → 运行中会话；连接不产生侧栏层级

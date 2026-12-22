@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from 'fs';
 import { createLLM } from '@agentdevjs/llm';
 import { buildCodexOAuthHeaders, DEFAULT_CLIENT_ID, DEFAULT_CODEX_BASE_URL, preflightRefreshTokens, readTokensSync, resolveAccessTokenSync } from './oauth-codex.js';
 import { resolveOpenCodeBaseUrl } from './zen-helpers.js';
+import { createRemoteMediaLLM } from './model-relay-media-adapter.js';
 import { readRemoteModelConnection, REMOTE_MODEL_PROVIDER, MODEL_API_PATH } from './shared/model-relay-config.js';
 import { resolveActiveCodexProviderName } from './codex-accounts.js';
 import { MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, MODEL_CONNECTIONS_PATH, AGENT_USER_CONFIG_PATH, DEFAULT_COMPRESS_RATIO } from './shared/constants.js';
@@ -82,9 +83,14 @@ export function resolveModelPresetLLM(presetName, overrides, options = {}) {
 
 function createResolvedLLM(target) {
   if (!target) return null;
-  const { config, meta } = target;
+  const { config, meta, preset } = target;
   try {
-    const llm = createLLM(config);
+    const native = createLLM(config);
+    // 远程 Claw 预设显式启用媒体托管时，包装原生适配器在 chat() 内按需补传图片；
+    // 未启用（默认）与其它预设沿用原调用链。
+    const llm = preset?.catalogProvider === REMOTE_MODEL_PROVIDER && preset?.remoteMedia === true
+      ? createRemoteMediaLLM(native, { baseUrl: config.baseUrl, apiKey: config.apiKey, vision: config.vision === true })
+      : native;
     console.log(`[ModelPreset] Resolved preset "${meta.presetName}" => ${meta.modelName} (${meta.protocol}${meta.authType ? ' / OAuth' : ''})`);
     return { llm, ...meta };
   } catch (error) {

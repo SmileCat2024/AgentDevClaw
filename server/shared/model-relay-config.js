@@ -51,8 +51,10 @@ export function updateModelRelayConfig(update, file = configPath) {
 
 // 共享 Key 列表：每项 { id, name, key }。id 由 Key 推导（稳定且唯一），因此旧版的
 // 单 Key（sharing.apiKey）在读取时就能换算成确定的一行，不依赖先写回；下一次写入落成新形态。
+// mediaHosting 是共享端显式允许媒体托管的开关（默认关闭，ADR-0076）；它只影响
+// 媒体接口与引用还原，不改变模型目录和调用的既有行为。
 export function normalizeSharing(sharing) {
-  if (!sharing || typeof sharing !== 'object') return { enabled: false, keys: [] };
+  if (!sharing || typeof sharing !== 'object') return { enabled: false, keys: [], mediaHosting: false };
   const keys = [];
   const add = (entry) => {
     if (!isValidModelRelayKey(entry?.key) || keys.some(({ key }) => key === entry.key)) return;
@@ -62,7 +64,7 @@ export function normalizeSharing(sharing) {
   };
   for (const entry of Array.isArray(sharing.keys) ? sharing.keys : []) add(entry);
   add({ key: sharing.apiKey });
-  return { enabled: sharing.enabled === true, keys };
+  return { enabled: sharing.enabled === true, keys, mediaHosting: sharing.mediaHosting === true };
 }
 
 function modelRelayKeyId(key) {

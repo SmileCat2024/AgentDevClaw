@@ -19,7 +19,7 @@
 - [Runtime 线程事件上报与回执协商](protocols/thread-event-reporting.md) — `POST /protoclaw/thread_events` 的事件契约、`Prefer: return=minimal` 轻量回执与新旧版本混跑兼容
 - [输入区行为契约](protocols/input-area-behavioral-contract.md)
 - [工作空间内 Agent 声明与会话绑定](protocols/workspace-agents.md) — 多 Agent 命名与装配、固定会话绑定、欢迎页名称来源
-- [Claw 模型共享](protocols/model-relay.md) — 同端口连接远端 Claw、管理共享 Key 和调用原生模型接口
+- [Claw 模型共享](protocols/model-relay.md) — 同端口连接远端 Claw、管理共享 Key、调用原生模型接口与可选的按需图片托管
 - [CLI 调用 Schema](protocols/cli-calling-schema.md)
 - [Claw 服务生命周期契约](protocols/service-lifecycle.md)
 - [工具调用与结果的渲染约定](protocols/tool-rendering.md) — Feature 模板的推荐结构、宿主分工和官方样例

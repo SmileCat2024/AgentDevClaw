@@ -117,6 +117,8 @@ function presetConnectionSignature(preset) {
     preset?.apiKey,
     preset?.authType || '',
     preset?.clientId || '',
+    // 远程预设的图片托管开关决定是否包装远程模型适配器：切换后需让运行中实例重 resolve
+    preset?.remoteMedia === true,
   ]);
 }
 
@@ -196,6 +198,7 @@ function flattenModelPresets(data) {
       ...(catalogProvider === REMOTE_MODEL_PROVIDER ? {
         remoteOrigin: preset.remoteOrigin,
         remoteModelId: cleanSessionText(preset.remoteModelId),
+        remoteMedia: preset.remoteMedia === true,
         responsesProfile: preset.responsesProfile,
       } : {}),
       model: cleanSessionText(preset?.model),
@@ -326,6 +329,7 @@ function buildStructuredModelPresets(flatPresets, existingData = null) {
       ...(catalogProvider === REMOTE_MODEL_PROVIDER ? {
         remoteOrigin: normalizeRemoteModelOrigin(rawPreset.remoteOrigin),
         ...(cleanSessionText(rawPreset.remoteModelId) ? { remoteModelId: cleanSessionText(rawPreset.remoteModelId) } : {}),
+        ...(rawPreset.remoteMedia === true ? { remoteMedia: true } : {}),
         ...(protocol === 'openai' && apiSurface === 'responses' && rawPreset.responsesProfile === 'codex' ? { responsesProfile: 'codex' } : {}),
       } : {}),
       protocol,

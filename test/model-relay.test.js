@@ -98,16 +98,16 @@ test('managing shared keys needs a signed-in workbench session; each key is crea
   // 跨站页面即使带着登录态也不能增删 Key（被访问保护的来源检查拦下），且不留下任何改动
   const crossSite = await fetch(base + management + '/keys', { method: 'POST', headers: { Cookie: cookie } });
   assert.equal(crossSite.status, 403);
-  assert.deepEqual(await readSharing(), { enabled: false, keys: [] });
+  assert.deepEqual(await readSharing(), { enabled: false, keys: [], mediaHosting: false });
 
   // 开启共享不会生成 Key；没有 Key 时共享接口仍不可用（使用端据此提示「未开启共享」）
   const enabled = await admin({ enabled: true });
   assert.equal(enabled.status, 200);
-  assert.deepEqual(await sharingOf(enabled), { enabled: true, keys: [] });
+  assert.deepEqual(await sharingOf(enabled), { enabled: true, keys: [], mediaHosting: false });
   assert.equal((await models('claw_' + 'a'.repeat(64))).status, 403);
   // 「重置」已取消：旧的 reset 动作被拒绝，且不改动任何 Key
   assert.equal((await admin({ reset: true })).status, 400);
-  assert.deepEqual(await readSharing(), { enabled: true, keys: [] });
+  assert.deepEqual(await readSharing(), { enabled: true, keys: [], mediaHosting: false });
 
   const first = (await sharingOf(await admin(undefined, '/keys', 'POST'))).keys[0];
   assert.equal(typeof first.id, 'string');
@@ -147,7 +147,7 @@ test('managing shared keys needs a signed-in workbench session; each key is crea
 
   // 总开关决定 Key 是否生效：关闭后所有 Key 都不能调用，重新开启后恢复，Key 本身保留
   const stopped = await admin({ enabled: false });
-  assert.deepEqual(await sharingOf(stopped), { enabled: false, keys: [
+  assert.deepEqual(await sharingOf(stopped), { enabled: false, mediaHosting: false, keys: [
     { id: first.id, name: first.name, key: first.key },
     { id: second.id, name: 'x'.repeat(64), key: second.key }] });
   assert.equal((await models(first.key)).status, 403);
@@ -278,7 +278,7 @@ test('connecting a remote Claw works without access protection; sharing still re
   assert.equal(initial.status, 200);
   const initialBody = await initial.json();
   assert.equal(initialBody.authEnabled, false);
-  assert.deepEqual(initialBody.sharing, { enabled: false, keys: [] });
+  assert.deepEqual(initialBody.sharing, { enabled: false, keys: [], mediaHosting: false });
   const remote = express();
   remote.get(MODEL_API_PATH + '/models', (_req, res) => res.json({ object: 'list', data: [
     { id: 'claw-' + 'a'.repeat(64), object: 'model', displayName: 'Remote A', protocol: 'openai', apiSurface: 'chat' }] }));
@@ -296,7 +296,7 @@ test('connecting a remote Claw works without access protection; sharing still re
     assert.deepEqual(body.remote, { origin, apiKey: key, hasApiKey: true });
     const after = await (await fetch(base + management)).json();
     assert.deepEqual(after.remote, { origin, apiKey: key, hasApiKey: true });
-    assert.deepEqual(after.sharing, { enabled: false, keys: [] });
+    assert.deepEqual(after.sharing, { enabled: false, keys: [], mediaHosting: false });
     assert.equal((await json(management + '/sharing', { enabled: true }, { Origin: base }, 'PUT')).status, 403);
     assert.equal((await json(management + '/keys', {}, { Origin: base }, 'POST')).status, 403);
     assert.equal((await models(key)).status, 403);

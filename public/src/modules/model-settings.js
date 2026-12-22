@@ -592,6 +592,13 @@ function renderRelaySharing(isZh) {
     + button('copyRelayAddress', label('复制工作台地址', 'Copy workbench address')) + '</div>'
     + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '')
     + '</div>'
+    + '<div class="settings-section settings-connection-card">'
+    + '<div class="settings-connection-row"><div>'
+    + '<div class="settings-connection-title">' + label('图片托管', 'Image hosting') + '</div>'
+    + '<div class="settings-connection-description">' + label('允许使用端把图片按需传送到本机，由本机在发给模型前还原。图片按共享 Key 隔离、可清理，不提供公网读取；共享端未开启时使用端不会发起媒体调用。', 'Allows clients to upload images on demand and lets this Claw restore them before calling the model. Images are isolated per shared key and reclaimable; no public downloads.') + '</div>'
+    + '</div>'
+    + button('toggleRelayMediaHosting', sharing.mediaHosting ? label('关闭图片托管', 'Turn off image hosting') : label('开启图片托管', 'Turn on image hosting'))
+    + '</div></div>'
     + '<div class="settings-section"><div class="settings-catalog-toolbar"><div class="settings-section-title">API Keys</div>'
     + button('addSharingKey', label('添加 Key', 'Add key')) + '</div>'
     + (keys.length && !sharing.enabled ? '<div class="settings-catalog-status">' + label('共享已关闭，以下 Key 暂时不可用。', 'Sharing is off, so these keys are inactive.') + '</div>' : '')
@@ -664,7 +671,8 @@ async function updateRelay(suffix, payload, method = 'PUT') {
     relayError = '';
     if (suffix === '/remote') {
       relaySettings = { ...relaySettings, remote: result.remote };
-      (modelCatalogs ||= {})[REMOTE_TAB] = { models: result.models, loaded: true, loading: false, error: '' };
+      (modelCatalogs ||= {})[REMOTE_TAB] = { models: result.models, loaded: true, loading: false, error: '',
+        mediaHosting: result.mediaHosting || null };
       modelCatalogSelection = {};
       for (const id of ['claw-relay-origin', 'claw-relay-remote-key']) {
         const input = document.getElementById(id);
@@ -790,7 +798,8 @@ async function refreshModelCatalog(provider) {
       data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
     }
-    catalogs[provider] = { models: Array.isArray(data.models) ? data.models : [], loaded: true, loading: false, error: '' };
+    catalogs[provider] = { models: Array.isArray(data.models) ? data.models : [], loaded: true, loading: false, error: '',
+      ...(provider === REMOTE_TAB ? { mediaHosting: data.mediaHosting || null } : {}) };
   } catch (error) {
     if (catalogs[provider] !== pending) return;
     catalogs[provider] = { ...(provider === REMOTE_TAB ? { models: [], loaded: false } : current), loading: false, error: error.message || String(error) };
@@ -853,6 +862,7 @@ async function addCatalogModels(provider, ids) {
       data.presets.push({ ...newPresetGenerationDefaults(), name, providerName: '远程Claw',
         catalogProvider: REMOTE_TAB, remoteOrigin: origin, remoteModelId: model.id, provider: model.protocol,
         model: modelName, apiSurface: model.apiSurface, responsesProfile: model.responsesProfile,
+        remoteMedia: false,
         vision: model.vision, contextLength: model.contextLength, compressRatio: model.compressRatio,
         thinkingEffort: model.thinkingEffort, thinkingBudgetTokens: model.thinkingBudgetTokens, maxTokens: model.maxTokens });
       continue;
@@ -1403,6 +1413,17 @@ function renderSettingsEditForm(editIdx, presets, isZh) {
     '<label for="settings-preset-vision">' + (isZh ? '启用视觉输入' : 'Enable Vision Input') + '</label>',
     '</div>',
     '</div>',
+    ...(isRemote ? [
+      '<div class="settings-field">',
+      '<div class="settings-checkbox">',
+      '<input type="checkbox" id="settings-preset-remote-media" ' + (preset.remoteMedia === true ? 'checked' : '') + '>',
+      '<label for="settings-preset-remote-media">' + (isZh ? '图片托管' : 'Image hosting') + '</label>',
+      '</div>',
+      '<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">' + (isZh
+        ? '共享端未开启或不支持时明确报错，不退回内联图片'
+        : 'Requires hosting on the shared Claw; errors explicitly without inline fallback') + '</div>',
+      '</div>',
+    ] : []),
     '</div>',
     '<div id="settings-thinking-config"' + (preset.thinkingEffort && preset.thinkingEffort !== 'none' && preset.thinkingEffort !== '' ? '' : ' style="display:none;"') + ' class="settings-sub-config">',
     '<div class="settings-row">',
@@ -1725,7 +1746,8 @@ async function saveSettingsPreset(idx, opts) {
       baseUrl: existing.baseUrl || '',
       apiKey: existing.apiKey || '',
       catalogProvider: existing.catalogProvider || '',
-      ...(existing.catalogProvider === REMOTE_TAB ? { remoteOrigin: existing.remoteOrigin, remoteModelId: existing.remoteModelId, responsesProfile: existing.responsesProfile } : {}),
+      ...(existing.catalogProvider === REMOTE_TAB ? { remoteOrigin: existing.remoteOrigin, remoteModelId: existing.remoteModelId, responsesProfile: existing.responsesProfile,
+        remoteMedia: el('settings-preset-remote-media')?.checked === true } : {}),
       providerOptions,
       ...(isCodexPreset(existing) ? {
         serviceTiers: modelCatalog?.serviceTiers || existing.serviceTiers || [],
@@ -1950,6 +1972,7 @@ window.ClawFW.actions.registerMany({
   'modelSettings.openRelaySharing': () => openRelaySharing(),
   'modelSettings.closeRelaySharing': () => closeRelaySharing(),
   'modelSettings.toggleRelaySharing': () => updateRelay('/sharing', { enabled: !relaySettings?.sharing?.enabled }),
+  'modelSettings.toggleRelayMediaHosting': () => updateRelay('/sharing', { mediaHosting: !relaySettings?.sharing?.mediaHosting }),
   'modelSettings.addSharingKey': () => updateRelay('/keys', undefined, 'POST'),
   'modelSettings.copySharingKey': (el) => copyRelayValue(sharingKeyOf(el)?.key),
   // 子路径部署时工作台地址 = 域名 + 挂载前缀；只复制 origin 会让使用端拿到错误地址。
