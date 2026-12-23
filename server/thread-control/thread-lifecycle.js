@@ -149,18 +149,12 @@ export function createThreadLifecycleService({
       onArchive?.(draft);
       const previousSeal = draft.lifecycleEvents?.findLast(event => event.archiveId === decision.id);
       draft.hold = true;
-      if (draft.pendingSuccession) {
-        draft.pendingSuccession = null;
-        if (draft.status === 'rotating') draft.status = 'open';
-        handoffConverged = true;
-        pushLifecycleEvent(draft, {
-          type: 'handoff_aborted',
-          status: draft.status,
-          at: now,
-          stage: 'archived',
-          reason: 'archived',
-        });
-      }
+      // 挡板收敛走框架中止转换（ADR-0077）：清挡板 + 条件状态回落 +
+      // handoff_aborted 事件与归档字段同笔原子写，不再由本模块手改字段。
+      handoffConverged = core.abortSessionHandoffInRecord(draft, {
+        stage: 'archived',
+        reason: 'archived',
+      });
       commandsCancelled = cancellations.size;
       for (const command of draft.commands || []) {
         const id = command.commandId;

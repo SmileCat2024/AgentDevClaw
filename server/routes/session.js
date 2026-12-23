@@ -73,9 +73,10 @@ import { withSessionOperation } from '../shared/session-operation.js';
 import { readWorkspaceResourcePolicies } from './workspace-settings.js';
 import { readSessionSnapshotFile, decodeSessionSnapshotRaw } from '../shared/session-file-reader.js';
 import { CONTINUITY_PACKAGE_SCHEMA_VERSION, FileSessionStore, exportContinuityStates } from '@agentdevjs/core';
-import { getThreadIntegration, isSuccessionGateFailure } from '../thread-control/thread-integration.js';
+import { getThreadIntegration } from '../thread-control/thread-integration.js';
 import { getThreadControl } from '../thread-control/thread-controller.js';
 import { createManualHandoffOperations } from '../thread-control/manual-handoff-operations.js';
+import { createSuccessionOrchestrator } from '../thread-control/succession-orchestrator.js';
 import { getInternalAuthToken } from '../auth.js';
 import {
   createSessionTitleService,
@@ -267,6 +268,22 @@ export function setupSessionRoutes(app, express, ctx) {
     threadDelete,
   } = ctx;
 
+  // 接续单点编排（ADR-0077）：生产装配由 server.js 注入；测试 / 旧装配未注入时
+  // 用本上下文已汇齐的依赖就地构造，不引入第二套实现。惰性取用：只捕获路由的
+  // 装配（远程转发 smoke 等）不触发构造。
+  let _successionOrchestrator = ctx.successionOrchestrator || null;
+  const getSuccessionOrchestrator = () => {
+    if (!_successionOrchestrator) {
+      _successionOrchestrator = createSuccessionOrchestrator({
+        sessionApi: { compactAndResumeCurrentSession },
+        stopManagedAgent,
+        threadIntegration: ctx.threadIntegration || getThreadIntegration(),
+        threadSuccession,
+      });
+    }
+    return _successionOrchestrator;
+  };
+
   // Every archive entry point (including branch/compact replacement) owns its
   // runtime retirement on the server; the browser never completes the transaction.
   async function archivePrebuiltSession(agentId, sessionId, archived, options) {
@@ -314,31 +331,35 @@ const manualHandoffs = createManualHandoffOperations({
   }),
   execute: async ({ agentId, expectedHead, operationId, spec }, prepareSuccessor) => {
     const trace = createOperationTrace({ operationId, agentId, sessionId: expectedHead, operation: `${spec.reason}_session` });
-    let result;
-    let commit;
-    try {
-      await stopManagedAgent(agentId, expectedHead, { operationTrace: trace });
-      result = await compactAndResumeCurrentSession({ preferredAgentId: agentId, sessionId: expectedHead,
-        policy: spec.policy, appendSummary: spec.appendSummary, startRuntime: true, trace });
-      if (!result?.session?.id || result.session.id === expectedHead) {
-        throw Object.assign(new Error('The transformation did not produce a new Session'), { code: 'invalid_handoff_successor' });
-      }
-      prepareSuccessor(result.session.id);
-      commit = await threadSuccession.commitSuccession({ agentId, fromSessionId: expectedHead, toSessionId: result.session.id,
-        reason: spec.reason, successorReady: result.agent != null, seedContinuation: false });
-    } catch (error) {
-      await threadSuccession.failSuccession({ agentId, fromSessionId: expectedHead, reason: 'compact_failed',
-        stage: error?.code || 'compact_or_successor', error: error?.message || String(error) });
-      throw error;
-    }
+    // 编排（停 runtime → 生成 → 提交 → 归档）与失败收口统一在接续编排服务
+    // （ADR-0077）；本执行体只保留账本自身的身份与返回值约定。
+    const outcome = await getSuccessionOrchestrator().executeSuccession({
+      agentId,
+      sessionId: expectedHead,
+      admitted: true,
+      stopRuntime: true,
+      stopOptions: { operationTrace: trace },
+      lineageReason: spec.reason,
+      seedContinuation: false,
+      policy: spec.policy,
+      appendSummary: spec.appendSummary,
+      startRuntime: true,
+      trace,
+      prepareSuccessor,
+      invalidSuccessorCode: 'invalid_handoff_successor',
+      commitReason: spec.reason,
+      archiveOriginal: spec.archiveOriginal,
+      archiveSession: archivePrebuiltSession,
+      failReason: 'compact_failed',
+    });
+    const { result, commit, archive } = outcome;
     if (!commit.applied) throw Object.assign(new Error(commit.error || commit.reason), { code: commit.reason });
-    let archiveError = null;
-    if (spec.archiveOriginal) {
-      try { await archivePrebuiltSession(agentId, expectedHead, true, { includeSessions: false }); }
-      catch (error) { archiveError = error?.message || String(error); }
-    }
-    return { operationId, session: result.session, threadSuccession: { applied: true, thread: { revision: commit.thread.revision } },
-      archive: { requested: spec.archiveOriginal, succeeded: spec.archiveOriginal ? !archiveError : null, error: archiveError } };
+    return {
+      operationId,
+      session: result.session,
+      threadSuccession: { applied: true, thread: { revision: commit.thread.revision } },
+      archive: { requested: archive.requested, succeeded: archive.succeeded, error: archive.error || null },
+    };
   },
 });
 
@@ -1804,6 +1825,10 @@ app.post('/protoclaw/generate_recap', express.json(), async (req, res, next) => 
   }
 });
 
+// ── 兼容层（ADR-0077 D5）───────────────────────────────────────────
+// 下列两条旧 handoff 路由在仓内已无前端调用方，保留只为远程转发契约
+// （ADR-0011 / R2-02）与存量调用方；新入口一律走 compact_and_resume 或
+// manual_handoffs（统一经接续编排服务）。
 app.post('/protoclaw/context_handoffs/export', express.json(), async (req, res, next) => {
   try {
     const { agentId: preferredAgentId, sessionId } = resolveSessionTarget(req.body);
@@ -1814,6 +1839,7 @@ app.post('/protoclaw/context_handoffs/export', express.json(), async (req, res, 
   }
 });
 
+// 兼容层旧路由：从已有 handoff 直接续聊（不经接续编排，不建挡板）。
 app.post('/protoclaw/context_handoffs/compacted_resume', express.json(), async (req, res, next) => {
   try {
     const handoffId = cleanSessionText(req.body?.handoffId);
@@ -1912,6 +1938,7 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
   trace.mark('server_received');
   let onClientClosed = null;
   let admittedByThisRequest = false;
+  let orchestratorOwnsFailure = false;
   try {
     const { agentId: preferredAgentId, sessionId } = target;
 
@@ -1993,7 +2020,7 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
     // 产物上，不自动启动新一轮；自动接续（context guard → thread-rotation）
     // 才需要恢复指令驱动无人值守续跑。接续期间的 Inbox 暂存投递不受影响。
     trace.mark('thread_succession_gate_started');
-    const successionBegun = await getThreadIntegration().beginSessionSuccession({
+    const successionBegun = await getSuccessionOrchestrator().beginSuccession({
       agentId: preferredAgentId,
       sessionId,
       reason: lineageReason,
@@ -2004,13 +2031,7 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
       applied: successionBegun?.applied === true,
       gateReason: successionBegun?.reason || '',
     });
-    admittedByThisRequest = successionBegun.applied === true;
-    if (isSuccessionGateFailure(successionBegun)) {
-      const error = new Error(`Thread handoff gate write failed for session=${sessionId}: ${successionBegun.error || 'unknown error'}`);
-      error.code = successionBegun.code || 'thread_handoff_gate_failed';
-      error.status = successionBegun.status || 500;
-      throw error;
-    }
+    admittedByThisRequest = successionBegun?.applied === true;
 
     // K14：线程历史棒次会话不是合法的 compact 源——begin/apply 对非 head
     // 全部静默 no-op，会产生线程无感知的孤儿 successor。入口显式拒绝，
@@ -2028,101 +2049,49 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
       throw error;
     }
 
-    // R8：线程域手动接力同样退役旧 head runtime——export 镜像读 session
-    // 文件，不先 stop/flush 会基于过期快照生成失真摘要，successor 接线也
-    // 不该与旧 runtime 并存。只在挡板立起后执行（纯 session 的手动 compact
-    // 不得被动停 runtime）；失败必须阻断，不能读取未确认的源快照。
-    if (successionBegun.applied) {
-      trace.mark('source_runtime_retirement_started');
-      await stopManagedAgent(preferredAgentId, sessionId, { operationTrace: trace });
-      trace.mark('source_runtime_retirement_completed');
-    }
+    // 挡板、退役旧 runtime、生成产物、提交点、归档与失败收口统一由接续编排
+    // 服务完成（ADR-0077）；本路由只保留请求形状与响应封装。
+    // R8：线程域手动接力先退役旧 head runtime 再读快照（export 镜像读 session
+    // 文件，不先 stop/flush 会基于过期快照生成失真摘要）；只在挡板立起后执行
+    // （纯 session 的手动 compact 不得被动停 runtime）。
+    orchestratorOwnsFailure = true;
 
     if (detached) {
       const jobId = `compact-resume-${Date.now()}-${randomUUID().slice(0, 8)}`;
       setTimeout(() => {
-        compactAndResumeCurrentSession({
-          preferredAgentId,
+        getSuccessionOrchestrator().executeSuccession({
+          admitted: admittedByThisRequest,
+          stopRuntime: admittedByThisRequest,
+          stopOptions: { operationTrace: trace },
+          agentId: preferredAgentId,
           sessionId,
+          lineageReason,
+          seedContinuation: false,
           policy,
-          startRuntime: req.body?.startRuntime !== false,
           appendSummary,
+          startRuntime: req.body?.startRuntime !== false,
           trace,
-        }).then(async (result) => {
+          archiveOriginal,
+          archiveSession: archivePrebuiltSession,
+          failReason: 'compact_failed',
+        }).then((outcome) => {
           trace.mark('resume_completed', {
-            targetSessionId: result?.session?.id || '',
+            targetSessionId: outcome.successorSessionId,
             jobId,
           });
-          console.log(`[compact_and_resume] job ${jobId} completed for session=${sessionId} newSession=${result?.session?.id || 'unknown'}`);
-          // 线程接力（coder 宿主）：共享提交点（thread-succession）——
-          // successor READY 且身份一致才推进 head + 投递暂存指令（no-op for
-          // others）；未 READY / 身份失败记录阶段与原因，旧 head 保持有效。
-          const commit = threadSuccession
-            ? await threadSuccession.commitSuccession({
-              agentId: preferredAgentId,
-              fromSessionId: sessionId,
-              toSessionId: result?.session?.id,
-              reason: lineageReason,
-              successorReady: result?.agent != null,
-              // 手动接续免播（与 begin 的 seedContinuation=false 对称，
-              // ADR-0047 阶段 2b）：unresolved 不追加通知指令，经 API 面可见
-              seedContinuation: false,
-            })
-            : await getThreadIntegration().applySessionSuccession({
-              agentId: preferredAgentId,
-              fromSessionId: sessionId,
-              toSessionId: result?.session?.id,
-              reason: lineageReason,
-              seedContinuation: false,
-            });
+          console.log(`[compact_and_resume] job ${jobId} completed for session=${sessionId} newSession=${outcome.successorSessionId || 'unknown'}`);
+          const commit = outcome.commit;
           if (!commit.applied && !['no_thread_for_session', 'thread_not_found', 'invalid_succession'].includes(commit.reason)) {
             console.warn(`[compact_and_resume] job ${jobId} thread succession not committed for session=${sessionId}: ${commit.reason} (${commit.stage || ''})`);
           }
-          // R8：推进失败（applied=false + handoff_failed）时线程仍指向原会话，
-          // 归档会挖掉线程的 head——跳过归档。
-          const successionBlocked = commit?.applied === false
-            && commit?.reason === 'handoff_failed';
-          // 服务端归档原会话
-          if (archiveOriginal && preferredAgentId && !successionBlocked) {
-            try {
-              await archivePrebuiltSession(preferredAgentId, sessionId, true, { includeSessions: false });
-            } catch (err) {
-              console.error('[compact_and_resume] failed to archive original session:', err);
-            }
-          }
-        }).catch(async (error) => {
+        }).catch((error) => {
+          // 失败收敛（失败事实 + 挡板收敛）已由编排服务完成。
           console.error(`[compact_and_resume] job ${jobId} failed for session=${sessionId}:`, error);
           trace.mark('failed', {
             errorCode: error?.code || 'compact_failed',
             errorMessage: error instanceof Error ? error.message : String(error),
             jobId,
           });
-          // T002：detached 生成失败也要收敛线程交接——记录失败阶段（错误
-          // code，生成阶段缺省 compact_or_successor）+ 收敛挡板；旧 head
-          // 保持有效。共享提交点缺席时走 integration 兜底（K3 守卫下对
-          // 未立挡板场景 no-op）。非线程宿主 no-op。
-          const failureDetail = error instanceof Error ? error.message : String(error);
-          if (threadSuccession && typeof threadSuccession.failSuccession === 'function') {
-            threadSuccession.failSuccession({
-              agentId: preferredAgentId,
-              fromSessionId: sessionId,
-              reason: 'compact_failed',
-              stage: error?.code || 'compact_or_successor',
-              error: failureDetail,
-            }).catch((failure) => {
-              console.error('[compact_and_resume] failed to persist succession failure:', failure?.message || failure);
-            });
-          } else {
-            await getThreadIntegration().failSessionSuccession({
-              agentId: preferredAgentId,
-              sessionId,
-              reason: 'compact_failed',
-              stage: error?.code || 'compact_or_successor',
-              error: failureDetail,
-            }).catch((failure) => {
-              console.error('[compact_and_resume] failed to persist rotation_failed:', failure?.message || failure);
-            });
-          }
         });
       }, 10);
 
@@ -2138,72 +2107,34 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
       return;
     }
 
-    const result = await compactAndResumeCurrentSession({
-      signal: requestAbortController?.signal || null,
-      preferredAgentId,
+    const outcome = await getSuccessionOrchestrator().executeSuccession({
+      admitted: admittedByThisRequest,
+      stopRuntime: admittedByThisRequest,
+      stopOptions: { operationTrace: trace },
+      agentId: preferredAgentId,
       sessionId,
+      lineageReason,
+      seedContinuation: false,
       policy,
-      startRuntime: req.body?.startRuntime !== false,
       appendSummary,
+      startRuntime: req.body?.startRuntime !== false,
+      signal: requestAbortController?.signal || null,
       trace,
+      archiveOriginal,
+      archiveSession: archivePrebuiltSession,
+      failReason: 'compact_failed',
     });
-    trace.mark('resume_completed', { targetSessionId: result?.session?.id || '' });
-    console.log(`[compact_and_resume] completed session=${sessionId} newSession=${result?.session?.id || 'unknown'}`);
-
-    // 线程接力（coder 宿主）：共享提交点（thread-succession）——successor
-    // READY 且身份一致才推进 head + 投递暂存指令（no-op for others）；
-    // 未 READY / 身份失败记录阶段与原因，旧 head 保持有效。放在响应前：
-    // 前端拿到响应即导航到新会话并刷新线程状态，需保证 head 已推进（或
-    // 失败已收敛），避免徽标短暂指向旧会话。
-    const successionOutcome = threadSuccession
-      ? await threadSuccession.commitSuccession({
-        agentId: preferredAgentId,
-        fromSessionId: sessionId,
-        toSessionId: result?.session?.id,
-        reason: lineageReason,
-        successorReady: result?.agent != null,
-        // 手动接续免播（与 begin 的 seedContinuation=false 对称，
-        // ADR-0047 阶段 2b）：unresolved 不追加通知指令，经 API 面可见
-        seedContinuation: false,
-      })
-      : await getThreadIntegration().applySessionSuccession({
-        agentId: preferredAgentId,
-        fromSessionId: sessionId,
-        toSessionId: result?.session?.id,
-        reason: lineageReason,
-        seedContinuation: false,
-      });
-    // R8：推进失败（applied=false + handoff_failed）时线程仍指向原会话，
-    // 归档会挖掉线程的 head——跳过归档并写明原因。
-    const successionBlocked = successionOutcome?.applied === false
-      && successionOutcome?.reason === 'handoff_failed';
-
-    // 服务端归档原会话
-    let didArchive = false;
-    let archiveError = '';
-    let archiveResult = null;
-    if (archiveOriginal && preferredAgentId) {
-      if (successionBlocked) {
-        archiveError = 'thread succession failed; archive skipped to keep the thread head';
-        console.warn(`[compact_and_resume] skipping archive for session=${sessionId}: ${archiveError}`);
-      } else {
-        try {
-          archiveResult = await archivePrebuiltSession(preferredAgentId, sessionId, true, { includeSessions: false });
-          didArchive = true;
-        } catch (err) {
-          archiveError = err instanceof Error ? err.message : String(err);
-          console.error('[compact_and_resume] failed to archive original session:', err);
-        }
-      }
-    }
+    const { result, commit: successionOutcome, archive: archiveOutcome, successorSessionId } = outcome;
+    trace.mark('resume_completed', { targetSessionId: successorSessionId });
+    console.log(`[compact_and_resume] completed session=${sessionId} newSession=${successorSessionId || 'unknown'}`);
 
     const finalIndex = preferredAgentId ? await readSessionIndex(preferredAgentId) : null;
-    const targetSessionId = cleanSessionText(result?.session?.id);
+    const targetSessionId = cleanSessionText(successorSessionId);
     const deltaIds = new Set([targetSessionId, archiveOriginal ? sessionId : ''].filter(Boolean));
     const deltaUpserts = Array.isArray(finalIndex?.sessions)
       ? finalIndex.sessions.filter((session) => deltaIds.has(session.id))
       : (result?.session ? [result.session] : []);
-    const finalRevision = archiveResult?.revision || finalIndex?.revision || 0;
+    const finalRevision = finalIndex?.revision || 0;
 
     res.json({
       protocolVersion: 2,
@@ -2217,11 +2148,7 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
         upsert: deltaUpserts,
         remove: [],
       },
-      archive: {
-        requested: archiveOriginal,
-        succeeded: archiveOriginal ? didArchive : null,
-        error: archiveError || null,
-      },
+      archive: archiveOutcome,
     });
     trace.mark('response_sent', { revision: finalRevision });
 
@@ -2231,15 +2158,13 @@ app.post('/protoclaw/context_handoffs/compact_and_resume', express.json(), async
       errorCode: error?.code || 'compact_failed',
       errorMessage: error instanceof Error ? error.message : String(error),
     });
-    // T002：生成阶段抛错（handoff 导出 / successor 创建失败）且挡板已写入时
-    // 收敛交接——记录失败阶段 + 清除挡板，旧 head 保持有效。failSuccession
-    // 底层即 integration 的 failSessionSuccession，此处直接走 integration
-    // 兜底：K3 守卫对未立挡板场景 no-op；target 在 try 外声明，catch 内
-    // 不引用 try 作用域标识。detached 分支的生成失败在各自 catch 内收敛。
-    if (admittedByThisRequest) {
-      await getThreadIntegration().failSessionSuccession({
+    // 编排服务内部已完成失败收敛（生成 / 提交 / 归档前抛错）。只有挡板已写入
+    // 而错误发生在进入编排之前（如线程归属查询抛错）时，才由本层补一次收敛；
+    // K3 守卫对未立挡板场景 no-op。
+    if (admittedByThisRequest && !orchestratorOwnsFailure) {
+      await getSuccessionOrchestrator().failSuccession({
         agentId: target.agentId,
-        sessionId: target.sessionId,
+        fromSessionId: target.sessionId,
         reason: 'compact_failed',
         stage: error?.code || 'compact_or_successor',
         error: error instanceof Error ? error.message : String(error),

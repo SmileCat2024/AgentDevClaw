@@ -549,6 +549,7 @@ describe('T002: 进程重启按落盘状态收敛', () => {
           getThread,
           store: env.core.store,
           failSessionHandoff: (...args) => env.core.failSessionHandoff(...args),
+          abortSessionHandoff: (...args) => env.core.abortSessionHandoff(...args),
         },
       },
       rotationRegistry: env.registry,
@@ -758,6 +759,7 @@ describe('T002: compact / summary / trim 共享入口（不各自实现继承逻
   let sessionRoutes;
   let handoffHelpers;
   let rotationSrc;
+  let orchestratorSrc;
 
   before(async () => {
     sessionRoutes = await fs.readFile(
@@ -769,27 +771,33 @@ describe('T002: compact / summary / trim 共享入口（不各自实现继承逻
     rotationSrc = await fs.readFile(
       new URL('../server/thread-control/thread-rotation.js', import.meta.url), 'utf8',
     );
+    orchestratorSrc = await fs.readFile(
+      new URL('../server/thread-control/succession-orchestrator.js', import.meta.url), 'utf8',
+    );
   });
 
-  test('compact_and_resume route commits through the shared commit point in both branches', () => {
+  test('compact_and_resume route delegates both branches to the succession orchestrator (ADR-0077)', () => {
     const start = sessionRoutes.indexOf("app.post('/protoclaw/context_handoffs/compact_and_resume'");
     const end = sessionRoutes.indexOf("app.post('/protoclaw/prebuilt_sessions/activate'", start);
     const route = sessionRoutes.slice(start, end);
-    const commitCalls = route.split('commitSuccession({').length - 1;
-    assert.ok(commitCalls >= 2, `detached 与同步分支都经 commitSuccession（实际 ${commitCalls} 处）`);
-    // READY 门禁证据：successorReady 来自 compact 流程的 ready 结果
-    assert.match(route, /successorReady:\s*result\?\.agent\s*!=\s*null/);
-    // 生成阶段失败（detached catch + 同步外层 catch）都收敛挡板：
-    // detached 走服务层 failSuccession，同步 catch 直走 integration 的
-    // failSessionSuccession（failSuccession 的底层，规避 catch 引用 try
-    // 作用域标识）
-    assert.ok(route.includes('failSuccession({'), 'detached 失败路径经共享失败收敛');
-    assert.ok(route.includes('failSessionSuccession({'), '同步失败路径经共享失败收敛');
+    const executeCalls = route.split('executeSuccession({').length - 1;
+    assert.ok(executeCalls >= 2, `detached 与同步分支都经统一编排（实际 ${executeCalls} 处）`);
+    assert.equal((route.split('commitSuccession({').length - 1), 0, '路由不再自行调用提交点');
+    assert.equal((route.split('failSessionSuccession({').length - 1), 0, '路由不再直调 integration 的失败收敛');
+    assert.ok(!route.includes('threadSuccession.failSuccession'), '路由不再直调提交服务的失败收敛');
+    assert.match(route, /seedContinuation:\s*false/, '手动接续显式免播恢复指令');
+    // 统一编排内：提交点 READY 门证据与唯一失败收口
+    assert.match(orchestratorSrc, /successorReady:\s*result\?\.agent\s*!=\s*null/);
+    assert.match(orchestratorSrc, /commitSuccession\(/);
+    assert.match(orchestratorSrc, /failSuccession\(/);
   });
 
-  test('context guard rotation commits through the shared commit point', () => {
-    assert.match(rotationSrc, /commitSuccession/);
-    assert.match(rotationSrc, /successorReady:\s*result\?\.agent\s*!=\s*null/);
+  test('context guard rotation delegates to the same succession orchestrator', () => {
+    assert.match(rotationSrc, /executeSuccession\(\{/);
+    assert.match(rotationSrc, /admitted:\s*true/);
+    assert.match(rotationSrc, /seedContinuation:\s*true/, '自动接续保持播种恢复指令');
+    assert.doesNotMatch(rotationSrc, /seedContinuation:\s*false/, '自动接续不免播恢复指令');
+    assert.equal((rotationSrc.split('commitSuccession({').length - 1), 0, '自动接续不再自行调用提交点');
   });
 
   test('all three paths share one successor creation entry (createCompactedResumeFromHandoff)', () => {

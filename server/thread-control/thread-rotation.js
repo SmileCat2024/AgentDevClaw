@@ -8,14 +8,10 @@
  *      接续专属——手动接续（compact_and_resume 路由）传
  *      seedContinuation=false 免播，变换完成后新 head 停住等真实输入；
  *      接力期间新指令保持 pending；
- *   2. 退役旧 head runtime：等待包含持久化结果的 session-exited 确认；成功保存后
- *      才允许读取 Session 快照，保存失败则接续失败；
- *   3. compactAndResumeCurrentSession：trim-transcript + 摘要 + 启动 successor
- *      （compact / summary / trim 共享的 successor 创建入口）；
- *   4. commitSuccession：接力提交点（thread-succession.js）——successor
- *      READY 才推进线程 head 并投递暂存指令，READY 失败落
- *      successor_runtime_not_ready；
- *   5. 追加接力恢复指令并投递给新 head。
+ *   2. 退役旧 head runtime、生成产物、提交点、失败收口：经 succession-orchestrator
+ *      的统一编排（ADR-0077，与手动接续共用同一段）；退役等待包含持久化结果的
+ *      session-exited 确认，成功保存后才允许读取 Session 快照；
+ *   3. 追加接力恢复指令并投递给新 head（R3 播种在 begin 时已同笔落盘）。
  *
  * 判定基准：被触发的会话是否为某活跃线程的 head（findThreadByHeadSession）。
  * 处于线程环境（thread）则触发接力；纯 session 会话无线程，天然 no-op。
@@ -32,15 +28,15 @@
  * 阶段（compact_or_successor / successor_runtime_not_ready 等）+ 挡板
  * 显式收敛；旧 head 保持有效，pending 工作归属不丢失，不重放原始指令。
  *
- * 依赖由 server.js 注入（sessionApi / stopManagedAgent）；线程侧只依赖
- * threadControl（core + board 装配，见 thread-controller.js）、
- * threadIntegration 与 threadSuccession（共享提交点），
- * 不含任何上层产品语义。
+ * 依赖由 server.js 注入（sessionApi / stopManagedAgent / successionOrchestrator）；
+ * 线程侧依赖 threadControl（core + board 装配，见 thread-controller.js）、
+ * threadIntegration、threadSuccession（共享提交点）与 succession-orchestrator。
  */
 
 import { isSuccessionGateFailure } from './thread-integration.js';
 import { cleanSessionText } from '../shared/string-helpers.js';
 import { ROTATION_KEEP_RECENT_TOOL_BATCHES } from '../context-continuity/handoff-package.js';
+import { createSuccessionOrchestrator } from './succession-orchestrator.js';
 
 export function createThreadRotationService({
   sessionApi,
@@ -48,6 +44,7 @@ export function createThreadRotationService({
   threadIntegration,
   threadControl,
   threadSuccession,
+  successionOrchestrator = null,
   resolveRotationStrategy,
 } = {}) {
   if (!sessionApi || typeof sessionApi.updateSessionIndex !== 'function'
@@ -56,14 +53,14 @@ export function createThreadRotationService({
     throw new Error('createThreadRotationService requires session and thread dependencies');
   }
   const threadCore = threadControl.core;
-  // T002：commit 走共享提交点；未注入（旧装配/测试 stub）时保持既有
-  // apply/fail 路径，行为不变。
-  const commitHead = threadSuccession && typeof threadSuccession.commitSuccession === 'function'
-    ? threadSuccession.commitSuccession.bind(threadSuccession)
-    : null;
-  const failHandoff = threadSuccession && typeof threadSuccession.failSuccession === 'function'
-    ? threadSuccession.failSuccession.bind(threadSuccession)
-    : null;
+  // 单点编排（ADR-0077）：自动接续与手动接续共用同一段「停 runtime → 生成 →
+  // 提交 → 失败收口」。未注入时按同一依赖构造（旧装配/测试 stub 保持兼容）。
+  const orchestrator = successionOrchestrator || createSuccessionOrchestrator({
+    sessionApi,
+    stopManagedAgent,
+    threadIntegration,
+    threadSuccession,
+  });
 
   /** 同一 session 的接力防重入（guard 事件可能随 call 结束多次上报） */
   const inflight = new Map();
@@ -163,52 +160,30 @@ export function createThreadRotationService({
     }
 
     try {
-      await stopManagedAgent(agentId, sessionId, { waitForPersistence: true, forSuccession: true });
-      const result = await sessionApi.compactAndResumeCurrentSession({
-        preferredAgentId: agentId,
+      const outcome = await orchestrator.executeSuccession({
+        agentId,
         sessionId,
-        // 接续策略（设计定案 2026-10-18，声明驱动三选一）：
-        //   'trim'     → 纯精简（保最近五批工具调用与结果，无 LLM 开销）
-        //   'summary'  → 九段式纯摘要
-        //   'adaptive' → 自适应阶梯（试探 trim 定档，见 adaptive-rotation.js）
-        //   null（未声明，如 memo 等未声明权限项的线程宿主）→ 维持组合
-        //   trim+追加摘要（现状语义，试验不波及其他宿主）。
+        admitted: true,
+        stopRuntime: true,
+        stopOptions: { waitForPersistence: true, forSuccession: true },
         // 策略每次接力现读：会话级载荷（交互守卫的自动接续态随事件上报）优先，
         // 无载荷回落 APP 级判定链（用户覆盖 > 作者默认），改配置对下一次接力即时生效。
+        // 自动接续保持播种（seedContinuation: true）：无人值守接力依赖恢复指令续跑。
+        lineageReason: declaredReason,
+        seedContinuation: true,
         ...buildRotationHandoffOptions(resolvedStrategy, rotationOptions),
         startRuntime: true,
+        // 实际执行档位：adaptive 由试探结果定档（adaptive.tier，取
+        // trim-summary / summary），其余档声明即实际。endKind 记的是「这一棒
+        // 以什么方式结束」，所以这里必须是实际档而非声明档——否则 adaptive
+        // 定档到 trim-summary 的接力会被记成 adaptive，审计看不出真正走了哪条路径。
+        commitReason: (result) => cleanSessionText(result?.adaptive?.tier) || resolvedStrategy || 'combined',
+        allowJobResume: true,
+        failReason: 'context_rotation_failed',
+        retireRuntimeOnFailure: true,
+        retireRuntime,
       });
-      const nextSessionId = cleanSessionText(result?.session?.id);
-      if (!nextSessionId) {
-        throw Object.assign(
-          new Error('Trim compaction did not create a successor session'),
-          { code: 'compact_or_successor' },
-        );
-      }
-      // 实际执行档位：adaptive 由试探结果定档（adaptive.tier，取
-      // trim-summary / summary），其余档声明即实际。endKind 记的是「这一棒
-      // 以什么方式结束」，所以这里必须是实际档而非声明档——否则 adaptive
-      // 定档到 trim-summary 的接力会被记成 adaptive，审计看不出真正走了哪条路径。
-      const executedTier = cleanSessionText(result?.adaptive?.tier) || resolvedStrategy || 'combined';
-      // T002 接力提交点：successor READY（result.agent 为 ready 证据）
-      // 之前不得成为有效 head；失败由提交点落阶段与原因。
-      const commit = commitHead
-        ? await commitHead({
-          agentId,
-          fromSessionId: sessionId,
-          toSessionId: nextSessionId,
-          reason: executedTier,
-          successorReady: result?.agent != null,
-          allowJobResume: true,
-        })
-        : await threadIntegration.applySessionSuccession({
-          agentId,
-          fromSessionId: sessionId,
-          toSessionId: nextSessionId,
-          reason: executedTier,
-          // 自动接续（默认 true，显式声明）：unresolved 清单强制进后继首轮
-          seedContinuation: true,
-        });
+      const { commit, successorSessionId } = outcome;
       if (!commit.applied) {
         // 提交失败（未 READY / 身份门 / 并发 void）：线程未推进，本棒
         // 不追加恢复指令、不做补投递——pending 工作归属留在旧 head。
@@ -226,32 +201,10 @@ export function createThreadRotationService({
       // 恢复指令由框架 beginSessionHandoff 在 begin 时同笔播种（R3），
       // 提交点只负责推进 head 与补投递，不再二次追加。
       await threadIntegration.tryDeliver(thread.threadId);
-      return { applied: true, threadId: thread.threadId, headSessionId: nextSessionId };
+      return { applied: true, threadId: thread.threadId, headSessionId: successorSessionId };
     } catch (error) {
-      // 接力失败时同样退役旧 runtime：其上下文已过阈值且触发器已一次性
-      // 消耗，留着只会接收注定超限的后续投递。
-      await retireRuntime(agentId, sessionId);
-      // T002：失败阶段取错误 code（生成阶段 compact_or_successor 等），
-      // 经共享失败收敛落盘并收敛挡板。
-      const stage = error.code || 'compact_or_successor';
-      const failCall = failHandoff
-        ? failHandoff({
-          agentId,
-          fromSessionId: sessionId,
-          reason: 'context_rotation_failed',
-          stage,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        : threadIntegration.failSessionSuccession({
-          agentId,
-          sessionId,
-          reason: 'context_rotation_failed',
-          stage,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      await failCall.catch((failure) => {
-        console.error('[thread-rotation] failed to persist rotation_failed:', failure?.message || failure);
-      });
+      // 失败收敛（退役旧 runtime + rotation_failed + 挡板收敛）已由编排服务完成；
+      // 本层只负责把结果交回触发方。
       return { applied: false, error: error instanceof Error ? error.message : String(error) };
     }
   }

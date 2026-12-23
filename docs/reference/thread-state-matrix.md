@@ -18,6 +18,8 @@
 
 指令 kind 补充轴（`user_message` / `system_continuation` / …）：`system_continuation` 由接续编排播种（R3），对投递门禁无特赦——挡板期间同样 pending。
 
+挡板语义的三个谓词（ADR-0077 D6，不可合并）：框架 `isHandoffActive` 看 `pendingSuccession.startedAt` 是否在 5 分钟内（投递门禁与单飞保护，不看 status）；Claw `isHandoffBarrierActive` / 前端 `_handoffActive` 看 `status === 'rotating'`（接续工作流窗口，摘要调用可超 5 分钟，挂载入口在整个窗口内都必须拒绝 activate）。
+
 宿主输入账本行（补充轴，接入账本的线程）：`pending` / `consumed` / `cancelled`，权威载体 `server/manual-stop-ledger.js` 的 `stop_inputs`。它与 A4 是两本账：框架 `reconcileCommandJournal` 只做「账本 → 线程记录」（账本已取消则记录取消；已投递但需要重新提供则回到 pending），反方向「记录已终态 → 账本」由宿主对账完成（E4 投递后、E6 取消归档与启动，见 M4-VOID-LEDGER）。账本按入箱顺序放行领取：队首需要提供而未提供给当前代 runtime 时返回 `not-offered`，其后所有输入都领取不到。
 
 ## 2. 事件轴
@@ -26,6 +28,7 @@
 |---|---|---|
 | E1 begin | `core.beginSessionHandoff` | 接续开始：竖挡板 + status→rotating + R3 播种，同笔原子。`seedContinuation=false` 免播（Claw 手动接续路径：精简/摘要变换后新 head 停住，不自动续跑；自动接续 thread-rotation 缺省播种）；免播时 continuationPolicy 不参与 |
 | E2 fail | `core.failSessionHandoff` | 接续失败落账：→rotation_failed，**挡板保留**（供 resume 查 stage） |
+| E2b abort | `core.abortSessionHandoff` | 显式中止交接（失败收口 / 归档 seal / 启动收敛）：清挡板，rotating→open、rotation_failed 保持状态，落 `handoff_aborted` 事件（ADR-0077）；复合写入用同步助手 `abortSessionHandoffInRecord` |
 | E3 complete | `core.advanceHead` | 提交点：head CAS 推进 + 清挡板 + 回 open |
 | E4 deliver | `core.deliverPendingCommands` | 投递 pending 指令（K20 逐条重读） |
 | E5 append | `core.appendCommand` | 新指令入箱（幂等键去重） |
@@ -62,6 +65,15 @@
 | M2-O-F | open + 挡板（构造态） | ✓ 落卷 rotation_failed（守卫**不查 status**，F2 锁定勘误锚） | 框架 942 |
 | M2-*-∅ | 无挡板 | no-op（已成功推进/从未开始，迟到失败者无资格） | 框架 880/893 |
 | M2-C-* | closed | no-op 零写入（K3/C8：迟到失败不得覆写终态） | 框架 869 |
+
+### 3.2b E2b abort（守卫：closed 终态拒绝；无挡板 = 无操作）
+
+| 格 | 前置 | 预期 | 覆盖 |
+|---|---|---|---|
+| M2b-R-F | rotating, 挡板存在 | ✓ 挡板清 + →open + `handoff_aborted` 事件（stage/reason/error） | 框架 workthread-core「abortSessionHandoff」；Claw succession「abortPendingSuccession」 |
+| M2b-RF-F | rotation_failed, 挡板存在 | ✓ 挡板清，**status 保持 rotation_failed**（与 M4-RF-S 同语义）；事件照落 | 框架 workthread-core；Claw thread-state-matrix G2/G3 |
+| M2b-*-∅ | 无挡板 | no-op（不改状态、不落事件） | 框架 workthread-core |
+| M2b-C-* | closed | 拒绝（终态保护），记录不变 | 框架 workthread-core |
 
 ### 3.3 E3 complete（守卫：closed → hold → active handoff → head CAS → already_head → duplicate_session）
 

@@ -171,6 +171,7 @@ import { setupAcpRoutes } from './server/routes/acp.js';
 import { countLiveRuntimesByAgentMap } from './server/routes/runtime-quota.js';
 import { deliverUserInput } from './server/thread-control/input-gateway.js';
 import { createThreadRotationService } from './server/thread-control/thread-rotation.js';
+import { createSuccessionOrchestrator } from './server/thread-control/succession-orchestrator.js';
 import { buildRotationStrategyResolver } from './server/context-continuity/rotation-strategy-resolver.js';
 import {
   createThreadSuccessionService,
@@ -527,6 +528,13 @@ const threadSuccession = createThreadSuccessionService({
   threadIntegration,
   stopManagedAgent,
 });
+// ADR-0077：接续单点编排（手动账本 / compact_and_resume 两分支 / 自动接续共用）。
+const successionOrchestrator = createSuccessionOrchestrator({
+  sessionApi: sessionHelpers,
+  stopManagedAgent,
+  threadIntegration,
+  threadSuccession,
+});
 const threadRecovery = createThreadRecoveryService({
   threadControl,
   // 惰性取用：ensureHeadRuntime / adoptHeadIdentity（const）定义晚于本构造，
@@ -572,6 +580,7 @@ const threadRotation = createThreadRotationService({
   threadIntegration,
   threadControl,
   threadSuccession,
+  successionOrchestrator,
   // 接续策略解析（coder 三选一，声明驱动，设计定案 2026-10-18）：判定链
   // 与回退语义见 rotation-strategy-resolver.js（用户覆盖 > 作者默认 > null
   // → 组合 trim+摘要，未声明权限项的线程宿主如 memo 不受 coder 试验影响）。
@@ -717,6 +726,7 @@ setupSessionRoutes(app, express, {
   threadLifecycle,
   threadSuccession,
   threadDelete,
+  successionOrchestrator,
 });
 
 // 线程关联查询（session-reference 关联注入的数据面，只读派生投影）

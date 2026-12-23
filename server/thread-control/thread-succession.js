@@ -43,13 +43,14 @@
 import { readSessionIndex } from '../shared/session-access.js';
 import { getRotationRegistry } from './rotation-registry.js';
 
-const LIFECYCLE_EVENT_CAP = 200;
-
 /**
- * 显式收敛已结束的交接窗口（纯逻辑，作用于注入的 core 实例）。
+ * 显式收敛已结束的交接窗口：框架中止转换 `core.abortSessionHandoff` 的薄包装
+ * （ADR-0077）。
  *
  * 调用方必须先经 failSessionHandoff 落 rotation_failed（失败事实 + stage），
- * 本函数只负责清除 pendingSuccession 挡板并记录 handoff_aborted 事件：
+ * 本函数负责清除 pendingSuccession 挡板并记录 handoff_aborted 事件——两者
+ * 由框架锚点转换一次落盘（rotating → open，rotation_failed 保持状态），
+ * Claw 不直接写 store，也不再自行拼事件字段：
  *   - 失败意味着交接窗口已结束，「旧 head 继续有效」（ADR-001 §2）；
  *   - 挡板清除后 pending 指令回到正常投递判定（旧 head runtime 就绪时投递，
  *     未就绪保持 pending 等待 runtime-ready 触发点），不再被
@@ -66,30 +67,7 @@ export async function abortPendingSuccession(core, threadId, {
   reason = 'handoff_failed',
   error = null,
 } = {}) {
-  const { record } = await core.store.update(threadId, (draft) => {
-    if (!draft.pendingSuccession) return draft;
-    draft.pendingSuccession = null;
-    // 兜底：failSessionHandoff 未落成功（记录异常）时 status 仍是 rotating，
-    // 显式落回 open——失败事实由 handoff_aborted 事件承载，不让线程永远
-    // 停在「接力中」。
-    if (draft.status === 'rotating') draft.status = 'open';
-    const event = {
-      type: 'handoff_aborted',
-      status: draft.status,
-      at: Date.now(),
-      stage,
-      reason,
-    };
-    if (error != null) event.error = String(error);
-    draft.lifecycleEvents = Array.isArray(draft.lifecycleEvents) ? draft.lifecycleEvents : [];
-    draft.lifecycleEvents.push(event);
-    if (draft.lifecycleEvents.length > LIFECYCLE_EVENT_CAP) {
-      draft.lifecycleEvents.splice(0, draft.lifecycleEvents.length - LIFECYCLE_EVENT_CAP);
-    }
-    draft.lastLifecycleEvent = event;
-    return draft;
-  });
-  return record;
+  return core.abortSessionHandoff(threadId, { stage, reason, error });
 }
 
 /**
