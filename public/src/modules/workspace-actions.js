@@ -516,8 +516,11 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       status: 'loading',
     });
     try {
+      // 「轻量继续」是旧的独立会话创建动作（本身已有专属 toast），不消费
+      // 统一手动接续反馈（ADR-0078）。
       const result = await createCompactedResumeSession(activeAgent.id, action.sessionId, 'summarized-nine-section', null, null, null, {
         operationId: compactOperation.operationId,
+        feedback: false,
       });
       applySidebarMutationDeltaWithDiagnostics(compactOperation.operationId, activeAgent.id, result);
       const targetSessionId = String(result?.session?.id || '').trim();
@@ -637,8 +640,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
     window.markSessionLoading(_csAgent.id, action.sessionId);
     const _csNavGuard = _navigationGuardEpoch;
     const _csOldRuntimeId = currentRuntimeAgentId;
-    const _csIsZh = getCurrentLanguage() === 'zh';
-    const _csToastId = 'compact-summary-' + action.sessionId;
     let _csArchiveRollback = null;
     let _csSessionCommitted = false;
     if (action.archiveOriginal) {
@@ -660,13 +661,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           projectName: getPathLeaf(_csSourceSession?.openDirectory || ''),
           title: _csSourceSession?.title || '',
         });
-    ClawToast.show({
-      id: _csToastId,
-      title: _csIsZh ? (isTrimAll ? '正在精简会话...' : '正在总结会话历史...') : (isTrimAll ? 'Trimming session...' : 'Summarizing session history...'),
-      status: 'loading',
-    });
-    const _csDoneTitle = _csIsZh ? (isTrimAll ? '精简完成' : '会话总结完成') : (isTrimAll ? 'Trim completed' : 'Session summary completed');
-    const _csFailTitle = _csIsZh ? (isTrimAll ? '精简失败' : '总结失败') : (isTrimAll ? 'Trim failed' : 'Summary failed');
+    // toast（加载/成功/失败）由统一的接续反馈给出（ADR-0078），入口不再自写。
     try {
       const _csOptions = {
         archiveOriginal: action.archiveOriginal,
@@ -694,10 +689,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         // inside createCompactedResumeSession — skip normal agent/runtime logic
         loadAgents().catch(e => console.warn(e));
         window.clearSessionLoading(_csAgent.id);
-        ClawToast.update(_csToastId, {
-          status: 'success',
-          title: _csDoneTitle,
-        });
         _csArchiveRollback = null;
         return;
       }
@@ -713,17 +704,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       if (result?.threadSuccession?.applied === true) {
         finishSidebarOperation(_csOperation?.operationId, 'settled');
         window.clearSessionLoading(_csAgent.id);
-        ClawToast.update(_csToastId, {
-          status: 'success',
-          title: _csDoneTitle,
-        });
-        if (action.archiveOriginal && !archiveSucceeded) {
-          ClawToast.update(_csToastId, {
-            status: 'error',
-            title: _csIsZh ? '精简完成，但原会话归档失败' : 'Trim completed, but archiving the original failed',
-            description: result?.archive?.error || '',
-          });
-        }
         await window.refreshThreads(true).catch(() => {});
         loadAgents().catch(e => console.warn(e));
         _csArchiveRollback = null;
@@ -751,10 +731,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         finishSidebarOperation(_csOperation?.operationId, 'settled');
       }
       if (_csNavGuard !== _navigationGuardEpoch) {
-        ClawToast.update(_csToastId, {
-          status: 'success',
-          title: _csDoneTitle,
-        });
         if (!action.archiveOriginal && nextRuntimeId) finishSidebarOperation(_csOperation?.operationId, 'settled');
         _csArchiveRollback = null;
         return;
@@ -779,18 +755,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         setLastRenderedWorkspaceHtml('');
         window.renderCurrentMainView();
       }
-      ClawToast.update(_csToastId, {
-        status: 'success',
-        title: _csDoneTitle,
-      });
       loadAgents().catch(e => console.warn(e));
-      if (action.archiveOriginal && !archiveSucceeded) {
-        ClawToast.update(_csToastId, {
-          status: 'error',
-          title: _csIsZh ? '新会话已创建，但原会话归档失败' : 'New session created, but archive failed',
-          description: result?.archive?.error || '',
-        });
-      }
       _csArchiveRollback = null;
     } catch (error) {
       console.error('Failed to compact session:', error);
@@ -801,19 +766,9 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         } else if (_csOperation?.operationId) {
           finishSidebarOperation(_csOperation.operationId, 'failed', { errorCode: 'summary_failed' });
         }
-        ClawToast.update(_csToastId, {
-          status: 'error',
-          title: error?.code === 'handoff_check_paused'
-            ? (_csIsZh ? '接续结果尚未确认' : 'Handoff outcome not confirmed') : _csFailTitle,
-          description: (error?.message || String(error)),
-        });
       } else {
         finishSidebarOperation(_csOperation?.operationId, 'settled');
         _csArchiveRollback = null;
-        ClawToast.update(_csToastId, {
-          status: 'success',
-          title: _csDoneTitle,
-        });
       }
       window.clearSessionLoading(_csAgent.id);
       clearChatLoadingSession();

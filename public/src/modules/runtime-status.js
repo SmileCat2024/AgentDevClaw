@@ -555,8 +555,9 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     // A thread succession replaces the current conversation head in place.
     // Do not project its trim/summary operation as a second pending session row;
     // the thread entry remains the sole sidebar identity throughout the handoff.
-    const isThreadSuccession = hostAgentId === 'programming-helper'
-      && operation.phase !== 'degraded'
+    // 规则对所有线程宿主一视同仁（不限定工作空间）——创意工坊等声明
+    // threadHost 且有 sessionOps 的 APP 手动接续同样只保留线程条目（ADR-0078）。
+    const isThreadSuccession = operation.phase !== 'degraded'
       && ['trim', 'summary'].includes(operation.kind)
       && [...hostThreadsById.values()].some((thread) => (
         thread.headSessionId === operation.sourceSessionId

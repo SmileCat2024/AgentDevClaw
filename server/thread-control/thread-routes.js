@@ -24,6 +24,7 @@ import { synthesizeThreadLifeState } from './thread-life-state.js';
 import { deliverThreadInput } from './input-gateway.js';
 import { commitThreadHead } from './thread-integration.js';
 import { abortPendingSuccession } from './thread-succession.js';
+import { publishHandoffFailed } from './handoff-failed-event.js';
 import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
 
 /**
@@ -871,16 +872,17 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
         // begin 已成功但 commit 未成功时，显式留下失败事实并收敛挡板。
         // 不能把 READY / 证据读取 / CAS 失败遗留成永久 rotating。
         if (handoffStarted && !committed) {
-          await core.failSessionHandoff(threadId, {
+          const failure = {
             reason: err?.code || 'manual_head_commit_failed',
             stage: err?.code || 'manual_head_commit',
             error: err?.message || String(err),
-          }).catch(() => {});
-          await abortPendingSuccession(core, threadId, {
-            reason: err?.code || 'manual_head_commit_failed',
-            stage: err?.code || 'manual_head_commit',
-            error: err?.message || String(err),
-          }).catch(() => {});
+          };
+          const failed = await core.failSessionHandoff(threadId, failure).catch(() => null);
+          await abortPendingSuccession(core, threadId, failure).catch(() => {});
+          // 失败事实帧（与自动接续同一发布入口，ADR-0078）：前端据此立即提示。
+          if (failed?.status === 'rotation_failed') {
+            publishHandoffFailed(publishThreadEvent, threadId, { agentId: current.agentId, ...failure });
+          }
         }
         throw err;
       }
@@ -977,6 +979,14 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
     try {
       const { reason, stage, error } = req.body || {};
       const thread = await core.failSessionHandoff(req.params.threadId, { reason, stage, error });
+      // CLI（claw threads handoff-failed）落失败事实后同样发布事实帧（ADR-0078）：
+      // 终端操作与网页同时打开时，网页立即看到失败态。K3 守卫拒绝（无挡板 /
+      // closed）时状态未变，不发布。
+      if (thread?.status === 'rotation_failed') {
+        publishHandoffFailed(publishThreadEvent, thread.threadId || req.params.threadId, {
+          agentId: thread.agentId, reason, stage, error,
+        });
+      }
       res.json({ ok: true, thread });
     } catch (err) {
       _errorResponse(res, err);

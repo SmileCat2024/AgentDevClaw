@@ -2314,6 +2314,13 @@ body[data-theme="light"] .workspace-docset-row {
   50% { opacity: 0.55; }
 }
 
+/* 接续失败的持续性提示（ADR-0078）：静态错误色，不脉动 */
+.thread-header-indicator.failed {
+  border-color: color-mix(in srgb, var(--error-color) 45%, transparent);
+  background: color-mix(in srgb, var(--error-color) 10%, transparent);
+  color: color-mix(in srgb, var(--error-color) 75%, var(--text-primary));
+}
+
 .thread-header-indicator {
   flex-shrink: 0;
   border: 1px solid rgba(126, 231, 135, 0.3);

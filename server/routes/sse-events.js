@@ -47,8 +47,8 @@ let _threadPublisher = null;
 
 /**
  * 发布线程事实事件：payload.kind 为 SSE 事件名（最小集 thread.created /
- * thread.handoff-started / thread.head-advanced / thread.archived /
- * thread.deleted），threadId 由参数提供并合入帧 data。只投递到经
+ * thread.handoff-started / thread.handoff-failed / thread.head-advanced /
+ * thread.archived / thread.deleted），threadId 由参数提供并合入帧 data。只投递到经
  * ?threads= 订阅该 threadId 或 * 全线程的连接；无订阅者时 no-op。
  */
 export function publishThreadEvent(threadId, payload) {

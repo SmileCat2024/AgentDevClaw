@@ -384,3 +384,15 @@ test('leave and reopen the same thread; missing body retains old baseline but a 
   assert.equal(x.view.readCurrentSessionViewState().identity.sessionId, 'b');
   assert.equal(x.view.readCurrentSessionViewState().messages.length, 0);
 }));
+
+test('a failed handoff of the shown head renders the failure badge', () => fixture(async (x) => {
+  const failed = reply({ ok: true, thread: {
+    agentId, threadId, headSessionId: 'a', revision: 2, status: 'rotation_failed',
+    archived: false, handoffStartedAt: 0, headViewerAgentId: 'runtime-a',
+  } });
+  const done = x.refresh();
+  await x.deliverFact(failed);
+  await done;
+  assert.match(x.indicator.textContent, /上下文接续失败|Context handoff failed/);
+  assert.match(x.indicator.className, /failed/);
+}));

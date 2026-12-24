@@ -4,6 +4,9 @@
 // scoped to the visit that submitted or adopted the operation: a later visit
 // never inherits the outcome of an earlier one, it re-reads the authority.
 const operations = new Map();
+// 手动接续失败已经由统一 toast 报过的线程：thread-store 观察到同一失败转换时
+// 跳过自动失败 toast，避免一次失败出现两条提示（ADR-0078）。
+const failureNotices = new Set();
 const storageKey = threadId => `claw:manual-handoff:${threadId}`;
 const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const requestTimeout = () => AbortSignal.timeout(8000);
@@ -23,13 +26,26 @@ export function readManualHandoff(visit) {
   return record?.visit === visit ? record : null;
 }
 
+/** 该线程是否有正在提交/轮询的手动接续（失败将由它自己的 toast 报出）。 */
+export function isManualHandoffRunning(threadId) {
+  return operations.get(threadId)?.running === true;
+}
+
+/** 读取并清除「该线程手动失败已提示」标记（thread-store 的失败转换去重用）。 */
+export function consumeManualHandoffFailureNotice(threadId) {
+  const seen = failureNotices.has(threadId);
+  failureNotices.delete(threadId);
+  return seen;
+}
+
 export function manualHandoffPresentation(request, fact) {
   if (!request) return null;
   if (request.phase === 'committed') return fact?.revision >= request.revision ? null : 'loading';
   return request.phase;
 }
 
-function run(threadId, intent, { fetch, changed, pause = wait, signal = requestTimeout }, firstMethod, visit) {
+function run(threadId, intent, { fetch, changed, pause = wait, signal = requestTimeout, feedback = null }, firstMethod, visit) {
+  failureNotices.delete(threadId);
   const record = { phase: intent.accepted ? 'accepted' : 'submitting', intent, running: true, visit };
   operations.set(threadId, record);
   save(threadId, intent);
@@ -40,10 +56,17 @@ function run(threadId, intent, { fetch, changed, pause = wait, signal = requestT
     record.revision = revision;
     changed(threadId);
   };
+  // 恢复路径（页面刷新后重放账本意图）自己驱动统一接续反馈（ADR-0078）：
+  // 提交路径的反馈由 compact-resume 驱动（这里不传 feedback），两条路同一套
+  // toast 文案、同一个 toast id（operationId 相同）。
+  const notice = typeof feedback === 'function'
+    ? feedback(intent.operationId, intent.body?.reason === 'trim' ? 'trim' : 'summary')
+    : null;
   changed(threadId);
   return (async () => {
     let method = firstMethod;
     let failures = 0;
+    notice?.begin?.();
     try {
       for (;;) {
         let response;
@@ -76,9 +99,16 @@ function run(threadId, intent, { fetch, changed, pause = wait, signal = requestT
             save(threadId, null);
             record.intent = null;
             publish(op.state, op.revision);
-            if (op.state !== 'committed') throw operationError(op.error?.message || 'Handoff failed', op.error?.code);
-            return op.result || { operationId: op.operationId, session: { id: op.successorSessionId },
+            if (op.state !== 'committed') {
+              // 终局失败：统一接续反馈会为这次操作弹失败 toast；记下标记供
+              // thread-store 的失败转换检测去重（同一失败只提示一次）。
+              failureNotices.add(threadId);
+              throw operationError(op.error?.message || 'Handoff failed', op.error?.code);
+            }
+            const result = op.result || { operationId: op.operationId, session: { id: op.successorSessionId },
               threadSuccession: { applied: true, thread: { revision: op.revision } } };
+            notice?.settle?.(result);
+            return result;
           }
           if (op.state === 'accepted') {
             failures = 0;
@@ -100,6 +130,9 @@ function run(threadId, intent, { fetch, changed, pause = wait, signal = requestT
         method = 'GET';
         await pause(1500 * (2 ** Math.max(0, failures - 1)));
       }
+    } catch (error) {
+      notice?.fail?.(error);
+      throw error;
     } finally { record.running = false; }
   })();
 }
@@ -128,6 +161,8 @@ export function restoreManualHandoff(visit, host) {
   }
   const intent = previous?.intent || savedIntent(visit.threadId);
   if (intent?.operationId && intent.body?.agentId === visit.agentId) {
-    void run(visit.threadId, intent, host, 'GET', visit).catch(() => {}); // terminal failure is displayed by the thread header
+    // 恢复的接续同样给统一反馈（host.feedback 提供句柄工厂，ADR-0078）：
+    // 成功与失败都提示，与页内提交一致；不再只靠顶栏显示失败。
+    void run(visit.threadId, intent, host, 'GET', visit).catch(() => {});
   }
 }

@@ -42,6 +42,8 @@
 
 import { readSessionIndex } from '../shared/session-access.js';
 import { getRotationRegistry } from './rotation-registry.js';
+import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
+import { publishHandoffFailed } from './handoff-failed-event.js';
 
 /**
  * 显式收敛已结束的交接窗口：框架中止转换 `core.abortSessionHandoff` 的薄包装
@@ -327,6 +329,8 @@ export function createThreadSuccessionService({
  * @param {Function} [deps.getEnsureHeadRuntime] head runtime 就绪闸的惰性取用
  *        （server.js 侧 ensureHeadRuntime 定义晚于本 service 构造，经 getter
  *        注入规避 TDZ）。运行期滞留 pending 兜底扫描（requeueStalledPendingThreads）用。
+ * @param {Function} [deps.publishThreadEvent] thread 事件发布（DI；缺省模块级
+ *        publishThreadEvent，无订阅者时 no-op）
  */
 export function createThreadRecoveryService({
   threadControl,
@@ -334,6 +338,7 @@ export function createThreadRecoveryService({
   getEnsureHeadRuntime = null,
   getForceDeliver = null,
   getHeadIdentityAdopter = null,
+  publishThreadEvent = publishThreadEventDefault,
 } = {}) {
   if (!threadControl?.core) {
     throw new Error('createThreadRecoveryService requires threadControl');
@@ -393,7 +398,7 @@ export function createThreadRecoveryService({
         return draft;
       });
     }
-    await core.failSessionHandoff(record.threadId, {
+    const failed = await core.failSessionHandoff(record.threadId, {
       reason,
       stage: interruptedStage,
       error: detail,
@@ -403,6 +408,16 @@ export function createThreadRecoveryService({
       reason,
       error: detail,
     });
+    // 失败事实帧（与自动接续同一发布入口，ADR-0078）：清扫把线程落成
+    // rotation_failed 后同样通知前端（启动时无订阅者即 no-op）。
+    if (failed?.status === 'rotation_failed') {
+      publishHandoffFailed(publishThreadEvent, record.threadId, {
+        agentId: record.agentId,
+        reason,
+        stage: interruptedStage,
+        error: detail,
+      });
+    }
     registry.end(record.threadId);
     return {
       threadId: record.threadId,

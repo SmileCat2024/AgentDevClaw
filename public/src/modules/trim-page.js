@@ -781,9 +781,8 @@ async function submitTrimPage() {
         window.renderCurrentMainView();
       }
     }
-    if (archiveAfter && !archiveSucceeded) {
-      window.alert((getCurrentLanguage() === 'zh' ? '新会话已创建，但原会话归档失败：' : 'The new session was created, but the original could not be archived: ') + (result?.archive?.error || 'unknown error'));
-    }
+    // 交接结果（成功/失败/归档失败）的 toast 由统一接续反馈给出（ADR-0078），
+    // 精简页不再自带 alert，与总结入口的反馈面保持一致。
     loadAgents().catch(e => console.warn(e));
     archiveRollback = null;
   } catch (error) {
@@ -794,10 +793,6 @@ async function submitTrimPage() {
         archiveRollback = null;
       } else if (trimOperation?.operationId) {
         finishSidebarOperation(trimOperation.operationId, 'failed', { errorCode: 'trim_failed' });
-      }
-      // The selected chat already shows these states without taking focus.
-      if (!error?.manualHandoff && _navGuard === _navigationGuardEpoch) {
-        window.alert((getCurrentLanguage() === 'zh' ? '精简失败：' : 'Trim failed: ') + (error?.message || error));
       }
     } else {
       finishSidebarOperation(trimOperation?.operationId, 'settled');

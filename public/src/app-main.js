@@ -85,6 +85,7 @@ import { getCurrentLanguage, showAgentStartError } from './modules/i18n-environm
 import { invoke } from './modules/transport.js';
 import { closeConversationVisit, notifyConversationHandoffChanged, readConversationVisit } from './modules/conversation-visit.js';
 import { submitManualHandoff } from './modules/manual-thread-handoff.js';
+import { createManualSuccessionFeedback } from './modules/succession-feedback.js';
 import { recoverManualStopReceipts } from './modules/manual-stop.js';
 import { domRefs } from './modules/p2-bootstrap-dom.js';
 import { callActivity } from './modules/p2-bootstrap-call-activity.js';
@@ -552,6 +553,8 @@ function createCompactResumeHost() {
     // window.fetch 时两条通道分叉。
     fetch: (...args) => window.fetch(...args),
     idempotencyKey: () => newIdempotencyKey(),
+    // 手动接续统一 toast 反馈（ADR-0078）：所有手动入口经 compact-resume 消费。
+    feedback: (operationId, kind) => createManualSuccessionFeedback(operationId, kind),
     submitThreadHandoff: body => {
       const visit = readConversationVisit();
       const threadId = visit?.kind === 'thread' && visit.agentId === body.agentId

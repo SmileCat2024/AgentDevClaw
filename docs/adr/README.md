@@ -29,6 +29,7 @@
 - [0064 聊天页面的寿命由对话访问决定](0064-chat-host-conversation-lifetime.md) — 导航独占页面身份，Session 正文原子换代，Runtime 可缺席（本地编程小助手已实施）
 - [0074 上下文内容的三生命周期与连续性边界](0074-context-content-lifecycles-and-continuity-boundary.md) — 基座 / 本轮投影 / 连续性各一个触发条件；基座阶段每 context 一次、构造顺序归框架；CallStart 契约为本轮投影、checkpoint 边界前移；接续包单一 schema 并与 continuity 协议下沉框架；回退、压缩、分支按轮次切分上下文共用同一 checkpoint 锚点；先拆基座再挪边界（Accepted）
 - [0077 接续生命周期的收口](0077-session-succession-lifecycle-convergence.md) — 框架补「中止交接」公开转换；Claw 四个接续入口收成单点编排、失败收口唯一；摘要重试循环收一份；旧 handoff 路由标兼容层（Accepted，实施中）
+- [0078 接续的前端反馈契约](0078-succession-feedback-contract.md) — 手动接续 toast 单点（createCompactedResumeSession → host.feedback）、自动接续失败经 thread.handoff-failed 可见（toast + 顶栏失败态）、线程宿主左栏单条目规则泛化（Accepted）
 
 ## 运行时与执行环境
 

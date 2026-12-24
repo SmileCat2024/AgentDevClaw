@@ -1143,7 +1143,7 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - **身份锚定**：`_coderThreadLiveEntries` 保留线程首见条目的排序时间锚；存活 head 的归属每次按新快照解析，缓存分组只用于空窗占位。child 与宿主合成 runtime 必须走同一线程锚定路径，避免已知 head runtime 与占位各呈现一行。
 - **会话字段只读投影**：左栏叶子的存在性来自 runtime / thread，标题来自宿主按 revision 合并的会话索引；索引缺席时才取 runtime / thread 摘要，不从会话历史制造叶子。assembly 会话继续以 `agentName` 呈现，operation 条目保留操作文案。`applySessionMutationDelta` 提交后同时刷新左栏与主视图，重命名处理器不再分别写宿主、runtime、线程几份标题。编辑期间暂停左栏 DOM 替换，结束编辑后消费最新事实。
 - **归档约束**：归档或 closed 的线程成员不再呈现为运行条目，包含仍滞留在 agents 快照中的 child 与宿主合成条目；同一事实也清除接续占位。归档与 runtime 下线的先后顺序不应影响最终左栏。
-- **head 空窗补位**：head runtime 缺席时，由明确的接续挡板或在途启动操作保留线程条目（`disconnected + transitionPending`）；可复用缓存的排序与分组，无缓存也可从线程快照合成。编程小助手的线程接续不另投影 trim/summary 操作条目。左栏只在原线程条目的指示灯位置显示接续状态，不追加过程文字；普通非线程会话创建以及失败提示保持原行为。
+- **head 空窗补位**：head runtime 缺席时，由明确的接续挡板或在途启动操作保留线程条目（`disconnected + transitionPending`）；可复用缓存的排序与分组，无缓存也可从线程快照合成。线程宿主的线程接续（任一工作空间，不限于编程小助手）不另投影 trim/summary 操作条目（ADR-0078；degraded 失败态仍保留为操作行）。左栏只在原线程条目的指示灯位置显示接续状态，不追加过程文字；普通非线程会话创建以及失败提示保持原行为。
 - **点击 = 打开线程 head 会话**：条目带 `data-thread-id`，点击经 `openConversationTarget`（thread-store.js）解析到 head，不直连 runtime。
 - **状态发现（SSE 优先，轮询兜底）**：侧栏显式使用 `/protoclaw/events?threads=*` 订阅全部线程（含新建线程），不把历史线程 ID 集合拼进 URL；请求长度必须与历史规模无关。按 ID 订阅仍可用，服务端实时投递与 Last-Event-ID 重放共用过滤规则；前端全线程与定向 handler 合并去重。后台线程与当前会话同样消费创建、交接、换头、归档与删除事件。事件只触发事实刷新；`refreshThreads` 在更新索引和会话指向后驱动左栏与主视图，周期刷新走同一提交边界。换头重绑仍校验当前视图归属，不因后台线程事件切换用户会话；`/protoclaw/threads` contentHash 周期刷新（20s）负责断连恢复。历史事故：枚举 ID 产生超长 `:path`，公网 HTTP/2 对端发送 `GOAWAY ENHANCE_YOUR_CALM` 并关闭整条连接，同连接的普通 API 与面板 SSE 一并报错；不能通过关代理、截断订阅或放宽入口限制掩盖无界寻址。回归：`test/frontend-sse-client.test.js` 使用真实 thread-store 与 SSE client 驱动大历史和新线程发现，`test/thread-sse-events.test.js` 覆盖全线程实时与重放。
 - **渲染签名**：`getAgentListRenderSignature` 必须包含线程标题 `headSessionTitle`、归档 `archivedAt`、`status`，以及 head、运行态、挡板等投影输入；会话索引中的标题及 assembly 显示名也参与签名。数据变化后由提交方调用渲染，签名只负责跳过未变内容。
@@ -1251,6 +1251,13 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 **缓存不变量**：`lastRenderedWorkspaceHtml` 与会话快照（`render-entry-state.lastWorkspaceSessionSnapshot`）同生命周期——`setLastRenderedWorkspaceHtml` 的每个失效点（清空或写入新值）都同步清空快照，重建 / 就地更新路径随后采纳新快照；绕过渲染入口直写容器的占位（`showLoading` / `selectLoading` 写「加载中」，带 `workspace-surface` 类）也必须走同一失效，否则「缓存恰好等于待渲染内容而容器显示占位」时去重会跳过重建、页面停在占位；快照只描述「当前容器内容」，任何让它说谎的路径（改缓存不改快照、占位写而不失效）都会让下一次裁决或去重误判。逐字节去重仍然优先：就地更新成功后容器语义上等于新 HTML，相同数据再渲染不会产生任何写入。
 
 **实现注意**：会话卡的易变签名与 `renderPhSessionItemHtml` 的读取面一一对应（含 token bar 的解析结果，`sessionTokenBarSig` 与渲染同源同序），改渲染装配时必须同步签名清单，漏字段表现为「就地更新后界面旧值」；签名多算无害（退化为重建）。解析 HTML 的就地应用只在真实 DOM 上做（`<template>` 解析），测试用可解析的最小节点树夹具（`test/helpers/ph-home-esm-fixtures.js`）。
+
+## 12l. 接续的前端反馈契约（2026-12-24，ADR-0078）
+
+- **手动接续 toast 单点**：所有手动入口（右键「总结历史」/`/summary`/`/trim`/精简页）都经 `compact-resume.js` 的 `createCompactedResumeSession`，由 `host.feedback(operationId, kind)`（`app-main.js` 注入 `succession-feedback.js`）给出加载/成功/失败/未确认/中断/归档失败提示；刷新后从账本恢复的手动接续由恢复路径经同一工厂驱动反馈（`thread-store.js` 注入），同一 toast id。各入口不再自写 toast 或 alert。旧「轻量继续」动作传 `feedback: false` 保留自己的 toast。
+- **自动接续失败可见**：服务端全部把线程落成 `rotation_failed` 的失败落盘路径发布 `thread.handoff-failed` 帧（统一入口 `handoff-failed-event.js` 的 `publishHandoffFailed`，调用方传入 DI 的 `publishThreadEvent`；接入方：`thread-integration.js` 的 `failSessionSuccession` 与 `applySessionSuccession` 失败收敛分支、`thread-routes.js` 的 `/head` 提交失败收敛与 `/handoff-failed` CLI 端点、`thread-succession.js` 重启/幽灵挡板清扫）；`thread-store` 订阅并强制刷新线程事实，`refreshThreads` 在提交新事实时比较前后摘要，线程从非失败态变为 `rotation_failed` 即提示一次「上下文接续失败」toast（id `thread-handoff-failed-<threadId>`，描述取 `lastLifecycleEvent` 的错误/阶段）。手动失败不重复提示：`manual-thread-handoff` 的终局失败记通知标记，`thread-store` 在账本仍在轮询（`isManualHandoffRunning`）或标记存在时跳过；等待表面（非 PH 线程宿主的 `awaitSurface`）仍由 `_reconcileConversationWithThreadHead` 用同一 toast id 提示。过程与成功仍零 toast（ADR-0040 决策 6）。离开失败态时收起该 toast。
+- **顶栏失败态**：`updateThreadHeaderIndicator` 在当前查看线程 head 且 `status === 'rotation_failed'`（未归档）时显示持续性「上下文接续失败」提示（class `thread-header-indicator failed`，静态错误色），手动账本的阶段文案优先；左栏仍只用状态灯，不新增失败徽标。
+- **左栏单条目规则泛化**：`runtime-status.js` 的 `isThreadSuccession` 不再限定 `programming-helper`——任一线程宿主的 `trim`/`summary` 操作源为某线程 head 时不投影操作占位行（degraded 失败态除外）。
 
 ## 13. 相关文件索引
 

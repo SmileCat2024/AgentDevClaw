@@ -28,6 +28,7 @@ import { createDeliveryConsumer } from './delivery-consumer.js';
 import { abortPendingSuccession } from './thread-succession.js';
 import { getRotationRegistry } from './rotation-registry.js';
 import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
+import { publishHandoffFailed } from './handoff-failed-event.js';
 
 // 判定的唯一定义在 ./host-agents.js（无副作用轻量模块，供 agent 子进程同源
 // 引用）；此处 re-export 维持 server 侧既有消费方（input-gateway 等）不变。
@@ -639,6 +640,14 @@ export function createThreadIntegration({
             console.error('[thread-integration] failed to converge handoff barrier:', failure?.message || failure);
           });
           await abandonCoderFence(thread.threadId, 'handoff_failed');
+          // 失败事实帧（与 handoff-started / head-advanced 同纪律）：前端据此
+          // 立即刷新线程事实并给出失败反馈，不等 20s 轮询（ADR-0078）。
+          publishHandoffFailed(publishThreadEvent, thread.threadId, {
+            agentId: normalizedAgentId,
+            reason: 'handoff_failed',
+            stage,
+            error: error?.message || String(error),
+          });
         }
         return { applied: false, reason: 'handoff_failed', stage, error: error?.message || String(error), thread: failed };
       }
@@ -669,6 +678,13 @@ export function createThreadIntegration({
         const failed = await core.failSessionHandoff(thread.threadId, { reason, stage, error });
         await abortPendingSuccession(core, thread.threadId, { stage, reason, error });
         await abandonCoderFence(thread.threadId, reason);
+        // 失败事实帧：驱动前端即时对账（旋转→失败的状态转换由此被发现并提示）。
+        publishHandoffFailed(publishThreadEvent, thread.threadId, {
+          agentId: normalizedAgentId,
+          reason,
+          stage,
+          error,
+        });
 
         return { applied: true, thread: failed, threadId: thread.threadId };
       } catch (failure) {

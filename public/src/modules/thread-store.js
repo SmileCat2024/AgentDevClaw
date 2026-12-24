@@ -81,7 +81,14 @@ import { getRuntimeContextKey, getRuntimeWorkspaceSessionId, setViewerSessionBin
 import { readConversationVisit } from './conversation-visit.js';
 import { createThreadHeadPresentation } from './thread-head-presentation.js';
 import { hasRuntimeMessageBaseline } from './message-sync-host.js';
-import { manualHandoffPresentation, readManualHandoff, restoreManualHandoff } from './manual-thread-handoff.js';
+import {
+  consumeManualHandoffFailureNotice,
+  isManualHandoffRunning,
+  manualHandoffPresentation,
+  readManualHandoff,
+  restoreManualHandoff,
+} from './manual-thread-handoff.js';
+import { createManualSuccessionFeedback } from './succession-feedback.js';
 
 const presentation = createThreadHeadPresentation({
   visit: readConversationVisit,
@@ -216,6 +223,55 @@ function _rebuildIndexes() {
   }
 }
 
+// ── 接续失败提示（线程事实驱动，ADR-0078）───────────────────────────
+//
+// 自动接续的过程提示只留顶栏（ADR-0040 决策 6），失败必须有可见反馈：
+// 线程事实从非失败态变为 rotation_failed 时提示一次失败 toast。手动接续
+// 的失败已由操作反馈（succession-feedback）报出，这里不重复——账本仍在
+// 轮询时由它报，账本已报过时消费失败标记后跳过；等待表面（非 PH 线程宿主
+// 的 awaitSurface）的失败由 _reconcileConversationWithThreadHead 用同一个
+// toast id 提示，这里也跳过。
+function _notifyObservedSuccessionFailure(previousById, threads) {
+  const zh = _isZh();
+  for (const thread of threads || []) {
+    const threadId = String(thread?.threadId || '').trim();
+    if (!threadId) continue;
+    const previous = previousById?.[threadId];
+    if (!previous) continue;
+    const wasFailed = previous.status === 'rotation_failed';
+    const nowFailed = thread.status === 'rotation_failed';
+    if (!nowFailed) {
+      // 离开失败态（重试成功 / 新一轮接续）：清掉陈旧的手动失败标记，收起旧提示。
+      // 只在确实从失败态离开时清：在途刷新把快照写回「未失败」的竞态窗口里，
+      // 不能把「手动失败已提示」的标记提前消费掉，否则随后观察到的失败转换
+      // 会再弹一次自动失败 toast。
+      if (wasFailed) {
+        consumeManualHandoffFailureNotice(threadId);
+        window.ClawToast?.dismiss?.(`thread-handoff-failed-${threadId}`);
+      }
+      continue;
+    }
+    if (wasFailed) continue;
+    if (isManualHandoffRunning(threadId) || consumeManualHandoffFailureNotice(threadId)) continue;
+    const awaiting = ClawThreads.activeConversation?.awaitSurface === true
+      && ClawThreads.activeConversation.threadId === threadId;
+    if (awaiting) continue;
+    const event = thread.lastLifecycleEvent;
+    const detail = String(event?.error || event?.stage || '').trim();
+    const label = String(thread.headSessionTitle || thread.title || '').trim();
+    const hint = zh ? '继续发送消息会重启运行时并重新尝试接续。' : 'Send a message to restart the runtime and retry the handoff.';
+    const description = zh
+      ? `${label ? `「${label}」` : ''}${detail ? `${detail}；` : ''}${hint}`
+      : `${label ? `"${label}" ` : ''}${detail ? `${detail}. ` : ''}${hint}`;
+    window.ClawToast?.show?.({
+      id: `thread-handoff-failed-${threadId}`,
+      status: 'error',
+      title: zh ? '上下文接续失败' : 'Context handoff failed',
+      description,
+    });
+  }
+}
+
 // ── 状态拉取 ──────────────────────────────────────────────────────
 
 export async function refreshThreads(force = false) {
@@ -263,10 +319,12 @@ export async function refreshThreads(force = false) {
         return;
       }
       if (Array.isArray(data?.threads)) {
+        const previousById = state.byId || {};
         state.threads = data.threads;
         if (typeof data.contentHash === 'string' && data.contentHash) {
           state.lastContentHash = data.contentHash;
         }
+        _notifyObservedSuccessionFailure(previousById, data.threads);
         _rebuildIndexes();
         _syncActiveThreadSubscription();
         // 权威线程事实驱动的退场先于 head 对账：已结束的对话不再重绑到新 head。
@@ -469,8 +527,12 @@ export function updateThreadHeaderIndicator() {
   // 同样静默（旧正文照常可读），读取失败才保留提示。
   const silentLoading = manual === 'loading'
     || (!manual && selected && !isHead && !selected.failed);
+  // 失败态（rotation_failed）持续显示到下一次接续或恢复：自动接续失败
+  // 此前在顶栏与左栏都无痕（ADR-0078 修正）；手动阶段文案优先于本分支。
+  const failedHandoff = !manual && isHead === true && thread?.archived !== true
+    && thread?.status === 'rotation_failed';
   if (silentLoading
-    || (!manual && (isHead || thread?.archived || thread?.status === 'closed') && !_handoffActive(thread))) {
+    || (!manual && !failedHandoff && (isHead || thread?.archived || thread?.status === 'closed') && !_handoffActive(thread))) {
     if (el) el.remove();
     return;
   }
@@ -489,13 +551,20 @@ export function updateThreadHeaderIndicator() {
       accepted: ['上下文接续中…', 'Relaying context…'],
       unconfirmed: ['接续结果尚未确认', 'Handoff outcome not confirmed'],
       paused: ['结果尚未确认 · 再次操作可查询', 'Outcome unconfirmed · try again to check'],
-      failed: ['接续失败', 'Handoff failed'],
+      failed: ['上下文接续失败', 'Context handoff failed'],
       interrupted: ['接续因服务重启中断', 'Handoff interrupted by service restart'],
     };
     // A phase without a label must not break the header render.
     const label = labels[manual] || ['接续状态有更新', 'Handoff status changed'];
     el.textContent = label[isZh ? 0 : 1];
     el.title = el.textContent;
+  } else if (failedHandoff) {
+    el.className = 'thread-header-indicator failed';
+    el.onclick = null;
+    el.textContent = isZh ? '上下文接续失败' : 'Context handoff failed';
+    el.title = isZh
+      ? '上下文接续失败；继续发送消息会重启运行时并重新尝试接续'
+      : 'Context handoff failed; sending a message restarts the runtime and retries the handoff';
   } else if (selected && !isHead) {
     // 加载窗口已在上方静默；走到这里只可能是新正文读取失败。
     el.className = 'thread-header-indicator relaying';
@@ -640,11 +709,11 @@ export function _syncActiveThreadSubscription() {
     if (visit?.kind === 'thread' && visit.threadId === event?.threadId) {
       void refreshThreadPresentation({ force: true });
     }
-    if (['thread.created', 'thread.handoff-started', 'thread.head-advanced', 'thread.archived', 'thread.deleted'].includes(event?.type)
+    if (['thread.created', 'thread.handoff-started', 'thread.handoff-failed', 'thread.head-advanced', 'thread.archived', 'thread.deleted'].includes(event?.type)
       && typeof window.refreshSidebarRuntimeAfterMutation === 'function') {
       await window.refreshSidebarRuntimeAfterMutation().catch(error => console.warn('Sidebar refresh failed:', error));
     }
-    if (['thread.created', 'thread.handoff-started', 'thread.archived', 'thread.deleted'].includes(event?.type)) {
+    if (['thread.created', 'thread.handoff-started', 'thread.handoff-failed', 'thread.archived', 'thread.deleted'].includes(event?.type)) {
       // Events discover changes; the shared refresh commits authoritative facts
       // for background sidebar entries as well as the selected conversation.
       await refreshThreads(true).catch(() => {});
@@ -976,6 +1045,8 @@ window.addEventListener('claw:session-view-changed', (event) => {
       updateThreadHeaderIndicator();
       void refreshThreadPresentation({ force: true });
     },
+    // 刷新后恢复的接续也经统一反馈提示（ADR-0078），与页内提交同一套文案。
+    feedback: (operationId, kind) => createManualSuccessionFeedback(operationId, kind),
   });
   void refreshThreadPresentation();
 });
