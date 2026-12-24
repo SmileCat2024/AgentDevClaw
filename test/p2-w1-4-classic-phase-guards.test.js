@@ -46,10 +46,10 @@ function hostGlobals() {
     createRuntimeViewCacheHost: () => ({
       cache: new Map(), capacity: 20, contextKey: (runtimeId) => `ctx:${runtimeId}`,
       readView: () => ({}), signatures: () => ({}), todoSignature: (plan) => JSON.stringify(plan || {}),
-      emptyTodo: () => ({}), followLatest: () => false, captureAnchor: () => null, scrollTop: () => 0,
+      emptyTodo: () => ({}), followLatest: () => false,
       activeCollapseContext: () => '', forgetContext() {}, activateCollapse() {},
-      normalizeIdentity: (identity) => identity, patch() {}, setRestoredScrollTop() {},
-      restoreAnchor() {}, updatePlanBadge() {},
+      normalizeIdentity: (identity) => identity, patch() {},
+      updatePlanBadge() {},
     }),
   };
 }

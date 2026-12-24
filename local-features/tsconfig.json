@@ -21,17 +21,18 @@
     "./context-compaction-mirror/src/**/*.ts",
     "./context-compaction-mirror/test/**/*.ts",
     "./agent-dev/src/**/*.ts",
+    "./agent-dev/test/**/*.ts",
     "./agent-studio/src/**/*.ts",
     "./agent-studio/test/**/*.ts",
     "./claw-help/src/**/*.ts",
     "./claw-help/test/**/*.ts",
+    "./rich-ui/src/**/*.ts",
     "./dispatch/src/**/*.ts",
     "./dispatch/test/**/*.ts",
     "./conversation-export/src/**/*.ts",
     "./checkpoint/src/**/*.ts",
     "./checkpoint/test/**/*.ts",
     "./continuity-participant/src/**/*.ts",
-    "./continuity-participant/test/**/*.ts",
     "./conversation-annotations/src/**/*.ts",
     "./conversation-annotations/test/**/*.ts",
     "./feature-wrappers/src/**/*.ts",
@@ -59,6 +60,8 @@
     "./model-selection/src/**/*.ts",
     "./model-selection/test/**/*.ts",
     "./topic-management/src/**/*.ts",
-    "./topic-management/test/**/*.ts"
+    "./topic-management/test/**/*.ts",
+    "./file-reference/src/**/*.ts",
+    "./file-reference/test/**/*.ts"
   ]
 }

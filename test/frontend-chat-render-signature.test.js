@@ -10,7 +10,7 @@
  * 装载路线（P4 T2 批次）：chat-renderer 已迁 ESM，改真实 import
  * （withP2EsmCase + prepareClassicSandbox 提供 classic 宿主链）。夹具用最小
  * 行容器，以 innerHTML 重建计数观察去重行为；消息列表经 session-view-storage
- * 的桥键写入（`window.currentMessages`，与生产同一 owner）。
+ * 的 owner 模块写入（与本文件断言的消息来源是同一份状态）。
  *
  * 夹具容器同时支撑乐观临时行的真实路径（`pushOptimisticUserEcho` 建节点、
  * 摘掉 `.empty-state`、登记进渲染器）：临时行与正式 user 行共用同一套类名，
@@ -55,9 +55,11 @@ function makeContainer() {
     // 欢迎页元素（.empty-state）：渲染器会按内容级去重决定是否重建。
     _emptyStates: [],
     rebuildCount: 0,
+    lastHtml: '',
     listeners: {},
     set innerHTML(html) {
       const text = String(html);
+      this.lastHtml = text;
       const chunks = text.split(/(?=<div class="message-row)/)
         .filter(chunk => chunk.startsWith('<div class="message-row'));
       this._rows = chunks.map(chunk => {
@@ -147,7 +149,7 @@ function makeDocument(container) {
     querySelectorAll: () => [],
     createElement: () => generic(),
     createTextNode: (text) => ({ textContent: text }),
-    body: generic(), head: generic(), documentElement: generic(),
+    body: generic(), head: generic(), documentElement: { ...generic(), style: { setProperty() {}, removeProperty() {} } },
   };
 }
 
@@ -157,8 +159,8 @@ async function withSignatureCase(fn) {
   return withP2EsmCase({
     classic: (sandbox) => {
       prepareClassicSandbox(sandbox);
-      // app-ui（P4 T2 末件）已迁 ESM：被渲染链调用的 shouldRenderWorkspaceSurface /
-      // isChatSurfaceActive 等桥键由它在模块相注册，classic 链不再提供。
+      // app-ui（P4 T2 末件）已迁 ESM：渲染链其余宿主键由它在模块相注册，
+      // classic 链不再提供（表面判定另由 workspace-surface-mode 具名 import）。
       prepareEsmModules(sandbox, APP_UI_DOMAIN);
     },
     globals: {
@@ -180,6 +182,7 @@ async function withSignatureCase(fn) {
       }),
     },
   }, async (c) => fn({
+    c,
     renderer: await c.load(CHAT_RENDERER),
     surface: c.window.createP2BootstrapChatSurfaceHost(),
     sandbox: c.window,
@@ -187,7 +190,7 @@ async function withSignatureCase(fn) {
   }));
 }
 
-/** 消息列表写入：session-view-storage 的 owner 桥键（生产同一入口）。 */
+/** 消息列表写入：session-view-storage 的 owner 模块（生产同一入口）。 */
 function setMessages(sandbox, messages) {
   sandbox.currentMessages = messages;
 }
@@ -342,4 +345,41 @@ test('continuation transcript (system + assistant, no user) renders content in h
     renderer.render(transcript);
     assert.equal(container._rows.length, 3,
       'hide mode must render assistant replies as content, not the welcome page');  });
+});
+
+test('a template that arrives after the first render invalidates the cached tool HTML', async () => {
+  await withSignatureCase(async ({ c, renderer, sandbox, container }) => {
+    const engine = await c.load('public/src/modules/template-engine.js');
+    c.read("currentRuntimeAgentId = 'runtime-a'");
+    const templateUrl = 'data:text/javascript,export default {'
+      + ' call: (args) => `<div class="repaired-call">${args.pattern}</div>`,'
+      + ' result: (data) => `<div class="repaired-result">${data.count}</div>` }';
+    sandbox.FEATURE_TEMPLATE_MAP = { grep: templateUrl };
+    sandbox.toolRenderConfigs = { grep: { name: 'grep', render: { call: 'grep', result: 'grep' } } };
+    const messages = [
+      { role: 'assistant', content: '', toolCalls: [{ id: 'call-1', name: 'grep', arguments: { pattern: 'needle' } }] },
+      { role: 'tool', toolCallId: 'call-1', content: JSON.stringify({ success: true, result: { count: 7 } }) },
+    ];
+    setMessages(sandbox, messages);
+    sandbox.renderCurrentMainView = () => renderer.render(sandbox.currentMessages);
+
+    // 首屏：模板尚未装载 → 工具调用/结果回退内置 JSON（写入全量 HTML 缓存）
+    renderer.render(messages);
+    assert.ok(container.lastHtml.includes('code-read-container'), 'premise: tools fall back to JSON before templates load');
+    assert.equal(container.lastHtml.includes('repaired-result'), false);
+    const rebuildsBefore = container.rebuildCount;
+
+    // 模板装载完成 → 模板代次推进 → 渲染去重签名与 HTML 缓存同时失效 → 修复重建
+    engine.warmTemplatesInBackground(['grep'], 'runtime-a');
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(container.lastHtml.includes('code-read-container'), false,
+      'the cached JSON HTML must not be reused after the real template loads');
+    assert.ok(container.lastHtml.includes('repaired-call'), 'tool call card uses the loaded template');
+    assert.ok(container.lastHtml.includes('repaired-result'), 'tool result body uses the loaded template');
+    assert.equal(container.rebuildCount, rebuildsBefore + 1);
+
+    // 同状态再次渲染仍由签名去重跳过（缓存机制本身保持有效）
+    renderer.render(messages);
+    assert.equal(container.rebuildCount, rebuildsBefore + 1);
+  });
 });

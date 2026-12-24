@@ -85,7 +85,6 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
       sandbox.resetRuntimeStatusForSwitch = () => {};
       sandbox.renderAgentList = () => { calls.agentList += 1; };
       sandbox.renderCurrentMainView = () => { calls.renders += 1; };
-      sandbox.isChatSurfaceActive = () => true;
       sandbox.toolRenderConfigs = { read: { name: 'read', render: { call: 'read-call', result: 'read-result' } } };
       sandbox.TOOL_NAMES = { read: 'Read' };
 
@@ -114,14 +113,16 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
           resetRuntimeStatusForSwitch = () => {};
           applyLanguage = () => {};
           applyTheme = () => {};
-          shouldRenderWorkspaceSurface = () => false;
-          isChatSurfaceActive = () => true;
           getRuntimeAwareAgentRecord = () => null;
           notifyChatViewportMutation = () => {};
           isRemoteNamespaceAgentId = (value) => typeof value === 'string' && value.startsWith('remote:');
           getEmptyOverviewSnapshot = () => ({ empty: true });
           getEmptyTodoPlan = () => ({ tasks: [] });
           notifyInputSurfaceChanged = () => {};
+          // 阅读位置的两个导航动作（ADR-0064）：owner 是 chat-viewport，
+          // 本链不断言视口，按宿主缝给惰性实现。
+          commitChatReadingPosition = () => {};
+          openChatReadingPosition = () => {};
         `);
         // 编排域（app-main）迁 ESM（P4 T3 收尾）：本体进模块相且最先求值。
         // runtime-switch-host 一并显式装载：它是 `window.switchAgent` 的真实 owner
@@ -133,6 +134,11 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
     },
     globals: { fetch: (...args) => fetchBox.impl(...args) },
   }, async (c) => {
+    // 工具渲染配置的真源是 session-view-storage 模块：经它写入自己要求的现场值
+    //（只读视图在 identity 切换前把它当作 inherited 配置）。
+    await c.injectState('session-view-storage', 'toolRenderConfigs',
+      { read: { name: 'read', render: { call: 'read-call', result: 'read-result' } } });
+    await c.injectState('session-view-storage', 'TOOL_NAMES', { read: 'Read' });
     // 刷新引擎（P4 T3 起是真实 ESM）：交互域在**装载期**取它的窄宿主
     // createThreadStoreHost，必须先于 thread-store-domain 进同一张图。
     const engine = await c.load(THREAD_STORE);
@@ -167,7 +173,8 @@ async function withReadonlyView({ payload = recordPayload(), threads = [], loadM
 }
 
 test('打开归档会话：只读挂载、不绑定 runtime、消息字段完整', async () => {
-  await withReadonlyView({}, async ({ c, readonly }) => {
+  // session_record 带 openDirectory：只读浏览的 Markdown 相对路径图片按它解析
+  await withReadonlyView({ payload: recordPayload({ openDirectory: 'D:\\work\\demo' }) }, async ({ c, readonly }) => {
     const result = await readonly.openReadOnlySession({ agentId: 'programming-helper', sessionId: SESSION_ID, archived: true });
     assert.equal(result.ok, true);
     // 无 runtime 态：只读视图不启动运行
@@ -177,6 +184,10 @@ test('打开归档会话：只读挂载、不绑定 runtime、消息字段完整
     const identity = c.read('readCurrentSessionViewState().identity');
     assert.deepEqual({ agentId: identity.agentId, sessionId: identity.sessionId },
       { agentId: 'programming-helper', sessionId: SESSION_ID });
+    // 会话元数据随记录落地（相对路径图片的 base 目录）
+    const meta = c.read('readCurrentSessionViewState().sessionMeta');
+    assert.equal(meta.openDirectory, 'D:\\work\\demo');
+    assert.equal(meta.sessionId, SESSION_ID);
 
     // 消息完整字段保留（渲染管线同形，不做有损映射）
     const messages = c.read('readCurrentSessionViewState().messages');

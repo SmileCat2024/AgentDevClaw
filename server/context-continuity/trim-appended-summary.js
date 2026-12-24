@@ -18,6 +18,7 @@ import {
   extractSummaryMessages,
   resolveSummaryLLM,
 } from './inprocess-summary.js';
+import { runAttempts } from './attempt-loop.js';
 
 /**
  * 运行框架 trim-transcript-with-summary 组合变换。
@@ -28,11 +29,11 @@ import {
  * @param {string} params.sessionId - 源会话 ID
  * @param {string} params.projectRoot - 项目根目录
  * @param {object|null} [params.sourceSessionSnapshot] - 会话快照；未提供时由装配器读取
- * @param {object} [params.policy] - trim 策略面（调用方负责 continuity 装饰，如 applyContinuityToolPolicy）
+ * @param {object} [params.policy] - trim 策略面
  * @param {object|null} [params.llm] - 显式注入的 LLM 基座；缺省走模型预设解析（system 角色）
  * @param {number} [params.maxAttempts=3] - 变换失败时的重试次数
  * @param {number} [params.timeoutMs=SESSION_TRANSFORMATION_TIMEOUT_MS] - 单次 attempt 的超时；超时只中止当前 attempt（对标 react-loop 每步 LLM 调用各自持有完整 deadline），重试预算不被已失败的 attempt 侵占
- * @returns {Promise<import('@agentdevjs/core').SuccessorSeed>}
+ * @returns {Promise<import('@agentdevjs/core').ContinuityPackage>}
  */
 export async function runTrimTranscriptWithSummary({
   agentRelativeDir,
@@ -60,55 +61,25 @@ export async function runTrimTranscriptWithSummary({
   }).llm;
 
   const transformation = new TrimTranscriptWithSummaryTransformation();
-  const attempts = Number.isFinite(maxAttempts) ? Math.max(1, Math.min(5, Number(maxAttempts))) : 3;
 
   console.log(`[trim_with_summary] begin agent=${agentId} session=${sessionId}`);
 
-  const controller = new AbortController();
-  const abortFromCaller = () => controller.abort(signal?.reason);
-  if (signal?.aborted) {
-    abortFromCaller();
-  } else if (signal) {
-    signal.addEventListener('abort', abortFromCaller, { once: true });
-  }
-
-  try {
-    let lastFailure = null;
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
-      if (controller.signal.aborted) {
-        throw controller.signal.reason || new DOMException('Aborted', 'AbortError');
-      }
-      // 每次 attempt 独立 deadline：超时只中止当前 attempt 的底层 LLM 调用，
-      // 不剥夺后续 attempt 的预算。整体时长上限 = attempts × timeoutMs +
-      // 本地 trim 开销；caller 级 signal 仍然立即中止全部 attempt。
-      const attemptSignal = new AbortController();
-      const abortAttemptFromCaller = () => attemptSignal.abort(controller.signal.reason);
-      controller.signal.addEventListener('abort', abortAttemptFromCaller, { once: true });
-      const timer = Number.isFinite(timeoutMs) && timeoutMs > 0
-        ? setTimeout(() => {
-          attemptSignal.abort(new Error(`Trim-with-summary attempt ${attempt}/${attempts} timed out after ${timeoutMs}ms`));
-        }, timeoutMs)
-        : null;
-      try {
-        const seed = await transformation.transform(
-          { sourceSnapshot: snapshot, policy },
-          { llm: resolvedLLM, signal: attemptSignal.signal },
-        );
-        console.log(`[trim_with_summary] done agent=${agentId} session=${sessionId} attempt=${attempt}`);
-        return seed;
-      } catch (error) {
-        // caller 级中止（归档/会话删除等）直接传播；attempt 自身超时
-        // 属于本次尝试失败，进入重试。
-        if (controller.signal.aborted) throw error;
-        lastFailure = error;
-        console.warn(`[trim_with_summary] attempt ${attempt}/${attempts} failed: ${error instanceof Error ? error.message : String(error)}`);
-      } finally {
-        if (timer) clearTimeout(timer);
-        controller.signal.removeEventListener('abort', abortAttemptFromCaller);
-      }
-    }
-    throw lastFailure instanceof Error ? lastFailure : new Error(String(lastFailure || 'Unknown trim-with-summary failure'));
-  } finally {
-    signal?.removeEventListener('abort', abortFromCaller);
-  }
+  // 每次 attempt 独立 deadline（见 attempt-loop.js）：整体时长上限 =
+  // attempts × timeoutMs + 本地 trim 开销；caller 级 signal 立即中止全部。
+  return runAttempts({
+    attempts: maxAttempts,
+    timeoutMs,
+    signal,
+    label: 'Trim-with-summary',
+    logTag: 'trim_with_summary',
+    fallbackMessage: 'Unknown trim-with-summary failure',
+    runAttempt: async (attemptSignal, attempt) => {
+      const seed = await transformation.transform(
+        { sourceSnapshot: snapshot, policy },
+        { llm: resolvedLLM, signal: attemptSignal },
+      );
+      console.log(`[trim_with_summary] done agent=${agentId} session=${sessionId} attempt=${attempt}`);
+      return seed;
+    },
+  });
 }

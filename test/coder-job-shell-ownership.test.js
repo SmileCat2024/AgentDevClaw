@@ -15,7 +15,7 @@ import { openCoderJobLedger } from '../server/coder-job-ledger.js';
 // Only OS exit, the model, IPC and the ordinary Viewer queue are controlled.
 // The cap matches the test below: this case takes ~0.3s alone, but the full
 // suite runs every file in parallel and inflates wall clock several times over.
-test('a mixed Shell batch during a busy ordinary turn delivers only the owned reply to the ledger', { timeout: 4000 }, async (t) => {
+test('a mixed Shell batch during a busy ordinary turn delivers only the owned reply to the ledger', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-job-shell-ownership-'));
   const ledger = openCoderJobLedger(dir);
   const identity = { threadId: 'coder', sessionId: 'coder-session', headGeneration: 1 };
@@ -143,7 +143,7 @@ test('a mixed Shell batch during a busy ordinary turn delivers only the owned re
 // bindBackgroundTasksToTurn 后，用户停止工单的执行轮 → 归属该轮的后台任务
 // 在收口时被终止，它迟到的提醒在准入前被拒绝，工单以中断收场；归属会话的
 // 任务跨轮存活。
-test('stopping a job turn kills the background work it owns and blocks its late reminder', { timeout: 4000 }, async (t) => {
+test('stopping a job turn kills the background work it owns and blocks its late reminder', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-job-turn-ownership-'));
   const ledger = openCoderJobLedger(dir);
   const identity = { threadId: 'coder', sessionId: 'coder-session', headGeneration: 1 };

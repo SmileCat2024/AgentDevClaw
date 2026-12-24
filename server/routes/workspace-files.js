@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { json as jsonBody } from 'express';
 import { promises as fs } from 'node:fs';
-import { readSessionIndexShared } from '../shared/session-access.js';
+import { pipeline } from 'node:stream/promises';
+import { readSessionRecordById } from '../shared/session-access.js';
 import { resolveSessionRuntimeDirectory } from '../shared/session-project.js';
 import { cleanSessionText } from '../shared/string-helpers.js';
 import { sharedOfficeConverter } from '../shared/office-converter.js';
@@ -112,13 +113,12 @@ async function resolveInside(root, relativePath) {
   return { absolutePath: candidate, relativePath: safeRelative };
 }
 
-async function resolveSessionRoot(agentId, sessionId, requireAgentLight) {
+export async function resolveSessionRoot(agentId, sessionId, requireAgentLight) {
   if (!agentId || !sessionId) return { error: 'agentId_and_sessionId_required' };
   if (agentId !== 'programming-helper') return { error: 'unsupported_workspace' };
   const agent = await requireAgentLight(agentId);
   if (!agent) return { error: 'agent_not_found' };
-  const index = await readSessionIndexShared(agentId);
-  const record = index.sessions.find(item => item.id === sessionId);
+  const record = readSessionRecordById(agentId, sessionId);
   if (!record || record.archived) return { error: 'session_not_found' };
   let directory;
   try {
@@ -198,7 +198,7 @@ export function createWorkspaceFileService({
           if (entry.isSymbolicLink()) continue;
           const relativePath = [target.relativePath, entry.name].filter(Boolean).join('/');
           if (entry.isDirectory()) {
-            result.push({ name: entry.name, path: relativePath, kind: 'directory' });
+            result.push({ name: entry.name, path: relativePath, absolutePath: path.join(target.absolutePath, entry.name), kind: 'directory' });
           } else if (entry.isFile()) {
             let stat;
             try { stat = await fsApi.stat(path.join(target.absolutePath, entry.name)); } catch { continue; }
@@ -208,6 +208,8 @@ export function createWorkspaceFileService({
               name: entry.name,
               path: relativePath,
               kind: 'file',
+              // 引用原文件不依赖接收消息的对话目录（例如从固定页签拖出）。
+              absolutePath: path.join(target.absolutePath, entry.name),
               size: stat.size,
               supported: previewKind !== null,
             });
@@ -227,12 +229,15 @@ export function createWorkspaceFileService({
         const extension = path.extname(target.absolutePath).toLowerCase();
         const previewKind = previewKindOf(extension);
         if (previewKind === null) return sendError(res, 'unsupported_file_type');
+        // 读取结果统一带 absolutePath：面板的文件页签据此获得可引用的绝对路径
+        // （把页签拖到聊天框生成文件引用）。相对路径打开的页签（文件树点击）在
+        // 刷新后恢复、文件树尚未展开时，只有服务端知道它对应的根目录。
+        const sendPreview = (fields) => res.json({ path: target.relativePath, absolutePath: target.absolutePath, ...fields });
         try {
           if (previewKind === 'image') {
             if (stat.size > MAX_IMAGE_BYTES) return sendError(res, 'file_too_large');
             const bytes = await fsApi.readFile(target.absolutePath);
-            res.json({
-              path: target.relativePath,
+            sendPreview({
               kind: 'image',
               mimeType: IMAGE_MIME_BY_EXTENSION[extension],
               dataUrl: `data:${IMAGE_MIME_BY_EXTENSION[extension]};base64,${bytes.toString('base64')}`,
@@ -245,8 +250,7 @@ export function createWorkspaceFileService({
             if (stat.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
             // 轻量握手：只回报类型元数据；字节流经 GET /raw 同源 URL 输出
             // （base64 dataUrl 在页面 CSP 下无法进 iframe/video，不作传输形态）。
-            res.json({
-              path: target.relativePath,
+            sendPreview({
               kind: previewKind,
               mimeType: MEDIA_MIME_BY_EXTENSION[extension],
               size: stat.size,
@@ -257,8 +261,7 @@ export function createWorkspaceFileService({
           if (previewKind === 'docx' || previewKind === 'xlsx') {
             if (stat.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
             // 同 raw 握手模式：前端 fetch /raw 取 arrayBuffer 交给渲染库。
-            res.json({
-              path: target.relativePath,
+            sendPreview({
               kind: previewKind,
               mimeType: OFFICE_MIME_BY_EXTENSION[extension],
               size: stat.size,
@@ -271,8 +274,7 @@ export function createWorkspaceFileService({
             // 引擎缺失在握手阶段就回报：面板能直接显示安装提示，而不是先挂
             // 一个会返回 JSON 错误的 iframe。
             if (!(await officeConverter.available())) return sendError(res, 'office_engine_unavailable');
-            res.json({
-              path: target.relativePath,
+            sendPreview({
               kind: 'office-pdf',
               mimeType: 'application/pdf',
               size: stat.size,
@@ -283,7 +285,7 @@ export function createWorkspaceFileService({
           if (stat.size > MAX_FILE_BYTES) return sendError(res, 'file_too_large');
           const content = decodeTextContent(await fsApi.readFile(target.absolutePath));
           if (content === null) return sendError(res, 'binary_content');
-          res.json({ path: target.relativePath, kind: 'text', content, size: stat.size, modifiedAt: stat.mtimeMs });
+          sendPreview({ kind: 'text', content, size: stat.size, modifiedAt: stat.mtimeMs });
         } catch {
           sendError(res, 'read_failed');
         }
@@ -320,34 +322,39 @@ export function createWorkspaceFileService({
       }, { allowAbsolute: true });
     },
     async raw(body, res) {
-      // pdf / video / audio 的同源字节流端点：iframe 与 <video>/<audio> 的 src
-      // 直连此 URL（同源满足页面 CSP）。仅放行媒体类 kind，文本/图片仍走 read()。
+      // 预览使用同源字节流；文本和图片仍走 read()。HTTP 背压和客户端关闭
+      // 经 pipeline 传给文件流，不在主进程为每个并发预览留一份完整正文。
       return withTarget(body, res, async (_root, target) => {
-        let stat;
-        try { stat = await fsApi.stat(target.absolutePath); }
-        catch (error) { return sendError(res, error.code === 'ENOENT' ? 'not_found' : 'read_failed'); }
-        if (!stat.isFile()) return sendError(res, 'not_a_file');
-        const extension = path.extname(target.absolutePath).toLowerCase();
-        const previewKind = previewKindOf(extension);
-        if (previewKind !== 'pdf' && previewKind !== 'video' && previewKind !== 'audio'
-          && previewKind !== 'docx' && previewKind !== 'xlsx') {
-          return sendError(res, 'unsupported_file_type');
-        }
-        if (stat.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
+        let file;
         try {
-          const bytes = await fsApi.readFile(target.absolutePath);
-          res.setHeader('Content-Type',
-            MEDIA_MIME_BY_EXTENSION[extension] || OFFICE_MIME_BY_EXTENSION[extension]);
+          const stat = await fsApi.stat(target.absolutePath);
+          if (!stat.isFile()) return sendError(res, 'not_a_file');
+          const extension = path.extname(target.absolutePath).toLowerCase();
+          const mimeType = MEDIA_MIME_BY_EXTENSION[extension] || OFFICE_MIME_BY_EXTENSION[extension];
+          if (!mimeType) return sendError(res, 'unsupported_file_type');
+          if (stat.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
+          if (res.destroyed) return;
+          file = await fsApi.open(target.absolutePath, 'r');
+          // 以已打开的文件为准；读取期间追加的字节不纳入本次响应。
+          const opened = await file.stat();
+          if (res.destroyed) return;
+          if (!opened.isFile()) return sendError(res, 'not_a_file');
+          if (opened.size > MAX_MEDIA_BYTES) return sendError(res, 'file_too_large');
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Content-Length', opened.size);
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Content-Disposition', 'inline');
-          // 范围限定的嵌框例外：本端点就是给应用自身的 PDF 查看器 iframe 消费的，
-          // 全局 frame-ancestors 'none' 会把同源嵌框一并拒绝。仍只允许自身源
-          // （frame-ancestors 'self' / X-Frame-Options SAMEORIGIN），不放开外站。
+          // PDF 查看器只允许应用自身同源嵌框，不放开外站。
           res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
           res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-          res.end(bytes);
-        } catch {
-          sendError(res, 'read_failed');
+          if (opened.size === 0) return res.end();
+          await pipeline(file.createReadStream({ end: opened.size - 1 }), res);
+        } catch (error) {
+          if (!res.destroyed && !res.headersSent) {
+            sendError(res, error.code === 'ENOENT' ? 'not_found' : 'read_failed');
+          }
+        } finally {
+          await file?.close();
         }
       }, { allowAbsolute: true });
     },

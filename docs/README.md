@@ -16,18 +16,22 @@
 - [线程状态矩阵与测试体系](reference/thread-state-matrix.md) — 改 WorkThread 状态机、接续、归档、投递、重启收敛前必读；测试按矩阵格子对齐（活文档）
 - [前端设计系统](reference/design-system.md) — 修改样式 / 新增 UI 控件前必读：配方清单、节奏表、场景参照系（活文档）
 - [Runtime input lease 协议](protocols/runtime-input-lease-protocol.md)
+- [Runtime 线程事件上报与回执协商](protocols/thread-event-reporting.md) — `POST /protoclaw/thread_events` 的事件契约、`Prefer: return=minimal` 轻量回执与新旧版本混跑兼容
 - [输入区行为契约](protocols/input-area-behavioral-contract.md)
 - [工作空间内 Agent 声明与会话绑定](protocols/workspace-agents.md) — 多 Agent 命名与装配、固定会话绑定、欢迎页名称来源
-- [Claw 模型共享](protocols/model-relay.md) — 同端口连接远端 Claw、管理共享 Key 和调用原生模型接口
+- [Claw 模型共享](protocols/model-relay.md) — 同端口连接远端 Claw、管理共享 Key、调用原生模型接口与可选的按需图片托管
 - [CLI 调用 Schema](protocols/cli-calling-schema.md)
 - [Claw 服务生命周期契约](protocols/service-lifecycle.md)
 - [工具调用与结果的渲染约定](protocols/tool-rendering.md) — Feature 模板的推荐结构、宿主分工和官方样例
 - [Feature-Panel 通信基座接入指引](protocols/feature-communication.md) — feature-comms 通道：声明 / 发布 / 订阅 / onHostRequest（ADR-0018）
+- [对话图片附件：入库与寻址契约](protocols/image-attachments.md) — 图片先入受管目录再引用；工具产图的做法、各环境寻址与公网部署注意项
 - [Feature 元数据（v1，已被 ADR-0017 取代）](protocols/feature-metadata.md)
 
 ## 查设计决策
 
 - [ADR 索引](adr/README.md) — 架构决策记录：分组索引、领域定位与状态（编号递增；改动相关领域前先读对应篇，各篇正文为唯一权威）
+- [创意工坊工作空间](adr/0070-creative-workshop-workspace.md) · [引擎接入与协作](adr/0071-creative-workshop-engines.md) · [产出记录与封面](adr/0073-creative-workshop-output-record.md)（Accepted，已实施）— PhotoCraft 做图、Remotion 做片；[实施与验证计划](plans/2026-12-12-creative-workshop.md)；[链路说明](reference/creative-workshop-link-map.md)（活文档）— 能力托管、共享设置、Agent 的各条链路、PhotoCraft 的连接形态与界面对应关系
+- [Claw 系统诊断](adr/0069-claw-system-diagnostics.md)（Proposed）— 实时资源与启动回看、Feature 与面板归因、本机有界留证
 - [对话运行状态与停止语义](adr/0065-runtime-status-and-interrupt-semantics.md)（Accepted）— 状态条以执行端快照为准（已实施）；托管会话手动停止绑定整轮、统一裁决取消
 - [轮次继续权的撤销与生命周期契约](adr/0066-turn-authority-revocation-lifecycle.md)（Proposed）— 一轮一个继续权与接手 / 收口两个整轮级生命周期位置；撤销沿归属传播，工具终止声明与钩子预算为配套契约
 - [模型选择 Feature 化](adr/0034-feature-owned-model-selection.md)（Accepted，已实施）— 选择意图与运行模型分层；选择为链级当前状态（接续/分支继承源当前值、回滚不撤销）、恢复失败回退全局默认、远程降级不可操作、凭证刷新经 feature-comms 请求面收编（决策 6a），以及框架生命周期改造约束；[文件级实施方案](plans/2026-10-28-model-selection-feature-implementation.md)
@@ -46,6 +50,7 @@
 - [消息同步的版本正确性与断线恢复实验](investigations/2026-12-02-message-sync-contract.md) — 跨版本增量、并发交错、漏通知与上游发布恢复
 - [对话运行状态：性质、TLA+ 模型与代码反例](investigations/2026-12-02-runtime-status-contract.md) — 执行事实、停止归属、旧状态隔离与两段链路恢复
 - [手动停止：统一取消截点、消费确认与恢复](investigations/2026-12-02-stop-admission-contract.md) — 跨队列取消与快照恢复反例、TLA+ 模型及实施验收
+- [对话打开时的身份：竞态反例与回归验证](investigations/2026-12-11-conversation-entry-identity.md) — 线程列表后到时的草稿与引用归属、TLA+ 对照和浏览器复跑
 - [Coder ACP 排障](reference/coder-acp-troubleshooting.md)
 
 ## 工单与发布历史

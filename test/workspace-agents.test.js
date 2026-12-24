@@ -306,7 +306,7 @@ test('real session creation persists, restores, derives and projects the binding
     () => writeSummarizedHandoffPackage({ userDataRoot: root, agentId: metadata.id, sessionId: first.id, sourceRecord: first, summaryText: 'Continue the task.' }),
   ]) {
     const exported = await exportHandoff();
-    assert.equal(exported.handoff.sourceRecord.workspaceAgentId, 'reviewer');
+    assert.equal(exported.handoff.bookkeeping.sourceRecord.workspaceAgentId, 'reviewer');
     const resumed = await api.createCompactedResumeFromHandoff({ preferredAgentId: metadata.id, handoffPath: exported.handoffPath, startRuntime: false });
     assert.equal(resumed.session.workspaceAgentId, 'reviewer');
   }

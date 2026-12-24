@@ -26,6 +26,7 @@ import { tuneMirrorLLM } from '../shared/llm-tuning.js';
 import { getPrebuiltSessionFilePath } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
 import { SESSION_TRANSFORMATION_TIMEOUT_MS } from '../shared/constants.js';
+import { runAttempts } from './attempt-loop.js';
 
 const SUMMARY_MAX_TOKENS = 16000;
 
@@ -86,7 +87,7 @@ export function resolveSummaryLLM({
   const modelPresetRole = 'system';
   const resolvedModel = resolveAgentModelLLM(agentDir, modelPresetRole);
   if (!resolvedModel) {
-    throw new Error(`No model preset resolved for in-process summary (agentDir=${agentRelativeDir}, role=${modelPresetRole}) — configure model presets for this agent`);
+    throw new Error(`No model preset resolved for in-process summary (agentDir=${agentRelativeDir}, role=${modelPresetRole}) — configure model presets for this agent or the Claw default model`);
   }
   console.log(`[inprocess_summary] using model preset role=${modelPresetRole} model=${resolvedModel.modelName} agent=${agentId} session=${sessionId}`);
   tuneMirrorLLM(resolvedModel.llm, SUMMARY_MAX_TOKENS, {
@@ -138,55 +139,28 @@ export async function runInProcessSummary({
   });
 
   const prompt = buildSummaryPromptForSession({ trimAppended, additionalInstructions });
-  const attempts = Number.isFinite(maxAttempts) ? Math.max(1, Math.min(5, Number(maxAttempts))) : 3;
 
-  const controller = new AbortController();
-  const abortFromCaller = () => controller.abort(signal?.reason);
-  if (signal?.aborted) {
-    abortFromCaller();
-  } else if (signal) {
-    signal.addEventListener('abort', abortFromCaller, { once: true });
-  }
-
-  try {
-    let lastFailure = null;
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
-      if (controller.signal.aborted) {
-        throw controller.signal.reason || new DOMException('Aborted', 'AbortError');
-      }
-      // 每次 attempt 独立 deadline（对标 react-loop 每步 LLM 调用各自持有完整
-      // deadline）：超时只中止当前 attempt 的底层 LLM 调用，不剥夺后续
-      // attempt 的预算；caller 级 signal 仍然立即中止全部 attempt。
-      const attemptSignal = new AbortController();
-      const abortAttemptFromCaller = () => attemptSignal.abort(controller.signal.reason);
-      controller.signal.addEventListener('abort', abortAttemptFromCaller, { once: true });
-      const timer = Number.isFinite(timeoutMs) && timeoutMs > 0
-        ? setTimeout(() => {
-          attemptSignal.abort(new Error(`In-process summary attempt ${attempt}/${attempts} timed out after ${timeoutMs}ms`));
-        }, timeoutMs)
-        : null;
-      try {
-        const summaryText = await generateSummaryText({ llm, signal: attemptSignal.signal }, snapshot, prompt);
-        const scanned = scanFilesAndSkills(messages);
-        return {
-          summaryText,
-          attemptCount: attempt,
-          importantFiles: scanned.files,
-          importantSkills: scanned.skills,
-          fileRanges: scanned.fileRanges,
-        };
-      } catch (error) {
-        // caller 级中止直接传播；attempt 自身超时属于本次尝试失败，进入重试。
-        if (controller.signal.aborted) throw error;
-        lastFailure = error;
-        console.warn(`[inprocess_summary] attempt ${attempt}/${attempts} failed: ${error instanceof Error ? error.message : String(error)}`);
-      } finally {
-        if (timer) clearTimeout(timer);
-        controller.signal.removeEventListener('abort', abortAttemptFromCaller);
-      }
-    }
-    throw lastFailure instanceof Error ? lastFailure : new Error(String(lastFailure || 'Unknown in-process summary failure'));
-  } finally {
-    signal?.removeEventListener('abort', abortFromCaller);
-  }
+  // 每次 attempt 独立 deadline（见 attempt-loop.js）：超时只中止当前 attempt 的
+  // 底层 LLM 调用，不剥夺后续 attempt 的预算；caller 级 signal 立即中止全部。
+  let attemptCount = 0;
+  const outcome = await runAttempts({
+    attempts: maxAttempts,
+    timeoutMs,
+    signal,
+    label: 'In-process summary',
+    logTag: 'inprocess_summary',
+    fallbackMessage: 'Unknown in-process summary failure',
+    runAttempt: async (attemptSignal, attempt) => {
+      attemptCount = attempt;
+      const summaryText = await generateSummaryText({ llm, signal: attemptSignal }, snapshot, prompt);
+      return { summaryText, scanned: scanFilesAndSkills(messages) };
+    },
+  });
+  return {
+    summaryText: outcome.summaryText,
+    attemptCount,
+    importantFiles: outcome.scanned.files,
+    importantSkills: outcome.scanned.skills,
+    fileRanges: outcome.scanned.fileRanges,
+  };
 }

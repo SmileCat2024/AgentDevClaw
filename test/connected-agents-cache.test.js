@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const DATA_ROOT = mkdtempSync(join(tmpdir(), 'claw-connected-cache-'));
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
@@ -265,6 +266,21 @@ describe('按版本失效', () => {
     await writeIndex([sessionRecord('s1', { title: 'renamed' })]);
     const after = workspaceSessionsOf(await buildQuery(control).getConnectedAgents({}));
     assert.equal(after.sessions[0].title, 'renamed');
+  });
+
+  test('外部连接提交标题但不修改 revision 时，下一次分页也读到新标题', async () => {
+    await writeIndex([sessionRecord('s1')]);
+    const query = buildQuery(buildThreadControl());
+    assert.equal(workspaceSessionsOf(await query.getConnectedAgents({})).sessions[0].title, 's1');
+
+    const db = new DatabaseSync(join(SESSIONS_DIR, 'index.db'));
+    try {
+      db.prepare("UPDATE sessions SET record = json_set(record, '$.title', ?) WHERE id = ?")
+        .run('external title', 's1');
+    } finally {
+      db.close();
+    }
+    assert.equal(workspaceSessionsOf(await query.getConnectedAgents({})).sessions[0].title, 'external title');
   });
 
   test('新增运行时（Viewer 列表变化）下一次调用立即反映', async () => {

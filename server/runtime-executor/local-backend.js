@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import { cleanSessionText } from '../shared/string-helpers.js';
+import { requestHighPerformance } from './windows-power-qos.js';
 
 const OUTPUT_TAIL_CHARS = 8000;
 
@@ -36,6 +37,9 @@ export function startLocalRuntime({ argv, env, cwd, ipc = false }) {
     env,
     windowsHide: true,
   });
+
+  // Windows 上交互式 runtime 不应被系统按电源策略降速（EcoQoS）；spawn 后立即请求高性能。
+  if (child.pid) requestHighPerformance(child.pid);
 
   child.getOutputTail = () => child.__runtimeOutputTail || '';
 

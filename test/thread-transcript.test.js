@@ -7,16 +7,21 @@ import { projectThreadTranscript, segmentGeneration, setupThreadTranscriptRoute 
 
 function accountedHandoff() {
   return {
-    seedKind: 'trim+seed',
-    seedMessages: [
-      { role: 'user', turn: 1, content: 'start' },
-      { role: 'assistant', turn: 1, content: 'answer' },
-      { role: 'system', turn: 1, content: 'trim notice text' },
-    ],
-    seedBoundary: {
-      seedMessageCount: 3,
-      appendedInjection: [{ kind: 'trim-notice', messageIndex: 2 }],
+    schemaVersion: 2,
+    content: {
+      seedMessages: [
+        { role: 'user', turn: 1, content: 'start' },
+        { role: 'assistant', turn: 1, content: 'answer' },
+        { role: 'system', turn: 1, content: 'trim notice text' },
+      ],
+      seedBoundary: {
+        seedMessageCount: 3,
+        appendedInjection: [{ kind: 'trim-notice', messageIndex: 2 }],
+      },
     },
+    states: [],
+    identity: {},
+    bookkeeping: { seedKind: 'trim+seed' },
   };
 }
 
@@ -99,8 +104,11 @@ test('summary-message handoff presents the whole seed as one summary injection w
   const record = {
     sessionId: 's2',
     handoff: {
-      seedKind: 'summary-message',
-      seedMessages: [{ role: 'system', turn: 0, content: 'generated summary' }],
+      schemaVersion: 2,
+      content: { seedMessages: [{ role: 'system', turn: 0, content: 'generated summary' }] },
+      states: [],
+      identity: {},
+      bookkeeping: { seedKind: 'summary-message' },
     },
     messages: [
       { role: 'system', turn: 0, content: 'generated summary' },
@@ -158,8 +166,11 @@ test('route resolves the successor handoff account via session index metadata an
       readHandoff: async (agentId, handoffId) => {
         readHandoffCalls.push({ agentId, handoffId });
         return {
-          seedKind: 'summary-message',
-          seedMessages: [{ role: 'system', turn: 0, content: 'generated summary' }],
+          schemaVersion: 2,
+          content: { seedMessages: [{ role: 'system', turn: 0, content: 'generated summary' }] },
+          states: [],
+          identity: {},
+          bookkeeping: { seedKind: 'summary-message' },
         };
       },
     });

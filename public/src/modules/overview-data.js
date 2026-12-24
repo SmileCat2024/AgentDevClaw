@@ -14,8 +14,8 @@
  * 及其签名，直接 import 读写）；日志与 feature 选择仍在 classic 首屏边界
  * （app-core 顶层 let），经 p2-bootstrap-debug-panel 适配模块成对读写，不持副本。
  * 仍 classic 的 window 可达函数（normalizeSessionModelState）晚绑定调用。
- * 仍有 classic 消费方的入口经 KernelState 桥键（overview-data 域）提供，
- * 文件尾部统一注册。
+ * 仍经 window 取用的空快照与两个 writer 经 KernelState 桥键（overview-data 域）
+ * 提供，文件尾部注册；其余规范化函数与签名函数都由消费方具名 import。
  */
 
 import {
@@ -73,6 +73,8 @@ export function getEmptyOverviewSnapshot() {
       totalRequests: 0,
       totalCacheHitRequests: 0,
       lastRequestUsage: null,
+      timing: null,
+      lastRequestTiming: null,
     },
     runtime: {
       stage: 'idle',
@@ -116,6 +118,38 @@ function normalizeRuntimeSnapshot(snapshot) {
   };
 }
 
+// 计时聚合（请求数 / 请求时长 / 首字累计 / 输出 token 累计）：全量数值白名单，非法值归零
+function normalizeUsageTiming(timing) {
+  if (!timing || typeof timing !== 'object') return null;
+  const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+  return {
+    requests: num(timing.requests),
+    requestMs: num(timing.requestMs),
+    ttftMs: num(timing.ttftMs),
+    ttftRequests: num(timing.ttftRequests),
+    outputTokens: num(timing.outputTokens),
+  };
+}
+
+// 单次请求计时（原始时刻 + 首片段类型 + 重试次数）：缺时刻锚即无效
+function normalizeRequestTiming(timing) {
+  if (!timing || typeof timing !== 'object') return null;
+  if (typeof timing.requestStartedAt !== 'number' || !Number.isFinite(timing.requestStartedAt)) return null;
+  if (typeof timing.completedAt !== 'number' || !Number.isFinite(timing.completedAt)) return null;
+  return {
+    requestStartedAt: timing.requestStartedAt,
+    ...(typeof timing.firstTokenAt === 'number' && Number.isFinite(timing.firstTokenAt) ? { firstTokenAt: timing.firstTokenAt } : {}),
+    ...(typeof timing.firstTokenKind === 'string' ? { firstTokenKind: timing.firstTokenKind } : {}),
+    completedAt: timing.completedAt,
+    ...(typeof timing.streamSegments === 'number' && Number.isFinite(timing.streamSegments) ? { streamSegments: timing.streamSegments } : {}),
+    ...(typeof timing.firstSegmentEndAt === 'number' && Number.isFinite(timing.firstSegmentEndAt) ? { firstSegmentEndAt: timing.firstSegmentEndAt } : {}),
+    ...(typeof timing.firstSegmentChars === 'number' && Number.isFinite(timing.firstSegmentChars) ? { firstSegmentChars: timing.firstSegmentChars } : {}),
+    ...(typeof timing.streamChars === 'number' && Number.isFinite(timing.streamChars) ? { streamChars: timing.streamChars } : {}),
+    ...(typeof timing.adapterRetries === 'number' && Number.isFinite(timing.adapterRetries) ? { adapterRetries: timing.adapterRetries } : {}),
+    ...(typeof timing.emptyRetries === 'number' && Number.isFinite(timing.emptyRetries) ? { emptyRetries: timing.emptyRetries } : {}),
+  };
+}
+
 export function normalizeOverviewSnapshot(snapshot) {
   const empty = getEmptyOverviewSnapshot();
   if (!snapshot || typeof snapshot !== 'object') {
@@ -147,6 +181,8 @@ export function normalizeOverviewSnapshot(snapshot) {
       totalRequests: typeof snapshot.usageStats?.totalRequests === 'number' ? snapshot.usageStats.totalRequests : 0,
       totalCacheHitRequests: typeof snapshot.usageStats?.totalCacheHitRequests === 'number' ? snapshot.usageStats.totalCacheHitRequests : 0,
       lastRequestUsage: snapshot.usageStats?.lastRequestUsage || null,
+      timing: normalizeUsageTiming(snapshot.usageStats?.timing),
+      lastRequestTiming: normalizeRequestTiming(snapshot.usageStats?.lastRequestTiming),
     },
     runtime: normalizeRuntimeSnapshot(snapshot.runtime),
     // 桥接期：定义于 session-view-state（会话视图域收敛时移除）
@@ -216,34 +252,21 @@ export function setCurrentOverviewSnapshot(snapshot) {
 // 不迁到这里，也不上桥（不保留双实现）。
 
 // ── 兼容桥（KernelState，overview-data 域）─────────────────────────────────────
-// 仍有 classic 消费方的入口逐键上桥：
-//   getHookInspectorSignature  ← app-main.js（metadata commit host.hookSignature）
+// 仍经 window 取用的入口逐键上桥：
 //   getEmptyOverviewSnapshot   ← session-view-state.js（applySessionViewPatch 身份变化）
-//                                / app-main.js / app-ui.js（debug-overview 已 import 本模块）
-//   normalizeOverviewSnapshot  ← app-main.js（overview 提交）
-//   getOverviewSignature       ← app-main.js（overview 签名）
-//   normalizeHookInspector     ← app-main.js（inspector 提交）
+//                                / app-main.js / app-ui.js
 //   setCurrentHookInspector    ← session-view-state.js（applySessionViewPatch）
 //   setCurrentOverviewSnapshot ← session-view-state.js（applySessionViewPatch）
-//   shortenSourcePath          ← debug-features-hooks.js（feature 卡片/详情/条目来源，3 处裸调用；
-//                                该文件仍是 classic，不能按“已 import”判断为零消费）
-// FULL_HOOK_LIFECYCLE_ORDER / normalizeRuntimeSnapshot 只在本文件内使用，不上桥。
+// 其余入口（shortenSourcePath / getHookInspectorSignature /
+// normalizeOverviewSnapshot / getOverviewSignature / normalizeHookInspector）都由
+// 消费方具名 import；FULL_HOOK_LIFECYCLE_ORDER / normalizeRuntimeSnapshot 只在本
+// 文件内使用。
 const compatibility = {
-  shortenSourcePath,
-  getHookInspectorSignature,
   getEmptyOverviewSnapshot,
-  normalizeOverviewSnapshot,
-  getOverviewSignature,
-  normalizeHookInspector,
   setCurrentHookInspector,
   setCurrentOverviewSnapshot,
 };
-window.KernelState.defineKey('overview-data', 'shortenSourcePath', shortenSourcePath);
-window.KernelState.defineKey('overview-data', 'getHookInspectorSignature', getHookInspectorSignature);
 window.KernelState.defineKey('overview-data', 'getEmptyOverviewSnapshot', getEmptyOverviewSnapshot);
-window.KernelState.defineKey('overview-data', 'normalizeOverviewSnapshot', normalizeOverviewSnapshot);
-window.KernelState.defineKey('overview-data', 'getOverviewSignature', getOverviewSignature);
-window.KernelState.defineKey('overview-data', 'normalizeHookInspector', normalizeHookInspector);
 window.KernelState.defineKey('overview-data', 'setCurrentHookInspector', setCurrentHookInspector);
 window.KernelState.defineKey('overview-data', 'setCurrentOverviewSnapshot', setCurrentOverviewSnapshot);
 window.KernelState.claim('overview-data', {

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { readHandoffBookkeeping } from '../shared/handoff-payload.js';
 
 function clean(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -36,8 +37,8 @@ const SEED_LOCATE_WINDOW = 32;
 /**
  * 按接续账目切分一代消息（账目驱动，零内容比对去重）。
  *
- * 权威数据链：会话索引 metadata.handoffId → handoff 包 seedMessages /
- * seedBoundary。种子区段在快照中不固定从 0 开始（前面有 runtime 前置注入），
+ * 权威数据链：会话索引 metadata.handoffId → 接续包 content.seedMessages /
+ * content.seedBoundary。种子区段在快照中不固定从 0 开始（前面有 runtime 前置注入），
  * 用 seedMessages 首尾两条在头部小窗口内锚定起点，其余区间全部由账目
  * （seedMessageCount / appendedInjection）确定；锚定失败按 boundary=unknown
  * 如实报告，不做内容级判重。
@@ -49,7 +50,9 @@ export function segmentGeneration(record) {
 
   if (!handoff) return { ...base, notes: ['handoff-missing'] };
 
-  const seed = Array.isArray(handoff.seedMessages) ? handoff.seedMessages : [];
+  const handoffContent = handoff.content && typeof handoff.content === 'object' ? handoff.content : {};
+  const handoffBookkeeping = readHandoffBookkeeping(handoff);
+  const seed = Array.isArray(handoffContent.seedMessages) ? handoffContent.seedMessages : [];
   if (!seed.length) return { ...base, notes: ['seed-empty'] };
 
   let offset = -1;
@@ -65,12 +68,12 @@ export function segmentGeneration(record) {
   const seedEnd = offset + seed.length;
   const injections = [];
   const notes = [];
-  if (clean(handoff.seedKind) === 'summary-message') {
+  if (clean(handoffBookkeeping.seedKind) === 'summary-message') {
     // 纯 summary 接续：种子即摘要（无重放前缀），整段按注入呈现。
     for (let i = offset; i < seedEnd; i++) injections.push({ messageIndex: i, injectionKind: 'summary' });
   } else {
-    const declared = Array.isArray(handoff.seedBoundary?.appendedInjection)
-      ? handoff.seedBoundary.appendedInjection
+    const declared = Array.isArray(handoffContent.seedBoundary?.appendedInjection)
+      ? handoffContent.seedBoundary.appendedInjection
       : null;
     if (!declared) {
       notes.push('injection-undeclared');

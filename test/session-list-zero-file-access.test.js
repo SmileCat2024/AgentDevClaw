@@ -103,10 +103,15 @@ function seedAgent(agentId) {
   const handoffsDir = join(DATA_ROOT, 'context-handoffs', agentId);
   mkdirSync(handoffsDir, { recursive: true });
   writeFileSync(join(handoffsDir, 'handoff-s-ready.json'), JSON.stringify({
-    sourceSessionId: 's-ready',
-    createdAt: '2026-03-01T00:00:00.000Z',
-    compactOutput: { sessionTitle: '' },
-    stats: { synthetic: false },
+    schemaVersion: 2,
+    content: { seedMessages: [] },
+    states: [],
+    identity: { sourceSessionId: 's-ready' },
+    bookkeeping: {
+      createdAt: '2026-03-01T00:00:00.000Z',
+      sessionTitle: '',
+      stats: { synthetic: false },
+    },
   }), 'utf8');
 }
 

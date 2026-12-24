@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentDevClaw — 以 Agent 为中心的可扩展工作台</title>
+  <meta name="description" content="AgentDevClaw 是一个 AI Agent 桌面工作台：内置能动手写代码的编程搭档，可以接入微信、QQ、企业微信、飞书，也能自己动手搭一个 Agent。它做的每一步你都看得见。提供 Windows 安装包。">
+  <meta name="theme-color" content="#050505">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="AgentDevClaw — 以 Agent 为中心的可扩展工作台">
+  <meta property="og:description" content="一个桌面应用，里面住着几个各有所长的 AI Agent：陪你写代码、帮你接消息，也能自己动手搭一个。它做的每一步，你都看得见。">
+  <meta property="og:image" content="https://smilecat2024.github.io/AgentDevClaw/assets/og-cover.png">
+  <meta property="og:url" content="https://smilecat2024.github.io/AgentDevClaw/">
+  <meta property="og:locale" content="zh_CN">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="favicon.png">
+  <link rel="apple-touch-icon" href="assets/logo-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img src="assets/logo.svg" alt="" width="28" height="28">
+        <span>AgentDevClaw</span>
+      </a>
+      <nav class="site-nav" aria-label="站点导航">
+        <a href="#how">功能</a>
+        <a href="#workspaces">工作空间</a>
+        <a href="#download">下载</a>
+        <a class="btn btn-sm btn-github" href="https://github.com/SmileCat2024/AgentDevClaw" rel="noopener" aria-label="在 GitHub 上查看源码">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
+          GitHub
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <img class="hero-logo" src="assets/logo.svg" alt="AgentDevClaw" width="96" height="96">
+        <h1>以 Agent 为中心的<br>可扩展工作台</h1>
+        <p class="lead">
+          一个桌面应用，里面住着几个各有所长的 AI Agent：陪你写代码、帮你接消息，也能自己动手搭一个。它做的每一步，你都看得见。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary js-release-download" href="https://github.com/SmileCat2024/AgentDevClaw/releases/latest" rel="noopener">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3v11m0 0 5-5m-5 5-5-5M4 20h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            下载 Windows 安装包
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/SmileCat2024/AgentDevClaw" rel="noopener">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>
+            查看源码
+          </a>
+        </div>
+        <p id="release-meta" class="release-meta" hidden></p>
+        <figure class="hero-shot">
+          <img src="assets/screens/home.jpg" width="1600" height="929"
+               alt="AgentDevClaw 首页桌面：左侧是工作空间列表，主区域摆放着今日模型用量、时钟、最近对话、备忘提醒和应用入口等小组件">
+        </figure>
+      </div>
+    </section>
+
+    <section id="how" class="section">
+      <div class="container">
+        <h2>Agent 的能力，是一块块拼出来的</h2>
+        <p class="section-lead">
+          查资料、跑命令、读写代码、连接聊天软件——每一项能力都是一个独立组件（Feature）。给 Agent 装上哪些，它就会哪些；想换能力，换积木就行。
+        </p>
+        <ol class="steps">
+          <li>
+            <h3>能力组件</h3>
+            <p>命令行、联网搜索、代码补全、浏览器操作、MCP 工具、技能、存档回滚、长对话压缩……想要什么装什么。</p>
+          </li>
+          <li>
+            <h3>Agent</h3>
+            <p>把选好的能力装进一个 Agent，再告诉它你是谁、该怎么做，它就有了自己的本事。</p>
+          </li>
+          <li>
+            <h3>工作空间</h3>
+            <p>一个工作空间里住一个或几个 Agent，各有各的对话记录，互不影响。</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="workspaces" class="section">
+      <div class="container">
+        <h2>三个工作空间，各管一类事</h2>
+        <p class="section-lead">各管一摊，打开哪个就办哪件事。</p>
+        <ul class="ws-list">
+          <li>
+            <h3>编程小助手</h3>
+            <p>一个像 Claude Code 那样能动手的编程搭档：读项目、改代码、跑命令、查资料，都在对话里完成。走歪了从任意一步重开，聊长了压缩，随时存档回滚。</p>
+          </li>
+          <li>
+            <h3>Agent Studio</h3>
+            <p>想自己搭一个？在对话里把能力做出来、装起来，当场试跑，满意就收进你的能力库，下次直接用。</p>
+          </li>
+          <li>
+            <h3>IM 渠道</h3>
+            <p>把 Agent 接进微信、QQ、企业微信、飞书。接好账号，不用打开应用，直接在聊天软件里跟它说话。</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="interact" class="section">
+      <div class="container">
+        <h2>三种用法</h2>
+        <div class="ways">
+          <div class="way">
+            <h3>在应用里</h3>
+            <p>打开应用直接聊。它读的文件、跑的命令、改的代码，边做边给你看。</p>
+          </div>
+          <div class="way">
+            <h3>在聊天软件里</h3>
+            <p>微信、QQ、企业微信、飞书，还有 Rokid 眼镜。随手一条消息，它就开工。</p>
+          </div>
+          <div class="way">
+            <h3>在命令行</h3>
+            <p>写脚本、做自动化时，一行命令跑一个 Agent，结果直接拿到。</p>
+            <pre><code>claw run &lt;name&gt; --goal "..."</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sessions" class="section section-split">
+      <div class="container split">
+        <div class="split-head">
+          <h2>对话可以倒带</h2>
+        </div>
+        <ul class="facts">
+          <li>
+            <h3>随时重来</h3>
+            <p>聊歪了，从任意一句重开一条分支；聊长了，压成摘要接着来；重要节点存个档，随时回滚。</p>
+          </li>
+          <li>
+            <h3>全程可见</h3>
+            <p>它调了什么、读了什么、改了什么，当时就能展开看，不用翻日志。</p>
+          </li>
+          <li>
+            <h3>互不影响</h3>
+            <p>几个 Agent 同时跑也不打架：各有各的能力和模型，中途换模型不影响别人。</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="download" class="section">
+      <div class="container">
+        <h2>下载与运行</h2>
+        <div class="download-grid">
+          <div class="download-card">
+            <h3>Windows 桌面安装包</h3>
+            <p>下载后双击安装即可，不用另外装别的。安装时会请求管理员权限。</p>
+            <a class="btn btn-primary js-release-download" href="https://github.com/SmileCat2024/AgentDevClaw/releases/latest" rel="noopener">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3v11m0 0 5-5m-5 5-5-5M4 20h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              下载 Windows 安装包
+            </a>
+            <p id="release-meta-detail" class="release-meta" hidden></p>
+            <p class="note"><a href="https://github.com/SmileCat2024/AgentDevClaw/releases" rel="noopener">查看全部版本</a></p>
+          </div>
+          <div class="download-source">
+            <h3>从源码运行</h3>
+            <p>其他系统暂无安装包，可以从源码运行；想改代码也走这条路。需要 Node.js 20.19 或更高版本。</p>
+            <p>克隆仓库并安装依赖：</p>
+            <pre><code>git clone https://github.com/SmileCat2024/AgentDevClaw.git
+cd AgentDevClaw
+npm install
+npm start</code></pre>
+            <p class="note">启动后打开 <code>http://127.0.0.1:14200</code>。和桌面版共用同一份数据，不要同时开。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <p class="footer-brand">AgentDevClaw</p>
+        <p class="muted">以 Agent 为中心的可扩展工作台 · 实验性项目，持续迭代中</p>
+      </div>
+      <nav class="footer-nav" aria-label="页脚导航">
+        <a href="https://github.com/SmileCat2024/AgentDevClaw" rel="noopener">GitHub 仓库</a>
+        <a href="https://github.com/SmileCat2024/AgentDevClaw/releases" rel="noopener">版本发布</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

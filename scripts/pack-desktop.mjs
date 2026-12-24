@@ -7,11 +7,11 @@
 //     仓库构建后各包 npm pack 出 tgz，staging 以 file:vendor/*.tgz 实体安装
 //     （npm 对 tgz 无 junction 语义，与 registry 实体等价）。
 //
-//   组装步骤：框架构建 → 工作区现状导出（排除 test/、desktop/ 等运行时
-//   不需要的仓库目录）→ 18 包 tgz + 声明改写（根 dependencies 与
+//   组装步骤：框架构建 → 工作区现状导出（排除 test/、desktop/、docs/、specs/、
+//   desktop-installer/ 等运行时不需要的仓库目录）→ 18 包 tgz + 声明改写（根 dependencies 与
 //   features/* 子包的 core devDep）→ 干净 install → 构建 local-features /
-//   features → 无损瘦身（剥离构建期依赖与 node_modules 装饰文件）→ 拷贝
-//   node.exe → 合并发布树的服务端入口 → 隔离端口冒烟（health ready → POST shutdown → 进程退出）。
+//   features → 无损瘦身（剥离构建期依赖、node_modules 装饰文件与运行期不用的包内容）
+//   → 拷贝 node.exe → 合并发布树的服务端入口 → 隔离端口冒烟（health ready → POST shutdown → 进程退出）。
 //
 // staging 必须位于本仓库内部深层目录：features 构建的 linkLocalCore 与
 // check-agentdev-local 都按 <root>/../AgentDev 探测相邻框架仓库，staging
@@ -28,8 +28,10 @@ import { fileURLToPath } from 'url';
 import { FEATURE_DIRS } from './prebuilt-feature-dirs.mjs';
 import { killProcessTree } from '../server/shared/process-tree.js';
 import { writePackagedFirstPaintIndex } from '../server/shared/modulepreload.js';
+import { FRONTEND_VENDOR_MOUNTS, writePackagedFrontendBundle } from '../server/shared/frontend-bundle.js';
 import { bundleDesktopServer } from './bundle-desktop-server.mjs';
-import { PACKAGE_DIR_OVERRIDES, tgzFileName, gunzipFileToBuffer, untarBufferToDir, sha256File } from './pack-tgz-lib.mjs';
+import { slimNodeModulesForDesktop } from './desktop-staging-slim.mjs';
+import { PACKAGE_DIR_OVERRIDES, tgzFileName, gunzipFileToBuffer, untarBufferToDir } from './pack-tgz-lib.mjs';
 
 const root = resolve(fileURLToPath(import.meta.url), '..', '..');
 const frameworkRoot = resolve(process.env.AGENTDEV_LOCAL_PATH || join(root, '..', 'AgentDev'));
@@ -82,8 +84,12 @@ function runShell(command, cwd, label) {
 // lock / dist 等 ignore 内容天然不进包（staging 自身在 dist/ 下，无自拷风险）。
 // staging 不需要的仓库目录前缀：test/ 是 node:test 开发测试；desktop/ 是
 // Tauri 壳源码（bundler 在源码树读取 tauri.conf.json 与 staging，包内副本
-// 是纯死重）。git ls-files 输出以 / 分隔，前缀带斜杠不会误伤 testxxx/ 类目录。
-const STAGING_EXCLUDE_PREFIXES = ['test/', 'desktop/'];
+// 是纯死重）；docs/ 与 specs/ 是文档与测试规格（运行时不读取，不参与静态
+// 服务——指南走独立的 guide/）；desktop-installer/ 只服务于安装器构建（构
+// 建脚本读取仓库根，不读 staging 副本）；site/ 是 GitHub Pages 宣传页源码与
+// 图片，.github/ 只放它的部署工作流——两者都只服务于仓库站点，运行时不读。
+// git ls-files 输出以 / 分隔，前缀带斜杠不会误伤 testxxx/ 类目录。
+const STAGING_EXCLUDE_PREFIXES = ['test/', 'desktop/', 'docs/', 'specs/', 'desktop-installer/', 'site/', '.github/'];
 
 function exportWorkingTree(destDir) {
   const res = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
@@ -165,16 +171,6 @@ async function main() {
       log(`${name}@${version} -> vendor/${expected}`);
     }
   });
-  // vendor digest 清单：provisioner 的 dependency hash 以此为框架来源输入，
-  // 同版本 tgz 重打包（字节变化）时环境缓存正确失效
-  const manifest = {};
-  for (const [name, info] of versions) {
-    const digest = sha256File(join(vendorDir, info.tgz));
-    manifest[name] = { version: info.version, tgz: `vendor/${info.tgz}`, sha256: digest };
-  }
-  writeFileSync(join(vendorDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  log(`vendor/manifest.json 已生成（${versions.size} 包 digest 清单）`);
-
   // 5. 根声明改写为 vendor tgz + 移除开发 lock
   for (const name of agentdevDeps) {
     stagingPkg.dependencies[name] = `file:vendor/${versions.get(name).tgz}`;
@@ -207,6 +203,16 @@ async function main() {
   timeSync('local-features 构建', () => runShell('npm run build:local-features', stagingDir, 'local-features 构建'));
   timeSync('features 构建', () => runShell('npm run build:features', stagingDir, 'features 构建'));
 
+  // 8b. 首屏资源打包：发布树运行期没有 esbuild（devDependency 在 prune 后被清出），
+  //     在此用仓库根的 esbuild 对 staging/public 预构建落盘（public/__claw_bundle/
+  //     产物 + manifest.json + index.bundle.html），服务运行期只读这些文件。
+  const frontendEsbuild = await import('esbuild');
+  const bundleReport = await timeAsync('首屏资源打包', () => writePackagedFrontendBundle(stagingDir, {
+    vendorMounts: FRONTEND_VENDOR_MOUNTS,
+    esbuild: frontendEsbuild,
+  }));
+  log(`首屏资源打包: ${bundleReport.fileCount} 个产物，HTML ${bundleReport.htmlBytes} 字节`);
+
   // 9. 无损瘦身：剥离纯构建期依赖与运行时装饰文件（dist 已产出，发布树只读
   //    永不重建）。冒烟在 pruned 树上执行，剥离破坏运行时会被当场抓获。
   for (const name of FEATURE_DIRS) {
@@ -227,10 +233,24 @@ async function main() {
   timeSync('npm prune 运行时依赖', () => runShell('npm prune --omit=dev --no-audit --no-fund', stagingDir, 'prune 构建期依赖'));
   assertVendorEntities(stagingDir, agentdevDeps, versions);
   timeSync('node_modules 装饰文件剥离', () => stripNodeModulesDecorations(stagingDir));
+  timeSync('node_modules 运行期裁剪', () => {
+    const report = slimNodeModulesForDesktop(stagingDir);
+    let removedFiles = 0;
+    let removedBytes = 0;
+    for (const item of report) {
+      removedFiles += item.removedFiles;
+      removedBytes += item.removedBytes;
+      if (item.action === 'missing') { log(`裁剪 ${item.packageName}: 未安装，跳过`); continue; }
+      const verb = item.action === 'removed' ? '移除整包' : '裁剪运行文件';
+      log(`裁剪 ${item.packageName}: ${verb}，删除 ${item.removedFiles} 个文件，约 ${(item.removedBytes / 1048576).toFixed(1)}MB`);
+    }
+    log(`运行期裁剪合计: 删除 ${removedFiles} 个文件，约 ${(removedBytes / 1048576).toFixed(1)}MB`);
+  });
 
   // 10. 运行时 pinned 分发（node + npm，下载缓存在 dist/pack-cache，首次联网后离线可重跑）。
   //     npm 落 runtime/npm/（registry tgz 原生结构，bin/npm-cli.js 为入口），
-  //     provisioner 以 process.execPath + npm-cli.js 调用，用户机器无需系统 npm。
+  //     仅供创作工坊安装 Remotion 引擎（server/creative-workshop/remotion.js）。
+  //     Feature 运行时环境不调用 npm：只做本地解包 + 宿主包链接（见 server/feature-runtime/provisioner.js）。
   const runtimeDir = join(stagingDir, 'runtime');
   mkdirSync(runtimeDir, { recursive: true });
   const nodeBin = await provisionPinnedNode(runtimeDir);
@@ -339,7 +359,7 @@ async function provisionPinnedNpm(runtimeDir) {
   if (!existsSync(join(npmDir, 'bin', 'npm-cli.js'))) {
     throw new Error('npm tgz 结构异常：解包后缺少 bin/npm-cli.js（tgz 内应为 package/ 前缀）');
   }
-  log(`npm runtime: ${PINNED_NPM_VERSION} (pinned) -> runtime/npm/（${files} 个文件）`);
+  log(`npm runtime: ${PINNED_NPM_VERSION} (pinned) -> runtime/npm/（${files} 个文件，仅创作工坊 Remotion 安装使用）`);
 }
 
 async function findFreePort() {
@@ -390,12 +410,38 @@ async function smoke(staging, nodeBin) {
     log('health ready');
 
     if (process.env.CLAW_MODULEPRELOAD !== '0') {
+      const bundleEnabled = process.env.CLAW_FRONTEND_BUNDLE !== '0';
+      const htmlFile = bundleEnabled ? 'index.bundle.html' : 'index.preload.html';
       const doc = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(15_000) });
-      const expected = readFileSync(join(staging, 'index.preload.html'), 'utf8');
-      if (!doc.ok || !expected.includes('rel="modulepreload"') || await doc.text() !== expected) {
-        throw new Error('首屏冒烟失败：工作台没有返回打包生成的预加载 HTML');
+      const expected = readFileSync(join(staging, htmlFile), 'utf8');
+      const text = await doc.text();
+      if (!doc.ok || text !== expected) {
+        throw new Error(`首屏冒烟失败：工作台没有返回预生成的 ${htmlFile}`);
       }
-      log('首屏预加载 HTML 冒烟通过');
+      if (bundleEnabled) {
+        if (!text.includes('./src/__bundle_main.js')) {
+          throw new Error('首屏冒烟失败：打包 HTML 缺少主 bundle 入口');
+        }
+        const assetRoot = join(staging, 'public', '__claw_bundle');
+        const manifest = JSON.parse(readFileSync(join(assetRoot, 'manifest.json'), 'utf8'));
+        const urls = Object.keys(manifest.assets || {});
+        if (!urls.length) throw new Error('首屏冒烟失败：打包产物清单为空');
+        for (const urlPath of urls) {
+          const res = await fetch(`http://127.0.0.1:${port}${urlPath}`, { signal: AbortSignal.timeout(15_000) });
+          if (!res.ok) throw new Error(`首屏冒烟失败：打包产物不可达 ${urlPath}（HTTP ${res.status}）`);
+          const served = Buffer.from(await res.arrayBuffer());
+          const expectedBody = readFileSync(join(assetRoot, ...manifest.assets[urlPath].split('/')));
+          if (!served.equals(expectedBody)) {
+            throw new Error(`首屏冒烟失败：${urlPath} 返回的不是打包产物（覆盖路由未生效或被源码接管）`);
+          }
+        }
+        log(`首屏打包 HTML 与 ${urls.length} 个打包产物冒烟通过`);
+      } else {
+        if (!expected.includes('rel="modulepreload"')) {
+          throw new Error('首屏冒烟失败：预加载 HTML 缺少 modulepreload');
+        }
+        log('首屏预加载 HTML 冒烟通过');
+      }
     }
 
     await fetch(`http://127.0.0.1:${port}/protoclaw/shutdown`, {

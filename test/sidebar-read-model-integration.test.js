@@ -150,11 +150,15 @@ describe('会话列表：一次性回填 + 索引读模型', () => {
         }],
       }), 'utf8');
       await fs.writeFile(path.join(handoffsDir, 'handoff-old.json'), JSON.stringify({
-        sourceSessionId: 'legacy-session',
-        createdAt: '2026-01-03T00:00:00.000Z',
-        sourceSummary: 'summary',
-        compactOutput: { sessionTitle: 'Legacy summary' },
-        stats: { synthetic: false },
+        schemaVersion: 2,
+        content: { seedMessages: [], sourceSummary: 'summary' },
+        states: [],
+        identity: { sourceSessionId: 'legacy-session' },
+        bookkeeping: {
+          createdAt: '2026-01-03T00:00:00.000Z',
+          sessionTitle: 'Legacy summary',
+          stats: { synthetic: false },
+        },
       }), 'utf8');
 
       const result = await runIsolatedReadModelSmoke(homeDir);

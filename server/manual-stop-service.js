@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { importLegacyViewerInputs } from './manual-stop-legacy-inputs.js';
 import { openManualStopLedger } from './manual-stop-ledger.js';
 import { createManualStopInputAuthority } from './manual-stop-input-authority.js';
+import { publishQueuedInputsChanged } from './routes/sse-events.js';
 
 // The runtime address is a transport locator. Scope is the durable conversation
 // identity; the epoch orders assignments of that scope to execution instances.
@@ -151,7 +152,12 @@ export function createManualStopService(directory) {
     submit(viewerId, operationId, target, mode) {
       const scope = operationScope(viewerId, target);
       if (!scope) return null;
-      return ledger.submitStop(scope, operationId, target, mode);
+      const receipt = ledger.submitStop(scope, operationId, target, mode);
+      if (Array.isArray(receipt?.cancelledInputIds) && receipt.cancelledInputIds.length > 0) {
+        // 取消已经在账本提交；补发一次快照让前端按同一权威视图清除排队气泡。
+        publishQueuedInputsChanged(viewerId);
+      }
+      return receipt;
     },
     cancelPrompt(threadId, commandId, operationId) {
       return ledger.cancelPrompt(`thread:${threadId}`, commandId, operationId);
@@ -160,7 +166,14 @@ export function createManualStopService(directory) {
       const scope = operationScope(viewerId, target);
       if (!scope) return null;
       const receipt = ledger.readStop(scope, operationId);
-      return receipt?.target.epoch === target.epoch && receipt.target.turnId === target.turnId ? receipt : null;
+      if (receipt?.target.epoch !== target.epoch || receipt.target.turnId !== target.turnId) return null;
+      // 回执查询也是恢复路径（提交与通知之间可能崩溃/断线）：把已提交的
+      // 取消范围对应的最新队列快照补发一次，页面重连后不会滞留旧气泡。
+      if (receipt.admission === 'accepted'
+          && Array.isArray(receipt.cancelledInputIds) && receipt.cancelledInputIds.length > 0) {
+        publishQueuedInputsChanged(viewerId);
+      }
+      return receipt;
     },
     execution(request) {
       const { viewerId, runtimeInstanceId, scope, epoch, action, turnId, segment, outcome, operationId, decision } = request ?? {};

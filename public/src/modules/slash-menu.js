@@ -503,6 +503,35 @@ export const ClawSlash = {
       capabilityActivations: prompts.map(cmd => cmd.ref || cmd.name),
     };
   },
+  // ── 回退还原：把记录里的技能激活事实还原成 pill ──────────────────
+  // 事实来源是对话记录里框架写的 skill-activation tag（技能名），不是正文。
+  // 技能名 → 当前清单里的 prompt 型命令按短名匹配；清单是动态的（feature
+  // 卸载 / 装配变化后技能可能已不存在），查不到的不还原、如实报缺失。
+  resolveRestorablePrompts(skillNames) {
+    const prompts = [];
+    const missing = [];
+    for (const name of Array.isArray(skillNames) ? skillNames : []) {
+      const cmd = _allCommands().find(c => c.kind === 'prompt' && c.destination === 'session' && _shortName(c) === name);
+      if (cmd && !prompts.includes(cmd)) prompts.push(cmd);
+      else if (!cmd) missing.push(name);
+    }
+    return { prompts, missing };
+  },
+  // 发送时 preparePrompts 把 pill 短名拼进了正文；还原 pill 后要把这段前缀
+  // 剥掉，否则重发时正文会出现两遍 `/短名`。只剥「正文开头、形如 /name、且
+  // name 属于该轮激活过的技能集合」的连续片段——集合来自 tag，不是对任意
+  // 正文做命令解析；用户正文恰好以 /xxx 开头而 xxx 不在激活集合里时原样保留。
+  stripActivatedPrefixes(text, skillNames) {
+    const activated = new Set(Array.isArray(skillNames) ? skillNames : []);
+    if (typeof text !== 'string' || activated.size === 0) return typeof text === 'string' ? text : '';
+    let rest = text;
+    for (;;) {
+      const m = /^\/(\S+)\s*/.exec(rest);
+      if (!m || !activated.has(m[1])) break;
+      rest = rest.slice(m[0].length);
+    }
+    return rest;
+  },
 };
 
 // ── 参数表单（FeatureManifestSettingProperty 渲染）───────────────

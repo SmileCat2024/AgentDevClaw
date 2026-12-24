@@ -44,6 +44,7 @@ import { clearAgentRuntimeCache } from './runtime-view-cache-host.js';
 import { getWorkspaceSessions } from './session-ui.js';
 import {
   beginSidebarOperation,
+  updateSidebarOperation,
   findSidebarOperation,
   finishSidebarOperation,
   createSidebarOperationId,
@@ -89,6 +90,7 @@ function beginSessionReplacementMutation(agentId, sessionId, kind = 'summary', o
     sourceSessionId: sessionId,
     sourceRuntimeId: options.sourceRuntimeId || getRuntimeId(sourceRuntime) || '',
     projectId: String(options.projectId || session?.projectId || '').trim(),
+    workshopProjectId: String(options.workshopProjectId || session?.workshopProjectId || '').trim(),
     projectDir,
     projectName: options.projectName || (projectDir ? getPathLeaf(projectDir) : ''),
     title: session?.title || '',
@@ -121,9 +123,17 @@ function reconcileArchivedSourceRuntime(agentId, sessionId, sourceRuntimeId = ''
   })();
 }
 
-async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId) {
+async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId, options) {
   const targetSessionId = String(result?.targetSessionId || '').trim();
-  if (!agentId || !targetSessionId || (sourceRuntimeId && currentRuntimeAgentId !== sourceRuntimeId)) {
+  if (!agentId || !targetSessionId) return false;
+  const switchOptions = options || {};
+  // 退场意图已把主视图从源对话切回工作空间首页时（exitedAtEpoch 是退出时的
+  // 导航代次），源 runtime 不再是「仍在观看」的判据；代次相等即用户还停在
+  // 首页、未被其它导航接管。
+  const exitedAtEpoch = Number.isInteger(switchOptions.exitedAtEpoch) ? switchOptions.exitedAtEpoch : null;
+  const sourceInPlace = () => (sourceRuntimeId ? currentRuntimeAgentId === sourceRuntimeId : true)
+    || (exitedAtEpoch !== null && _navigationGuardEpoch === exitedAtEpoch);
+  if (!sourceInPlace()) {
     return false;
   }
 
@@ -132,7 +142,7 @@ async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId)
   const targetAgent = await window.waitForTargetRuntimeSession(agentId, targetSessionId, 50, {
     operationId: result?.operationId || '',
   });
-  if (!targetAgent || navigationEpoch !== _navigationGuardEpoch || (sourceRuntimeId && currentRuntimeAgentId !== sourceRuntimeId)) {
+  if (!targetAgent || navigationEpoch !== _navigationGuardEpoch || !sourceInPlace()) {
     return false;
   }
 
@@ -146,7 +156,8 @@ async function navigateToSessionMutationTarget(agentId, result, sourceRuntimeId)
 
   window.setPreferredUnitMode('chat', connectedTarget);
   beginChatLoadingSession();
-  return (await requestSwitch(targetRuntimeId, 'session-mutation-target')).switched;
+  const { exitedAtEpoch: _exitedAtEpoch, ...requestOptions } = switchOptions;
+  return (await requestSwitch(targetRuntimeId, 'session-mutation-target', requestOptions)).switched;
 }
 
 function markSessionArchivedForMutation(agentId, sessionId, kind = 'summary') {
@@ -173,8 +184,11 @@ function markSessionArchivedForMutation(agentId, sessionId, kind = 'summary') {
   setLastRenderedWorkspaceHtml('');
   window.renderCurrentMainView();
 
-  const rollback = () => {
-    clearSessionReplacementMutation(agentId, sessionId);
+  const rollback = ({ keepTarget = false } = {}) => {
+    // A branch can commit even if archiving the original fails. Its row and
+    // startup remain owned by the same operation until the child takes over.
+    if (keepTarget) updateSidebarOperation(mutation.operationId, { type: 'create' });
+    else clearSessionReplacementMutation(agentId, sessionId);
     const latestAgent = allAgents.find((item) => item.id === agentId) || null;
     if (!latestAgent) return;
     const latestSessions = getWorkspaceSessions(latestAgent);

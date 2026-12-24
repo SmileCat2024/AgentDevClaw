@@ -23,6 +23,7 @@
 - IM 门户代理：[prebuilt-agents/official/qqbot/agent.js](prebuilt-agents/official/qqbot/agent.js)
 - 运行时信封：[server/runtime-call-envelope.js](server/runtime-call-envelope.js)
 - 桌面壳（Tauri，2a 渲染 + 2b sidecar 生命周期切片已验收）：[desktop/](desktop)，宿主契约见 [docs/protocols/service-lifecycle.md](docs/protocols/service-lifecycle.md)。端口等进程级配置支持 `.env` 文件（数据根 `~/.agentdev/AgentDevClaw/.env`，`CLAW_ENV_FILE` 可指定路径；真实环境变量优先，不覆盖），桌面壳与源码 `npm start` 的 supervisor 使用同一约定加载，语义见宿主契约文档。桌面安装包为自研 SFX 安装器（[desktop-installer/](desktop-installer)，Tauri NSIS 模板已退役）：构建入口 [scripts/build-desktop-installer.mjs](scripts/build-desktop-installer.mjs)（版本唯一来源为根 package.json），release 安装器 manifest 内嵌 requireAdministrator（[desktop-installer/build.rs](desktop-installer/build.rs)，debug 保持默认）。Windows 右键目录空白处「在编程小助手中打开/创建会话」：注册表项由 [desktop-installer/src/integrate.rs](desktop-installer/src/integrate.rs) 安装时写入 HKCU，参数链路 exe argv（`--claw-open`/`--claw-new-chat`）→ 冷启动窗口 URL query / 已运行实例 webview eval → 前端 [public/src/modules/desktop-open.js](public/src/modules/desktop-open.js) 统一消费，三处参数键名需同步修改。菜单图标直接引用 exe 内嵌 logo，无需分发独立 ico
+- 项目宣传页（GitHub Pages）：[site/](site) 纯静态单页，经 [.github/workflows/pages.yml](.github/workflows/pages.yml) 在 `main` 上改动 `site/**` 时发布到 `https://smilecat2024.github.io/AgentDevClaw/`（项目站点带 `/AgentDevClaw/` 前缀，页内资源路径必须相对）。下载按钮经 GitHub API 指向最新 Release 的安装包资产，失败回退 `releases/latest` 页；安装包只走 Releases、不进 Pages。`site/` 与 `.github/` 已列入 `scripts/pack-desktop.mjs` 的 staging 排除前缀，不进桌面安装包
 
 ## 项目定位
 
@@ -33,6 +34,7 @@
 - **Agent Studio**（`agent-studio`）★ — 上游制造端：对话中开发 Feature、装配 Agent，经 Test Runtime 验证闭环
 - **IM 渠道**（`qqbot`）★ — 多渠道消息门户代理与路由（QQ / 微信 / 企业微信 / 飞书等）
 - **Memo 智能备忘录**（`memo`，壳）— 备忘录 APP：首页内容门户 + 唯一活动线程承接连续对话，新建对话即换代归档（ADR-0024）
+- **创意工坊**（`creative-workshop`）★ — 用 Agent 做创作的落脚点：PhotoCraft 做图、Remotion 做片，多对话工作空间；引擎由 Claw 服务托管和持有，人与 Agent 共用一份引擎设置（[ADR-0070](docs/adr/0070-creative-workshop-workspace.md)、[ADR-0071](docs/adr/0071-creative-workshop-engines.md)）
 
 预制 agent 完整清单以 `prebuilt-agents/official/*/metadata.json` 为准；已下线工作空间（隐藏但按 ID 可寻址）清单以 `HIDDEN_PREBUILT_AGENT_IDS` 为准，代码保留但不再积极迭代，涉及这些区域时以"读懂现有代码、不引入新复杂度"为原则。
 
@@ -40,7 +42,7 @@
 
 全局 Feature 参数配置已并入前端设置菜单（多作用域三态编辑器），不再是独立工作空间。
 
-模型配置的「远程Claw」支持同端口模型共享和远程模型导入。仅连接远端 Claw 使用其模型不要求开启工作台访问保护；共享本机模型需要预先开启访问保护并登录。共享 Key 是一个可添加、改名、删除的列表（每把单独鉴权，没有「重置」），只用于模型 API，不能管理工作台；预设名与模型名沿用共享端名称，目录 ID 经 `X-Claw-Model-Id` 头寻址；目录标明原生调用格式，中转不翻译响应流。契约与入口见 [Claw 模型共享](docs/protocols/model-relay.md)。
+模型配置的「远程Claw」支持同端口模型共享和远程模型导入。仅连接远端 Claw 使用其模型不要求开启工作台访问保护；共享本机模型需要预先开启访问保护并登录。共享 Key 是一个可添加、改名、删除的列表（每把单独鉴权，没有「重置」），只用于模型 API，不能管理工作台；预设名与模型名沿用共享端名称，目录 ID 经 `X-Claw-Model-Id` 头寻址；目录标明原生调用格式，中转不翻译响应流。可选图片托管（ADR-0076）由共享端显式开启，使用端在远程模型预设上单独启用；共享端按共享 Key 隔离媒体并在转发上游前还原内联图片。契约与入口见 [Claw 模型共享](docs/protocols/model-relay.md)。
 
 工作空间内 Agent 通过 `metadata.agents` / `defaultAgentId` 声明名字，`agent.js` 的 `agents` 导出声明装配；会话索引 `workspaceAgentId` 固定绑定，恢复、分支及接续继承。欢迎页显示当前会话 Agent 名，不用工作空间名或标题猜测；该字段不参与 OS 寻址与侧栏层级。权威契约见 [工作空间内 Agent 声明与会话绑定](docs/protocols/workspace-agents.md)。
 
@@ -68,7 +70,7 @@ features/ 下被预制 agent 源码引用的子包（清单在 `scripts/prebuilt
 
 预制 agent 一旦以源码路径静态导入 `features/<name>/dist/index.js`，必须同步把 `<name>` 登记进 [scripts/prebuilt-feature-dirs.mjs](scripts/prebuilt-feature-dirs.mjs)——该清单同时驱动 build:features、prestart 过时检测、`pack:desktop` 与 `agentdev:published`，桌面包只构建清单内的包。漏登记在开发机无感（本地已构建过 dist），打出的桌面包里 runtime 加载 agent.js 即崩、新旧会话全灭（历史事故：stylized-output）。`local-features/` 整树构建、生态包走 vendor/registry 链路，均无需登记。
 
-默认端口：Web UI `14200`，ViewerWorker `2026`（`PORT` / `AGENTDEV_VIEWER_PORT` 可覆盖）。
+默认端口：Web UI `14200`，ViewerWorker `2026`（`PORT` / `AGENTDEV_VIEWER_PORT` 可覆盖）。`CLAW_HTTPS_ENABLED=1` 时同一个 `PORT` 同时接受 HTTP 与 HTTPS（Node 原生 net/http/https 首字节分流，[ADR-0068](docs/adr/0068-same-port-http-https-listener.md)，实现 `server/boot/https-config.js` + `https-listener.js`）；默认关闭，关闭时不读证书、监听路径与健康契约不变。改这块要同时考虑：会话 Cookie 按浏览器侧协议分名（`server/auth.js` 的 `isBrowserHttps`：`X-Forwarded-Proto` 优先，缺失时用连接事实）、语音 WS 升级在同端口两入口的鉴权（`server/routes/speech-stream.js` 的 `sharedPort`）、以及外层 `net.Server` 没有内建 `closeIdleConnections` 时的停机收尾（原生 `closeAllConnections` 不管已升级 WS，靠外层 socket 记账补）。两个内部 server 先 listen 内部 IPC，Node 内建的请求超时才会生效；这些 IPC 端点不是业务入口——内部 server 只放行有网络对端（`socket.remoteAddress` 存在）的连接，直连 IPC 的一律在进入 Express 前断开。
 
 框架改动的生效路径：AgentDev 仓库 `npm run build` 产出全部包 dist → 重启 Claw 服务。junction 链接下重启即生效；发布态下先用 `agentdev:local` 链接调试，正式生效走发版。
 
@@ -111,13 +113,25 @@ feature 三类来源（严格区分，改错层 = 白改）：
 
 P4 迁移后三者都是 ESM（index.html 只剩 module 入口，顺序即语义）：`auth-client` → `app-core`（跨域 `defineKey` 注册方，必须最早）→ 各状态 owner → `app-main`（宿主工厂提供方）→ `kernel-entry`（唯一装载入口，P2/P4 批次已合并进来；内部三段顺序：内核宿主图 → P4 段 → P2 段）→ `boot.js`（首屏渲染，必须是最后一条）。仍为 classic 的只剩 `kernel-state`（桥基础设施）、`claw-host`、`action-dispatcher`、`desktop-open` / `desktop-notify`、`right-panel-registry`（转发壳）与悬置域文件；判据与阻断原因见 [P4 计划](docs/plans/2026-11-17-frontend-esm-p4-active-domain-zero.md) 的实施记录。`renderCurrentMainView()` 是主视图状态机入口，多数 workspace 问题最终回到这里。右侧 rail 面板统一经宿主注册表（`modules/right-panel-registry.js`，`window.ClawPanels`）声明适用上下文（surface / agentIds）与 i18n 元数据，rail 可见性与自定义清单都从注册表派生，不维护平行清单（详见 frontend-rendering-patterns.md §12b）。
 
+服务端返回的工作台 HTML 默认是打包形态：`server/shared/frontend-bundle.js` 按 `index.html` 的标签文档顺序把 module 入口及其依赖合成单个主包，classic 脚本、vendor 与自写样式各自合并为单文件（详情与约束见 [首屏请求瘦身](docs/plans/2026-12-20-first-paint-request-reduction.md)）。源码树在首个 HTML 请求时内存构建并预热，桌面发布树在 `pack:desktop` 阶段预生成；`CLAW_FRONTEND_BUNDLE=0` 关闭打包回落到 `modulepreload` / 原始页面。改 `index.html` 标签顺序、新增 module 入口或新增 vendor 引用时，打包按文档顺序自动跟随（vendor 白名单同步改 `FRONTEND_VENDOR_MOUNTS`）。
+
 **预制 agent runtime**（[scripts/run-prebuilt-agent.js](scripts/run-prebuilt-agent.js)）：动态加载 `prebuilt-agents/*/*/agent.js`、挂到本地 ViewerWorker、管理会话恢复与附加启动逻辑（如 IM gateway）。会话数据落在用户目录（不污染仓库），位置由 metadata 声明 `sessionBundle: true` 分流（ADR-0016 修订，权威解析入口 [server/shared/session-storage.js](server/shared/session-storage.js) 的 `resolveSessionStoreDir`）：声明的 agent → `workspaces/<agentId>/sessions/`（与 feature-config 等工作空间数据同址），其余 → `prebuilt-sessions/<agentId>/`（目录名是历史遗留，实际语义是"无工作空间数据包的 agent 会话区"）。编程小助手 / coder / memo 等在声明的六加一个之列，找会话记录先查该模块。`metadata.json` 的 `ui` 声明（entry / tabs / home blocks）是首页 block 渲染的基础壳能力。
 
-**本地 feature**（[local-features](local-features)）：顶层 `index.ts` barrel 聚合导出，`npm run build:local-features` 构建。活跃域：dispatch（调度）、checkpoint、context-compaction-mirror / context-guard（上下文精简与守卫）、continuity-participant（连续性字段读写）、conversation-export（对话导出）、conversation-annotations（会话标注，前端 `modules/annotations.js` 经 ADR-0018 通道读写，存储走框架快照契约；跨接续锚位语义见 [ADR-0048](docs/adr/0048-annotation-anchor-semantics-across-continuation.md)：trim/branch live 导入，summary 系降级 dormant 前身标注）、session-reference（会话引用注入与读取：会话概览/某轮读取工具、引用账本；引用提醒消息的 tag 携带结构化引用列表，前端据此在用户消息行上显示引用药丸，改 tag 形状须同步前端 `chat-renderer.js`——同一套药丸还消费技能激活行（框架已有的 `tag.kind='skill-activation'`，Claw 不改写入端，`source='handoff-seed'` 的接续重载行排除）与主题引用行，输出顺序技能 → 会话 → 主题）、topic-management（Topic 看板主题簇标注与管理：工具 topic_list / topic_get（单主题结构化读取，成员对话明细）/ topic_update，标注字段为标题/简介/参考文档/相关提交 + 标注风格技能；并承接输入框主题引用——Topic 看板卡片拖拽到输入框或左栏会话条目，随 user-turn metadata['topic-management'] 流动，CallStart / onTurnMetadata 双入口注入指针式主题元信息 reminder，链路对标会话引用；引用提醒消息的 tag 同样携带结构化引用列表供前端画药丸，改形状须同步前端）、time-awareness（时间感知注入，节奏可装配覆盖，状态经会话快照持久化）、craft-awareness（工程素养条目化知识注入 + grill-me 技能载具，触发规则与文案外置于 feature 源码与 knowledge/ 目录）、claw-help（使用帮助技能载具，路由与事实速查见其 SKILL.md，界面事实随 UI 演进需同步维护）、feature-wrappers（框架 feature 的 Claw 协议薄包装，含后台任务实时面板镜像 PanelShellFeature）、agent-studio、generative-ui、github、agent-dev、memo-notes（memo 便签存储：runtime 工具面 + server 便签墙数据面）。`flow` 与 `feature-dev` 已悬置。feature 行为细节以各自源码与 SKILL.md 为权威，本文件不展开。
+**本地 feature**（[local-features](local-features)）：顶层 `index.ts` barrel 聚合导出，`npm run build:local-features` 构建。活跃域：dispatch（调度）、checkpoint、context-compaction-mirror / context-guard（上下文精简与守卫）、continuity-participant（连续性字段读写）、conversation-export（对话导出）、conversation-annotations（会话标注，前端 `modules/annotations.js` 经 ADR-0018 通道读写，存储走框架快照契约；跨接续锚位语义见 [ADR-0048](docs/adr/0048-annotation-anchor-semantics-across-continuation.md)：trim/branch live 导入，summary 系降级 dormant 前身标注）、session-reference（会话引用注入与读取：会话概览/某轮读取工具、引用账本；引用提醒消息的 tag 携带结构化引用列表，前端据此在用户消息行上显示引用药丸，改 tag 形状须同步前端 `chat-renderer.js`——同一套药丸还消费技能激活行（框架已有的 `tag.kind='skill-activation'`，Claw 不改写入端，`source='handoff-seed'` 的接续重载行排除）与主题引用行，输出顺序技能 → 会话 → 主题）、topic-management（Topic 看板主题簇标注与管理：工具 topic_list / topic_get（单主题结构化读取，成员对话明细）/ topic_update，标注字段为标题/简介/参考文档/相关提交 + 标注风格技能；并承接输入框主题引用——Topic 看板卡片拖拽到输入框或左栏会话条目，随 user-turn metadata['topic-management'] 流动，CallStart / onTurnMetadata 双入口注入指针式主题元信息 reminder，链路对标会话引用；引用提醒消息的 tag 同样携带结构化引用列表供前端画药丸，改形状须同步前端）、time-awareness（时间感知注入，节奏可装配覆盖，状态经会话快照持久化）、craft-awareness（工程素养条目化知识注入 + grill-me 技能载具，触发规则与文案外置于 feature 源码与 knowledge/ 目录）、claw-help（使用帮助技能载具，路由与事实速查见其 SKILL.md，界面事实随 UI 演进需同步维护）、feature-wrappers（框架 feature 的 Claw 协议薄包装，含后台任务实时面板镜像 PanelShellFeature）、agent-studio、rich-ui（编程小助手的对话内组件技能载具）、github、agent-dev、memo-notes（memo 便签存储：runtime 工具面 + server 便签墙数据面）。`flow` 与 `feature-dev` 已悬置。feature 行为细节以各自源码与 SKILL.md 为权威，本文件不展开。
 
 app-core.js 全局状态纪律：全局状态区只减不增。新增前端状态放所属 modules 文件的局部作用域；确需跨模块共享用 `window.ClawFW` 命名空间。该纪律由 `check:frontend-globals` 门禁机器强制（见下文），不再只靠记性。
 
 ## 当前工作空间
+
+### 首页桌面（home）★
+
+入口 `prebuilt-agents/official/home/`（`kind: workspace`、`launchMode: ui-only`，metadata 声明一个 primitive block `type: 'desktop'`）。首页是一张桌面：工作空间入口、各工作空间提供的小组件、Claw 系统组件，像手机 OS 的首页（[ADR-0043](docs/adr/0043-home-portal-widgets.md)，实施记录与修订在文末）。三件事、三个主人：
+
+- **桌面壳只管摆放**：[home-desktop.js](public/src/modules/home-desktop.js)（block 渲染、整理模式、添加组件弹窗）+ [home-desktop-store.js](public/src/modules/home-desktop-store.js)（布局 `{ order, sizes, hidden, added, widgetState }` 存 `workspaces/home/feature-config/ui-prefs.json` 的 `desktop` 节，唯一写入口 `apply(mutator)`：校验 → 落盘 → 重绘）。壳不认识任何工作空间 id、端点或导航目标，唯一例外是清单的登记行。网格折列断点按桌面容器宽度（容器查询），与 store 的 `cardBox` 同口径——不能用视口媒体查询，否则组件算出的每页容量与真实卡宽不符。系统默认布局是产品数据，单独放 [home-desktop-default-layout.js](public/src/modules/home-desktop-default-layout.js)（首次打开、「恢复默认布局」、读取失败都用它；它引用的组件 id 由清单生产图测试守护）。服务端只在存档确有 `desktop` 节时才返回这个键，不补空布局——否则前端分不清「没有存档」与「自定义成空」，默认布局永不生效。
+- **工作空间自己提供小组件**：`public/src/widgets/<agentId>.js` default export `{ id, label, icon, widgets: [...] }`，widget 描述符 `{ id: '<provider>.<name>', title, sizes, defaultSize, load(ctx), render(data, ctx), refreshMs?, actions? }`；在 [plugin-manifest.js](public/src/modules/plugin-manifest.js) 的 `ClawWidgetManifest` 登记一行即上桌面。模块只依赖注入 ctx 与 [widget-ui.js](public/src/modules/widget-ui.js)（图标、格式化、行 / 状态点原子），不 import 桌面壳、不知道别的组件；端点与数据形状归提供方（首页只读，写操作回各工作空间做）。尺寸词表按列×行（`1x1 / 2x1 / 2x2 / 3x2 / 4x1 / 4x2`）归桌面所有，提供方按 `ctx.span`（几列几行）决定显示多少条，按容器分页的组件读 `ctx.box`；同一内容的第二种形态可声明 `defaultHidden`（默认不上桌，从「添加组件」加）。
+- **Claw 系统组件走同一契约、同一注册表**（`public/src/widgets/claw.js`，经 `registerPrimitive` 登记在内置层）：页头、时钟、今日模型用量、用量趋势、系统状态、运行时、应用入口。页头是 `required` + `borderless` 的组件（标题 + slogan + 「添加组件 / 整理桌面」按钮，恒在最前、不可移除），桌面没有独立页头。应用入口是系统组件：内容从工作空间清单投影（按隐藏清单与 on-demand 可见性过滤，不另维护名单），四档都恒显示工作空间名、按 `ctx.box` 分页，图标顺序可拖动，存 `widgetState['claw.apps']`。「系统组件」标签由 provider 派生，桌面不写特判。
+
+易错：预载在启动链触发（首次 `loadAgents()` 即 `ClawHost.widgets.preload()`，与当前打开哪个工作空间无关），所以任何加载真实 `index.html` 的浏览器回归都会请求小组件数据面——形状集中在 [test/claw-home-desktop-mocks.mjs](test/claw-home-desktop-mocks.mjs)，新脚本先接它。工作空间缺数据面时在自己的路由文件里补只读端点（先例：`GET /protoclaw/creative_workshop/recent_works`），不在桌面侧建聚合 API。
 
 ### 编程小助手（programming-helper）★
 
@@ -159,6 +173,17 @@ dev agent 注入技能：`agent-studio-workflow`（权威工作流）+ `agentdev
 - 工作空间形态由 metadata `kind: "workspace"` 声明驱动：前端 `isWorkspaceHostUnit` 读 kind，点开进首页、不经 start_agent 拉起 runtime（纯 UI 壳由 `launchMode: "ui-only"` 另行表达）。新工作空间只需正确声明 kind；未声明的 prebuilt 条目走普通 agent 路径
 - 线程宿主会话的通用裁剪：slash /trim /summary 与精简页「归档原会话」勾选按线程事实隐藏/钳制（`window.isThreadHostAgentId`，coder 同口径——Session 归档在线程下只给链中旧快照打不可见标志）；非线程会话（agent-studio）与远程透传契约不变
 
+### 创意工坊（creative-workshop）★
+
+入口 `prebuilt-agents/official/creative-workshop/`。用 Agent 做创作的落脚点，不是创作工具。产品边界见 [ADR-0070](docs/adr/0070-creative-workshop-workspace.md)，产出记录与封面见 [ADR-0073](docs/adr/0073-creative-workshop-output-record.md)，引擎接入与协作见 [ADR-0071](docs/adr/0071-creative-workshop-engines.md)；已建成的链路结构（能力托管、共享设置、Agent 的各条链路、PhotoCraft 的连接形态、界面对应关系）见[链路说明](docs/reference/creative-workshop-link-map.md)。
+
+- **分工**：对话里的 Agent 只向 Claw 服务的工坊接口发请求（[server/creative-workshop/](server/creative-workshop/)），引擎进程由 Claw 服务启动和持有，对话退出后已受理的渲染照常进行。外部引擎的代码不进仓库。
+- **托管**：PhotoCraft 程序、Remotion 渲染浏览器、npm 缓存放数据目录 `workspaces/creative-workshop/engines/`；设置里填了的优先，否则用托管的。
+- **设置**：全工坊一份引擎共享设置（五个路径类字段），人和 Agent 读写同一份，带版本号防覆盖。项目只覆盖默认创作目录。
+- **授权**：目录授权只能由人在界面确认。引擎（PhotoCraft 程序、渲染浏览器）缺了时由 Agent 自己调 `workshop_prepare` 装，不需要人确认，环境也不在工具内部替它下载；首页「下载」窗口是人提前准备和管理的入口（[ADR-0072](docs/adr/0072-creative-workshop-two-level-home.md) D7）。
+- **产物**：落在创作目录的磁盘上，工坊不存副本；官方工具成功后自动把产出的位置记进产出记录（`workspaces/creative-workshop/works.json`，按项目卡片归，不约束 Agent，见 [ADR-0073](docs/adr/0073-creative-workshop-output-record.md)），项目页的作品与卡片封面都由这本记录得出。
+- **界面**：两级首页（[ADR-0072](docs/adr/0072-creative-workshop-two-level-home.md)）——工坊首页是项目卡片（含收纳直属对话的「默认」），右上「下载」准备两个引擎、齿轮进工作空间设置窗口（创作引擎 / 模型配置 / 运行记录，改动即保存）；项目页是「作品 / 工程」切换器加对话列表，每栏最多两行，封面在卡片上固定；目录菜单只放目录自己的事（更改目录、授权）。右栏「创作预览」显示 PhotoCraft 画面、Remotion 播放器、任务列表和成片播放。
+
 ## Plain Agent 与 claw CLI
 
 与 workspace / prebuilt agent 平行的第三种 agent 形态：不建工作空间、不依赖 Claw server，经全局命令 `claw` 直接调用。两种用途：轻量可组合装配（`agents/<name>/agent.js`）；无头审计载体（`--headless --format jsonl`，stdout 只承载结果数据，过程信息走 stderr）。
@@ -175,7 +200,7 @@ dev agent 注入技能：`agent-studio-workflow`（权威工作流）+ `agentdev
 
 上游 agent-studio 制造 Feature 与 Agent，下游 `claw` CLI / plain agent runner 消费。"Studio 验证过的装配 = 消费端运行的装配"由共享解析链保证，`claw run`（release / debug）、Studio agent-debug 模式、server 侧共用：
 
-`server/feature-runtime/`：`schemas.js`（校验，release 与注册时强制精确版本）→ `catalog.js`（扫描官方 `resources/features/` 与用户 `user-features/` 两个 tgz 仓库，同版本用户优先）→ `resolver.js`（release 全解析为 tgz；debug 允许 Studio 同名包源码覆盖）→ `provisioner.js`（内容寻址环境，依赖不变复用）→ `loader.js`（拓扑排序 mountFeature，重名 / 环 / 缺依赖直接报错）。
+`server/feature-runtime/`：`schemas.js`（校验，release 与注册时强制精确版本）→ `catalog.js`（扫描官方 `resources/features/` 与用户 `user-features/` 两个 tgz 仓库，同版本用户优先）→ `resolver.js`（release 全解析为 tgz；debug 允许 Studio 同名包源码覆盖）→ `provisioner.js`（内容寻址环境：插件 tgz 纯本地解包 + 宿主携带的 `@agentdevjs/*` 包以目录链接共享，**不调用包管理器**；hash 只由插件包坐标与 archiveDigest 决定，应用升级不重建）→ `loader.js`（拓扑排序 mountFeature，重名 / 环 / 缺依赖直接报错）。插件运行时依赖只能是宿主提供的 `@agentdevjs/*` 包或插件包内自带的依赖，其余声明在制备阶段拒绝（[feature-dependencies.js](server/feature-runtime/feature-dependencies.js)）。
 
 Studio 落盘布局与运行记录：目录环境清单 `agent-studio.json` + `.agent-studio/`（runs / runtime-sessions / runtime-plan），feature 注册表与工作空间状态在 `~/.agentdev/AgentDevClaw/workspaces/agent-studio/`。旧「项目」数据（projects.json + schema ≤ 4 档案）由服务启动迁移一次性换算（[server/routes/studio-feature-migration.js](server/routes/studio-feature-migration.js)，幂等）。
 
@@ -189,13 +214,15 @@ Studio 落盘布局与运行记录：目录环境清单 `agent-studio.json` + `.
 
 **Feature-Panel 实时通信**（[ADR-0018](docs/adr/0018-feature-panel-communication-transport.md)）：运行时 Feature 声明通道（四元组 agentId/sessionId/featureId/channelId）→ 事件镜像到 server 内存 store → 面板经专用 SSE 订阅渲染；反向定向请求（list/status/kill 类）走 `/protoclaw/feature-comms/request` → runtime IPC → `onHostRequest`。首个接入：后台任务面板（`feature-wrappers` 的 `PanelShellFeature`——继承 ShellFeature、通道 featureId=`shell`——+ `modules/bg-panel.js`）。
 
+**对话图片附件**（[入库与寻址契约](docs/protocols/image-attachments.md)）：进对话的图片先经框架 `persistImageSnapshot` 固化进宿主图片库（内容哈希命名、字节相同不重写），再以库内路径作为 `path`；界面只按文件名经 `/protoclaw/images/<文件名>` 取回，库外的文件显示为「图片不可用」占位。上传路由、`read_image`、MCP 图片与工具产图共用这一份实现；工具不要直接引用工作目录或临时目录里的图片。
+
 ## 会话连续性三层模型
 
 Claw 不自带连续性引擎，全部消费 `@agentdevjs/core`。权威设计与决策记录：[ADR-0002](docs/adr/0002-session-continuity-as-transformation.md)。
 
 三层概念：
 
-- **Session**：会话快照与 SuccessorSeed（变换产物），落盘为 handoff 包
+- **Session**：会话快照与接续包 ContinuityPackage（变换产物，单一 schema），落盘为 handoff 包；构造顺序与 checkpoint 锚点见 [ADR-0074](docs/adr/0074-context-content-lifecycles-and-continuity-boundary.md)
 - **Transformation**：官方变换（Trim / Summary / 组合），LLM 经 `TransformContext.llm` 进程内注入
 - **WorkThread**：线程状态机与看板，替代 Claw 原线程控制
 
@@ -283,6 +310,11 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
 
 - 改 `prebuilt-agents/*/agent.js` 或 `local-features/dist/*` → 重启对应 agent 即可生效
 - 改框架 dist（`AgentDev/dist/*`）或 Claw 前端 JS / CSS → **必须重启整个 Claw 服务**（server.js 才会重新 import / 重新 serve）
+- 整个服务的自重启按部署形态选法：
+  - **Linux 源码部署**（本仓库在开发容器 / 服务器上由 `npm start` 托管，会话 runtime 是 server 的子进程）→ 会话内执行 `cd <仓库> && setsid -f node scripts/restart-claw.mjs --from-pid=$PPID`（`setsid` 后辅助进程挂到 init 下、父链断开，`--from-pid=$PPID` 传 setsid 之前的 shell 进程号，脚本才能沿父链找到 server 与 `npm start`）。直接关服务会连同会话进程一起终止，所以脚本经 `setsid` 脱离服务进程树，在关机前抄下原 `npm start` 的环境与日志去向，等本轮结束（经 server 的 `runtime_status` → viewer notification 轮询 `callActive`；探测不可用才退回快照文件——快照只在 runtime 关闭时落盘，不能当轮次信号）后向旧 server 发 SIGTERM，再按原环境拉起新服务。发现完成后脚本自行把 stdio 切到 /dev/null：命令立即返回而不是挂成后台任务，且 runtime 随服务关闭退出后 helper 不会因继承的管道断开而崩溃（写 stderr 得 EPIPE，流 `error` 异步 emit，try/catch 挡不住）。`--dry-run` 只打印发现结果，进度日志在 `.agentdev/temp/self-restart.log`。发起重启的 runtime 会随服务关闭被终止，结果事后看日志确认
+  - **Windows 源码部署** → 在终端停止服务后重新 `npm start`（`restart-claw.mjs` 读 `/proc`，只适用于 Linux）
+  - **桌面安装包** → 由桌面壳（Tauri sidecar）管理生命周期，退出并重新打开桌面程序
+  - **隔离测试实例** → `scripts/isolated-claw.mjs stop` / `start`（见 claw-test-isolation 技能）
 
 ## 测试体系
 
@@ -297,14 +329,15 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
   ES 模块插件（如 `public/src/plugins/memo/*.js`）不能走沙箱，用 [test/helpers/memo-plugin-loader.js](test/helpers/memo-plugin-loader.js)
   动态 `import()` + 注入 presenter（`mount(host)`），每个用例唯一 query 绕开模块缓存
 - 加载顺序是真实依赖：`ClawPanels` 委托给 `ClawHost.panels`，测右栏注册表必须先 `loadSource('claw-host.js')`
+- 加载真实 `index.html` 的浏览器回归（`test/*-browser-check.mjs`）必须先接 [test/claw-home-desktop-mocks.mjs](test/claw-home-desktop-mocks.mjs)：首页桌面在启动链预载即请求小组件数据面，缺 mock 会让首页卡片画失败态并打 console.error、路径进 unhandled，污染与首页无关的断言
 
-时长预算（超预算当 bug 排查，不要调大预算）：单用例 < 100ms（真实 IO / 子进程放宽到 2s）、单文件墙钟 < 1.5s（硬上限 10s）、全量 `test:core` ~15s（上限 30s）。已知合理慢文件（生产语义决定，不要"修复"）：`oauth-codex`（设备码 interval 下限 + 网络退避）、`feature-runtime`（真实子进程生命周期）、`session-summary`（扫描真实 context-handoffs 目录，已知待办：注入隔离）。
+超时只用于检测挂死，不是性能预算。运行时长取决于机器、负载和并发，测试作者控制不了：不写时长规范，不把时长当验收，用例"慢"不按 bug 排查。超时上限的原则是正确的用例在任何负载下都碰不到；需要上限时由测试运行层统一设，用例不各自设 `timeout`（被测行为本身就是超时语义的除外）。觉得套件慢就去测量并修根因，不靠调 timeout。`oauth-codex`（设备码 interval 下限 + 网络退避）和 `feature-runtime`（真实子进程生命周期）天然要等真实时间，不是问题。
 
-写测试规则：模拟等待用最小 interval 或 `mock.timers`，禁止真实 sleep > 500ms；`Promise.race` 竞速的 fallback 定时器，胜出分支必须 `clearTimeout`；`after()` / `finally` 杀掉 spawn 的子进程、restore 全局补丁；不读真实用户数据目录。慢测试排查路径：逐文件计时定位 → `getActiveResourcesInfo()` 残留句柄探针（`Timeout` = 未清理定时器、`PipeWrap`×2 = 未退出子进程）→ 定时器创建堆栈补丁。
+写测试规则：等待用 `mock.timers` 或最小 interval 模拟，不靠真实 sleep；`Promise.race` 竞速的 fallback 定时器，胜出分支必须 `clearTimeout`；`after()` / `finally` 杀掉 spawn 的子进程、restore 全局补丁；不读真实用户数据目录。测量套件耗时时逐文件计时定位；挂死或进程不退出时用 `getActiveResourcesInfo()` 残留句柄探针（`Timeout` = 未清理定时器、`PipeWrap`×2 = 未退出子进程）→ 定时器创建堆栈补丁。
 
 ## import 循环依赖检查（ratchet）
 
-`npm run check:cycles`（[scripts/check-import-cycles.mjs](scripts/check-import-cycles.mjs)）：扫描 server/、scripts/、prebuilt-agents/、local-features/、bin/ 的相对导入图，报告值级循环依赖（`import type` 不算边；动态 import 与 export-from 算边）。public/src 无静态 import 图（script 全局共享模式），不适用。存量环指纹固化在 [.import-cycles-baseline.json](.import-cycles-baseline.json)，`--update-baseline` 显式更新（修复存量环后应修剪），新增环 exit 1。
+`npm run check:cycles`（[scripts/check-import-cycles.mjs](scripts/check-import-cycles.mjs)）：扫描 server/、scripts/、prebuilt-agents/、local-features/、bin/、public/src 的相对导入图，报告值级循环依赖（`import type` 不算边；动态 import 与 export-from 算边）。public/src 在前端 ESM 迁移后已是原生模块图，检查覆盖它；其中预构建产物 `react-panels-dist` 忽略，样式等非 JS 模块的导入不成边也不算未解析。存量环指纹固化在 [.import-cycles-baseline.json](.import-cycles-baseline.json)（前端部分为迁移存量），`--update-baseline` 显式更新（修复存量环后应修剪），新增环 exit 1。确有必要的前端例外逐条登记：确认环两侧只在函数体内引用对方并配一个从生产入口求值整图的测试（样板 `test/p2-thread-store-graph.test.js`），再用 `--update-baseline` 登记，提交说明写明原因。
 
 ## 前端全局暴露门禁（ratchet）
 
@@ -319,6 +352,7 @@ server.js 主进程（Express 14200 + ViewerWorker 2026 + DebugHub）+ per-runti
 前端插件宿主（[modules/claw-host.js](public/src/modules/claw-host.js)，`window.ClawHost`）：APP 界面以 ES 模块插件形式按需装载，不再依赖 index.html 静态标签。
 
 - **分层心智**：`blocks.registerPrimitive` 是宿主基础组件（启动即注册、全生命周期可用、插件不可覆盖）；`blocks.register` 是 APP 组件（插件装载时注册、随卸载移除）。两者寿命不同，存两张表，卸载只清插件层。
+- **小组件宿主**（`ClawHost.widgets`）：与 blocks 同构的两层注册表（内置 / 插件），按 owner 成组注册与摘除，单卡渲染或取数失败只画失败卡；首页桌面的装配面，见「首页桌面」一节。
 - **插件协议**：模块 default 导出 `{ id, blocks?, refreshers?, actions?, mount?(host), unmount?() }`；`loadPlugin(id, url)` 经动态 `import()` 装载并调用 `mount(host)`，`unloadPlugin(id)` 先调插件 `unmount()`，再按 owner 兜底摘除它注册的 block / refresher / action——插件自己漏清理也不留悬空项。
 - **清单**：[modules/plugin-manifest.js](public/src/modules/plugin-manifest.js) 声明 `agentId → 模块 URL`（URL 相对站点根，不随调用点漂移）。新增 APP 插件在此登记；装载失败有显式错误态且不自动重试（渲染是高频路径，重试会造成请求风暴），恢复靠刷新页面。
 - **宿主能力注入**：插件一律经 `host.env`（语言、escapeHtml、markdown 工具）与 `host.workspace.*` 取用宿主能力，不裸引用宿主内部实现。为什么仍要注入而不是裸用全局：classic script 的顶层 `let`/`const`（如 `currentLanguage`）**可以被模块的裸标识符解析到**（全局词法环境在模块作用域链上），但**不会成为 `window` 属性**，所以 `window.currentLanguage` 恒为 `undefined`；顶层 `function`/`var` 两者都可见。裸引用因此能得到值，却把插件耦合到宿主内部符号名，宿主改名即静默失效；注入把这个面固定在一处，宿主实现变更只改 claw-host.js。实测（Chrome）：模块内裸写 `probeLet`（classic script 顶层 `let`）得值，`window.probeLet` 为 `undefined`。

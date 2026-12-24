@@ -821,16 +821,14 @@ function precomputeViewportIdx() {
 }
 
 // ── 对外命名导出（原行为层全局键）─────────────────────────────────────
-// 七个公开函数迁移前都是 classic 顶层 function 声明（window 可达）。其中五个仍有
-// classic 消费方，兼容桥在 p2-w2-1-chat-windowing-host.js，逐键消费证据与注销
-// 条件见该文件头注：
+// 七个公开函数迁移前都是 classic 顶层 function 声明。现在全部经具名 import 消费，
+// window 上不注册：
 //   clearProcessDistance        ← chat-renderer.js（全量渲染前预隐藏）
 //   freezeProcessWindowing      ← app-ui.js（面板拖动开始）
 //   unfreezeProcessWindowing    ← app-ui.js（面板拖动释放）
 //   runLandingCollapseScan      ← chat-renderer.js（渲染落位后）
 //   setProcessWindowingDisabled ← chat-renderer.js（按节点预算重估分级）
-// 已注销（classic 零消费面，只留命名导出）：applyProcessDistance /
-// precomputeViewportIdx —— 唯一消费方 chat-process-visibility 已 import。
+//   applyProcessDistance / precomputeViewportIdx ← chat-process-visibility。
 // 私有 helper（_applyWindow / _runCollapseScan / _foldRowIfOutside /
 // _onScrollForWindowing 等）与全部缓存状态保持模块私有，不造桥。
 export {

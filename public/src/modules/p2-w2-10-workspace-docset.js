@@ -666,18 +666,17 @@ window.ClawFW.actions.registerMany({
 
 // ── 兼容桥（classic 消费方收敛后注销）────────────────────────────────
 // 消费面（grep public/src，排除本批文件）：
-//   renderWorkspaceArtifactsBlock / renderProjectDocsetBlock —— app-ui 的
-//     ClawHost.blocks.registerPrimitive('workspace-artifacts' / 'project-docset')
 //   toggleProjectDocsetOverlay —— app-core.js 的 projectDocsetToggle 点击监听
 //     （toggleProjectDocsetOverlay(true/false)）
 //   renderProjectDocsetContent —— 同批 classic 边界 workspace-docset.js 的
 //     updateProjectDocsetChrome（overlay 打开分支）。这是本批唯一「classic 消费
 //     ESM」的转调：该分支只在 agent workspace_data 就绪后可达。
-// 收敛条件：app-ui / app-core 迁入 ESM 并改 import；workspace-docset.js 的
-// 首屏边界随渲染入口域联合迁移后，`window.renderProjectDocsetContent` 转调消失。
+// 不上桥（消费方直接 import）：
+//   renderWorkspaceArtifactsBlock / renderProjectDocsetBlock —— app-ui 的
+//   ClawHost.blocks.registerPrimitive('workspace-artifacts' / 'project-docset')。
+// 收敛条件：app-core 迁入 ESM 并改 import；workspace-docset.js 的首屏边界随渲染
+// 入口域联合迁移后，`window.renderProjectDocsetContent` 转调消失。
 const bridgeState = {
-  renderWorkspaceArtifactsBlock,
-  renderProjectDocsetBlock,
   renderProjectDocsetContent,
   toggleProjectDocsetOverlay,
 };

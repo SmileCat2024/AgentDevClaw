@@ -358,7 +358,7 @@ describe('sidebar: archived source runtime optimistic retirement', () => {
 
       // 阶段二：刷新在等待在飞权威读时被拒绝 → 归档链自身的失败分支
       const inFlight = Promise.withResolvers();
-      c.window.loadAgentsInFlight = inFlight.promise;
+      await c.injectState('agent-store', 'loadAgentsInFlight', inFlight.promise);
       c.read(`Mutation.reconcileArchivedSourceRuntime('programming-helper', 'session-1', 'runtime-1')`);
       await settle(2);
       inFlight.reject(new Error('authoritative read rejected'));

@@ -204,7 +204,8 @@ test('openConversationTarget 接续等待分支：切换落在该会话的聊天
     assert.ok(result?.ok, '等待分支挂线程成功');
     assert.equal(c.read('focusedAgentId'), 'coder', '切换到线程宿主工作空间');
     assert.equal(c.read('currentWorkspaceTab'), 'chat', '落在聊天表面，不落宿主首页');
-    const pending = c.read('_pendingSessionNavigation');
+    // _pendingSessionNavigation 的真源是 owner 模块：读它的导出。
+    const pending = await c.readState('orchestration', '_pendingSessionNavigation');
     assert.equal(pending?.sessionId, 'sess-head',
       '接续窗口点击：切换目标携带等待会话身份（awaitSessionId）');
     assert.equal(pending?.phase, 'committing');

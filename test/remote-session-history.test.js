@@ -562,7 +562,6 @@ function installSeamFactories(sandbox, hooks = {}) {
     state: {
       pendingSwitchTarget: null, pendingSwitchSerial: 0, navigationEpoch: 0, switchEpoch: 0,
       focusedAgentId: null, runtimeId: null, readOnlyMode: false, lastRenderedWorkspaceHtml: '',
-      followLatest: false, restoredScrollTop: 0,
     },
     // 生产里 host.switchAgent 是 classic app-main 的落地动作；本文件驱动的是
     // ESM switchAgent（runtime-switch）本体——它只经宿主原语落地，因此这里给
@@ -577,7 +576,9 @@ function installSeamFactories(sandbox, hooks = {}) {
     logicalId: (agent) => agent?.id || '', normalize: (value) => value ?? '',
     clearFinished: noop, deriveSession: nil, bindSession: noop, updateThreadIndicators: noop,
     browseOnly: falsy, resetSurface: noop, resetScroll: noop, resetStatus: noop,
-    activateCollapse: noop, contextKey: nil, restoreCache: noop, setPendingScroll: noop,
+    activateCollapse: noop, contextKey: nil, restoreCache: noop,
+    // 阅读位置的两个导航动作（ADR-0064）：本文件不让视口进入断言面。
+    commitReadingPosition: noop, openReadingPosition: noop,
     render: noop, renderPanel: noop, patch: noop,
     emptyOverview: () => ({}), emptyTodo: () => ({}),
     setFollowLatest: noop, beginFollowWindows: noop, renderAgents: noop,
@@ -716,7 +717,7 @@ function withDialogsCase({ requests = [] } = {}, fn) {
           };
         }
         if (path === '/protoclaw/runtime_status') {
-          return { ok: false, status: 404, json: async () => ({ ok: false }) };
+          return { ok: true, status: 200, json: async () => ({ ready: false, lifecycle: 'stopped' }) };
         }
         if (path === '/api/agents') {
           // Viewer 存活快照：本用例世界没有运行中的 runtime。
@@ -748,6 +749,7 @@ function withDialogsCase({ requests = [] } = {}, fn) {
     // 远程目录 accessor（已迁 ESM，P4 T3）：真实 import 后才存在
     // window.RemoteConnections；catalog 身份来自 mock 的 remote_catalog 响应。
     const rc = await c.load(REMOTE_CONNECTIONS);
+    await c.load('public/src/modules/navigation-core.js');
     const dialogs = await c.load(SESSION_DIALOGS);
     return fn({ c, rc, dialogs, dom, sidebarPhases, requests, consoleLines });
   });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Writable } from 'node:stream';
 
 import { proxyToViewer, setProxyConnectionLookup } from '../server/shared/proxy.js';
 
@@ -527,13 +528,24 @@ test('keeps local reads and writes byte-identical when remote wiring is injected
     const options = { findConnection: FIND_CONNECTION };
 
     // Route-parameter addressing.
-    const readRes = makeRes();
+    const chunks = [];
+    const readRes = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } });
+    readRes.status = code => { readRes.statusCode = code; return readRes; };
+    readRes.setHeader = () => {};
+    const fetch = globalThis.fetch;
+    globalThis.fetch = async (...args) => {
+      const response = await fetch(...args);
+      return new Response(await response.arrayBuffer(), response);
+    };
     await proxyToViewer(
       makeReq('/api/agents/agent-1/message-sync?sessionId=session-1', { params: { agentId: 'agent-1' } }),
       readRes,
       options,
     );
     assert.equal(fetchMock.calls[0].url, `${LOCAL_ORIGIN}/api/agents/agent-1/message-sync?sessionId=session-1`);
+    assert.equal(readRes.statusCode, 200);
+    assert.equal(Buffer.concat(chunks).toString(), '{}');
+    globalThis.fetch = fetch;
 
     // Query addressing resolves local scope and forwards the raw url.
     const templateRes = makeRes();

@@ -26,6 +26,8 @@ const {
   updateSessionIndex,
   upsertSessionIndexAt,
   readSessionIndexSync,
+  readSessionRecordById,
+  readRuntimeSessionRecord,
   migrateAllPrebuiltSessionIndexes,
   closeAllSessionDbs,
   querySessionIndexPage,
@@ -64,6 +66,46 @@ function writeLegacyJson(agentId, index) {
 after(() => {
   closeAllSessionDbs();
   rmSync(DATA_ROOT, { recursive: true, force: true });
+});
+
+test('界面按原始会话 ID 寻址，不将旧 ID 或其他变体映射到另一条记录', () => {
+  const agentId = 'ui-lookup-exact';
+  writeLegacyJson(agentId, { sessions: [
+    { id: 'session.old', title: '原会话' },
+    { id: 'session-old', title: '另一会话', archived: true },
+  ] });
+  assert.equal(readSessionRecordById(agentId, 'session.old')?.title, '原会话');
+  assert.equal(readSessionRecordById(agentId, 'session-old')?.title, '另一会话');
+  assert.equal(readSessionRecordById(agentId, 'session-old')?.archived, true);
+  assert.equal(readSessionRecordById(agentId, 'session--old'), null);
+});
+
+describe('runtime 会话记录查找', () => {
+  test('从旧索引迁移后按规范化 ID 找到首条匹配记录，不受归档状态影响', () => {
+    const agentId = 'runtime-lookup-legacy';
+    writeLegacyJson(agentId, { sessions: [
+      { id: '  session.old  ', title: '旧记录', archived: true },
+      { id: 'session-old', title: '后来的同名记录' },
+      { id: 'session.other', title: '另一条旧记录' },
+    ] });
+    assert.equal(readRuntimeSessionRecord(agentId, 'session-old')?.title, '旧记录');
+    assert.equal(readRuntimeSessionRecord(agentId, 'session__other'), null);
+    assert.equal(readRuntimeSessionRecord(agentId, 'session-other')?.title, '另一条旧记录');
+    assert.equal(readRuntimeSessionRecord(agentId, 'missing'), null);
+  });
+
+  test('同一 runtime 能读到后续提交的目录和 Agent 绑定', async () => {
+    const agentId = 'runtime-lookup-current';
+    assert.equal(readRuntimeSessionRecord(agentId, 'session-1'), null);
+    await writeSessionIndex(agentId, { sessions: [{ id: 'session-1', title: '初始记录' }] });
+    assert.equal(readRuntimeSessionRecord(agentId, 'session-1')?.title, '初始记录');
+    await updateSessionIndex(agentId, index => ({ ...index, sessions: [{
+      ...index.sessions[0], openDirectory: DATA_ROOT, workspaceAgentId: 'reviewer',
+    }] }));
+    const record = readRuntimeSessionRecord(agentId, 'session-1');
+    assert.equal(record?.openDirectory, DATA_ROOT);
+    assert.equal(record?.workspaceAgentId, 'reviewer');
+  });
 });
 
 describe('JSON→db 惰性迁移', () => {

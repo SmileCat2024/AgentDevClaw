@@ -2,22 +2,22 @@
 //!
 //! 布局约定（与 NSIS 时代完全一致，升级无缝）：
 //! ```text
-//! <安装目录>\agentdev-claw-desktop.exe   ← payload zip 根（构建脚本放入）
-//! <安装目录>\app\...                     ← payload zip 的 staging 树
+//! <安装目录>\agentdev-claw-desktop.exe   ← tar 根（构建脚本放入）
+//! <安装目录>\app\...                     ← tar 中的 staging 树
 //! <安装目录>\uninstall.exe               ← 集成阶段自拷
 //! ```
 //! 覆盖升级语义对齐原 NSIS 钩子：解压前清 `app\guide`（纯分发资产，
-//! 旧版残留会被指南目录树实时扫描成新旧混合侧栏）。
+//! 旧版残留会被指南目录树实时扫描成新旧混合侧栏），并按新 payload 的
+//! 工作空间清单清理旧版残留的官方预制工作空间目录（覆盖解压不移除缺席文件，
+//! 否则已下线的工作空间会被服务重新发现而复活在侧栏）。
 
 use crate::integrate;
 use crate::payload;
 use crate::procguard;
 use serde::{Deserialize, Serialize};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use tauri::Emitter;
-use zip::ZipArchive;
 
 /// 序列化契约：UI（begin_install invoke）发 camelCase 键（installDir 等），
 /// 与 Tauri 顶层参数的自动转换规则无关——嵌套结构体严格按 serde 定义解析。
@@ -79,9 +79,12 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
     // 双路径形态：plain（C:\...）给注册表 / PowerShell / 快捷方式 —— 这些
     // 消费方期望普通路径；long（\\?\C:\...）给文件系统写入 —— node_modules
     // 深层嵌套超过 260 字符限制时，无前缀的 std::fs 调用会静默失败。
-    let plain_dir = install_dir
+    // canonicalize 在 Windows 返回 verbatim 路径（\\?\C:\...），必须先剥离
+    // 前缀，否则 ARP 的 InstallLocation / DisplayIcon 会写成带 \\?\ 的形式。
+    let resolved = install_dir
         .canonicalize()
         .map_err(|e| format!("解析安装目录失败：{e}"))?;
+    let plain_dir = integrate::shell_compatible_path(&resolved);
     let install_dir = long_path(&plain_dir);
 
     // 1. 进程守卫：检测 → 确认 → 结束（CIM 路径匹配需要普通路径）
@@ -94,13 +97,10 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
         }
     }
 
-    // 2. payload 读取
-    let zip_bytes = payload::read().map_err(|e| e.to_string())?;
-    let mut archive = ZipArchive::new(std::io::Cursor::new(zip_bytes))
-        .map_err(|e| format!("payload 损坏（无法打开 zip）：{e}"))?;
-    let total_bytes: u64 = (0..archive.len())
-        .map(|i| archive.by_index(i).map(|f| f.size()).unwrap_or(0))
-        .sum();
+    // 2. 校验完整帧与布局；损坏安装包不应先删除旧版资产。
+    let mut payload = payload::Payload::open_self().map_err(|e| e.to_string())?;
+    let content = payload.inspect().map_err(|e| format!("安装数据损坏：{e}"))?;
+    let total_bytes = content.bytes;
 
     // 3. 覆盖升级清理（NSIS PREINSTALL 语义）
     let guide_dir = install_dir.join("app").join("guide");
@@ -111,38 +111,13 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
     // 覆盖解压不会移除新版 payload 中缺席的文件。旧预制 Agent 会被服务重新扫描，
     // 旧前端脚本也仍能通过静态路由访问；仅清安装目录内的分发文件，不碰用户数据根。
     remove_retired_work_group(&install_dir.join("app"))?;
+    prune_stale_official_workspaces(&install_dir.join("app"), &content.official_workspace_entries)?;
 
-    // 4. 解压（按累计字节推进进度）
-    let mut done_bytes: u64 = 0;
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("读取 zip 条目失败：{e}"))?;
-        let entry_path = match entry.enclosed_name() {
-            Some(p) => p.to_path_buf(),
-            // zip-slip：条目名逃逸出目标目录（../ 或绝对路径），拒绝落盘
-            None => continue,
-        };
-        let dest = install_dir.join(&entry_path);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&dest).map_err(|e| format!("创建目录失败 {dest:?}：{e}"))?;
-            continue;
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败 {parent:?}：{e}"))?;
-        }
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("解压失败 {dest:?}：{e}"))?;
-        std::fs::write(&dest, &buf).map_err(|e| format!("写入失败 {dest:?}：{e}（目标可能被占用）"))?;
-        done_bytes += buf.len() as u64;
-        let pct = if total_bytes > 0 { ((done_bytes * 100) / total_bytes) as u8 } else { 100 };
-        emit_progress(
-            sink,
-            Progress::Extracting { detail: entry_path.display().to_string(), pct },
-        );
-    }
+    // 4. 流式解压，进度按已落盘的内容字节计算。
+    payload.extract(&install_dir, |path, done_bytes| {
+        let pct = if total_bytes > 0 { ((done_bytes as u128 * 100) / total_bytes as u128) as u8 } else { 0 };
+        emit_progress(sink, Progress::Extracting { detail: path.display().to_string(), pct });
+    }).map_err(|e| format!("解压失败：{e}"))?;
 
     // 5. 先验证主程序并准备快捷方式（Shell Link COM 写入可能失败；
     // 在所有本地文件操作成功前不发布 ARP/右键菜单，避免半安装入口）。
@@ -167,7 +142,71 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
         integrate::context_menu(&plain_dir, true)?;
     }
 
+    // 7. 通知 Shell 刷新图标缓存（桌面快捷方式 / 应用和功能图标在覆盖升级后
+    //    可能沿用旧 exe 的缓存图标；放在提交点之后，通知失败也不影响安装结果）。
+    integrate::notify_shell_icons_changed();
+
     emit_progress(sink, Progress::Done);
+    Ok(())
+}
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// 清理旧版安装中仍留在 `app/prebuilt-agents/official/` 的目录：新版 payload
+/// 没有携带的条目（已下线工作空间）在覆盖解压后依然存在，会被服务扫描发现。
+/// payload 未携带任何官方工作空间条目时不做清理，避免坏包清空现有安装。
+fn prune_stale_official_workspaces(
+    app: &Path,
+    present: &std::collections::HashSet<String>,
+) -> Result<(), String> {
+    if present.is_empty() {
+        return Ok(());
+    }
+    let official = app.join("prebuilt-agents").join("official");
+    let meta = match std::fs::symlink_metadata(&official) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("检查旧工作空间目录失败 {official:?}：{error}")),
+    };
+    if is_link(&meta) {
+        return Err(format!("无法安全清理旧工作空间目录：{official:?} 是链接或重解析点"));
+    }
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(&official)
+        .map_err(|e| format!("读取旧工作空间目录失败 {official:?}：{e}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("读取旧工作空间条目失败：{e}"))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if present.contains(name.as_ref()) {
+            continue;
+        }
+        let dest = entry.path();
+        let meta = std::fs::symlink_metadata(&dest)
+            .map_err(|e| format!("检查旧工作空间条目失败 {dest:?}：{e}"))?;
+        if is_link(&meta) {
+            return Err(format!("无法安全清理旧工作空间条目：{dest:?} 是链接或重解析点"));
+        }
+        let result = if meta.is_dir() {
+            std::fs::remove_dir_all(&dest)
+        } else {
+            std::fs::remove_file(&dest)
+        };
+        result.map_err(|e| format!("清理旧工作空间条目失败 {dest:?}：{e}"))?;
+    }
     Ok(())
 }
 
@@ -194,19 +233,6 @@ fn remove_retired_work_group(app: &Path) -> Result<(), String> {
         "public/src/modules/wg-threads-panel.js",
         "public/src/modules/wg-voice-input.js",
     ];
-
-    fn is_link(meta: &std::fs::Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        }
-        #[cfg(not(windows))]
-        {
-            meta.file_type().is_symlink()
-        }
-    }
 
     'assets: for (relative, is_dir) in DIRS.iter().map(|p| (p, true)).chain(FILES.iter().map(|p| (p, false))) {
         let mut dest = app.to_path_buf();
@@ -297,6 +323,41 @@ mod tests {
         second.unwrap();
         assert!(!retired_exists);
         assert!(kept_intact);
+    }
+
+    #[test]
+    fn prunes_retired_official_workspace_but_keeps_payload_ones() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::current_exe().unwrap().parent().unwrap()
+            .join(format!("claw-prune-test-{}-{nonce}", std::process::id()));
+        let app = root.join("app");
+        let retired = app.join("prebuilt-agents/official/dispatch-console/metadata.json");
+        let kept = [
+            app.join("prebuilt-agents/official/programming-helper/metadata.json"),
+            app.join("server.js"),
+        ];
+        for file in std::iter::once(&retired).chain(&kept) {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "fixture").unwrap();
+        }
+        let present: std::collections::HashSet<String> =
+            ["programming-helper".to_string()].into_iter().collect();
+        prune_stale_official_workspaces(&app, &present).unwrap();
+        let retired_exists = retired.exists();
+        let kept_intact = kept.iter().all(|file| std::fs::read(file).ok().as_deref() == Some(b"fixture"));
+        // 空清单不做清理（坏包保护）。
+        std::fs::create_dir_all(retired.parent().unwrap()).unwrap();
+        std::fs::write(&retired, "fixture").unwrap();
+        let empty = std::collections::HashSet::new();
+        prune_stale_official_workspaces(&app, &empty).unwrap();
+        let preserved_on_empty = retired.exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(!retired_exists);
+        assert!(kept_intact);
+        assert!(preserved_on_empty);
     }
 
     /// 锁定 UI invoke 的序列化契约：嵌套结构体字段按 serde 定义严格解析，

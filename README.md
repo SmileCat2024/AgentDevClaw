@@ -38,13 +38,41 @@ npm start
 
 启动成功后浏览器打开 **http://127.0.0.1:14200** 即可看到工作空间界面。
 
+### 同端口 HTTPS（可选，默认关闭）
+
+浏览器只在安全上下文里提供麦克风，远程访问时语音输入需要 HTTPS。Claw 可以在**同一个端口**上同时接受明文 HTTP 与 HTTPS：写入 `CLAW_HTTPS_ENABLED=1` 后重启，`http://主机:14200` 与 `https://主机:14200` 都可用，端口号不变、不跳转、也没有额外的 HTTPS 端口。
+
+变量写在数据根的 `.env`（`~/.agentdev/AgentDevClaw/.env`，`CLAW_ENV_FILE` 可指定路径），真实环境变量优先：
+
+```ini
+# ~/.agentdev/AgentDevClaw/.env
+CLAW_HTTPS_ENABLED=1
+# 可选：用你自己的证书（两行必须同时给出，缺一个会明确报错）
+# CLAW_HTTPS_CERT_FILE=/path/to/fullchain.pem
+# CLAW_HTTPS_KEY_FILE=/path/to/privkey.pem
+```
+
+- 不写证书时，首次启动在数据根 `tls/` 生成一份自签名证书并长期复用（覆盖 localhost、本机主机名与各网卡地址）；**不会每次重启重新生成**，也不会覆盖手工放入的证书。
+- 开关取值：开启写 `1/true/yes/on`，关闭写 `0/false/no/off`（或删除该变量）。其他非空值会让启动**明确失败**（避免「以为加密了、其实是明文」）。证书缺失、不匹配或已过期同样拒绝启动，不会静默退回明文。
+- 自签名证书不等于客户端信任：桌面浏览器会提示不安全，手机是否「点继续就能录音」**未在真机验证**。正式使用请配置受信证书。
+- 换证时机：只有在证书确实需要更换时才动手（比如机器换网段后客户端报主机名不匹配、或证书临近过期）。换证要**同时删除** `tls/claw-self-signed.crt` 与 `tls/claw-self-signed.key` 再启动，让 Claw 重新生成；客户端此前为该证书建立的信任会随之失效，需要重新确认一次。只删一个文件不会触发重生成，启动会直接报错。
+- 访问保护开启后，两个入口**各自登录**（独立的会话 Cookie）：HTTPS 入口（直连或反向代理终止 TLS）用 Secure 的 `__Host-claw_session`，HTTP 入口沿用 `claw_session`，互不覆盖。反向代理部署按 `X-Forwarded-Proto` 判定浏览器侧协议，需透传真实值（见下文反向代理配置）。
+
+> 同端口对外开放后，远端既能用 HTTPS 也能用 HTTP 访问这同一个端口。**只放行这一个 TCP 端口挡不住其中的明文流量**——协议是在连接建立后分流的。
+>
+> **用 VPN / 内网 / 只允许可信设备，是把「谁能连」缩小到受信任的人，不等于「只允许 HTTPS」**：端口本身仍然同时接受两种协议，受信任的网络里照样可以走明文。
+>
+> 确实要求「只允许 HTTPS」时，必须用**能按协议区分**的部署：让反向代理终止 TLS、只暴露它的加密入口，并确保后端这个共享端口**不对外直接可达**。共享端口自己无法把明文挡在外面。
+>
+> 远程登录与语音请走 `https://`；访问保护保持开启，网络可达范围尽量收紧。开放端口本身不构成安全保证，自签名证书也不等于客户端信任。
+
 ### 服务器访问保护
 
 AgentDevClaw 支持在设置中的“访问保护”页面配置单密码保护。开启后，浏览器访问工作台和所有控制 API 都需要先登录；密码以服务端哈希形式保存，不保存明文密码。
 
 登录会话规则：闲置 3 天不活跃即要求重新登录；自登录起算最长 7 天，到期必须重新输入密码；Claw 服务重启后已登录会话保留，无需重新登录。修改密码或关闭保护会使全部已登录会话失效。Agent 子进程与 ACP 使用独立的内部令牌，不受浏览器会话影响。
 
-这是访问控制，不是传输加密。服务器部署仍应使用 HTTPS 反向代理、VPN 或 SSH 隧道；不要直接将 14200 或 2026 暴露到公网。2026 是内部 ViewerWorker 端口，只应保持本机可访问。
+这是访问控制，不是传输加密。想让远程流量加密，用上面「同端口 HTTPS」，或 HTTPS 反向代理、VPN、SSH 隧道；不要直接将 14200 或 2026 暴露到公网。2026 是内部 ViewerWorker 端口，只应保持本机可访问。
 
 反向代理（Nginx 等）需要透传站点主机信息，否则已登录的写请求会被同源校验（CSRF 防护）拒绝：
 
@@ -53,6 +81,8 @@ proxy_set_header Host $host;
 proxy_set_header X-Forwarded-Host $host;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
+
+`X-Forwarded-Proto` 要填 `$scheme`（浏览器实际使用的协议）。把它固定写成 `https` 会让 HTTP 入口的登录响应带上 `Secure` Cookie，浏览器在明文页面上不会保存这份 Cookie，表现为登录后仍然反复 401。
 
 若代理会改写 Host 且无法调整，可设置环境变量 `AGENTDEV_TRUSTED_ORIGINS`（逗号分隔的完整来源，如 `https://claw.example.com`）显式放行。服务端拒绝时会输出 `[auth] CSRF origin rejected` 日志并附上被拒来源与站点主机，便于定位代理配置。
 
@@ -155,7 +185,7 @@ AgentDevClaw 的核心工作空间——一个对标 Claude Code 的 AI 编程 A
 - 会话分支、上下文精简（trim / compact / summary）、checkpoint / rollback
 - **后台任务** —— 长时间运行的命令可转入后台，对话不被阻塞，完成或出错会主动汇报
 - AI 生成会话标题
-- **交互页面** —— Agent 可在对话旁侧创建持久交互表面（表单、表格、选择卡片等），用户直接操作，无需在对话中反复来回
+- **对话内 Rich UI** —— 助手直接在回复中展示图表、对比卡片、流程图和可调参数的试算控件；控件在浏览器中即时更新结果
 - 支持语音输入与声音反馈（需在全局设置中配置语音模型）
 
 ### IM 渠道 
@@ -242,7 +272,7 @@ server.js                      Express 服务端入口
   agent-configs/                Agent 身份级模型与宿主设置
   *-bot.config.json             IM 渠道凭据与线路配置
   mcp-gateway.json              集中托管的 MCP 服务器配置
-  remote-claw.json              Embedded Remote Claw 设置
+  remote-claw.json              Embedded Remote Claw 设置（手机扫码中继已停用，配置仅保留）
 bin/claw.mjs                   工作空间 CLI 工具
 bin/advclaw.mjs                全局启动器（advclaw 命令入口）
 bin/advclaw-update.mjs         自动更新模块（GitHub Releases）
@@ -333,9 +363,11 @@ npm view @agentdevjs/core version       # 验证
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `PORT` | `14200` | Web UI 端口 |
+| `PORT` | `14200` | Web UI 端口（明文 HTTP；启用同端口 HTTPS 后两种协议共用） |
 | `AGENTDEV_VIEWER_PORT` | `2026` | ViewerWorker 端口 |
 | `AGENTDEV_UDS_PATH` | — | ViewerWorker UDS / named pipe |
+| `CLAW_HTTPS_ENABLED` | — | 设为 `1` 时在同一端口同时接受 HTTP 与 HTTPS，见「同端口 HTTPS」 |
+| `CLAW_HTTPS_CERT_FILE` / `CLAW_HTTPS_KEY_FILE` | — | 自定义证书与私钥路径，必须成对给出 |
 | `AGENTDEV_DEBUG_TRANSPORT` | — | 调试传输模式 |
 | `ADVCLAW_NO_UPDATE_CHECK` | — | 设为 `1` 时本次启动跳过版本检测 |
 | `ANTHROPIC_API_KEY` | — | 可在模型配置中通过 `${ANTHROPIC_API_KEY}` 引用 |

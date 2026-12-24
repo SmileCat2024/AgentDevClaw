@@ -60,7 +60,7 @@ export const WRITE_SITE_ALLOWLIST = new Map([
   ['server/routes/session-token-refresh.js', { max: 1, why: '手动刷新文件用量后同步索引的 lastRequestUsage' }],
   ['server/routes/session-reconcile.js', { max: 1, why: '对账：回填 / 纠偏的唯一提交点（ADR-0062 决策 3）' }],
   ['server/routes/agent-startup.js', { max: 1, why: 'assembly 目录改写（归属字段）' }],
-  ['server/routes/ph-projects.js', { max: 1, why: '会话归属转移（projectId / openDirectory）', aliases: ['updateIndex'] }],
+  ['server/routes/ph-projects.js', { max: 2, why: '会话归属转移（projectId / openDirectory），只写归属字段：移动对话一处；删除项目且保留对话时会话改回目录归属一处', aliases: ['updateIndex'] }],
   ['server/routes/studio-feature-migration.js', { max: 1, why: 'studioProjectId → studioFeatureIds 一次性迁移' }],
   ['server/shared/session-title-service.js', { max: 2, why: '标题写入（索引事务内二次判定来源）；另一处是注入实现的默认绑定别名', aliases: ['updateIndex'] }],
   ['server/thread-control/thread-delete-resources.js', { max: 1, why: '线程删除时释放会话（activeSessionId 回退）', aliases: ['sessionIndexUpdate'] }],

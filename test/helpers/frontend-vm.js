@@ -22,6 +22,7 @@ import { createSessionDataLoader } from '../../public/src/modules/session-data-l
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { createStyleDeclaration } from './dom-style.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 /**
@@ -84,7 +85,7 @@ export function createFrontendSandbox(overrides = {}) {
     // children 同样是真实元素的必备面：RailCustomize 的锚点定位读
     // Array.from(rail.children)，桩缺它会抛 "undefined is not iterable"。
     children: [],
-    style: {},
+    style: createStyleDeclaration(),
     classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
     appendChild() {},
     removeChild() {},
@@ -120,7 +121,7 @@ export function createFrontendSandbox(overrides = {}) {
     addEventListener() {},
     body: { ...elementStub },
     head: { ...elementStub },
-    documentElement: { ...elementStub },
+    documentElement: { ...elementStub, style: createStyleDeclaration() },
     // Document 的真实必备面（子节点操作与命中判断），模块在模块相直接调用。
     contains() { return false; },
     readyState: 'complete',
@@ -161,8 +162,9 @@ export function createFrontendSandbox(overrides = {}) {
     setInterval,
     clearInterval,
     console,
-    fetch: async () => ({ ok: false, status: 0, json: async () => ({}) }),
+    fetch: overrides.fetch || (async () => ({ ok: false, status: 0, json: async () => ({}) })),
   };
+  documentStub.readyState = overrides.document?.readyState || 'complete';
 
   const context = Object.assign(windowStub, {
     // Browser globals
@@ -200,7 +202,6 @@ export function createFrontendSandbox(overrides = {}) {
       })[m]);
     },
     // State defaults
-    currentLanguage: 'zh',
     focusedAgentId: null,
     currentRuntimeAgentId: null,
     currentMessages: [],
@@ -211,6 +212,7 @@ export function createFrontendSandbox(overrides = {}) {
     TOOL_NAMES: {},
     currentHookInspector: { lifecycleOrder: [], features: [], hooks: [] },
     currentOverviewSnapshot: {},
+    currentLanguage: 'zh',
     currentTodoPlan: {},
     currentRuntimeConnected: false,
     _switchEpoch: 0,

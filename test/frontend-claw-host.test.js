@@ -390,24 +390,24 @@ describe('ClawHost 卸载契约', () => {
     // 实现模块可以不重复声明；模块自带声明时以模块为准。
     const host = makeHost();
     host.panels.declare('wf', { binding: { level: 'workspace' } }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
-    host.panels.declare('pinned', { binding: { level: 'conversation', pin: true } }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
+    host.panels.declare('follow', { binding: { level: 'conversation' } }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
     host.panels.declare('plain', { title: '无声明' }, { pluginId: 'demo', url: '/plugins/demo/index.js' });
-    // 占位即带归一化后的声明（workspace 恒 pin:false）；展开拷贝跨 vm realm 比对
-    assert.deepEqual({ ...host.panels.get('wf').binding }, { level: 'workspace', pin: false });
-    assert.deepEqual({ ...host.panels.get('pinned').binding }, { level: 'conversation', pin: true });
+    // 占位即带归一化后的声明；展开拷贝跨 vm realm 比对
+    assert.deepEqual({ ...host.panels.get('wf').binding }, { level: 'workspace' });
+    assert.deepEqual({ ...host.panels.get('follow').binding }, { level: 'conversation' });
     assert.equal(host.panels.get('plain').binding, undefined, '未声明不落 binding 键');
 
     await host.activatePlugin('demo', {
       id: 'demo', mount() {}, unmount() {},
       panels: {
         wf: { binding: { level: 'conversation' }, mountBody() {} },
-        pinned: { mountBody() {} },
+        follow: { mountBody() {} },
         plain: { mountBody() {} },
       },
     });
 
-    assert.deepEqual({ ...host.panels.get('wf').binding }, { level: 'conversation', pin: false }, '模块声明的归属级别优先');
-    assert.deepEqual({ ...host.panels.get('pinned').binding }, { level: 'conversation', pin: true }, '实现未重复声明时沿用清单');
+    assert.deepEqual({ ...host.panels.get('wf').binding }, { level: 'conversation' }, '模块声明的归属级别优先');
+    assert.deepEqual({ ...host.panels.get('follow').binding }, { level: 'conversation' }, '实现未重复声明时沿用清单');
     assert.equal(host.panels.get('plain').binding, undefined, '双方未声明不落 binding 键');
   });
 
@@ -417,7 +417,6 @@ describe('ClawHost 卸载契约', () => {
     assert.throws(() => host.panels.register('x', { render: () => '', binding: 'workspace' }), /invalid binding/);
     assert.throws(() => host.panels.register('x', { render: () => '', binding: { level: 'global' } }), /invalid binding/);
     assert.throws(() => host.panels.register('x', { render: () => '', binding: { level: 'galaxy' } }), /invalid binding/);
-    assert.throws(() => host.panels.register('x', { render: () => '', binding: { level: 'conversation', pin: 'yes' } }), /invalid binding/);
     assert.equal(host.panels.has('x'), false, '抛错后不得留下半注册状态');
   });
 

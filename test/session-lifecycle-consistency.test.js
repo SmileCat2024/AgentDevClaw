@@ -15,6 +15,7 @@ const {
   buildSessionTrimPreview, buildSessionTrimMessagePreview, estimatePreambleCharCount, sessionRecordToWorkspaceMeta,
 } = await import('../server/routes/session-helpers-pure.js');
 const { FileSessionStore } = await import('@agentdevjs/core');
+const { decodeSessionSnapshotRaw } = await import('../server/shared/session-file-reader.js');
 const { createAgentStartupFns } = await import('../server/routes/agent-startup.js');
 const startup = createAgentStartupFns({});
 after(async () => {
@@ -139,4 +140,51 @@ test('a branch of a compacted session keeps its own origin in the response and a
   assert.deepEqual(responseBranch.metadata, expected);
   assert.deepEqual(parent.metadata, { ...continuation, runtimeMode: 'container' });
   assert.equal(sessionRecordToWorkspaceMeta(parent).source_session_id, 'ancestor');
+});
+
+test('branch route slices messages from the same turn checkpoint boundary as the validated snapshot', async () => {
+  const source = await seed('branch-injection-source', {}, { singleMessage: true });
+  const messages = [
+    { role: 'user', turn: 0, content: 'first' },
+    { role: 'assistant', turn: 0, content: 'reply:first' },
+    { role: 'system', turn: 1, content: 'TURN_INJECTION:second' },
+    { role: 'user', turn: 1, content: 'second' },
+    { role: 'assistant', turn: 1, content: 'reply:second' },
+  ];
+  await writeFile(source.file, JSON.stringify({
+    sessionId: source.sessionId,
+    runtime: {
+      initialized: true, callIndex: 1, callState: 'running', featureStates: [],
+      context: { messages, enrichedMessages: messages, sequence: 5, generation: 0 },
+    },
+    rollbackHistory: [
+      { kind: 'context-boundary', callIndex: 0,
+        contextBoundary: { messagesLength: 0, enrichedMessagesLength: 0, sequence: 0, generation: 0 },
+        runtimeState: { callIndex: -1, initialized: true, featureStates: [] } },
+      { kind: 'context-boundary', callIndex: 1,
+        contextBoundary: { messagesLength: 2, enrichedMessagesLength: 2, sequence: 2, generation: 0 },
+        runtimeState: { callIndex: 0, initialized: true, featureStates: [] } },
+    ],
+  }));
+  const ready = Promise.withResolvers();
+  const invoke = routes({
+    requirePrebuiltAgentForRuntime: async id => ({ id }),
+    startManagedAgent: async () => {},
+    waitForManagedRuntimeReady: async () => { ready.resolve(); return true; },
+  });
+  // 轮次预览的切点含下一轮注入行（index 2），checkpoint 边界（长度 2）不含。
+  const result = await invoke('post', '/protoclaw/sessions/branch', {
+    agentId: source.agentId, sourceSessionId: source.sessionId, cutMsgIndexEnd: 2,
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.keptMessages, 2);
+  assert.equal(result.body.totalMessages, messages.length);
+  await ready.promise;
+
+  const branchFile = getPrebuiltSessionFilePath(source.agentId, result.body.newSessionId);
+  const branchSnapshot = decodeSessionSnapshotRaw(await readFile(branchFile, 'utf8'));
+  assert.deepEqual(branchSnapshot.runtime.context.messages.map(message => message.content), ['first', 'reply:first']);
+  assert.deepEqual(branchSnapshot.runtime.context.enrichedMessages.map(message => message.content), ['first', 'reply:first']);
+  assert.equal(branchSnapshot.runtime.callIndex, 0);
+  assert.equal(branchSnapshot.runtime.callState, 'idle');
 });

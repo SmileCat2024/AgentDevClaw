@@ -8,6 +8,7 @@ import {
   findCyclicSccs,
   cycleFingerprint,
   diffCycles,
+  isNonModuleSpecifier,
   projectRoot,
 } from '../scripts/check-import-cycles.mjs';
 
@@ -81,4 +82,30 @@ test('diffCycles 区分新增环与已消失环', () => {
   const { added, resolved } = diffCycles(['a|b', 'c|d'], ['a|b', 'e|f']);
   assert.deepEqual(added, ['c|d']);
   assert.deepEqual(resolved, ['e|f']);
+});
+
+test('已有环的成员增减都算新环（指纹按成员集合而非环名）', () => {
+  // 基线里 a <-> b；成员增加、被替换、两个环合并，指纹都与基线不同，
+  // 因此 diffCycles 判为「新增 1 个、消失 1 个」，不会被当成同一个环放过。
+  const base = cycleFingerprint(['a.ts', 'b.ts']);
+  const changed = [
+    cycleFingerprint(['a.ts', 'b.ts', 'c.ts']),
+    cycleFingerprint(['a.ts', 'c.ts']),
+    cycleFingerprint(['a.ts', 'b.ts', 'c.ts', 'd.ts']),
+  ];
+  for (const fingerprint of changed) {
+    assert.notEqual(fingerprint, base);
+    const { added, resolved } = diffCycles([fingerprint], [base]);
+    assert.deepEqual(added, [fingerprint]);
+    assert.deepEqual(resolved, [base]);
+  }
+});
+
+test('isNonModuleSpecifier 排除样式等打包器专用导入', () => {
+  for (const specifier of ['./style.css', '../assets/logo.svg', './font.woff2']) {
+    assert.equal(isNonModuleSpecifier(specifier), true);
+  }
+  for (const specifier of ['./app-core.js', '../modules/debug-panel-host.tsx', './index']) {
+    assert.equal(isNonModuleSpecifier(specifier), false);
+  }
 });

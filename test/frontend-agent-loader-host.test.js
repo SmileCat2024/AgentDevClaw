@@ -47,15 +47,14 @@ test('loader host preserves early template resets, const Set identity and real s
     const ctx = c.window;
     const earlyMap = ctx.FEATURE_TEMPLATE_MAP;
 
-    const detailIds = ctx.run('loadedAgentDetailIds');
+    // 已加载详情集合的唯一出口：app-core 经 window.AgentLoaderHost 按引用交出模块里的 Set。
+    const detailIds = ctx.AgentLoaderHost.loadedAgentDetailIds;
     // 会话视图 patch 是桥键（模块相才有）：classic 回调里调不到，初值在用例体设置。
     ctx.run("applySessionViewPatch({ identity: { agentId: 'host', sessionId: 'selected' } })");
     const module = await c.load('public/src/modules/agent-loader-host.js');
     assert.strictEqual(module.FEATURE_TEMPLATE_MAP, earlyMap);
-    assert.strictEqual(ctx.AgentLoaderHost.loadedAgentDetailIds, detailIds);
-    // const 容器桥槽（P4 T5）：窗口面按引用交出同一 Set；整替只影响窗口面、
-    // 不动 owner 容器（与迁移前「classic const + 同名 window 普通属性」分叉一致）。
-    assert.strictEqual(ctx.run('loadedAgentDetailIds'), detailIds);
+    assert.strictEqual(c.window.__esmDomain.appCore.loadedAgentDetailIds, detailIds,
+      'AgentLoaderHost 与 app-core 模块导出交出同一份 Set');
     assert.strictEqual(ctx.loadAgentDetail, module.loadAgentDetail);
     assert.strictEqual(ctx.loadFeatureTemplateMap, module.loadFeatureTemplateMap);
     assert.equal(await module.loadFeatureTemplateMap(), true);

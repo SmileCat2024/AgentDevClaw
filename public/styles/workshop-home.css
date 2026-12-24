@@ -1,0 +1,228 @@
+.cw-home { position: relative; width: min(900px, 100%); min-width: 0; margin: 22px auto; color: var(--text-primary); container-type: inline-size; }
+.cw-home svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* Plain in-page buttons. The container is :where() so the rule stays at the
+   lowest specificity: the two icon recipes and the cards keep their own look. */
+:where(.cw-home) button:not(:where(.settings-btn, .feature-detail-close, .ph-model-settings)) { font: inherit; color: inherit; background: transparent; border: none; border-radius: 8px; padding: 7px 10px; text-align: left; }
+.cw-home button { display: flex; align-items: center; gap: 8px; cursor: pointer; min-width: 0; }
+:where(.cw-home) button:not(:where(.settings-btn, .feature-detail-close, .ph-model-settings)):hover { background: var(--hover-bg); }
+.cw-home button:focus-visible { outline: 2px solid var(--accent-text); }
+.cw-bar, .cw-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cw-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+.cw-tools .settings-btn { height: 36px; padding: 0 14px; }
+/* Project cards: the picture a project made, its name, and where it lives. */
+.cw-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; margin-top: 20px; }
+.cw-home button.cw-card { flex-direction: column; align-items: stretch; gap: 0; padding: 0; overflow: hidden; border: 1px solid var(--border-color); border-radius: 14px; background: var(--panel-bg); transition: border-color .15s; }
+.cw-home button.cw-card:hover { background: var(--panel-bg); border-color: var(--accent-text); }
+.cw-cover { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--hover-bg); }
+.cw-cover.cw-blank { background: linear-gradient(160deg, var(--hover-bg), var(--panel-bg)); }
+.cw-body { display: grid; gap: 4px; padding: 14px 16px 16px; min-width: 0; }
+.cw-body strong, .cw-body > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-body strong { font-size: 16px; font-weight: 600; color: var(--text-primary); }
+.cw-body > span { font-size: 13px; color: var(--text-secondary); }
+.cw-home button.cw-new { flex-direction: row; align-items: center; gap: 12px; padding: 18px 16px; border-style: dashed; color: var(--text-secondary); }
+.cw-new > svg { width: 22px; height: 22px; }
+dialog.cw-dialog:not([open]) { display:none; }
+dialog.cw-dialog[open] { margin:auto; width:min(540px,94vw); max-height:90dvh; overflow:auto; color:var(--text-primary); }
+/* Download window: one big card per engine. The top half is the engine's
+   face (a brand colour field with a drawn mark), the bottom half its name, what
+   it is for, and its state. Colour fields do not follow the theme, like the
+   works' thumbnails. No paths inside the cards. */
+dialog.cw-download[open] { width:min(720px,94vw); padding:26px 28px 24px; gap:22px; border:1px solid var(--border-color); border-radius:18px; background: var(--panel-bg); }
+.cw-dl-head { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.cw-dl-head strong { font-size:18px; font-weight:650; color:var(--text-primary); }
+.cw-dl-grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+@media (max-width: 620px) { .cw-dl-grid { grid-template-columns:1fr; } }
+.cw-engine-card { display:flex; flex-direction:column; min-width:0; overflow:hidden; border:1px solid var(--border-color); border-radius:16px; background:var(--panel-bg); transition:border-color .15s; }
+.cw-engine-card:hover { border-color: var(--accent-text); }
+.cw-download-face { display:grid; place-items:center; height:168px; overflow:hidden; position:relative; }
+.cw-download-face svg { width:64px; height:64px; flex:none; }
+.cw-download-face.pcy { color:#fff5ec; background:radial-gradient(120% 90% at 18% 10%, #ffd08a 0, rgb(255 255 255 / 0) 55%), linear-gradient(140deg, #ff8a5b, #e2477a 58%, #7b2a8f); }
+.cw-download-face.rmo { color:#eafaff; background:radial-gradient(110% 90% at 82% 14%, #6ee7f0 0, rgb(255 255 255 / 0) 50%), linear-gradient(140deg, #0f2a5c, #1f6fd6 55%, #12a5a0); }
+.cw-engine-card.pending .cw-download-face { filter:saturate(.5) brightness(.85); }
+.cw-engine-card.loading .cw-download-face::after { content:''; position:absolute; inset:0; background:linear-gradient(100deg, rgb(255 255 255 / 0) 30%, rgb(255 255 255 / .3) 50%, rgb(255 255 255 / 0) 70%); transform:translateX(-100%); animation:cw-sweep 1.4s linear infinite; }
+@keyframes cw-sweep { to { transform:translateX(100%); } }
+.cw-download-body { display:flex; flex-direction:column; gap:6px; flex:1; padding:16px 18px 18px; min-width:0; }
+.cw-download-body h3 { margin:0; font-size:17px; font-weight:650; color:var(--text-primary); }
+.cw-download-body p { margin:0; font-size:13px; line-height:1.6; color:var(--text-secondary); }
+.cw-download-state { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-height:44px; margin-top:auto; padding-top:12px; }
+.cw-download-state .cw-pill { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px; font-size:12.5px; font-weight:600; white-space:nowrap; }
+.cw-download-state .cw-pill svg { width:13px; height:13px; flex:none; fill:none; stroke:currentColor; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round; }
+.cw-download-state .cw-pill.ok { color:var(--success-color); background: color-mix(in srgb, var(--success-color) 14%, transparent); }
+.cw-download-state .cw-pill.warn { color:var(--warning-color); background: color-mix(in srgb, var(--warning-color) 14%, transparent); }
+.cw-download-state .cw-meta { font-size:12.5px; line-height:1.5; color:var(--text-secondary); }
+.cw-download-state .settings-btn { margin-left:auto; flex:none; }
+.cw-download-state .cw-col { display:flex; flex-direction:column; align-items:flex-start; gap:8px; width:100%; }
+.cw-download-state .cw-col .settings-btn { margin-left:0; }
+.cw-err { margin:0; font-size:12.5px; line-height:1.5; color:var(--error-color); overflow-wrap:anywhere; }
+/* The veil behind a workshop window follows the overlay every other window
+   sits on (.feature-detail-overlay): the same dark, the same blur, the light
+   theme's own dark. */
+.cw-dialog::backdrop { background:rgba(5,7,12,.86); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); }
+body[data-theme="light"] .cw-dialog::backdrop { background:rgba(18,20,26,.72); }
+/* The runs page owns its grouped row separators; the engine settings form keeps
+   the shared .ph-mc-row recipe unchanged. Its status row is the only exception:
+   .ph-mc-row uses display:flex, so explicitly honor the native hidden state. */
+.cw-runs .ph-mc-row { border-bottom: 0; }
+.cw-runs .ph-mc-row + .ph-mc-row { border-top: 1px solid var(--border-color); }
+.ph-mc-list.cw-engine > [data-status-row][hidden] { display: none; }
+/* Pages of the workspace settings window (创作引擎 / 运行记录) */
+.cw-wrap { white-space: pre-line; overflow-wrap: anywhere; }
+.cw-runs-title { padding: 12px 24px 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+/* What a project made: 作品 and 工程 as a switcher on the label row's rule, and
+   under it the one shown as a grid of tiles — the picture that stands for one
+   entry with its name under it, two rows at most. A film shows the frame made
+   for it; what has no picture of its own shows an icon on a wash of colour.
+   Tiles follow the project cards (14 → 12: they sit a step below the cards). */
+.cw-home .cw-tabs { display: flex; align-self: stretch; gap: 24px; min-width: 0; }
+/* A tab sits on the row's rule: the one shown is underlined in the accent, the
+   other is grey. The tabs and their row stretch to the label row's full height,
+   and each tab is pulled down over the row's padding by its own line and
+   padding, so the line lies on the rule and the text sits where a label
+   centred in the row does, whatever the row's height. */
+.cw-home .cw-tab { align-self: stretch; align-items: flex-end; margin: 0 0 -13px; padding: 0 0 14px; border-bottom: 2px solid transparent; border-radius: 0; font-size: 18px; font-weight: 600; color: var(--text-secondary); }
+.cw-home .cw-tab:hover { background: transparent; color: var(--text-primary); }
+.cw-home .cw-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--accent-text); }
+.cw-home .cw-tab small { margin-left: 0; font-size: 13px; font-weight: 400; color: var(--text-secondary); }
+.cw-works { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-top: 16px; }
+/* A tile is its picture and name. What it does — open it; copy a work file's
+   path — is one button laid over the whole tile, and the cover's pill sits over
+   the picture as a button of its own: never one button inside another. */
+.cw-home .cw-work { position: relative; display: grid; gap: 0; padding: 0; overflow: hidden; min-width: 0; border: 1px solid var(--border-color); border-radius: 12px; background: var(--panel-bg); text-align: left; transition: border-color .15s; }
+.cw-home .cw-work:hover { border-color: var(--accent-text); }
+.cw-home .cw-work-main { position: absolute; inset: 0; z-index: 1; display: block; padding: 0; border-radius: inherit; }
+.cw-home .cw-work-main:hover { background: transparent; }
+.cw-home .cw-work:has(.cw-work-main:focus-visible) { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.cw-shot { position: relative; display: block; min-width: 0; }
+.cw-thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--hover-bg); }
+/* No picture of its own (sound; a work file without a screenshot): a wash of
+   colour stands in the way a picture would, the same in both themes. Five
+   colour sets and three flat shapes go round along the grid, over a soft light
+   and under a faint grain, so a row of them reads as a set and not as one tile
+   repeated. */
+.cw-thumb.cw-blank { position: relative; display: grid; place-items: center; overflow: hidden; color: #fff;
+  background: var(--cw-shape, none), radial-gradient(120% 150% at 10% -30%, rgb(255 255 255 / .6) 0%, rgb(255 255 255 / 0) 55%), linear-gradient(135deg, var(--cw-a), var(--cw-b) 55%, var(--cw-c)); }
+.cw-blank > svg { width: 24px; height: 24px; filter: drop-shadow(0 1px 3px rgb(0 0 0 / .3)); }
+.cw-blank::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .16; mix-blend-mode: soft-light;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='68'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+.cw-wash-0 { --cw-a: #ff9a76; --cw-b: #ff5e78; --cw-c: #ff8fb1; }
+.cw-wash-1 { --cw-a: #7fe3c6; --cw-b: #22b8b0; --cw-c: #4f9cf9; }
+.cw-wash-2 { --cw-a: #c9a6ff; --cw-b: #8b6cf6; --cw-c: #f58fd0; }
+.cw-wash-3 { --cw-a: #ffe08a; --cw-b: #ffae4c; --cw-c: #ff7d6b; }
+.cw-wash-4 { --cw-a: #8fd0ff; --cw-b: #4f9cf9; --cw-c: #8b6cf6; }
+.cw-shape-0 { --cw-shape: radial-gradient(circle at 90% -25%, rgb(255 255 255 / .42) 0 42%, rgb(255 255 255 / 0) 43%); }
+.cw-shape-1 { --cw-shape: linear-gradient(116deg, rgb(255 255 255 / 0) 60%, rgb(255 255 255 / .24) 60%); }
+.cw-shape-2 { --cw-shape: radial-gradient(75% 70% at 50% 130%, rgb(255 255 255 / .4) 0 62%, rgb(255 255 255 / 0) 63%); }
+/* Over a thumbnail: a film's mark, and the cover's pill. The cover reads 封面
+   and is always shown; over any picture the pill turns into what a click does
+   there — fix this picture as the cover or, for the cover, go back to the
+   newest — so nothing about covers sits outside the pictures themselves. */
+.cw-play { position: absolute; left: 8px; top: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; color: var(--text-primary); background: var(--panel-bg); }
+.cw-play svg { width: 16px; height: 16px; }
+.cw-home .cw-badge { position: absolute; right: 8px; top: 8px; z-index: 2; display: none; padding: 2px 8px; border: 1px solid var(--border-color); border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; color: var(--text-primary); background: var(--panel-bg); }
+.cw-home .cw-badge-now { display: inline-flex; color: var(--accent-text); }
+.cw-home .cw-work:hover .cw-badge, .cw-home .cw-work:focus-within .cw-badge { display: inline-flex; }
+.cw-home .cw-badge:hover { color: var(--accent-text); border-color: var(--accent-text); }
+.cw-badge-do { display: none; }
+.cw-work:hover .cw-badge-is, .cw-work:focus-within .cw-badge-is { display: none; }
+.cw-work:hover .cw-badge-do, .cw-work:focus-within .cw-badge-do { display: inline; }
+.cw-work-body { display: grid; gap: 4px; padding: 10px 12px 12px; min-width: 0; }
+.cw-work-body strong, .cw-work-body small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-work-body strong { font-size: 14px; font-weight: 550; color: var(--text-primary); }
+.cw-work-body small { font-size: 12px; color: var(--text-secondary); }
+/* Two rows at most. How many tiles that is follows the grid's columns (180px
+   tiles, 12px gaps), so it follows the width. The marks cw-many-* say how many
+   tiles there are; what is over two rows is held back, and the way to all of
+   them is shown only when something is held back. */
+.cw-home .cw-more { display: none; font-size: 13px; color: var(--text-secondary); padding: 6px 8px; }
+.cw-block.cw-all .cw-more { display: flex; }
+.cw-block:not(.cw-all) > .cw-works > .cw-work:nth-child(n+9) { display: none; }
+.cw-block.cw-many-9:not(.cw-all) .cw-more { display: flex; }
+@container (max-width: 755.98px) {
+  .cw-block:not(.cw-all) > .cw-works > .cw-work:nth-child(n+7) { display: none; }
+  .cw-block.cw-many-7:not(.cw-all) .cw-more { display: flex; }
+}
+@container (max-width: 563.98px) {
+  .cw-block:not(.cw-all) > .cw-works > .cw-work:nth-child(n+5) { display: none; }
+  .cw-block.cw-many-5:not(.cw-all) .cw-more { display: flex; }
+}
+@container (max-width: 371.98px) {
+  .cw-block:not(.cw-all) > .cw-works > .cw-work:nth-child(n+3) { display: none; }
+  .cw-block.cw-many-3:not(.cw-all) .cw-more { display: flex; }
+}
+.cw-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0 0; font-size: 13px; color: var(--text-secondary); }
+.cw-empty.cw-empty-works { margin: 24px 0 0; text-align: left; font-size: 13px; }
+/* In the switcher row: why a chosen cover is not shown, and the way to all the tiles. */
+.cw-cover-ctl { display: flex; flex: 1; justify-content: flex-end; align-items: center; gap: 8px; min-width: 0; }
+.cw-cover-ctl .cw-note { margin: 0; }
+.cw-block + .cw-heading, .cw-note + .cw-heading, .cw-empty + .cw-heading { margin-top: 32px; }
+/* One output opened: the picture or the film as large as the window allows. */
+dialog.cw-view[open] { width: min(880px, 94vw); }
+.cw-stage { display: grid; place-items: center; margin: 12px 0; min-height: 160px; background: var(--bg-secondary); border-radius: 12px; }
+.cw-stage img, .cw-stage video { display: block; max-width: 100%; max-height: 60dvh; border-radius: 8px; }
+.cw-stage audio { width: calc(100% - 24px); margin: 12px; }
+.cw-view [data-path] { display: block; }
+.cw-view-actions { display: flex; flex: none; gap: 8px; }
+.cw-view-actions [hidden] { display: none; }
+.cw-dialog form, .cw-dialog label { display:grid; gap:12px; min-width:0; }
+.cw-dialog label { gap:4px; font-size:13px; }
+.cw-dialog header, .cw-dialog footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.cw-dialog small { color:var(--text-secondary); line-height:1.6; overflow-wrap:anywhere; }
+.cw-dialog input, .cw-dialog select { min-width:0; padding:8px; font:inherit; color:inherit; border:1px solid var(--border-color,#8993a466); background:var(--hover-bg); border-radius:8px; }
+/* The page title, shared by both pages: the home's "项目" and a project page's
+   name sit in the same slot at the same size, so going from one to the other
+   keeps the eye in place. Both start flush with the content's left edge and at
+   the same height: the line box is taller than the tools beside it, so centering
+   never moves the title off the top of its row, where a project page's name sits.
+   flex is reset because the global h1 rule gives every heading a zero basis and
+   lets it grow: in the project page's wrapping header that left the name with no
+   width, and overflow: hidden then clipped the text away entirely. */
+.cw-home .cw-name { flex: 0 1 auto; margin: 0; min-width: 0; font-size: 26px; font-weight: 650; line-height: 1.5; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Project page header: the way back, the name, then the folder with what concerns it. */
+.cw-context { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.cw-context button { max-width: 100%; }
+/* Back to the home: a breadcrumb link floating above the name, out of the flow,
+   so the name stays at the same height as the home's title. Not an icon button
+   beside the name (that would push it off the edge). The chevron is drawn in the
+   middle of its box; pulling it left lines its stroke up with the edge. */
+.cw-home .cw-back { position: absolute; left: -8px; bottom: calc(100% - 6px); gap: 4px; padding: 6px 8px; font-size: 13px; color: var(--text-secondary); }
+.cw-back svg { width: 16px; height: 16px; margin-left: -6px; }
+.cw-home .cw-dir { flex-basis: 100%; margin-left: -10px; color: var(--text-secondary); font-size: 13px; }
+.cw-context span, .cw-menu span, .cw-copy > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* New chat on a project page. The one thing to do there, but not a solid blue
+   slab: the page keeps its controls back and its content forward, and a filled
+   button would be the only heavy colour on it. A wash of the accent with the
+   accent's text reads as the main action at the same size as the home's
+   Download (36px), so the two pages' title rows end on the same line. */
+.cw-home .cw-new-chat { flex: none; height: 36px; padding: 0 14px; border-radius: 10px; font-size: 14px; font-weight: 600; color: var(--accent-text); background: var(--accent-bg); transition: background .15s; }
+.cw-home .cw-new-chat:hover { background: var(--accent-bg); filter: brightness(1.25); }
+.cw-new-chat svg { width: 16px; height: 16px; }
+.cw-menu { position: fixed; inset: auto; margin: 0; width: min(270px, 94vw); max-height: 50vh; overflow: auto; background: var(--menu-bg); color: var(--text-primary); padding: var(--menu-pad); border: 1px solid var(--menu-border); border-radius: var(--menu-radius); box-shadow: var(--dropdown-shadow); }
+.cw-home .cw-menu button { width: 100%; justify-content: space-between; font-size: 14px; padding: 11px; }
+.cw-home .cw-menu button[aria-pressed=true] { color: var(--accent-text); background: var(--accent-bg); }
+.cw-menu hr { border: none; border-top: 1px solid var(--menu-sep); margin: 5px; }
+/* A heading row with a rule under it. The home puts its page title and the
+   workshop's tools in it; the project page puts the 作品 / 工程 switcher and the "对话" label. */
+.cw-heading { padding-bottom: 12px; font-size: 13px; color: var(--text-secondary); border-bottom: 1px solid var(--border-color); }
+/* Under the project page's header the label row gets its own room and a floor;
+   the home's title row is first and gets neither (see .cw-name). A note that
+    stands alone there (works still being read; none yet) gets the same room. */
+.cw-bar + .cw-heading, .cw-bar + .cw-block { margin-top: 32px; }
+.cw-bar + .cw-heading, .cw-bar + .cw-block > .cw-heading { min-height: 44px; }
+.cw-bar + .cw-note, .cw-bar + .cw-empty { margin-top: 32px; }
+.cw-heading b { font-size: 18px; font-weight: 600; color: var(--text-primary); }
+.cw-heading small { color: var(--text-secondary); margin-left: 8px; font-size: 13px; font-weight: 400; }
+.cw-home button.cw-row { width: 100%; padding: 19px 8px; gap: 16px; border-radius: 0; border-bottom: 1px solid var(--border-color); color: var(--text-secondary); font-size: 14px; }
+.cw-copy { flex: 1; min-width: 0; line-height: 1.6; }
+.cw-copy strong { font-size: 16px; font-weight: 550; color: var(--text-primary); }
+.cw-copy span { margin-top: 4px; }
+.cw-copy .cw-other { color: var(--accent-text); font-size: 12px; }
+.cw-row time { font-size: 13px; }
+.cw-empty { text-align: center; margin: 80px 0; color: var(--text-secondary); }
+.cw-dir span, .cw-copy .cw-other { direction: rtl; text-align: left; }
+@container (max-width: 540px) {
+  .cw-bar { flex-wrap: wrap; }
+  .cw-home .cw-name { font-size: 20px; line-height: 36px; }
+  .cw-cards { grid-template-columns: 1fr; }
+  .cw-row > svg { display: none; }
+  .cw-home button.cw-row { padding: 15px 0; gap: 8px; }
+}

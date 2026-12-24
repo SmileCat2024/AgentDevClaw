@@ -28,6 +28,7 @@ const {
 } = await import('../server/thread-control/thread-succession.js');
 const { createThreadLifecycleService } = await import('../server/thread-control/thread-lifecycle.js');
 const { getPrebuiltSessionIndexPath } = await import('../server/shared/session-access.js');
+const { getRotationRegistry } = await import('../server/thread-control/rotation-registry.js');
 
 after(async () => {
   const { closeAllSessionDbs } = await import('../server/shared/session-access.js');
@@ -302,6 +303,10 @@ describe('G5 M8-RF-F: 重启收敛对 rotation_failed 残留挡板', () => {
 
     await env.integration.beginSessionSuccession({ agentId: 'coder', sessionId: 'g5-s1', reason: 'trim' });
     await env.core.failSessionHandoff(thread.threadId, { reason: 'stub_failure', stage: 'summary' });
+    // 登记表是进程内状态：重启后的进程里没有崩溃前进程的在办登记。上面绕过
+    // failSuccession 直接在 core 落失败，登记没有经 finally 释放，这里补上以
+    // 还原重启态——有在办登记的线程不是崩溃残留，收敛会跳过它。
+    getRotationRegistry().end(thread.threadId);
     const before = await env.core.getThread(thread.threadId);
     const failedEventsBefore = (before.lifecycleEvents || []).filter((e) => e.type === 'handoff_failed').length;
 

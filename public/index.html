@@ -101,11 +101,12 @@
   <link rel="stylesheet" href="./styles/sidebar-layout.css">
   <link rel="stylesheet" href="./styles/components.css">
   <link rel="stylesheet" href="./styles/coder-threads.css">
+  <link rel="stylesheet" href="./styles/workshop-home.css">
   <link rel="stylesheet" href="./styles/toast.css">
   <link rel="stylesheet" href="./flow-editor.css">
-  <link rel="stylesheet" href="./styles/home-dashboard.css">
+  <link rel="stylesheet" href="./styles/home-desktop.css">
   <link rel="stylesheet" href="./styles/annotations.css">
-  <link rel="stylesheet" href="./styles/generative-ui.css">
+  <link rel="stylesheet" href="./styles/surface-tabs.css">
   <link rel="stylesheet" href="./styles/guide.css">
   <link rel="stylesheet" href="./styles/memo-notes.css">
   <link rel="stylesheet" href="./styles/memo-reminders.css">
@@ -239,7 +240,6 @@
       <div id="feature-panel-resizer" class="feature-panel-resizer"></div>
       <div class="feature-panel-header">
         <div id="feature-panel-title" class="feature-panel-title">Workspace</div>
-        <div id="feature-panel-scenes" class="feature-panel-scenes" role="tablist" aria-label="面板现场页签"></div>
       </div>
       <div class="feature-panel-stage">
         <div id="feature-panel-body" class="feature-panel-body">
@@ -272,13 +272,11 @@
         </button>
         <div class="settings-flyout-menu" id="settings-flyout-menu">
           <button class="context-menu-item" id="settings-flyout-config" type="button">模型配置</button>
-          <button class="context-menu-item" id="settings-flyout-auth" type="button">访问保护</button>
+          <button class="context-menu-item" id="settings-flyout-general" type="button">通用设置</button>
           <button class="context-menu-item" id="settings-flyout-plugins" type="button">插件配置</button>
-          <button class="context-menu-item" id="settings-flyout-workspace" type="button">工作空间</button>
-          <button class="context-menu-item" id="settings-flyout-proxy" type="button">网络代理</button>
-          <button class="context-menu-item" id="settings-flyout-remote" type="button" hidden>远程连接</button>
           <button class="context-menu-item" id="settings-flyout-remote-servers" type="button" hidden>远程服务器</button>
           <button class="context-menu-item" id="settings-flyout-usage" type="button">用量信息</button>
+          <button class="context-menu-item" id="settings-flyout-system-diagnostics" type="button">系统诊断</button>
           <button class="context-menu-item" id="settings-flyout-mcp-gateway" type="button">MCP 网关</button>
           <button class="context-menu-item danger" id="settings-flyout-exit" type="button">退出程序</button>
         </div>
@@ -417,8 +415,9 @@
        ① 新模块不进静态预载——APP 界面走 ClawHost 插件（plugin-manifest 登记），
          宿主底座新增需在测试更新基线并说明理由；
        ② 删模块必须同步删标签（死标签检测）；
-       ③ 悬置/大工程域（wg-* / im-* / dispatch-* / flow-editor / home-dashboard /
-         resources-viewer）改为按需装载（src/modules/lazy-domains.js），不再有静态标签；
+       ③ 悬置/大工程域（wg-* / im-* / dispatch-* / flow-editor / resources-viewer）
+         改为按需装载（src/modules/lazy-domains.js），不再有静态标签；首页桌面是宿主
+         ESM 模块（home-desktop.js，kernel-entry 装载），小组件提供方按清单动态 import；
          要改回静态装载需同步更新 lazy-domains 的域清单与 gate 基线，不许各自为政。 -->
   <!-- i18n 已迁 ESM（P4 T1 原料层）：classic 标签删除，由 kernel-entry 的
        i18n-host 装载并注册 t 桥键。 -->
@@ -456,8 +455,8 @@
        对外 API 仍是 window.ClawSidebarLayout 桥键。 -->
   <!-- sidebar-render 已迁 ESM（P4 T2 收尾批次）：classic 标签删除，由 p4-entry
        装载（经 kernel-entry → agent-snapshot-loader-host 的宿主工厂 import）。
-       7 个桥键（renderAgentList / renderAgentGroup / renderAgentItems /
-       getAgentIconHtml / getAgentListRenderSignature / waitForPrebuiltRuntimeSession /
+       6 个桥键（renderAgentList / renderAgentGroup / renderAgentItems /
+       getAgentIconHtml / waitForPrebuiltRuntimeSession /
        waitForTargetRuntimeSession）供 classic 与 window 晚绑定的消费方取用。 -->
   <!-- remote-connections 已迁 ESM（P4 T3）：classic 标签删除，由 p4-entry 装载；
        10 个桥键供侧栏投影 / 远程写链路使用。 -->
@@ -475,14 +474,12 @@
        29 个桥键供 app-ui / app-main / app-core / chat-renderer / chat-scroll 等使用。 -->
   <!-- debug-overview / debug-preflight / debug-mcp 已迁 ESM：classic 标签删除，
        由 p2-entry 的 p2-w2-11-debug-deep-bootstrap / p2-debug-small-bootstrap 装载。
-       debug-logs 与 debug-features-hooks 仍是 classic 唯一实现（render / onOpen
-       入口由 app-ui 的面板注册闭包持有，rail 按钮在 classic 相就可点），标签保留。 -->
-  <!-- debug 三件已迁 ESM（P4 T2）：classic 标签删除，由 p4-entry 装载；
-       桥键 renderFeaturePanel / renderLogsPanel / loadLogs / syncRailButtons 等
-       供 app-ui 面板注册闭包与 app-main 消费。 -->
+       debug-logs 与 debug-features-hooks 同样是 ESM（由 kernel-entry 装载）；面板的
+       render / onOpen 入口由 app-ui 的面板注册闭包经具名 import 持有。 -->
+  <!-- debug 三件已迁 ESM（P4 T2）：classic 标签删除，由 kernel-entry / p4-entry
+       装载；桥键 renderFeaturePanel / loadLogs / loadMcpInfo / syncRailButtons 等
+       供 app-ui 面板注册闭包与 app-main 消费（renderLogsPanel 只经具名 import）。 -->
   <!-- debug-features-hooks 已迁 ESM：见上条注释（debug 三件同批）。 -->
-    <!-- generative-ui-panel 已迁 ESM（P4 L2）：classic 标签删除，由 p4-entry 装载；
-         桥键 GenUIPanel 供 agent-data-loader 的 forceRefresh 使用。 -->
   <!-- debug-panel-host 已迁 ESM：见上条注释（debug 三件同批）。 -->
   <!-- panel-plugins 已迁 ESM（P4 L1）：classic 标签删除，由 p4-entry 装载（纯声明，无桥键）。 -->
   <!-- 动态插件面板声明（ADR-0045 P1）：feature-ui-registry 从 server 声明 API
@@ -493,7 +490,6 @@
   <!-- memo APP 界面改为按需动态装载（src/plugins/memo/index.js），
        不再静态挂载，卸载后无残留 -->
   <!-- memo 设置弹窗随 memo 插件装载（plugins/memo/settings.js），不再静态挂载 -->
-  <script src="./src/modules/home-dashboard.js"></script>
   <!-- todo-plan 已迁 ESM（P4 L1）：classic 标签删除，由 p4-entry 装载；6 个桥键供
        app-ui / app-core / app-main / session-view-state 使用。 -->
   <!-- bg-panel 已迁 ESM（P4 L3）：classic 标签删除，由 p4-entry 装载；

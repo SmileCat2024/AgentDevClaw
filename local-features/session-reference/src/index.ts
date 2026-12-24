@@ -30,8 +30,9 @@
  * 随会话快照持久化、随 trim / rotate / branch 接续转移到新 runtime。上下文
  * 轮转（trim 折叠会吃掉 reminder 与工具调用参数）后，新代第一次 CallStart
  * 注入一条账本 reminder，把累计的会话寻址重新交还模型——引用的关键信息
- * 不依赖旧上下文存活。每代注入一次（ledgerInjected 代内标志，不随
- * continuity 转移，换代自动复位）。
+ * 不依赖旧上下文存活。每个对话世代只注入一次：ledgerInjected 随快照
+ * 持久化，仅接续 / 分支导入（进入新代）复位；同代会话恢复、热重载、回滚
+ * 都不重复注入（此前 restoreState 一律复位，重开会话就再注入一份）。
  *
  * 数据访问走 Claw server：/protoclaw/session_directory（跨 agent 会话目录，
  * 只读各 agent 的 index.json 元数据 + threads/index.json 线程归属标注）与
@@ -47,6 +48,7 @@
 
 import type { AgentFeature, Tool } from '@agentdevjs/core';
 import type { CallStartContext, Context, JsonValue } from '@agentdevjs/core';
+import type { RestoreContext, RestoreOrigin } from '@agentdevjs/core';
 import { CoreLifecycle, getPackageInfoFromSource } from '@agentdevjs/core';
 import type { HookDeclarations, PackageInfo } from '@agentdevjs/core';
 import { buildTrimmedSeedMessages, normalizeExportPolicy } from '@agentdevjs/core';
@@ -695,6 +697,24 @@ export function renderLedgerReminder(entries: VerifiedLedgerEntry[]): string {
   ].join('\n');
 }
 
+/**
+ * 按恢复来源决定恢复后的"账本已注入"标志。
+ *
+ * 接续 / 分支导入进入新的对话世代：上下文经过折叠或从分叉点重建，上一份
+ * 账本 reminder 未必还在，复位后新代第一次 CallStart 注入一次（分支注入
+ * 文件由宿主一次性消费，分支会话重启走 session-revive，不会重复复位）。
+ * 其余来源都在同一代内，上一份 reminder 仍在上下文里，一律沿用快照时刻
+ * 的值：session-revive（重开会话 / runtime 重启）、hot-reload（重载
+ * feature）保持已注入，rollback 回到检查点时刻。未带来源的调用同此处理。
+ *
+ * 旧快照没有该字段时按未注入处理：升级后多注入一次，好过账本丢失。
+ */
+function resolveLedgerInjected(snapshotValue: unknown, origin?: RestoreOrigin): boolean {
+  const kind = origin?.kind;
+  if (kind === 'continuity-import' || kind === 'branch-import') return false;
+  return snapshotValue === true;
+}
+
 /** 关联邻居（关联端点返回体的邻居条目形态）。 */
 export interface ThreadRelationNeighbor {
   threadId: string;
@@ -830,10 +850,10 @@ class SessionReferenceFeatureInner implements AgentFeature {
   /** 引用账本：本会话（含接续前身）引用/读取过的会话寻址，随 continuity 转移。 */
   private ledger: LedgerEntry[] = [];
   /**
-   * 账本注入的代内标志：本代 runtime 已注入过一次账本 reminder 后置位，
-   * 不再重复。restoreState（接续/分支/恢复）复位——新代第一次 CallStart
-   * 重新注入。热重载（同代恢复）也会复位并多注入一次：信息冗余无害，
-   * 漏注入的代价（轮转后寻址丢失）远大于此。
+   * 账本注入的世代标志：本代的注入名额已消费（第一次 CallStart 评估后
+   * 置位；账本为空、或条目全部属于本条消息而不产生 reminder 时同样置位），
+   * 之后不再注入。随 captureState 持久化，restoreState 按恢复来源处理
+   * （见 resolveLedgerInjected）。
    */
   private ledgerInjected = false;
 
@@ -892,13 +912,18 @@ class SessionReferenceFeatureInner implements AgentFeature {
   }
 
   captureState(): unknown {
-    return { schemaVersion: 1, references: this.ledger.map((entry) => ({ ...entry })) };
+    return {
+      schemaVersion: 1,
+      references: this.ledger.map((entry) => ({ ...entry })),
+      ledgerInjected: this.ledgerInjected,
+    };
   }
 
-  async restoreState(state: unknown): Promise<void> {
-    const refs = state && typeof state === 'object'
-      ? (state as { references?: unknown }).references
+  async restoreState(state: unknown, ctx?: RestoreContext): Promise<void> {
+    const record = state && typeof state === 'object'
+      ? (state as { references?: unknown; ledgerInjected?: unknown })
       : null;
+    const refs = record?.references;
     this.ledger = (Array.isArray(refs) ? refs : [])
       .filter((entry): entry is Record<string, unknown> =>
         !!entry && typeof entry === 'object'
@@ -913,7 +938,7 @@ class SessionReferenceFeatureInner implements AgentFeature {
         origin: entry.origin === 'agent-read' ? 'agent-read' as const : 'user-reference' as const,
         lastSeenAt: cleanText(entry.lastSeenAt) || new Date().toISOString(),
       }));
-    this.ledgerInjected = false;
+    this.ledgerInjected = resolveLedgerInjected(record?.ledgerInjected, ctx?.origin);
   }
 
   /**
@@ -933,8 +958,10 @@ class SessionReferenceFeatureInner implements AgentFeature {
       ? (ctx.agent as any)._callIndex
       : 0;
     if (!this.ledgerInjected) {
-      this.ledgerInjected = true;
       await this.injectLedgerOnce(ctx.context, turn, entries);
+      // 注入完成才置位：中途异常（observe 钩子不阻断用户消息）时名额不被
+      // 消费，下一次 CallStart 补注入。
+      this.ledgerInjected = true;
     }
     if (entries.length === 0) return;
     await this.verifyAndInjectReferences(entries, ctx.context, turn);

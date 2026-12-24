@@ -4,7 +4,7 @@
 > 每次遇到渲染层的新问题或提炼出新结论时，请更新对应章节，或在文末追加新章节。
 > 保持每个条目简短、有代码示例、有判断依据，便于后续 agent 直接复用。
 >
-> 最后更新：2026-12-05（正式 user 行的技能/会话/主题三类药丸的数据来源与位置归属规则见 §2a 末节；此前的 2026-12-01 条目：首页易变字段就地更新 + 悬浮条挂载即定型，两类状态 / R1–R3 / searchSig 与 topicsSig、容器一致性守卫 / 缓存不变量见 §12k；工作空间表面挂载后恢复唯一入口与 DOM 派生态幂等同步见 §12j）
+> 最后更新：2026-12-19（主视图退场与事实对账见 §12h）
 
 
 ---
@@ -21,7 +21,8 @@
 - 两个选择器共同消费 `project-data.js` 的带类型浏览目标，不维护平行选中状态。切换视图只改变浏览归属，不转移已有 Session；新建对话显式传项目 ID，默认目录路径不推测项目。项目绑定目录（含托管目录）可投影为导航条目，但不因此写入旧目录 workspace state 或混入默认集合的会话。
 - 本地目录和项目切换只提交前端浏览目标，并按目标读取会话切片，不写工作空间的 `openDirectory`。浏览器存档只在恢复时读取；旧服务端目录仅用于初始化没有有效选择的页面。登记新目录只更新目录清单，迟到回执不能改变浏览目标；旧切片不能覆盖新选择。
 - 创建对话采用按钮渲染时绑定的目录或项目；派生采用来源会话归属。后端在写入会话索引前验证目标，不用导航存档补缺；创建、激活均不改写导航默认目录。调度创建编程小助手对话时须指定目标目录。
-- 新建项目默认当前目录；选择其他目录或托管目录时明确表达，成功后两个选择器按绑定事实同步。空项目可见，创建不自动建立会话。
+- 新建项目只填名称，固定建在当前目录（目录决定位置）；同目录已有同名项目时在输入框下拦截。远程目录和数据目录下的托管目录不提供新建。成功后直接进入该项目，两个选择器按绑定事实同步；空项目可见，创建不自动建立会话。
+- 编辑项目只列当前目录的项目：重命名、更改目录（项目随之离开当前目录）、项目配置、归档、删除。归档直接执行并给带「撤销」的提示；删除默认只删项目，对话移到「默认项目」（变为目录会话）保留记录，勾选后才连对话一起删并需输入名称确认。
 - “移动到”是独立写操作：仅同目录、空闲且无排队输入的 Session 可转移，成功后刷新列表、搜索、恢复卡片与运行实例投影。后续配置由目标归属重建，不能仅改 DOM 分组或保留旧实例。批量选择绑定当前切片身份，导航或切片变化后不得携带旧选择。
 
 ## 1. 核心原则：渲染函数必须是纯函数
@@ -146,9 +147,9 @@ if (_lastRenderedChatEmptyHtml === emptyHtml && container.querySelector('.empty-
 
 临时行自身的呈现、权威性、收敛与有界生命周期见 [input-area-behavioral-contract.md §6.1 发送](../protocols/input-area-behavioral-contract.md)（线程路径的即时回显）。
 
-### 正式 user 行上的技能 / 会话 / 主题药丸（chips，2026-12-05）
+### 正式 user 行上的技能与引用药丸（chips）
 
-临时行上的药丸过去在正式行到达后消失：正式行不画药丸，而事实只以正文文本形态存在于运行时写入的系统消息里。现在正式行同样画药丸，数据来源改为**紧邻其前的系统消息 tag**，全程不解析任何消息正文。药丸有**三类**，行内顺序固定为**技能 → 会话引用 → 主题引用**（与写入顺序一致：能力激活先派发，随后才是 user-turn 元数据提醒）。
+正式用户消息从**紧邻其前的系统消息 tag** 派生药丸，不解析消息正文。行内顺序固定为**技能 → 会话引用 → 主题引用 → 文件引用**。
 
 **tag 契约**（写入方各自负责，前端只消费）：
 
@@ -157,20 +158,25 @@ if (_lastRenderedChatEmptyHtml === emptyHtml && container.querySelector('.empty-
 | 技能激活 | 框架 `skill` feature（`onCapabilityActivations`，`source: 'skill'`）——**Claw 不改写入端** | `{ kind: 'skill-activation', skill: string }` |
 | 会话引用 | `session-reference` 的 `verifyAndInjectReferences` | `{ kind: 'session-reference', references: VerifiedSessionReference[] }` |
 | 主题引用 | `topic-management` 的 `verifyAndInjectTopicReferences` | `{ kind: 'topic-reference', references: [{ agentId, topicId, title, availability }] }` |
+| 文件引用 | `file-reference` 的 `onTurnMetadata`（也由 CallStart 调用） | `{ kind: 'file-reference', references: [{ path, kind?: 'directory' }] }` |
 
 `Message.tag` 是框架对所有 role 通用的自由 JSON 值，框架不解释业务语义；编译层只按 `source` 与位置分流，不看 tag，因此改 tag 形状不影响模型看到的内容。两条消息通道都原样带 tag：存活会话走 Viewer 的 `/api/agents/:id/messages`，只读与历史走 Claw 的 `/protoclaw/session_record`（白名单含 tag）。
 
-**位置归属规则**（`chat-renderer.js` 的 `collectUserRowChips`）：从 user 行向前扫，遇到 role 不是 system 的行立即停止；识别三类系统行——`tag.kind === 'skill-activation'` 且 `source === 'skill'` 且 `tag.skill` 是非空字符串（每行一个技能药丸，标签取 `tag.skill`）、`tag.kind === 'session-reference'` 且 `tag.references` 是数组、`tag.kind === 'topic-reference'` 且 `tag.references` 是数组。其余系统行（字符串 tag 的账本提醒、时间感知等）跳过但不中断扫描。三类分开收集，渲染时按「技能 → 会话 → 主题」装配。
+**位置归属规则**（`user-row-chips.js` 的 `collectUserRowChips`，聊天渲染与回退草稿还原共用的叶模块）：从 user 行向前扫，遇到 role 不是 system 的行立即停止。技能行要求 `source === 'skill'` 且 `tag.skill` 是非空字符串；引用行要求 `tag.kind` 对应上表且 `tag.references` 是数组。其余系统行（字符串 tag 的账本提醒、时间感知等）跳过但不中断扫描。
+
+**文件和文件夹引用**：文件面板拖拽使用列表返回的绝对路径，不按接收对话的目录重新解释。Windows 桌面端由 WebView2 桥接返回原路径和目录标记；普通浏览器不转成上传。两种来源都只投放到本地编程小助手的可编辑输入框，随本条消息以 `metadata['file-reference']` 发送，不读取文件或列出目录内容。文件和文件夹用琥珀色药丸，由图标区分。消息上的文件药丸经 [面板打开请求](../adr/0057-panel-open-request-protocol.md) 打开原文件；文件夹药丸点击复制原路径，不扩展文件面板的目录读取权限。
+
+**文件页签也能拖成引用**：文件面板的文件页签按下移动即拿起（位移无需长按等待），拖到输入框与文件树行拖拽携带同一份引用数据，页签本身留在面板里；拖回面板内仍是分栏、转移和排序。引用路径取页签已知的绝对路径——从文件树打开时由条目带入，其余来源（对话链接、刷新后恢复的相对路径页签）由读取响应的 `absolutePath` 补齐，只有服务端知道相对路径对应的根目录。面板内落点按 `move`、输入框按 `copy`，所以页签拖拽的 `effectAllowed` 是 `copyMove`。「文件树」页签不是文件，不携带引用。
 
 **顺序：行内等于存储顺序，行间等于对话顺序**。一条提醒行的 `tag.references` 就是发送时的选择顺序，药丸必须照它排（用户看到的重排会与临时行不一致）。实现注意：向前扫描是倒序的，所以要按**行**入列、先反转行序再摊平——先摊平再对整个数组 `reverse()` 会把同一行内部的引用一起倒过来（历史缺陷：`references` 为 `[对话A, 对话B]` 的行渲染成 B、A）。
 
-**同一用户消息下按身份去重，保留对话顺序上的第一次出现**。成因：`rollback_to_call` 的截断点落在提醒行之后、用户消息之前，回退后旧提醒行留在记录里；用户编辑重发时若又挂同一个引用（或同一个技能），新旧两组提醒行都紧邻新用户消息，不去重会画出两个药丸。身份键与发送时的引用选择器一致——会话引用 `agentId` + `sessionId`、主题引用 `agentId` + `topicId`、技能用技能名；身份键字段缺失的畸形条目不参与去重、原样保留。选择器本身不允许重复添加，所以临时行不会有重复项，正式行去重后两边保持一致。标题不参与身份（两条标题相同但 id 不同的引用是两个对象）。
+**同一用户消息下按身份去重，保留对话顺序上的第一次出现**。成因：`rollback_to_call` 的截断点落在提醒行之后、用户消息之前，回退后旧提醒行留在记录里；用户编辑重发时若又挂同一个引用（或同一个技能），新旧两组提醒行都紧邻新用户消息，不去重会画出两个药丸。身份键与发送时的引用选择器一致——会话引用 `agentId` + `sessionId`、主题引用 `agentId` + `topicId`、文件引用用本地绝对路径、技能用技能名。文件引用没有合法路径则不渲染；会话或主题引用缺失身份键时不参与去重。选择器本身不允许重复添加，所以临时行不会有重复项，正式行去重后两边保持一致。标题不参与身份（两条标题相同但 id 不同的引用是两个对象）。
 
 **必须排除 `source: 'handoff-seed'`**：接续时 `handoff-seed` feature 会把上一代会话里标记为重要的技能重新写成 `source: 'handoff-seed'`、tag 同为 `{ kind: 'skill-activation', skill }` 的系统行，位置在新一代记录开头。它不是后面那条用户消息触发的，不能出药丸——判定必须同时看 `source`，不能只认 tag。
 
 **不用 turn 做关联键**：一轮开始与运行中排队插话两个入口都是先写能力激活与各功能的提醒系统消息、再写用户消息，但插话路径下提醒的 turn 与用户消息的 turn 可能不同。归属只能由位置决定。
 
-**与临时行的关系**：临时行（`mountOptimisticUserEcho`）与正式行共用同一批渲染函数（`renderSkillChips` / `renderSessionReferenceChips` / `renderTopicReferenceChips`）、同一顺序、同一位置（图片缩略图之后），输出标记（含 `is-echo` 类）保持原样，保证临时行被权威行替换时观感不跳变。临时行的技能名来自 `persistent-input.js` 捕获的 slash prompt（`skill.<名>` 去掉前缀），正式行来自框架写的 `tag.skill`——两边都是完整技能名（不是输入框 pill 上的 `/短名`），所以替换瞬间文字一致。渲染签名无需新增字段：药丸完全由消息列表派生，系统行的 content 已在签名里。
+**与临时行的关系**：临时行（`mountOptimisticUserEcho`）与正式行共用同一批渲染函数（`renderSkillChips` / `renderSessionReferenceChips` / `renderTopicReferenceChips` / `renderFileReferenceChips`）、同一顺序、同一位置（图片缩略图之后），输出标记（含 `is-echo` 类）保持原样，保证临时行被权威行替换时观感不跳变。临时行的技能名来自 `persistent-input.js` 捕获的 slash prompt（`skill.<名>` 去掉前缀），正式行来自框架写的 `tag.skill`——两边都是完整技能名（不是输入框 pill 上的 `/短名`），所以替换瞬间文字一致。渲染签名无需新增字段：药丸完全由消息列表派生，系统行的 content 已在签名里。
 
 **边界**：改动之前发出的旧消息没有对象 tag，因此没有药丸；裁剪式精简把提醒行裁掉而留下用户消息时同样没有药丸——不做正文文本解析兜底。模型经 `invoke_skill` 工具加载技能只产生工具结果、不写 `source: 'skill'` 系统行，因此不出药丸。账本提醒（`[会话引用账本]`，tag 仍是字符串 `'reminder'`）是累计清单、不属于某一条消息，永不画成药丸。改 tag 形状必须同步前端这套消费方，改引用提醒正文行形态还须与 [server/session-relations/projection.js](../../server/session-relations/projection.js) 的 `parseReferenceLine` 兼容。
 
@@ -179,6 +185,8 @@ if (_lastRenderedChatEmptyHtml === emptyHtml && container.querySelector('.empty-
 欢迎态转发只覆盖"仍在欢迎态"的 append；首条 user 消息到达后 `shouldShowChatWelcome` 已为 false，`appendNewMessages()` 走增量路径——但容器里只有欢迎页 DOM，`[0, startIndex)` 的系统前缀从未物化，末尾签名却被记成"完整已渲染"。此后显示过程切换（只切类）与同数据全量 render（签名去重跳过）都无法恢复，用户滚到绝对顶部也看不到系统提示词，直到某次签名变化的全量重建。
 
 守卫（chat-renderer.js `appendNewMessages()`，与欢迎态转发、错误组升级同族）：`startIndex > 0` 且容器无历史行（排除乐观临时行——临时行与正式 user 行类名相同，判定按渲染器的 `_optimisticEchoRows` 登记表，见上一节；echo 不算历史行，全量重建后由 reconcile 的 isConnected 清理兜底）时升级 `render()` 全量构建。任何新增的增量 DOM 路径都要遵守同一前提：**渲染签名必须始终描述容器实际呈现的消息列表**，否则签名去重会把缺失的 DOM 判定为"已渲染"。
+
+**工具渲染模板与渲染签名（2026-12-21）**：工具模板模块经 `/res/...` 异步装载，常晚于首屏消息到达；模板缓存为空时首次全量渲染回落内置 JSON。修复不依赖预热回调手动清签名——`buildChatRenderSignature` 包含 `template-engine` 的模板代次（`getTemplateEpoch()`：真实模板装载成功或缓存清空时递增），使渲染去重与全量 HTML 缓存（`_renderHtmlCache` 的 `sig` 比较）同时失效并重建；任何渲染缓存键/签名都不得遗漏模板状态，否则旧 HTML 字符串会把 JSON 回退永久挡住。装载失败（映射缺失 / import 失败 / 模块无导出）不写负缓存也不推进代次，留给预热与轮询重试：`warmTemplatesInBackground` 负责映射未就绪时先取映射再单飞装入缺失模板，`hasPendingTemplateLoads()` 是轮询唯一的重试判据（映射未就绪，或映射给了 URL 但模板尚未可用；映射已就绪却缺条目属于装配缺陷，只告警一次、不进入重试）。模板装载不各自维护重试定时器，也不在 `loadTemplate` 内重拉映射。
 
 ---
 
@@ -517,15 +525,26 @@ async function reloadRuntimeForSessionSwitch(runtimeId) {
 
 每次进入一个会话（无论是 `switchAgent`、同 runtime 切换、还是点击 Chat 标签），都必须：
 
-1. `setFollowLatest(true)` — 强制启用自动跟随
+1. `openChatReadingPosition(sessionId)` — 决定跟随模式并交出待恢复锚点（没有有效记录时开启自动跟随）
 2. 清除 `_lastRenderedChatSig` — 确保渲染不被去重跳过
-3. 不恢复 `_restoredScrollTop` — 旧的滚动位置不代表用户意图
+3. 不在视图缓存里保存阅读位置 — 阅读位置只有视口模块的一份记录（见 ADR-0064 实施注记）
+4. 可编辑对话不重置「显示过程」 — 它是到达对话自己的选择，见下；没有可编辑对话的运行时仍按原语义回到隐藏
 
-### 为什么不用缓存中的 `followLatest` 值
+### 为什么缓存不再决定跟随模式
 
-`restoreRuntimeFromCache` 会恢复 `followLatestEnabled = cached.followLatest`。如果用户在上次浏览此会话时向上滚动了（导致 follow 被禁用），切换回来后会保持禁用状态，视口不会滚到底部。
+阅读位置与跟随状态都由 `chat-viewport` 按对话键持有：上翻离开会留下记录，回来时恢复同一行并退出跟随；跟随时离开不留记录，回来进入跟随并落底。视图缓存只承载会话正文，不再保存 `followLatest` / `scrollAnchor` / `scrollTop`，因此不存在「缓存值覆盖当前意图」的问题。
 
-用户预期：**每次点击一个会话，都自动滚到最下面**。因此 `setFollowLatest(true)` 必须在 `restoreRuntimeFromCache` **之后**调用，覆盖缓存值。
+### 正文内的 Rich UI 代码块
+
+编程小助手通过 `rich-ui` Feature 发布按需技能；Feature 不注册工具或面板。组件由聊天渲染器消费，不依赖会话在线或旧「交互页面」模块。旧 `generative-ui` 实现保留，不进入编程小助手的装配或生产前端入口。右栏文件面板和旧面板共用的页签基样由 `public/styles/surface-tabs.css` 提供，主页面独立加载，不依赖旧面板样式表。
+
+助手正文可把已闭合的 `rich-ui` Markdown 代码块交给声明式组件渲染器。原始 Markdown 保持不变；未闭合、JSON 无效或渲染模块加载失败时显示普通代码块。用户消息和通用 Markdown 不启用这个渲染入口。
+
+`chat-renderer.js` 在整屏重建、追加消息和末条更新时挂载组件，由 `chat-viewport.js` 继续负责跟随和阅读位置。首次模块异步加载时，挂载前按当前会话和当前跟随意图结算：上翻时保持消息行锚点，跟随时继续贴底。末条正文追加文字时，原代码块内容未变就保留已挂载控件。不要另起 DOM 监听器扫描代码块或直接写 `scrollTop`。浏览器回归入口：`node test/chat-reading-position-browser-check.mjs --rich-ui`。
+
+### 过程显隐按对话归属（ADR-0064 §2）
+
+「显示过程」是对话的编辑状态，与阅读位置同一归属：记录在 `modules/chat-process-preference.js`，键就是导航选定的 `activeVisit.key`（线程对话跨代同键，独立 Session 各自成键），页面内有效、容量有界。读写口只有一个——`createP2BootstrapChatSurfaceHost().showChatProcess`，get 按当前可编辑对话解析、记录缺席即隐藏（新对话保留欢迎态），set 只在用户显式切换时写该对话。没有可编辑对话的视图（只读浏览、工作空间首页）沿用原单一全局偏好（`agentdev-chat-show-process`）且不碰任何对话记录。因此导航、轮询与渲染回放都不得写这个键：到达时的第一帧就按该对话的显隐渲染，阅读锚点也作用在同一份布局上。`resetScroll` 仍保留原语义，只是按到达目标分流——`switchAgent` 把 `selectEditableConversation` 的结果透传为 `{ editableConversation }`，可编辑对话不重置（显隐来自它自己的记录），没有可编辑对话的运行时照旧回到隐藏，避免旧全局开关覆盖对话偏好。阅读记录同时在采集时记下过程显隐，只作布局匹配凭据：展开与隐藏是两份布局，行号不能互相套用。两处容量不同（偏好 8、记录 4），偏好被淘汰后记录可能仍在，因此恢复要求代次与显隐都一致，否则回到跟随最新；记录不写回显隐，偏好仍只有 `chat-process-preference` 一个真源。回归脚本 `test/chat-reading-position-browser-check.mjs --process`（真实浏览器）钉住 A 显示 / B 隐藏来回保持与 A 的位置精确恢复。
 
 ---
 
@@ -608,7 +627,7 @@ runtime optimistic cache 至少应同时保存：
 
 ### `initialValue` 的优先级
 
-> 2026-11-26 现状：本节的 request textarea 已随 requests 模式退役（[ADR-0035](../adr/0035-input-channel-decoupling.md)），常驻 composer 不消费输入请求上的 `initialValue`。回退后的预填由页面自己写入（`input-composer.js` 的 `prefillSessionInputDraft`），遵循的正是下面的优先级：会话草稿或输入框现值非空时不写，并校验输入框仍绑定目标会话。以下保留为任何「异步把默认值写进输入框」场景的通用规则。
+> 2026-11-26 现状：本节的 request textarea 已随 requests 模式退役（[ADR-0035](../adr/0035-input-channel-decoupling.md)），常驻 composer 不消费输入请求上的 `initialValue`。回退后的预填由页面自己写入（`input-composer.js` 的 `prefillSessionInputDraft`），遵循的正是下面的优先级：会话草稿或输入框现值非空时不写，并校验输入框仍绑定目标会话。2026-12-16 起预填扩为完整草稿（正文 + 技能 pill + 图片引用 + 三类引用，经 `persistent-input.js` 的 `restoreRollbackDraft` → `restoreDraftToComposer` 写回，与发送失败恢复同一实现），「非空不写」升级为整体跳过：已挂任何附件同样不还原。以下保留为任何「异步把默认值写进输入框」场景的通用规则。
 
 request textarea 可能在 `setTimeout` 中写入后端 `initialValue`。优先级必须是：
 
@@ -1066,7 +1085,9 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - `title` / `render`：面板头部标题与渲染入口（沿用既有契约）。
 - 同 ID 重复注册直接抛错（防止静默覆盖）；`render` 非函数抛错。
 
-**rail 可见性**：`renderCurrentMainView` 每次渲染时用 `getAvailable({ agentId, surface })` 计算可用面板集合，控制按钮显隐；当前打开的面板不再适用时，清空 `activeFeaturePanel` 并立即 `renderFeaturePanel()`，旧上下文内容不得残留。
+**rail 可见性**：`renderCurrentMainView` 每次渲染时用 `getAvailable({ agentId, surface })` 计算可用面板集合，控制按钮显隐，并把页面身份与可用集合交给唯一对账入口 `syncPanelToView`（`modules/panel-layout-state.js`）。屏幕上打开的面板是「当前页面的记录 ∩ 当前可用」的只读投影，页面身份变化后的第一次渲染就带上目标页面的右栏状态（同步计算，不依赖网络；两个页面都开着面板时容器保持展开、只替换内容）。主视图不直接清空 `activeFeaturePanel`——面板在目标页面不可用时由对账收起，旧上下文内容不得残留。打开状态按页面记忆、宽度全局共享的归属与不变量见 [ADR-0067](../adr/0067-panel-open-state-per-page-and-shared-width.md)。
+
+**接续不是切页**（[ADR-0064](../adr/0064-chat-host-conversation-lifetime.md) / ADR-0067）：本地编程小助手的可编辑对话由 `readConversationVisit()` 持有访问身份。`currentConversationScope()` 从访问取线程号，从已提交的正文取会话号；旧运行时退役不退回工作空间键，新正文先于线程索引到达也不退回会话键。`syncPanelToView` 在页面键不变、会话号变化时仍呈现一次，更新面板上下文而不触发开关。文件面板的当前页签和固定的当前线程都按已显示的会话请求文件；其他固定线程仍按各自的 head。绑定插件设置的面板按实际设置请求地址隔离，新会话需重新绑定。回归：`test/frontend-panel-lifecycle.test.js`；`node test/p2-production-boot-browser-check.mjs --chat-continuity` 在阻塞线程列表时逐帧检查右栏和文件预览。
 
 **自定义面板（rail-customize）**：可自定义清单 = 已注册且 rail 上有按钮的面板（注册顺序 = 默认顺序）。没有 rail 按钮的程序化面板（如 preflight，从其他面板跳转打开）不进清单。用户偏好存 `localStorage`（用户级全局），加载时容忍旧配置：未知 ID 剔除、缺失面板按默认顺序追加、legacy ID 经 `LEGACY_ID_MAP` 映射。**用户隐藏偏好与面板适用性是两层独立过滤**：适用性决定"是否提供"，偏好决定"是否呈现"，隐藏始终全局生效。
 
@@ -1076,7 +1097,7 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 
 **容器几何契约（2026-11-07 起）**：`.feature-panel-body` 是无留白的通用滚动壳（不含 padding；桌面保留 `min-width: var(--feature-panel-width)` 拖窄防护，窄屏断点解除为 0）。留白责任按面板类型分担：字符串面板（`render()`）由宿主统一包一层 `.feature-panel-content`（24px / 窄屏 16px），面板零成本获得留白；自带边距设计的全幅面板在元数据声明 `fullBleed: true`（如 threads、git）直接占用 body；容器型面板（`mountBody`）天然全幅，自行设计留白（如 bg 根节点自持 padding、React 插件自持布局）。**面板自刷内容必须写入内容层**（`window.ClawFW.panelBodyContentEl()`，或 `body.querySelector('.feature-panel-content')`）而不是覆写 body 的 innerHTML——覆写 body 会吹掉内容层导致贴边。历史事故：React 面板曾用内联样式覆盖容器 padding 并在卸载时恢复，恢复条件依赖 `dataset.panel`，而宿主切换面板时先改 `dataset.panel` 再调 `unmountBody`，恢复恒不触发、内联覆盖残留，误伤所有后续面板——全幅需求一律走 `fullBleed` 声明或自持布局，禁止面板改写容器几何。
 
-回归测试：`test/frontend-right-panel-registry.test.js`（注册、上下文筛选、宿主接线源码断言）、`test/frontend-rail-customize.test.js`（清单派生、legacy 容忍、隐藏清理、加载顺序）、`test/frontend-panel-lifecycle.test.js`（内容层包装、fullBleed 豁免、容器面板生命周期）。
+回归测试：`test/frontend-right-panel-registry.test.js`（注册、上下文筛选、宿主接线源码断言）、`test/frontend-rail-customize.test.js`（清单派生、legacy 容忍、隐藏清理、加载顺序）、`test/frontend-panel-lifecycle.test.js`（内容层包装、fullBleed 豁免、容器面板生命周期）、`test/frontend-panel-layout-state.test.js`（页面记录、投影对账、刷新种子、宽度持久化）。
 
 ---
 
@@ -1093,6 +1114,8 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - 流式背景补丁（append / updateLastMessage 的 `fromIndex` 路径）在两种分级下都必须保持 background patch 语义：窗口锚定用户真实视口。虚拟化分级没有增量路径可走、落全量路径时曾把 viewportIdx 硬编码为末行——用户上翻阅读中的行被 cv 隐藏，工具-only 的 assistant 行成片退化为徽标 + 灰色占位（“空 assistant 消息”，长会话专属），直到刷新/显隐切换才恢复。回归测试：`test/frontend-process-windowing-background-patch.test.js`。
 
 详见 [显示过程滚动调查与修复](../investigations/2026-09-27-chat-process-scroll-performance.md)。
+
+**文件面板的服务端开销**：列目录与各类预览按原始会话 ID 单查索引，不为解析工作目录装载整个会话索引。PDF、音视频和无需本机转换的 Office 预览经 `workspace-files/raw` 按 HTTP 背压从文件逐块读取；客户端关掉响应即停止读取，不为每个预览保留整份文件。文本、图片和经 LibreOffice 转换的 PDF 不走这条字节流路径；浏览器保留的页签内容也不由此回收。
 
 ## 12c. 多会话缓存与后台任务面板的成本边界
 
@@ -1120,12 +1143,12 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 - **身份锚定**：`_coderThreadLiveEntries` 保留线程首见条目的排序时间锚；存活 head 的归属每次按新快照解析，缓存分组只用于空窗占位。child 与宿主合成 runtime 必须走同一线程锚定路径，避免已知 head runtime 与占位各呈现一行。
 - **会话字段只读投影**：左栏叶子的存在性来自 runtime / thread，标题来自宿主按 revision 合并的会话索引；索引缺席时才取 runtime / thread 摘要，不从会话历史制造叶子。assembly 会话继续以 `agentName` 呈现，operation 条目保留操作文案。`applySessionMutationDelta` 提交后同时刷新左栏与主视图，重命名处理器不再分别写宿主、runtime、线程几份标题。编辑期间暂停左栏 DOM 替换，结束编辑后消费最新事实。
 - **归档约束**：归档或 closed 的线程成员不再呈现为运行条目，包含仍滞留在 agents 快照中的 child 与宿主合成条目；同一事实也清除接续占位。归档与 runtime 下线的先后顺序不应影响最终左栏。
-- **head 空窗补位**：head runtime 未上线（退役窗口 / successor 启动中）且线程活跃（handoff 进行 / 置换 operation / executing）时，以缓存条目 + `disconnected + transitionPending` 占位，不闪失；线程闭合 / 归档 / 不活跃则清缓存。PH 线程接续中不另投影 trim/summary 操作条目，保留原线程行身份；过程信息由聊天视图的接续提示承载，左栏不显示「接力中」或「正在精简」等状态文字。普通非线程会话创建以及失败态提示保持原行为。
+- **head 空窗补位**：head runtime 缺席时，由明确的接续挡板或在途启动操作保留线程条目（`disconnected + transitionPending`）；可复用缓存的排序与分组，无缓存也可从线程快照合成。线程宿主的线程接续（任一工作空间，不限于编程小助手）不另投影 trim/summary 操作条目（ADR-0078；degraded 失败态仍保留为操作行）。左栏只在原线程条目的指示灯位置显示接续状态，不追加过程文字；普通非线程会话创建以及失败提示保持原行为。
 - **点击 = 打开线程 head 会话**：条目带 `data-thread-id`，点击经 `openConversationTarget`（thread-store.js）解析到 head，不直连 runtime。
 - **状态发现（SSE 优先，轮询兜底）**：侧栏显式使用 `/protoclaw/events?threads=*` 订阅全部线程（含新建线程），不把历史线程 ID 集合拼进 URL；请求长度必须与历史规模无关。按 ID 订阅仍可用，服务端实时投递与 Last-Event-ID 重放共用过滤规则；前端全线程与定向 handler 合并去重。后台线程与当前会话同样消费创建、交接、换头、归档与删除事件。事件只触发事实刷新；`refreshThreads` 在更新索引和会话指向后驱动左栏与主视图，周期刷新走同一提交边界。换头重绑仍校验当前视图归属，不因后台线程事件切换用户会话；`/protoclaw/threads` contentHash 周期刷新（20s）负责断连恢复。历史事故：枚举 ID 产生超长 `:path`，公网 HTTP/2 对端发送 `GOAWAY ENHANCE_YOUR_CALM` 并关闭整条连接，同连接的普通 API 与面板 SSE 一并报错；不能通过关代理、截断订阅或放宽入口限制掩盖无界寻址。回归：`test/frontend-sse-client.test.js` 使用真实 thread-store 与 SSE client 驱动大历史和新线程发现，`test/thread-sse-events.test.js` 覆盖全线程实时与重放。
 - **渲染签名**：`getAgentListRenderSignature` 必须包含线程标题 `headSessionTitle`、归档 `archivedAt`、`status`，以及 head、运行态、挡板等投影输入；会话索引中的标题及 assembly 显示名也参与签名。数据变化后由提交方调用渲染，签名只负责跳过未变内容。
 - **APP 身份与运行态可见性分离**：Coder APP 条目来自 metadata 声明，具体是否呈现由 `/api/agents` 的 `sidebarVisible` 决定。默认 `auto` 认「存活且绑定 Session 的 managed Runtime，或 rotating 接续挡板在途（删除事务窗口内除外）」——接续空窗（旧 head 退役、successor 未上线）期间入口保持，配合下方接续占位实现无感连续。未归档线程资产（open/hold/rotation_failed 等非终态）不代表运行态、不撑入口（ADR-0025 2026-10-18 回摆）；线程和历史仍可从 APP 首页查看；设置为 `always` 时 APP 入口常驻，但不合成运行会话叶子。相关合流见 `server/routes/agent-connected.js`，按接续帧覆盖的回归测试见 `test/sidebar-projection-succession.test.js`。
-- **`handoffStartedAt` 是 wire 字段（服务端投影，勿在前端另造）**：顶栏「接力中」指示器、输入路由守卫（交接窗口内输入改走 Thread Inbox 暂存）、侧栏交接占位共用 `thread.handoffStartedAt`（>0 且 <5min 视为交接中）。权威值 = `/protoclaw/threads` 对 `status='rotating'` 线程补读的 `pendingSuccession.startedAt`（`thread-routes.js` `_attachLifeState`）。历史事故（2026-10-10）：前端三处消费一个服务端从未下发的字段名，指示器永不亮、自动轮换窗口内输入被判 direct 直投已退役 runtime。
+- **`handoffStartedAt` 是 wire 字段（服务端投影，勿在前端另造）**：顶栏接续提示、输入路由守卫和侧栏接续呈现消费服务端投影的 `thread.handoffStartedAt`，来源为 `pendingSuccession.startedAt`。侧栏读 `get_connected_agents` 的同帧投影，并用线程事务状态判断接续结束，不设前端 TTL（见 §12h）。历史事故（2026-10-10）：前端三处消费一个服务端从未下发的字段名，指示器永不亮、自动轮换窗口内输入被判 direct 直投已退役 runtime。
 
 回归测试：`test/frontend-sidebar-freshness.test.js`（归档 / 重命名 / 后台线程事件 / 编辑保护与去重跨模块链路，含 Enter 保存后重绘保持标题、虚影退场与编辑期挂起重绘）；`test/frontend-runtime-status.test.js`（coder live session projection：head 推进 / zombie 并存 / head 空窗全时间线）；`test/frontend-thread-store-t006.test.js`（thread 事件消费：handoff-started 状态刷新 / head-advanced 原地重绑）；`test/sidebar-projection-succession.test.js`（宿主层：接续窗口投影条目逐帧存续）；`test/thread-routes-command-fields.test.js`（wire：handoffStartedAt 挡板投影与收敛）；`test/thread-control.test.js`（挡板身份镜像的立/清对称）。
 
@@ -1156,15 +1179,20 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 
 ---
 
-## 12h. 关闭对话后的侧栏存在性（2026-10-28）
+## 12h. 关闭与归档对话的侧栏存在性
 
 - `get_connected_agents` 同一响应携带运行时和宿主的 `sidebar_threads`（仅活跃实例关联线程及接续线程）；侧栏不读取独立的 `ClawThreads` 缓存来决定叶子存在性、head 或接续占位。普通 Session 路径不变；线程归属按 `agentId`，不特判 PH/Coder/Memo。
 - `sidebar-snapshot.js` 在投影前后核对线程呈现事实与托管运行时身份/存活事实。确有并发变化才重新读取，持续变化则显式拒绝本次读取，前端保留上一份完整快照。服务端以已确认 READY 的实例补齐晚于 Viewer 列表注册的 successor，避免提交 head 后空一帧；不是以线程看板猜测实例存在。
 - 接续期间由同一响应中的 `rotating` 挡板保持一条线程叶子，提交后由真实 successor 原位承接；不依赖页面缓存或前端 TTL。线程 SSE 只触发统一快照刷新，不直接修改侧栏存在性。
+- 左栏接续灯使用同一挡板（`status === 'rotating'`、`handoffStartedAt > 0`、不在删除中）。旧 head 仍在运行或仅剩线程占位时，都在原运行灯位置显示琥珀色转圈，优先于普通运行态。挡板清除后恢复普通状态；仅有启动占位不点亮接续灯。
 - 服务端 `agent-connected.js` 合流时，托管 Runtime 的 `stopping`、`stopped` 与进程退出事实优先于 Viewer 连接缓存；已退役实例不能降级成 viewer-only child。异步元数据/通知读取完成后，发布前再次核对实例存活与归属。
 - 关闭意图按 Runtime 实例隐藏，不误伤同一 Session 的新实例；停止失败明确释放，权威运行时快照不再包含目标时解除。不得用 TTL 推断停止失败，也不得因列表刷新失败撤销已经确认的关闭。
+- 归档意图在请求发出时摘除左栏条目，但不提前确认归档。线程按 `threadId` 隐藏，包括换代后的 head 与接续占位；收到成功回执后，将回执中的 `archivedAt` 应用到侧栏线程记录，再移除临时状态。独立会话则在归档成功后由待关停状态继续隐藏原实例。归档请求失败时撤销临时状态、按当前快照恢复呈现，不回写旧侧栏快照。
 - `refreshSidebarRuntimeAfterMutation()` 在提交回执后推进既有 mutation epoch，拒绝提交前发起的快照，并在在途读取结束后发起新读取；不以固定延时充当完成屏障。
-- 回归：`frontend-sidebar-freshness.test.js` 复现独立快照错位及旧轮询晚到；`sidebar-projection-succession.test.js` 复现 Viewer 滞后与查询中途关闭；`ph-project-restart-runtime.mjs` 用隔离 Viewer、共享子进程、真实关闭 HTTP 和浏览器渲染验证关闭、后续轮询、页面刷新与兄弟会话。
+- 主视图与左栏同一时点离开对话：本地点击归档 / 删除 / 关闭在提交瞬间即以退场意图切回工作空间首页（`conversation-exit.js` 的 `exitDisplayedConversation`），不等待 runtime 退役的 `session-exited` 回执；回执接管后续处理，失败时撤销意图并留在首页，不自动重开该对话。退场只改变视图落点，不确认事务成功。
+- 权威事实驱动的退场：其他客户端、通知入口或系统事务写下的归档 / 关闭 / 删除 / 取消归档，随事实刷新的同一点对账当前展示的对话——线程事实在 `refreshThreads` 落地处（`thread-store.js`），独立会话列表在工作空间刷新处（`poll-maintenance.js` → `reconcileDisplayedSessionFacts`）；命中即 `selectWorkspaceSurface` 回首页，只读归档视图在前提失效（取消归档 / 关闭 / 删除）时同样离开。判定只消费已确认事实：会话列表缺失不当作删除，线程仅对见过的 id 判删除。
+- 回归：`frontend-sidebar-freshness.test.js` 复现独立快照错位及旧轮询晚到；`sidebar-projection-succession.test.js` 复现 Viewer 滞后与查询中途关闭；`ph-project-restart-runtime.mjs` 用隔离 Viewer、共享子进程、真实关闭 HTTP 和浏览器渲染验证关闭、后续轮询、页面刷新与兄弟会话；`frontend-conversation-fact-exit.test.js` 锁住线程事实驱动的退场（归档 / 关闭 / 删除 / 取消归档只读前提），`frontend-sidebar-close-delete.test.js` 的 R5 / R6 锁住提交即退场与独立会话事实对账。
+- 顶栏对话界面随视图身份收敛：标题（`app-main.js` 的 `_titleForBoundSession`）、线程接续指示器（`thread-store.js` 的 `_currentActiveSession` / `updateThreadHeaderIndicator`）与标题悬停的会话元数据（`chat-context-bar.js` 的 `_collectActiveSessionMeta`）在 runtime 绑定缺席时优先读 `readCurrentSessionViewState().identity`，身份无会话时只保留接续退役窗口的 `ClawThreads.activeConversation` 兜底（`_titleForBoundSession` / `_currentActiveSession` 同一顺序），悬停元数据在非对话表面直接返回 null；`renderCurrentMainView` 同步调用 `updateCurrentAgentChrome`，标题不依赖侧栏重渲带动。回工作空间首页的收敛点在 `claw:session-view-changed`：`bindWorkspace` 先清空 runtime 再清 identity，`thread-store.js` 的事件监听见 identity 的 sessionId 清空即清 `activeConversation`（只读浏览除外）并对账线程指向，不再等 `refreshThreads` 周期对账。回归：`frontend-workspace-home-header.test.js`。
 
 ---
 
@@ -1224,13 +1252,21 @@ return !!resolved && normalizeAgentIdentity(resolved) === normalizedCurrent;
 
 **实现注意**：会话卡的易变签名与 `renderPhSessionItemHtml` 的读取面一一对应（含 token bar 的解析结果，`sessionTokenBarSig` 与渲染同源同序），改渲染装配时必须同步签名清单，漏字段表现为「就地更新后界面旧值」；签名多算无害（退化为重建）。解析 HTML 的就地应用只在真实 DOM 上做（`<template>` 解析），测试用可解析的最小节点树夹具（`test/helpers/ph-home-esm-fixtures.js`）。
 
+## 12l. 接续的前端反馈契约（2026-12-24，ADR-0078）
+
+- **手动接续 toast 单点**：所有手动入口（右键「总结历史」/`/summary`/`/trim`/精简页）都经 `compact-resume.js` 的 `createCompactedResumeSession`，由 `host.feedback(operationId, kind)`（`app-main.js` 注入 `succession-feedback.js`）给出加载/成功/失败/未确认/中断/归档失败提示；刷新后从账本恢复的手动接续由恢复路径经同一工厂驱动反馈（`thread-store.js` 注入），同一 toast id。各入口不再自写 toast 或 alert。旧「轻量继续」动作传 `feedback: false` 保留自己的 toast。
+- **自动接续失败可见**：服务端全部把线程落成 `rotation_failed` 的失败落盘路径发布 `thread.handoff-failed` 帧（统一入口 `handoff-failed-event.js` 的 `publishHandoffFailed`，调用方传入 DI 的 `publishThreadEvent`；接入方：`thread-integration.js` 的 `failSessionSuccession` 与 `applySessionSuccession` 失败收敛分支、`thread-routes.js` 的 `/head` 提交失败收敛与 `/handoff-failed` CLI 端点、`thread-succession.js` 重启/幽灵挡板清扫）；`thread-store` 订阅并强制刷新线程事实，`refreshThreads` 在提交新事实时比较前后摘要，线程从非失败态变为 `rotation_failed` 即提示一次「上下文接续失败」toast（id `thread-handoff-failed-<threadId>`，描述取 `lastLifecycleEvent` 的错误/阶段）。手动失败不重复提示：`manual-thread-handoff` 的终局失败记通知标记，`thread-store` 在账本仍在轮询（`isManualHandoffRunning`）或标记存在时跳过；等待表面（非 PH 线程宿主的 `awaitSurface`）仍由 `_reconcileConversationWithThreadHead` 用同一 toast id 提示。过程与成功仍零 toast（ADR-0040 决策 6）。离开失败态时收起该 toast。
+- **顶栏失败态**：`updateThreadHeaderIndicator` 在当前查看线程 head 且 `status === 'rotation_failed'`（未归档）时显示持续性「上下文接续失败」提示（class `thread-header-indicator failed`，静态错误色），手动账本的阶段文案优先；左栏仍只用状态灯，不新增失败徽标。
+- **左栏单条目规则泛化**：`runtime-status.js` 的 `isThreadSuccession` 不再限定 `programming-helper`——任一线程宿主的 `trim`/`summary` 操作源为某线程 head 时不投影操作占位行（degraded 失败态除外）。
+
 ## 13. 相关文件索引
 
 > 行号会随迭代漂移，定位时以 grep 为准，本表只给文件级归属（2026-08-23 复核）。
 
 | 职责 | 文件 |
 |---|---|
-| `renderCurrentMainView`、`renderWorkspaceSurface`、`resetRuntimeBackedSurfaceState`、`shouldRenderWorkspaceSurface`、`selectWorkspaceSurface`、`restoreWorkspaceSurfaceAfterMount`（挂载后恢复唯一入口） | `public/src/app-ui.js` |
+| `renderCurrentMainView`、`renderWorkspaceSurface`、`resetRuntimeBackedSurfaceState`、`selectWorkspaceSurface`、`restoreWorkspaceSurfaceAfterMount`（挂载后恢复唯一入口） | `public/src/app-ui.js` |
+| 表面判定与单元模式解析：`shouldRenderWorkspaceSurface` / `isChatSurfaceActive` / `ensureUnitMode` / `canEnterWorkspaceChat` 及 tab、默认、偏好 helper（查询对 tabbed 单元会同步校正 `currentWorkspaceTab`，不是纯读） | `modules/workspace-surface-mode.js` |
 | 悬浮导航条 pinned 派生态幂等同步（`syncProjectBarPinned`）、定型窗口、跟随滚动 | `modules/chat-scroll.js` |
 | 首页易变字段就地更新（diff / DOM 应用 / 裁决编排，§12k R2） | `modules/ph-home-live-update.js` |
 | PH 首页投影记录槽（发布 / 重置 / 取走 / 采纳） | `modules/ph-home-projection-record.js` |

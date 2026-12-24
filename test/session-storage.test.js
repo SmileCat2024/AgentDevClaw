@@ -17,7 +17,10 @@ import {
 import { runSessionStoreMigration } from '../server/shared/session-storage-migration.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const FALLBACK_IDS = ['feature-creator', 'agent-creator', 'agent-studio', 'programming-helper', 'flow-workspace', 'coder'];
+// 兜底集合 = 声明化前的现役事实（server/shared/constants.js 的
+// WORKSPACE_SESSION_AGENT_IDS 快照）。新增声明该字段的 APP 时同步这里，
+// 否则「扫描结果 == 兜底 + memo」的断言会在真实仓库上失败。
+const FALLBACK_IDS = ['feature-creator', 'agent-creator', 'agent-studio', 'programming-helper', 'flow-workspace', 'coder', 'creative-workshop'];
 
 function restoreFallback() {
   registerSessionBundleAgents(FALLBACK_IDS);

@@ -1,7 +1,7 @@
 # ADR-0057: 面板打开请求协议——类型认领、请求形状与导航投递
 
 日期：2026-11-24
-状态：Accepted（协议与首个消费者已实施；本地绝对路径读取风险按 §7 接受，授权模型仍为后续事项；2026-11-26 修订：`openPanelRequest` 不登记 KernelState 桥键，见 §1）
+状态：Accepted（协议与首个消费者已实施；本地绝对路径读取风险按 §7 接受，授权模型仍为后续事项；2026-11-26 修订：`openPanelRequest` 不登记 KernelState 桥键，见 §1；2026-12-18 修订：`scenes` 能力与 `selectForNavigation` 钩子随文件面板固定页签一并撤除，第 4 步改为壳层按对话级归属校验请求会话必须等于当前视图会话，否则返回 `no_scene`；2026-12-19 修订：`params` 新增可选 `diff` 描述，见 §2）
 关联：[ADR-0044](0044-frontend-panel-plugins-and-effect-ownership.md)（面板插件协议：本篇在其上新增可选字段
 `opens` 与 `onNavigate`，"不做插件间 provide/inject"不改判）、
 [ADR-0046](0046-plugin-management-product-system.md)（面板协议 minor 冻结：本篇新增字段均可选，缺省即现状）、
@@ -63,7 +63,7 @@ openPanelRequest(request) → Promise<
   type: 'file',                            // 路由键：决定由哪个面板认领
   identity: { agentId, sessionId },        // 两者必填且非空
   target: { path },                        // 必填且非空
-  params: { line },                        // 可选
+  params: { line, diff },                  // 可选
 }
 ```
 
@@ -71,9 +71,13 @@ openPanelRequest(request) → Promise<
   入口，且请求形状保持单一。
 - `target.path` 是相对该会话工作目录的路径，或本地绝对路径。反斜杠归一化与行号拆分由发送方在识别链接时完成，
   宿主不解析路径、不判断文件是否存在。
-- `params` 是呈现参数，不参与"打开什么"：同一路径只产生一个页签。`line` 为不小于 1 的整数，表示打开后落到
-  哪一行。
-- 宿主只校验形状：`type` 是非空字符串，必填字段非空，`line` 取值合法。
+- `params` 默认是呈现参数：同一路径只产生一个页签。`line` 为不小于 1 的整数，表示打开后落到哪一行。
+- 2026-12-19 修订（git 面板「查看变更」）：`params.diff` 是可选对象
+  `{ dir, path, from?, commit? }`，dir/path 为非空字符串，from/commit 可选且给出时非空。它不违背"同一路径一个页签"
+  的文档页签模型——它请求的是另一类页签（diff 页签），身份是「基线 + 仓库内相对路径」：`commit` 缺省为工作区对 HEAD，
+  给出时为该提交相对父提交；`from` 是改名前的旧路径。`line` 与 `diff` 各自独立；文件面板对带 `diff` 的请求打开
+  diff 页签，否则按原逻辑打开文件页签。
+- 宿主只校验形状：`type` 是非空字符串，必填字段非空，`line` 取值合法，`diff` 字段类型合法。
 
 ### 3. 认领：面板按类型声明
 
@@ -92,7 +96,7 @@ openPanelRequest(request) → Promise<
 | 1 | 校验请求形状（§2） | `invalid_request` |
 | 2 | 按 `type` 找认领面板 | `no_panel` |
 | 3 | 面板可用性：`when` 的 agentId / surface 过滤，与 rail 按钮显隐同一口径；懒面板装载失败同此 | `panel_unavailable` |
-| 4 | 现场选择：面板声明了 `scenes.selectForNavigation(request)` 就先调用（§5） | `no_scene` |
+| 4 | 现场选择：对话级面板要求请求的 identity 等于当前视图会话（§5） | `no_scene` |
 | 5 | 打开面板：未打开或打开的是别的面板则打开；该面板已打开则保持 | — |
 | 6 | 投递：调用 `onNavigate(node, request)` | `panel_error` |
 
@@ -110,16 +114,12 @@ openPanelRequest(request) → Promise<
 - 面板以自己所在现场的身份发请求，固定现场不因一次导航改投其他会话。
 - 文件面板从对话链接或文件树打开文件时均重新读取内容；已有页签仅复用其位置与身份。切换已有页签不触发读取。带行号的代码链接在新内容渲染后作用于目标页签。
 
-### 5. 多现场面板的现场选择钩子
+### 5. 多现场面板的现场选择钩子（2026-12-18 已撤回）
 
-`scenes` 能力新增可选的 `selectForNavigation(request)`：返回 `true` 表示已选好现场，`false` 表示没有可落的现场。
-宿主在打开面板之前调用。文件面板的选法：
-
-- 请求会话所属线程已有固定页签 → 选中该页签；
-- 否则，请求会话就是当前视图会话 → 选中「当前对话」页签；
-- 否则返回 `false`。
-
-发送方不知道页签的存在。
+原设计让面板经 `scenes.selectForNavigation(request)` 自选现场（文件面板选固定页签或当前页签）。2026-12-18
+文件面板取消固定页签后，`scenes` 能力整体撤除：壳层在打开前直接检查——面板归属为对话级（默认归属）时，请求的
+`identity` 必须等于当前视图会话（`agentId` + `sessionId`），否则返回 `no_scene`；工作空间级面板不受此限制。
+发送方仍不传面板 id，也不知道面板内部状态。
 
 ### 6. 容器不变量（与 ADR-0056 的组合）
 

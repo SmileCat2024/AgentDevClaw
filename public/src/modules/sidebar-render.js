@@ -22,10 +22,9 @@
  *     内联事件走的是 window 属性查找，与 KernelState 访问器是两条通道）；
  *   - 3 个仅测试/宿主工厂消费的命名导出（不上桥）：`createAgentCallStatesHost`
  *     / `createAgentSnapshotLoaderHost` / `createP2BootstrapSidebarRenderHost`；
- *   - 其余 7 键上桥（`sidebar-render` 域）：`renderAgentList`（最高 fan-out）/
+ *   - 其余 6 键上桥（`sidebar-render` 域）：`renderAgentList`（最高 fan-out）/
  *     `renderAgentGroup` / `renderAgentItems` / `getAgentIconHtml` /
- *     `getAgentListRenderSignature` / `waitForPrebuiltRuntimeSession` /
- *     `waitForTargetRuntimeSession`。
+ *     `waitForPrebuiltRuntimeSession` / `waitForTargetRuntimeSession`。
  *
  * 求值面决策：本模块由 kernel-entry 早期装载（agent-snapshot-loader-host → 本
  * 模块），对已迁 ESM 的 domain（remote-connections / sidebar-operations /
@@ -46,14 +45,18 @@ import {
   setLoadAgentsInFlight,
   lastCallStateRefreshAt,
   setLastCallStateRefreshAt,
+  setLastAgentListRefreshAt,
 } from './agent-store-state.js';
+import { takeViewerSnapshot } from './viewer-bootstrap.js';
 import { currentRuntimeAgentId } from './orchestration-state.js';
 import { activeFeaturePanel } from './render-entry-state.js';
 import { callActivity } from './p2-bootstrap-call-activity.js';
 import { domRefs } from './p2-bootstrap-dom.js';
+import { closeCtxMenu, showCtxMenu } from './ctx-menu-view.js';
 import { reconcileSidebarRows } from './sidebar-reconcile.js';
 import { createConversationRestore } from './conversation-restore.js';
 import { editableConversationKey } from './conversation-visit.js';
+import { creativeWorkshopProjects, ensureCreativeWorkshopProjectsLoaded } from './workshop-projects.js';
 import {
   _agentSuspended,
   collectRuntimeEntriesForPrebuilt,
@@ -72,8 +75,13 @@ import {
 const sidebarUi = window.createP2BootstrapSidebarHost();
 
 // Tracks collapsed state of project groups in the sidebar.
-// Keys are stable project identities so state persists across re-renders.
+// 组身份属于「工作空间 + 项目」，折叠键必须带 owner 前缀；同一目录或同名
+// 项目在两个工作空间下同时出现时互不影响。
 const _collapsedProjectGroups = new Set();
+
+function projectGroupStateKey(ownerAgentId, projectKey) {
+  return JSON.stringify([String(ownerAgentId || '').trim(), String(projectKey || '')]);
+}
 
 // 全角开括号/引号开头的标题：标点墨迹内缩约半字宽，命中时加悬挂补偿类负
 // 缩进，使墨迹起点与普通汉字视觉对齐（补偿量见 layout.css .hanging-punct）。
@@ -154,11 +162,11 @@ window.onSidebarSessionCtxMenu = function(event, button) {
   const items = window.getCtxMenuItems(role, ns, variant, id, sessionId, threadId);
   if (items.length === 0) return;
   const rect = button.getBoundingClientRect();
-  window.closeCtxMenu();
+  closeCtxMenu();
   window.closeAgentContextMenu();
   window.closeCompactMenu();
   window.closeProjectContextMenu();
-  window.showCtxMenu(rect.right, rect.bottom, items, { role, ns, id, variant, sessionId, threadId });
+  showCtxMenu(rect.right, rect.bottom, items, { role, ns, id, variant, sessionId, threadId });
 };
 
 // 工作空间条目 ⋯ 按钮（ADR-0050）的打开入口：与上面共享 onSidebarSessionCtxMenu，
@@ -220,17 +228,19 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
     const active = window.isRuntimeItemActive(entry.runtimeId, entry);
     const disconnected = isSidebarRuntimeDisconnected(entry);
     const remoteDisabled = entry.source === 'remote' && disconnected;
+    const handoffInProgress = entry.handoffInProgress === true;
     const calling = !disconnected && isRuntimeCalling(entry.runtimeId);
     const restarting = sidebarUi.restartingRuntimeIds.has(entry.runtimeId);
     // ADR-0019：挂起等待（idle + 上次 outcome 为 suspended），显示静止绿灯；
     // calling / restarting 优先于挂起显示
     const suspended = !calling && !disconnected && !restarting && isRuntimeSuspended(entry.runtimeId);
-    const retiring = !!entry.replacementMutation || entry.sidebarOperation?.type === 'archive-close';
+    const retiring = !!entry.replacementMutation;
     const replacementPending = entry.pendingReplacement === true;
     const operationPending = entry.pendingOperation === true;
     const deleting = entry.deleting === true;
     const operationDegraded = entry.sidebarOperation?.phase === 'degraded';
-    const targetStartDegraded = operationDegraded && entry.sidebarOperation?.errorCode === 'target_runtime_stopped';
+    const targetStartDegraded = operationDegraded && (entry.sidebarOperation?.type === 'create'
+      || entry.sidebarOperation?.errorCode === 'target_runtime_stopped');
     // 挂起优先于"刚刚完成"：挂起是持续等待态，不是终态收尾
     const justFinished = !calling && !suspended && !disconnected && !restarting && callActivity._recentlyFinishedRuntimes.has(entry.runtimeId);
     // 线程宿主会话（coder）的 replacement 是线程内上下文接力（archive-close
@@ -241,9 +251,7 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
       && typeof window.isThreadHostAgentId === 'function'
       && window.isThreadHostAgentId(ownerAgentId, entry.sessionId);
     const zh = getCurrentLanguage() === 'zh';
-    // 接续过程提示统一由顶栏「上下文接力中…」承载：线程宿主的 replacement
-    // 不再叠加条目内文字标签（占位条目的断连视觉已足够）；失败场景的异常
-    // 反馈不属于过程提示，保留。
+    // 接续期间左栏只切换状态灯，不在标题旁叠加过程文字；失败反馈仍保留。
     const retiringLabel = targetStartDegraded
       ? (isThreadRelay ? (zh ? '接力会话启动未完成' : 'Relay session start incomplete') : (zh ? '新会话启动未完成' : 'New session start incomplete'))
       : operationDegraded
@@ -276,8 +284,10 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
         ${entry.source === 'remote' ? '' : 'draggable="true" ondragstart="onSidebarSessionDragStart(event, this)"'}
         onpointermove="onSidebarItemPointerMove(event, this)" onpointerleave="onSidebarItemPointerLeave(this)"
       >
-        ${entry.source !== 'remote' ? `<span class="agent-session-pin-slot">${calling
-          ? '<span class="agent-session-pin-spinner" title="' + escapeHtml(zh ? '会话运行中' : 'Session is running') + '"></span>'
+        ${entry.source !== 'remote' ? `<span class="agent-session-pin-slot">${(handoffInProgress || calling)
+          ? `<span class="agent-session-pin-spinner${handoffInProgress ? ' is-handoff' : ''}" title="${escapeHtml(handoffInProgress
+            ? (zh ? '上下文接续中' : 'Relaying context')
+            : (zh ? '会话运行中' : 'Session is running'))}"></span>`
           : (suspended
             ? '<span class="agent-session-pin-suspended" title="' + escapeHtml(zh ? '挂起中：等待后台任务唤醒' : 'Suspended: waiting for background tasks') + '"></span>'
             : (justFinished
@@ -334,14 +344,14 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
   return `<div class="agent-runtime-list">${directEntries.map(renderItem).join('')}${groups.map((group) => {
     const label = group.projectName || (getCurrentLanguage() === 'zh' ? '未分组' : 'Ungrouped');
     const projectKey = group.projectKey || group.projectDir || group.projectName || label;
-    const collapsed = _collapsedProjectGroups.has(projectKey);
+    const collapsed = _collapsedProjectGroups.has(projectGroupStateKey(ownerAgentId, projectKey));
     const enterLabel = getCurrentLanguage() === 'zh' ? '进入' : 'Enter';
     // 远程目录组也可进入；项目按稳定 ID 寻址，目录按绑定路径寻址。
     const canEnter = group.items.length > 0 && (!!group.projectDir || (ownerAgentId === 'programming-helper' && !!group.projectId));
     const enterType = group.projectId ? 'ph-project' : 'ph';
     const enterTarget = group.projectId || group.projectDir || label;
     const localDirectory = !group.projectId && group.items.some((entry) => entry.source !== 'remote') ? group.projectDir : '';
-    return `<div class="agent-runtime-project-group${collapsed ? ' collapsed' : ''}" data-project-key="${escapeHtml(projectKey)}">` +
+    return `<div class="agent-runtime-project-group${collapsed ? ' collapsed' : ''}" data-project-key="${escapeHtml(projectKey)}" data-project-owner="${escapeHtml(ownerAgentId || '')}">` +
       `<div class="agent-runtime-project-header" title="${escapeHtml(group.projectDir || label)}">` +
         `<span class="project-collapse-arrow"></span>` +
         `<span class="project-collapse-label">${escapeHtml(label)}</span>` +
@@ -352,24 +362,10 @@ export function renderSidebarChildItems(entries, ownerAgentId) {
   }).join('')}</div>`;
 }
 
-const AGENT_ICONS = {
-  'home': 'home.svg',
-  'claw-guide': 'claw-guide.svg',
-  'flow-workspace': 'flow-workspace.svg',
-  'feature-repository': 'feature-repository.svg',
-  'feature-creator': 'feature-creator.svg',
-  'agent-studio': 'programming-helper.svg',
-  'qqbot': 'qqbot.svg',
-  'programming-helper': 'programming-helper.svg',
-  'coder': 'programming-helper.svg',
-  'memo': 'memo.svg',
-};
-
-export function getAgentIconHtml(agentId) {
-  const iconFile = AGENT_ICONS[agentId];
-  if (!iconFile) return '';
-  return `<img class="agent-icon" src="images/agent-icons/${iconFile}" alt="" draggable="false" />`;
-}
+// 图标表已下沉到 agent-icons.js（首页桌面的应用入口组件共用）；这里的具名导出与
+// 桥键保持不变，消费方（dispatch-ui 悬置域与 window 晚绑定方）不受影响。
+import { getAgentIconHtml } from './agent-icons.js';
+export { getAgentIconHtml };
 
 export function renderAgentGroup(listElement, groupElement, countElement, agents, options = {}) {
   groupElement.style.display = agents.length ? '' : 'none';
@@ -569,12 +565,25 @@ export function createAgentSnapshotLoaderHost() {
     isTokenCurrent: (token) => typeof window.isSidebarSnapshotTokenCurrent !== 'function' || window.isSidebarSnapshotTokenCurrent(token),
     ownership: (agent) => typeof window.getPhSessionOwnershipParams === 'function' ? window.getPhSessionOwnershipParams(agent) : {},
     connected: (ownership) => window.invoke('get_connected_agents', ownership),
-    viewer: () => fetch('/api/agents'),
+    // 启动链首次读取直接复用 waitViewer 就绪探测取回的快照（同一 URL 不再串行
+    // 请求第二遍）；快照取走即作废，之后轮询照常请求 /api/agents。
+    viewer: () => {
+      const snapshot = takeViewerSnapshot();
+      return snapshot
+        ? Promise.resolve({ ok: true, json: async () => snapshot })
+        : fetch('/api/agents');
+    },
+    // 本次 /api/agents 快照已完成：供轮询的 agent 刷新节流据此跳过紧随其后的重复拉取。
+    markAgentRefresh: () => setLastAgentListRefreshAt(Date.now()),
     loadLayout: () => window.ClawSidebarLayout?.load(),
-    loadProjects: () => typeof window.ensurePhProjectEntitiesLoaded === 'function' ? window.ensurePhProjectEntitiesLoaded() : undefined,
-    // 首页数据预载（可选能力）：home-dashboard 仍是 classic script，按窗口函数
-    // 存在性取用，调用形态与 loadProjects 一致。
-    preloadHome: () => typeof window.hdLoadData === 'function' ? window.hdLoadData(undefined, { render: false }) : undefined,
+    loadProjects: () => Promise.allSettled([
+      typeof window.ensurePhProjectEntitiesLoaded === 'function' ? window.ensurePhProjectEntitiesLoaded() : undefined,
+      ensureCreativeWorkshopProjectsLoaded(),
+    ]),
+    // 首页数据预载（可选能力）：首页桌面壳（home-desktop.js）把「装载小组件
+    // 提供方并各取一轮数据」登记在 ClawHost.widgets 的预载器上，按存在性取用，
+    // 调用形态与 loadProjects 一致。
+    preloadHome: () => window.ClawHost?.widgets?.preload?.(),
     schedule: (callback, delay) => window.setTimeout(callback, delay),
     diagnostic: (event) => { if (typeof window.queueSidebarDiagnosticEvent === 'function') window.queueSidebarDiagnosticEvent(event); },
     runtimeId: (agent) => window.getRuntimeId(agent),
@@ -716,6 +725,8 @@ export function getAgentListRenderSignature() {
     // session-ui 的整条静态图。
     phProjectNames: (window.phProjectEntities?.projects || [])
       .map((project) => ({ id: project.id, name: project.name })),
+    creativeWorkshopProjectNames: (creativeWorkshopProjects.projects || [])
+      .map((project) => ({ id: project.id, name: project.name })),
     language: getCurrentLanguage(),
     focusedAgentId: window.normalizeAgentIdentity(focusedAgentId),
     currentRuntimeAgentId: window.normalizeAgentIdentity(currentRuntimeAgentId),
@@ -730,6 +741,7 @@ export function getAgentListRenderSignature() {
       headSessionTitle: thread.headSessionTitle,
       headProjectId: thread.headProjectId,
       headProjectDir: thread.headProjectDir,
+      headWorkshopProjectId: thread.headWorkshopProjectId,
       status: thread.status,
       archivedAt: thread.archivedAt,
       deleting: thread.deleting,
@@ -758,6 +770,8 @@ export function getAgentListRenderSignature() {
       return {
         id: window.normalizeAgentIdentity(agent?.id),
         runtimeId: rid,
+        creationOperationId: agent?.creation_operation_id,
+        creationStarting: agent?.creation_starting,
         source: agent?.source || '',
         parentId: window.normalizeAgentIdentity(window.getParentAgentId(agent)),
         connected: agent?.connected !== false,
@@ -776,14 +790,17 @@ export function getAgentListRenderSignature() {
         // group. Include both in the render signature so a same-runtime metadata
         // refresh cannot be hidden by the render dedupe.
         projectId: String(agent?.project_id || agent?.projectId || '').trim(),
+        workshopProjectId: String(agent?.workshop_project_id || agent?.workshopProjectId || '').trim(),
         sourceSessionId: String(agent?.source_session_id || '').trim(),
         openDirectory: String(agent?.open_directory || agent?.openDirectory || '').trim(),
         // 宿主合成 runtime 与 child 使用不同 wire 字段，同样参与归属投影。
         activeSessionProjectId: String(agent?.active_workspace_session_project_id || '').trim(),
+        activeSessionWorkshopProjectId: String(agent?.active_workspace_session_workshop_project_id || '').trim(),
         activeSessionDirectory: String(agent?.active_workspace_session_dir || '').trim(),
         workspaceRevision: Number(agent?.workspace_sessions?.revision) || 0,
         sessions: (agent?.workspace_sessions?.sessions || []).map((session) => ({
           id: session.id, title: session.title, formId: session.formId, agentName: session.agentName,
+          workshopProjectId: String(session.workshopProjectId || '').trim(),
         })),
         displayName: agent?.active_workspace_display_name || '',
         sessionTitle: agent?.active_workspace_session_title || '',
@@ -850,11 +867,12 @@ domRefs.agentList.addEventListener('click', async (event) => {
     if (groupEl) {
       const key = groupEl.dataset.projectKey;
       if (key) {
-        if (_collapsedProjectGroups.has(key)) {
-          _collapsedProjectGroups.delete(key);
+        const stateKey = projectGroupStateKey(groupEl.dataset.projectOwner, key);
+        if (_collapsedProjectGroups.has(stateKey)) {
+          _collapsedProjectGroups.delete(stateKey);
           groupEl.classList.remove('collapsed');
         } else {
-          _collapsedProjectGroups.add(key);
+          _collapsedProjectGroups.add(stateKey);
           groupEl.classList.add('collapsed');
         }
       }
@@ -929,11 +947,11 @@ domRefs.agentList.addEventListener('contextmenu', (event) => {
     const items = window.getCtxMenuItems(role, ns, variant, id, sessionId, threadId);
     if (items.length > 0) {
       event.preventDefault();
-      window.closeCtxMenu();
+      closeCtxMenu();
       window.closeAgentContextMenu();
       window.closeCompactMenu();
       window.closeProjectContextMenu();
-      window.showCtxMenu(event.clientX, event.clientY, items, { role, ns, id, variant, sessionId, threadId });
+      showCtxMenu(event.clientX, event.clientY, items, { role, ns, id, variant, sessionId, threadId });
       return;
     }
   }
@@ -958,7 +976,7 @@ export function createP2BootstrapSidebarRenderHost() {
 }
 
 // ─── 桥接期兼容面（domain `sidebar-render`）───
-// 7 个键仍有经典相或经 window 晚绑定的 ESM 消费方（注销条件见下）：
+// 6 个键仍有经典相或经 window 晚绑定的 ESM 消费方（注销条件见下）：
 //   renderAgentList                ← 最高 fan-out：app-ui / app-main / boot.js /
 //                                     session-view-state / sse-client / thread-store /
 //                                     remote-connections / workspace-settings 等
@@ -966,7 +984,6 @@ export function createP2BootstrapSidebarRenderHost() {
 //   renderAgentGroup / renderAgentItems ← sidebar-layout.js（window.ClawSidebarLayout
 //                                     渲染分组时回调）
 //   getAgentIconHtml               ← dispatch-ui.js（悬置域，保持 classic）
-//   getAgentListRenderSignature    ← thread-store-domain.js（ESM，经 window 取）
 //   waitForPrebuiltRuntimeSession  ← app-main（classic，waitRuntime 宿主面）
 //   waitForTargetRuntimeSession    ← session-mutation / sidebar-operations /
 //                                     navigation-core（window 晚绑定）
@@ -977,7 +994,6 @@ const bridgeApi = {
   renderAgentGroup,
   renderAgentItems,
   getAgentIconHtml,
-  getAgentListRenderSignature,
   waitForPrebuiltRuntimeSession,
   waitForTargetRuntimeSession,
 };
@@ -985,7 +1001,6 @@ window.KernelState.defineKey('sidebar-render', 'renderAgentList', bridgeApi.rend
 window.KernelState.defineKey('sidebar-render', 'renderAgentGroup', bridgeApi.renderAgentGroup);
 window.KernelState.defineKey('sidebar-render', 'renderAgentItems', bridgeApi.renderAgentItems);
 window.KernelState.defineKey('sidebar-render', 'getAgentIconHtml', bridgeApi.getAgentIconHtml);
-window.KernelState.defineKey('sidebar-render', 'getAgentListRenderSignature', bridgeApi.getAgentListRenderSignature);
 window.KernelState.defineKey('sidebar-render', 'waitForPrebuiltRuntimeSession', bridgeApi.waitForPrebuiltRuntimeSession);
 window.KernelState.defineKey('sidebar-render', 'waitForTargetRuntimeSession', bridgeApi.waitForTargetRuntimeSession);
 window.KernelState.claim('sidebar-render', {

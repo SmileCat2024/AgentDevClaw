@@ -10,10 +10,14 @@
  * the returned `path` resolves on the machine the agent runtime actually runs
  * on. The response `url` is rewritten to the /r/<connectionId> asset route so
  * the browser keeps loading previews through this host's proxy.
+ *
+ * 落盘走框架的 persistImageSnapshot：上传、read_image、MCP 图片与工具产图共用
+ * 同一份入库实现，字节相同的图片无论来自哪条路径都落到同一个文件。进对话的
+ * 图片必须先入这个目录，界面才取得到（docs/protocols/image-attachments.md）。
  */
-import { existsSync, mkdirSync, statSync, writeFileSync, createReadStream } from 'fs';
-import { createHash } from 'crypto';
+import { existsSync, createReadStream, statSync } from 'fs';
 import path from 'path';
+import { persistImageSnapshot } from '@agentdevjs/core';
 import {
   resolveForwardHostTarget,
   readForwardTargetError,
@@ -34,8 +38,17 @@ const MIME_TO_EXT = {
   'image/svg+xml': 'svg',
 };
 
-// Content-hash → resolved path cache (in-process dedup)
-const _imageHashCache = new Map();
+const EXT_TO_MIME = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  avif: 'image/avif',
+  ico: 'image/x-icon',
+};
 
 /**
  * Forward an upload to the remote host's own image storage (ADR-0011). The
@@ -122,44 +135,22 @@ export function setupImageRoutes(app, { imagesDir }) {
         const mime = mediaType || 'image/png';
         const ext = MIME_TO_EXT[mime] || 'png';
 
-        // Dedup by content hash — but verify the file still exists on disk
-        const hash = createHash('sha256').update(base64).digest('hex').slice(0, 32);
-
-        if (_imageHashCache.has(hash)) {
-          const cached = _imageHashCache.get(hash);
-          if (existsSync(cached.path)) {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({
-              path: cached.path,
-              mediaType: mime,
-              source: source || `image.${ext}`,
-              size: cached.size,
-              url: `/protoclaw/images/${cached.filename}`,
-            }));
-            return;
-          }
-          // File was deleted externally — purge stale cache entry, fall through to re-write
-          _imageHashCache.delete(hash);
-        }
-
-        mkdirSync(imagesDir, { recursive: true });
-        const filename = `${hash}.${ext}`;
-        const filePath = path.join(imagesDir, filename);
-
-        if (!existsSync(filePath)) {
-          writeFileSync(filePath, Buffer.from(base64, 'base64'));
-        }
-
-        const size = statSync(filePath).size;
-        _imageHashCache.set(hash, { path: filePath, size, filename });
+        // 入库与 read_image / MCP 图片共用同一份实现：按内容哈希命名，库内已有
+        // 字节一致的文件时不重写，所以重复上传不会多占空间。扩展名沿用本路由
+        // 原有约定（未知类型按 png、SVG 保留 .svg），响应字段与路径不变。
+        const snapshot = persistImageSnapshot({
+          storageDir: imagesDir,
+          data: Buffer.from(base64, 'base64'),
+          ext,
+        });
 
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({
-          path: filePath,
+          path: snapshot.path,
           mediaType: mime,
           source: source || `image.${ext}`,
-          size,
-          url: `/protoclaw/images/${filename}`,
+          size: snapshot.size,
+          url: `/protoclaw/images/${snapshot.filename}`,
         }));
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -188,5 +179,54 @@ export function setupImageRoutes(app, { imagesDir }) {
     const mime = mimeEntry ? mimeEntry[0] : 'application/octet-stream';
     res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=86400' });
     createReadStream(filePath).pipe(res);
+  });
+
+  // Serve a local image by filesystem path (Markdown 里的本机绝对/相对路径图片经
+  // 前端改写后走这里)。base 用于解析相对 path（会话工作目录），绝对 path 直接读。
+  // 按设计不做目录白名单：能读到 Claw 主机上的文件就返回，读不到即 404。鉴权由
+  // 全局 authMiddleware 统一负责（访问保护开启时要求登录 Cookie）。
+  app.get('/protoclaw/local-image', (req, res) => {
+    const rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    const rawBase = typeof req.query.base === 'string' ? req.query.base.trim() : '';
+    if (!rawPath) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Missing path' }));
+      return;
+    }
+    let filePath;
+    if (path.isAbsolute(rawPath)) {
+      filePath = path.normalize(rawPath);
+    } else if (rawBase && path.isAbsolute(rawBase)) {
+      filePath = path.resolve(rawBase, rawPath);
+    } else {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Relative path requires an absolute base' }));
+      return;
+    }
+    let stat;
+    try {
+      stat = statSync(filePath);
+    } catch {
+      stat = null;
+    }
+    if (!stat || !stat.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Image not found' }));
+      return;
+    }
+    const ext = path.extname(filePath).slice(1).toLowerCase();
+    const mime = EXT_TO_MIME[ext] || 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': stat.size,
+      'Cache-Control': 'private, max-age=0, must-revalidate',
+      // 任意本地文件直接访问时的兜底：禁止 SVG 等主动内容在本站源下执行脚本，
+      // 作为 <img> 子资源加载不受影响。
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    });
+    createReadStream(filePath).on('error', () => {
+      if (!res.headersSent) res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.destroy();
+    }).pipe(res);
   });
 }

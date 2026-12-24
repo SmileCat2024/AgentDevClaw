@@ -859,15 +859,8 @@ window.ClawFW.actions.registerMany({
   },
 });
 
-// ── 兼容桥（classic 消费方收敛后注销）────────────────────────────────
-// 消费面：renderFWFeatureSettings —— app-ui.js:671（FW 详情配置区同步渲染）。
-// 收敛条件：app-ui 的渲染入口域迁入 ESM 后改 import 本模块，注销该键。
-window.KernelState.defineKey('feature-config', 'renderFWFeatureSettings', renderFWFeatureSettings);
-const bridgeState = { renderFWFeatureSettings };
-window.KernelState.claim('feature-config', {
-  get: (key) => bridgeState[key],
-  set: (key, value) => { bridgeState[key] = value; },
-});
+// renderFWFeatureSettings 的消费方是 app-ui 的具名 import（FW 详情配置区同步
+// 渲染），不经桥。零桥键：本域没有跨文件经 window 取用的入口。
 
 // 命名导出面：数据路径 helper（既有 vm 用例与批内 modules 直接 import）。
 // 动作处理器 _fw* 与 featureConfig.* 分发保持模块私有。

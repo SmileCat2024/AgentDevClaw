@@ -57,7 +57,6 @@ describe('thread-store: successor view rebind', () => {
       saveCurrentRuntimeToCache() {},
       _storeVisibleSessionInputDraft() {},
       resetRuntimeStatusForSwitch() {},
-      setPendingChatScrollRestore() {},
       renderAgentList() {},
       renderCurrentMainView() {},
       _lastRenderedChatSig: '',
@@ -206,8 +205,9 @@ describe('thread-store: stable thread conversation input', () => {
         capabilityActivations: ['skill-x'], metadata: { note: 1 },
       });
       assert.equal(result.delivery, 'delivered');
-      assert.equal(requests[0].url, '/protoclaw/threads/wt-input/input');
-      const body = JSON.parse(requests[0].init.body);
+      assert.equal(requests.find(({ url }) => url === '/protoclaw/threads/wt-input/input').url, '/protoclaw/threads/wt-input/input');
+      const inputRequest = requests.find(({ url }) => url === '/protoclaw/threads/wt-input/input');
+      const body = JSON.parse(inputRequest.init.body);
       assert.equal(body.text, 'continue');
       assert.deepEqual(body.images, [{ id: 'img-1' }]);
       assert.deepEqual(body.capabilityActivations, ['skill-x']);
@@ -357,7 +357,6 @@ describe('T014b thread-store: wasHead 冻结事实写入', () => {
       saveCurrentRuntimeToCache() {},
       _storeVisibleSessionInputDraft() {},
       resetRuntimeStatusForSwitch() {},
-      setPendingChatScrollRestore() {},
       renderAgentList() {},
       _lastRenderedChatSig: '',
       readOnlyMode: false,
@@ -409,7 +408,6 @@ describe('T014c thread-store: 事实对账重绑（SSE 丢帧自愈）', () => {
       saveCurrentRuntimeToCache() {},
       _storeVisibleSessionInputDraft() {},
       resetRuntimeStatusForSwitch() {},
-      setPendingChatScrollRestore() {},
       renderAgentList: () => {},
       _lastRenderedChatSig: '',
       readOnlyMode: false,
@@ -461,7 +459,6 @@ describe('T014c thread-store: 事实对账重绑（SSE 丢帧自愈）', () => {
       loadAgents: async () => {},
       loadAgentData: async (runtimeId) => { loadedRuntime = runtimeId; },
       resetRuntimeStatusForSwitch() {},
-      setPendingChatScrollRestore() {},
       renderAgentList: () => {},
     },
       fetch: async () => {

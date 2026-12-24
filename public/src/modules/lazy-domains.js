@@ -1,7 +1,18 @@
 /** 按需装载仍为 classic 的 IM、编排脚本；首屏空闲时只预取 IM。 */
 
-const MODULE_BASE = new URL('./', import.meta.url);
-const FLOW_EDITOR_URL = new URL('../../flow-editor.js', import.meta.url).href;
+// 站点根：document.baseURI 已按 app-base-bootstrap 注入的 <base href> 带上部署子路径。
+// 不用 import.meta.url——打包后本模块来自 /src/__bundle_main.js，那些相对路径会算错。
+function siteBaseHref() {
+  const fromDocument = globalThis.document?.baseURI;
+  if (typeof fromDocument === 'string' && fromDocument) return fromDocument;
+  const fromLocation = globalThis.location?.href;
+  if (typeof fromLocation === 'string' && fromLocation) return fromLocation;
+  return 'http://localhost/';
+}
+
+const SITE_BASE = siteBaseHref();
+const MODULE_BASE = new URL('./src/modules/', SITE_BASE);
+const FLOW_EDITOR_URL = new URL('./flow-editor.js', SITE_BASE).href;
 
 const DOMAINS = {
   im: {

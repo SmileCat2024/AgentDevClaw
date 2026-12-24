@@ -106,6 +106,9 @@ describe('P2 W1-2 批次入口：三个 ESM 模块的真实行为', () => {
   });
 
   it('feature-ui-registry：动态面板声明经声明 API 拉取后进 ClawHost 注册表', async () => {
+    // 声明拉取不在模块求值期（首屏关键路径外）：生产由启动链在首屏可用后调 start()
+    ctx.window.ClawFW.featureUi.start();
+    await settle();
     assert.ok(fetchCalls.some((url) => url.startsWith(DECLARATIONS_API)), '应请求声明 API');
     const panel = ctx.window.ClawHost.panels.get('demo-panel');
     assert.ok(panel && panel.stub, '动态声明的 stub 应已注册');

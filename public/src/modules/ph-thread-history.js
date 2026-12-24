@@ -26,6 +26,7 @@
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { escapeHtml } from './markdown-utils.js';
 import { ClawToast } from './toast-notify.js';
+import { _navigationGuardEpoch } from './orchestration-state.js';
 
 let _openOverlay = null;
 let _targetAgentId = '';
@@ -158,13 +159,15 @@ function viewOriginal(actionJson) {
 }
 
 /** 在该存档末尾创建分支（新对话）：整代保留（cut 到最后一条消息），
- * threadHost 下分支自动建新线；分支会话异步启动，经 open_session
- * 既有等待路径打开。 */
+ * 切点由该代记录决定；提交、占位与导航和分支弹窗共用，不再二次激活。 */
 async function continueFrom(sourceSessionId, btn) {
   const isZh = getCurrentLanguage() === 'zh';
   const agentId = _targetAgentId || '';
   if (!agentId || !sourceSessionId) return;
   if (btn) btn.disabled = true;
+  const panel = _openOverlay;
+  window.bumpNavigationGuard();
+  const epoch = _navigationGuardEpoch;
   try {
     const recordRes = await fetch('/protoclaw/session_record?agentId=' + encodeURIComponent(agentId)
       + '&sessionId=' + encodeURIComponent(sourceSessionId));
@@ -172,29 +175,17 @@ async function continueFrom(sourceSessionId, btn) {
     const record = await recordRes.json();
     const messageCount = Array.isArray(record?.messages) ? record.messages.length : 0;
     if (messageCount === 0) throw new Error(isZh ? '该存档没有可保留的消息' : 'Archive has no messages');
-    const branchRes = await fetch('/protoclaw/sessions/branch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        agentId,
-        sourceSessionId,
-        cutMsgIndexEnd: messageCount - 1,
-      }),
+    const branch = await window.ClawFW.actions.invoke('sessionDialogs.branchFromArchive', {
+      agentId, sessionId: sourceSessionId, epoch, cutMsgIndexEnd: messageCount - 1,
+      owner: { openDirectory: record.openDirectory, projectId: record.projectId, title: record.title },
     });
-    if (!branchRes.ok) {
-      const text = await branchRes.text().catch(() => '');
-      throw new Error(text || ('branch request failed: ' + branchRes.status));
-    }
-    const branch = await branchRes.json();
-    _closePanel();
+    if (!branch?.newSessionId) throw new Error('Branch action unavailable');
+    if (panel === _openOverlay) _closePanel();
     ClawToast.show({
       title: isZh ? '已从历史存档创建新对话' : 'New conversation created from archive',
       status: 'success',
       autoDismiss: 3000,
     });
-    if (typeof window.runWorkspaceAction === 'function' && branch?.newSessionId) {
-      window.runWorkspaceAction(JSON.stringify({ type: 'open_session', sessionId: branch.newSessionId }));
-    }
   } catch (error) {
     if (btn) btn.disabled = false;
     ClawToast.show({ title: (isZh ? '创建分支失败：' : 'Branch failed: ') + (error?.message || error), status: 'error' });

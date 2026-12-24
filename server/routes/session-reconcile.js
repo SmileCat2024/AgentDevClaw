@@ -29,6 +29,7 @@ import {
   getPrebuiltSessionFilePath, normalizeSessionMetadata,
 } from '../shared/session-access.js';
 import { readSessionSnapshotFile } from '../shared/session-file-reader.js';
+import { normalizeHandoffPackage, readHandoffBookkeeping } from '../shared/handoff-payload.js';
 import { recordSidebarDiagnosticEvent } from '../shared/sidebar-diagnostics.js';
 import { resolveSessionModelInfo } from './model-config.js';
 import {
@@ -63,13 +64,15 @@ async function buildSessionSummaryMap(agentId) {
       if (!file.startsWith('handoff-') || !file.endsWith('.json')) continue;
       try {
         const raw = await fs.readFile(path.join(handoffsDir, file), 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed.sourceSessionId && !parsed.stats?.synthetic) {
-          const existing = map.get(parsed.sourceSessionId);
-          const thisCreatedAt = parsed.createdAt || '';
+        const parsed = normalizeHandoffPackage(JSON.parse(raw));
+        const sourceSessionId = parsed.identity?.sourceSessionId;
+        const bookkeeping = readHandoffBookkeeping(parsed);
+        if (sourceSessionId && !bookkeeping.stats?.synthetic) {
+          const existing = map.get(sourceSessionId);
+          const thisCreatedAt = bookkeeping.createdAt || '';
           if (!existing || thisCreatedAt > (existing.createdAt || '')) {
-            map.set(parsed.sourceSessionId, {
-              sessionTitle: cleanSessionText(parsed.compactOutput?.sessionTitle),
+            map.set(sourceSessionId, {
+              sessionTitle: cleanSessionText(bookkeeping.sessionTitle),
               createdAt: thisCreatedAt,
             });
           }
@@ -377,17 +380,21 @@ export function createSessionReconcile(deps) {
       return { repaired: 0, missing: 0, skipped: 0, totalMs: Date.now() - startedAt };
     }
 
-    const context = await deriveContext(agentId);
-    const derived = await mapWithConcurrency(pending, RECONCILE_CONCURRENCY, async ({ record, stat }) => ({
-      record,
-      display: await deriveSessionDisplayRecord(agentId, record, { ...context, stat })
-        .catch(() => null),
-    }));
-
+    // 派生上下文（接续目录整扫 + 逐 handoff 读正文、模型配置、工作空间状态）
+    // 只为重新派生准备。只有缺失记录时没有派生消费方：登记本身不需要它，
+    // 而整扫接续目录是这条路径上最重的 I/O。
     const patches = new Map();
-    for (const { record, display } of derived) {
-      if (!display || display.exists === false) continue;
-      patches.set(record.id, { before: record, patch: buildIndexPatchFromDisplay(display, record) });
+    if (pending.length > 0) {
+      const context = await deriveContext(agentId);
+      const derived = await mapWithConcurrency(pending, RECONCILE_CONCURRENCY, async ({ record, stat }) => ({
+        record,
+        display: await deriveSessionDisplayRecord(agentId, record, { ...context, stat })
+          .catch(() => null),
+      }));
+      for (const { record, display } of derived) {
+        if (!display || display.exists === false) continue;
+        patches.set(record.id, { before: record, patch: buildIndexPatchFromDisplay(display, record) });
+      }
     }
 
     let repaired = 0;

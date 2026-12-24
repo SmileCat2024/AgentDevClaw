@@ -20,7 +20,7 @@
  *   子面板经宿主面 getter 读取；语音预设编辑态归 speech-settings（命名导出读写）。
  *   settingsOpen / settingsTab 仍留 ClawFW（classic app-ui 读写）。
  * openSettings / closeSettings / renderSettingsOverlay 三个键供 classic 消费方
- * （app-ui / home-dashboard / chat-renderer）经 KernelState 受控桥访问。
+ * （app-ui / chat-renderer / 首页桌面壳经 window 取用）经 KernelState 受控桥访问。
  */
 
 import { escapeHtml } from './markdown-utils.js';
@@ -451,11 +451,11 @@ function renderModelCatalogSettingsOverlay(host, data) {
   const isCodexAuthPage = tab === 'codex' && codexConnectionView;
   const isRelaySharingPage = tab === REMOTE_TAB && relaySharingView;
   const codexAuthHeadTitle = !isCodexAuthPage ? '' : codexLoginTarget
-    ? (codexLoginTarget.providerName ? (isZh ? '设置 · 重新登录' : 'Settings · Re-login') : (isZh ? '设置 · 添加账号' : 'Settings · Add account'))
-    : (isZh ? '设置 · Codex 账号' : 'Settings · Codex Accounts');
+    ? (codexLoginTarget.providerName ? (isZh ? '模型设置 · 重新登录' : 'Model settings · Re-login') : (isZh ? '模型设置 · 添加账号' : 'Model settings · Add account'))
+    : (isZh ? '模型设置 · Codex 账号' : 'Model settings · Codex Accounts');
   const codexBackAction = codexLoginTarget ? 'modelSettings.backFromCodexLoginPage' : 'modelSettings.closeCodexConnections';
   const subPageTitle = isCodexAuthPage ? codexAuthHeadTitle
-    : isRelaySharingPage ? (isZh ? '设置 · 模型共享' : 'Settings · Model sharing') : '';
+    : isRelaySharingPage ? (isZh ? '模型设置 · 模型共享' : 'Model settings · Model sharing') : '';
   const subPageSubtitle = isCodexAuthPage
     ? (isZh ? '连接 OpenAI 账户以使用 Codex 模型' : 'Connect your OpenAI account to use Codex models')
     : (isZh ? '让其他设备使用本机配置的模型' : 'Let other devices use models configured on this Claw');
@@ -464,7 +464,7 @@ function renderModelCatalogSettingsOverlay(host, data) {
     ? '<div style="display:flex;align-items:center;gap:4px;">'
       + '<button class="feature-detail-close" type="button" title="' + (isZh ? '返回' : 'Back') + '" data-action="' + subPageBackAction + '" style="margin-right:8px;font-size:16px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></svg></button>'
       + '<div><div class="feature-detail-title">' + subPageTitle + '</div><div class="feature-detail-subtitle">' + subPageSubtitle + '</div></div></div>'
-    : '<div><div class="feature-detail-title">' + (isZh ? '设置' : 'Settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div>';
+    : '<div><div class="feature-detail-title">' + (isZh ? '模型设置' : 'Model settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div>';
   host.innerHTML = '<div class="feature-detail-overlay"><div class="feature-detail-window ph-settings-window">'
     + '<div class="feature-detail-head">' + headLeftHtml + '<button class="feature-detail-close" type="button" data-action="modelSettings.close">×</button></div>'
     + '<div class="ph-settings-layout"><div class="ph-settings-sidebar">' + nav + '</div><div class="ph-settings-content settings-catalog-page' + (tab === 'codex' || tab === 'opencode' ? ' settings-scroll-quiet' : '') + '">' + body + '</div></div>'
@@ -591,6 +591,18 @@ function renderRelaySharing(isZh) {
     + '<div class="oauth-action-row">' + button('toggleRelaySharing', sharing.enabled ? label('关闭共享', 'Stop sharing') : label('开启共享', 'Start sharing'))
     + button('copyRelayAddress', label('复制工作台地址', 'Copy workbench address')) + '</div>'
     + (relayError ? '<div class="settings-catalog-status error" role="alert">' + escapeHtml(relayError) + '</div>' : '')
+    + '<div class="settings-divider"></div>'
+    + '<div class="proxy-toggle-row">'
+    + '<label class="proxy-toggle-label" for="settings-relay-media-hosting">'
+    + '<div>' + label('图片托管', 'Image hosting') + '</div>'
+    + '<div class="settings-connection-description">' + label('允许其他设备先把图片传送到本机，由本机在调用模型时一并发送，图片较多的对话也能顺畅进行。图片按共享 Key 分开保存、自动清理，仅持有该 Key 的设备可访问。', 'Let other devices upload images ahead of a model call so conversations with many images keep working. Images are stored per shared key, expire automatically, and are only accessible with that key.') + '</div>'
+    + (!sharing.enabled ? '<div class="settings-catalog-status">' + label('共享开启后，图片托管才会生效。', 'Image hosting starts working once sharing is on.') + '</div>' : '')
+    + '</label>'
+    + '<label class="proxy-switch">'
+    + '<input type="checkbox" id="settings-relay-media-hosting"' + (sharing.mediaHosting ? ' checked' : '') + disabled + ' data-action="modelSettings.toggleRelayMediaHosting" data-event="change">'
+    + '<span class="proxy-switch-slider"></span>'
+    + '</label>'
+    + '</div>'
     + '</div>'
     + '<div class="settings-section"><div class="settings-catalog-toolbar"><div class="settings-section-title">API Keys</div>'
     + button('addSharingKey', label('添加 Key', 'Add key')) + '</div>'
@@ -664,7 +676,8 @@ async function updateRelay(suffix, payload, method = 'PUT') {
     relayError = '';
     if (suffix === '/remote') {
       relaySettings = { ...relaySettings, remote: result.remote };
-      (modelCatalogs ||= {})[REMOTE_TAB] = { models: result.models, loaded: true, loading: false, error: '' };
+      (modelCatalogs ||= {})[REMOTE_TAB] = { models: result.models, loaded: true, loading: false, error: '',
+        mediaHosting: result.mediaHosting || null };
       modelCatalogSelection = {};
       for (const id of ['claw-relay-origin', 'claw-relay-remote-key']) {
         const input = document.getElementById(id);
@@ -790,7 +803,8 @@ async function refreshModelCatalog(provider) {
       data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
     }
-    catalogs[provider] = { models: Array.isArray(data.models) ? data.models : [], loaded: true, loading: false, error: '' };
+    catalogs[provider] = { models: Array.isArray(data.models) ? data.models : [], loaded: true, loading: false, error: '',
+      ...(provider === REMOTE_TAB ? { mediaHosting: data.mediaHosting || null } : {}) };
   } catch (error) {
     if (catalogs[provider] !== pending) return;
     catalogs[provider] = { ...(provider === REMOTE_TAB ? { models: [], loaded: false } : current), loading: false, error: error.message || String(error) };
@@ -853,6 +867,7 @@ async function addCatalogModels(provider, ids) {
       data.presets.push({ ...newPresetGenerationDefaults(), name, providerName: '远程Claw',
         catalogProvider: REMOTE_TAB, remoteOrigin: origin, remoteModelId: model.id, provider: model.protocol,
         model: modelName, apiSurface: model.apiSurface, responsesProfile: model.responsesProfile,
+        remoteMedia: false,
         vision: model.vision, contextLength: model.contextLength, compressRatio: model.compressRatio,
         thinkingEffort: model.thinkingEffort, thinkingBudgetTokens: model.thinkingBudgetTokens, maxTokens: model.maxTokens });
       continue;
@@ -1047,7 +1062,7 @@ function renderSettingsOverlay() {
   }
   const isZh = getCurrentLanguage() === 'zh';
   host.innerHTML = '<div class="feature-detail-overlay"><div class="feature-detail-window ph-settings-window">'
-    + '<div class="feature-detail-head"><div><div class="feature-detail-title">' + (isZh ? '设置' : 'Settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div><button class="feature-detail-close" type="button" data-action="modelSettings.close">×</button></div>'
+    + '<div class="feature-detail-head"><div><div class="feature-detail-title">' + (isZh ? '模型设置' : 'Model settings') + '</div><div class="feature-detail-subtitle">' + (isZh ? '管理模型连接与模型' : 'Manage model connections and models') + '</div></div><button class="feature-detail-close" type="button" data-action="modelSettings.close">×</button></div>'
     + '<div class="ph-settings-empty">' + (isZh ? '正在加载…' : 'Loading…') + '</div>'
     + '</div></div>';
 }
@@ -1403,6 +1418,17 @@ function renderSettingsEditForm(editIdx, presets, isZh) {
     '<label for="settings-preset-vision">' + (isZh ? '启用视觉输入' : 'Enable Vision Input') + '</label>',
     '</div>',
     '</div>',
+    ...(isRemote ? [
+      '<div class="settings-field">',
+      '<div class="settings-checkbox">',
+      '<input type="checkbox" id="settings-preset-remote-media" ' + (preset.remoteMedia === true ? 'checked' : '') + '>',
+      '<label for="settings-preset-remote-media">' + (isZh ? '启用图片托管' : 'Enable image hosting') + '</label>',
+      '</div>',
+      '<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">' + (isZh
+        ? '图片经共享端中转，图片较多的对话也能稳定发送；需共享端已开启图片托管'
+        : 'Routes images through the shared Claw so conversations with many images keep working; requires image hosting on that Claw') + '</div>',
+      '</div>',
+    ] : []),
     '</div>',
     '<div id="settings-thinking-config"' + (preset.thinkingEffort && preset.thinkingEffort !== 'none' && preset.thinkingEffort !== '' ? '' : ' style="display:none;"') + ' class="settings-sub-config">',
     '<div class="settings-row">',
@@ -1725,7 +1751,8 @@ async function saveSettingsPreset(idx, opts) {
       baseUrl: existing.baseUrl || '',
       apiKey: existing.apiKey || '',
       catalogProvider: existing.catalogProvider || '',
-      ...(existing.catalogProvider === REMOTE_TAB ? { remoteOrigin: existing.remoteOrigin, remoteModelId: existing.remoteModelId, responsesProfile: existing.responsesProfile } : {}),
+      ...(existing.catalogProvider === REMOTE_TAB ? { remoteOrigin: existing.remoteOrigin, remoteModelId: existing.remoteModelId, responsesProfile: existing.responsesProfile,
+        remoteMedia: el('settings-preset-remote-media')?.checked === true } : {}),
       providerOptions,
       ...(isCodexPreset(existing) ? {
         serviceTiers: modelCatalog?.serviceTiers || existing.serviceTiers || [],
@@ -1897,7 +1924,7 @@ async function saveSettingsConfig() {
 //                     syncBaseEndpointBadge / onProviderChangeUpdateThinking
 //   speech-settings ← renderSettingsOverlay
 // openSettings / closeSettings / renderSettingsOverlay 另经文件末尾的
-// KernelState 受控桥服务 classic 消费方（app-ui / home-dashboard / chat-renderer）。
+// KernelState 受控桥服务 classic 消费方（app-ui / chat-renderer / 首页桌面壳经 window 取用）。
 // OpenCode 基址常量不可变，作为宿主面取值传入，不再作为跨模块导出。
 // 面板内交互已全部走 data-action="modelSettings.*" 分发，不再经 window。
 const switchSettingsTab = function(tab) {
@@ -1950,6 +1977,7 @@ window.ClawFW.actions.registerMany({
   'modelSettings.openRelaySharing': () => openRelaySharing(),
   'modelSettings.closeRelaySharing': () => closeRelaySharing(),
   'modelSettings.toggleRelaySharing': () => updateRelay('/sharing', { enabled: !relaySettings?.sharing?.enabled }),
+  'modelSettings.toggleRelayMediaHosting': (el) => updateRelay('/sharing', { mediaHosting: el.checked === true }),
   'modelSettings.addSharingKey': () => updateRelay('/keys', undefined, 'POST'),
   'modelSettings.copySharingKey': (el) => copyRelayValue(sharingKeyOf(el)?.key),
   // 子路径部署时工作台地址 = 域名 + 挂载前缀；只复制 origin 会让使用端拿到错误地址。
@@ -2013,15 +2041,14 @@ export {
 };
 
 // —— 桥接期兼容面（kernel-state 访问器桥）——
-// 三个键仍有 classic 消费方（均为事件回调内调用，classic 相无触达点）：
-//   openSettings          app-ui.js 设置入口、home-dashboard.js（悬置域）、chat-renderer.js 重配置入口
-//   closeSettings         app-ui.js 设置/工作空间入口的关闭路径
-//   renderSettingsOverlay app-ui.js 设置开关时的重渲染
-// 归档/收敛条件：上述 classic 消费方迁出后注销（app-ui / app-main 编排域批次）。
-const bridgeApi = { openSettings, closeSettings, renderSettingsOverlay };
+// 两个键仍有 classic 消费方（均为事件回调内调用，classic 相无触达点）：
+//   openSettings   app-ui.js 设置入口
+//   closeSettings  app-ui.js 设置/工作空间入口的关闭路径
+// renderSettingsOverlay 的位置只经 app-ui 与 speech-settings 宿主面的具名 import
+// 消费，不上桥。
+const bridgeApi = { openSettings, closeSettings };
 window.KernelState.defineKey('model-settings', 'openSettings', openSettings);
 window.KernelState.defineKey('model-settings', 'closeSettings', closeSettings);
-window.KernelState.defineKey('model-settings', 'renderSettingsOverlay', renderSettingsOverlay);
 window.KernelState.claim('model-settings', {
   get: (key) => bridgeApi[key],
   set: (key, value) => { bridgeApi[key] = value; },

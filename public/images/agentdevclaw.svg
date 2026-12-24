@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 1056 1056" role="img" aria-labelledby="logo-title">
+  <title id="logo-title">AgentDevClaw</title>
+  <defs>
+    <radialGradient id="graphite" cx="0.18" cy="0" r="1.1">
+      <stop stop-color="#2b2e37"/>
+      <stop offset="0.58" stop-color="#17181d"/>
+      <stop offset="1" stop-color="#0f1013"/>
+    </radialGradient>
+    <linearGradient id="rim" x2="0.36" y2="1">
+      <stop stop-color="#616570"/>
+      <stop offset="0.6" stop-color="#33363e"/>
+      <stop offset="1" stop-color="#282a32"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0.4" y1="0" x2="0.56" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6eaf1"/>
+    </linearGradient>
+    <linearGradient id="return" x1="0.08" y1="1" x2="0.8" y2="0">
+      <stop stop-color="#f5f8ff"/>
+      <stop offset="0.48" stop-color="#dae3f1"/>
+      <stop offset="1" stop-color="#a4b8d7"/>
+    </linearGradient>
+    <linearGradient id="recess" x2="0" y2="1">
+      <stop stop-color="#354569"/>
+      <stop offset="0.48" stop-color="#586f9c"/>
+      <stop offset="1" stop-color="#a1b9e2"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="677" y1="540" x2="721" y2="595">
+      <stop stop-color="#2a3655"/>
+      <stop offset="0.55" stop-color="#566f9e"/>
+      <stop offset="1" stop-color="#b3c6e5"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="1008" height="1008" rx="236" fill="url(#graphite)" stroke="url(#rim)" stroke-width="6"/>
+  <g transform="translate(-6 0)">
+    <path fill="url(#recess)" d="M540 448 C612 448 612 608 540 608 H650 V448 Z"/>
+    <path fill="url(#fold)" d="M650 564 L683 647 L735 575 L690 488 Z"/>
+  </g>
+  <path transform="translate(-6 0)" fill="url(#face)" d="M112 680 L301 399 C324 365 371 368 386 409 L454 595 Q459 608 474 608 H540
+    C587 608 621 574 621 528 C621 482 587 448 540 448 H477 Q459 448 453 431 L433 376 H540
+    C628 376 695 441 695 528 C695 615 628 680 540 680 H449 Q411 680 398 644 L336 474
+    L210 661 Q197 680 174 680 Z"/>
+  <path transform="translate(-6 0)" fill="url(#recess)" d="M166 680 L330 437 L336 474 L210 661 Q197 680 174 680 Z"/>
+  <path transform="translate(-6 0)" fill="url(#return)" d="M683 647 L859 395 Q872 376 895 376 H957
+    L768 657 C745 691 698 688 683 647 Z"/>
+</svg>

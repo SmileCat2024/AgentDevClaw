@@ -42,14 +42,17 @@
 
 import { readSessionIndex } from '../shared/session-access.js';
 import { getRotationRegistry } from './rotation-registry.js';
-
-const LIFECYCLE_EVENT_CAP = 200;
+import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
+import { publishHandoffFailed } from './handoff-failed-event.js';
 
 /**
- * 显式收敛已结束的交接窗口（纯逻辑，作用于注入的 core 实例）。
+ * 显式收敛已结束的交接窗口：框架中止转换 `core.abortSessionHandoff` 的薄包装
+ * （ADR-0077）。
  *
  * 调用方必须先经 failSessionHandoff 落 rotation_failed（失败事实 + stage），
- * 本函数只负责清除 pendingSuccession 挡板并记录 handoff_aborted 事件：
+ * 本函数负责清除 pendingSuccession 挡板并记录 handoff_aborted 事件——两者
+ * 由框架锚点转换一次落盘（rotating → open，rotation_failed 保持状态），
+ * Claw 不直接写 store，也不再自行拼事件字段：
  *   - 失败意味着交接窗口已结束，「旧 head 继续有效」（ADR-001 §2）；
  *   - 挡板清除后 pending 指令回到正常投递判定（旧 head runtime 就绪时投递，
  *     未就绪保持 pending 等待 runtime-ready 触发点），不再被
@@ -66,30 +69,7 @@ export async function abortPendingSuccession(core, threadId, {
   reason = 'handoff_failed',
   error = null,
 } = {}) {
-  const { record } = await core.store.update(threadId, (draft) => {
-    if (!draft.pendingSuccession) return draft;
-    draft.pendingSuccession = null;
-    // 兜底：failSessionHandoff 未落成功（记录异常）时 status 仍是 rotating，
-    // 显式落回 open——失败事实由 handoff_aborted 事件承载，不让线程永远
-    // 停在「接力中」。
-    if (draft.status === 'rotating') draft.status = 'open';
-    const event = {
-      type: 'handoff_aborted',
-      status: draft.status,
-      at: Date.now(),
-      stage,
-      reason,
-    };
-    if (error != null) event.error = String(error);
-    draft.lifecycleEvents = Array.isArray(draft.lifecycleEvents) ? draft.lifecycleEvents : [];
-    draft.lifecycleEvents.push(event);
-    if (draft.lifecycleEvents.length > LIFECYCLE_EVENT_CAP) {
-      draft.lifecycleEvents.splice(0, draft.lifecycleEvents.length - LIFECYCLE_EVENT_CAP);
-    }
-    draft.lastLifecycleEvent = event;
-    return draft;
-  });
-  return record;
+  return core.abortSessionHandoff(threadId, { stage, reason, error });
 }
 
 /**
@@ -349,6 +329,8 @@ export function createThreadSuccessionService({
  * @param {Function} [deps.getEnsureHeadRuntime] head runtime 就绪闸的惰性取用
  *        （server.js 侧 ensureHeadRuntime 定义晚于本 service 构造，经 getter
  *        注入规避 TDZ）。运行期滞留 pending 兜底扫描（requeueStalledPendingThreads）用。
+ * @param {Function} [deps.publishThreadEvent] thread 事件发布（DI；缺省模块级
+ *        publishThreadEvent，无订阅者时 no-op）
  */
 export function createThreadRecoveryService({
   threadControl,
@@ -356,6 +338,7 @@ export function createThreadRecoveryService({
   getEnsureHeadRuntime = null,
   getForceDeliver = null,
   getHeadIdentityAdopter = null,
+  publishThreadEvent = publishThreadEventDefault,
 } = {}) {
   if (!threadControl?.core) {
     throw new Error('createThreadRecoveryService requires threadControl');
@@ -415,7 +398,7 @@ export function createThreadRecoveryService({
         return draft;
       });
     }
-    await core.failSessionHandoff(record.threadId, {
+    const failed = await core.failSessionHandoff(record.threadId, {
       reason,
       stage: interruptedStage,
       error: detail,
@@ -425,6 +408,16 @@ export function createThreadRecoveryService({
       reason,
       error: detail,
     });
+    // 失败事实帧（与自动接续同一发布入口，ADR-0078）：清扫把线程落成
+    // rotation_failed 后同样通知前端（启动时无订阅者即 no-op）。
+    if (failed?.status === 'rotation_failed') {
+      publishHandoffFailed(publishThreadEvent, record.threadId, {
+        agentId: record.agentId,
+        reason,
+        stage: interruptedStage,
+        error: detail,
+      });
+    }
     registry.end(record.threadId);
     return {
       threadId: record.threadId,
@@ -435,15 +428,41 @@ export function createThreadRecoveryService({
   }
 
   /**
-   * 扫描全部线程记录，收敛「交接进行中」的崩溃残留（启动态：进程刚起，
-   * 任何在办登记都不可能存在，全部按落盘状态判定）。
+   * 索引摘要是否显示「交接未终结」。摘要由框架写记录时同步落索引，字段都从
+   * pendingSuccession 派生；只看摘要、不触记录文件。rotation_failed 一律读
+   * 记录：挡板已清的正常失败态与失败后崩溃的挡板残留，要靠记录里的
+   * pendingSuccession 区分。
+   */
+  function summaryShowsPendingSuccession(summary) {
+    const status = String(summary?.status || '');
+    return status === 'rotating'
+      || status === 'rotation_failed'
+      || Number(summary?.handoffStartedAt) > 0
+      || (summary?.handoffStage ?? null) != null;
+  }
+
+  /**
+   * 收敛「交接进行中」的崩溃残留。两种范围：
+   *   - indexed：只读索引摘要显示交接未终结的线程，其余不触记录文件。用于
+   *     缩短启动关键路径。摘要随记录更新，但记录与索引不是同一笔写入（先
+   *     记录后索引），崩溃可能让记录新于索引——所以它不替代全量。
+   *   - all（缺省）：逐条读记录，覆盖索引未反映的残留；服务就绪后补跑一次。
+   *
+   * 两种范围都跳过本进程在办登记（rotation-registry）的线程：有接续编排
+   * 正在进行就不是崩溃残留。启动态登记为空，等价于全部按落盘状态判定。
+   *
+   * @param {{ scope?: 'all' | 'indexed' }} [options]
    * @returns {Promise<{examined: number, converged: Array<object>, skipped: Array<object>}>}
    */
-  async function convergeInterruptedSuccessions() {
+  async function convergeInterruptedSuccessions({ scope = 'all' } = {}) {
     const summaries = await core.listThreads();
     const report = { examined: 0, converged: [], skipped: [] };
 
     for (const summary of summaries) {
+      if (scope === 'indexed' && !summaryShowsPendingSuccession(summary)) continue;
+      const threadId = String(summary?.threadId || '').trim();
+      if (threadId && registry.isActive(threadId)) continue;
+
       const record = await core.getThread(summary?.threadId).catch(() => null);
       if (!record) {
         report.skipped.push({ threadId: summary?.threadId || null, reason: 'record_unreadable' });
@@ -451,6 +470,8 @@ export function createThreadRecoveryService({
       }
       report.examined += 1;
       if (record.status === 'closed' || !record.pendingSuccession) continue;
+      // 写前复核（登记复查）：读记录期间可能有并发接续登记在办——不是残留。
+      if (registry.isActive(record.threadId)) continue;
 
       try {
         report.converged.push(await convergeInterruptedThread(record, {

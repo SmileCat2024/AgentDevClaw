@@ -1584,6 +1584,38 @@ describe('pendingSuccession handoff guard', () => {
     assert.equal(record.headSessionId, 'hf-s1');
   });
 
+  test('failSessionSuccession publishes thread.handoff-failed with stage and reason', async () => {
+    const control = makeControl(
+      path.join(root, `hf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+      {},
+    );
+    const published = [];
+    const integration = createThreadIntegration({
+      control,
+      publishThreadEvent: (threadId, payload) => published.push([threadId, payload]),
+    });
+    const thread = await control.core.start({ sessionRef: { agentId: 'coder', sessionId: 'hf-pub-1' } });
+    const begun = await integration.beginSessionSuccession({ agentId: 'coder', sessionId: 'hf-pub-1', reason: 'summary' });
+    assert.equal(begun.applied, true);
+    published.length = 0;
+
+    const failed = await integration.failSessionSuccession({
+      agentId: 'coder', sessionId: 'hf-pub-1', reason: 'context_rotation_failed',
+      stage: 'compact_or_successor', error: 'No model preset resolved',
+    });
+    assert.equal(failed.applied, true);
+    assert.equal(published.length, 1);
+    assert.equal(published[0][0], thread.threadId);
+    assert.deepEqual({ ...published[0][1] }, {
+      kind: 'thread.handoff-failed',
+      agentId: 'coder',
+      threadId: thread.threadId,
+      reason: 'context_rotation_failed',
+      stage: 'compact_or_successor',
+      error: 'No model preset resolved',
+    });
+  });
+
   test('beginSessionSuccession publishes thread.handoff-started when the barrier lands', async () => {
     const control = makeControl(
       path.join(root, `hs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),

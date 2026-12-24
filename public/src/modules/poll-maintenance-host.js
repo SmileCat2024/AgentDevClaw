@@ -6,10 +6,14 @@ import { isSessionViewTokenCurrent, commitSessionViewState, commitSessionViewPat
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { refreshAgentCallStates } from './agent-call-states-host.js';
 import { saveCurrentRuntimeToCache } from './runtime-view-cache-host.js';
+import { reconcileDisplayedSessionFacts } from './conversation-exit.js';
 
 const maintenance = createPollMaintenance({
   ...window.createPollMaintenanceHost(),
   agents: () => allAgents,
+  reconcileDisplayedConversation: (record) => {
+    reconcileDisplayedSessionFacts(record?.id, record?.workspace_sessions);
+  },
   focused: () => focusedAgentId,
   lastAgentRefresh: () => lastAgentListRefreshAt,
   setAgentRefresh: setLastAgentListRefreshAt,

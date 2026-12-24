@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 
 const DATA_ROOT = mkdtempSync(join(tmpdir(), 'claw-create-ready-gate-'));
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
@@ -26,6 +27,7 @@ process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
 const { setupSessionRoutes, waitForCreatedRuntimeSettled } = await import('../server/routes/session.js');
 const { managedAgents, getManagedRuntimeKey } = await import('../server/shared/agent-access.js');
 const { buildLocalFailureResponse } = await import('../server/shared/operation-contract.js');
+const { notifyRuntimeReady } = await import('../server/shared/runtime-hooks.js');
 
 after(() => {
   rmSync(DATA_ROOT, { recursive: true, force: true });
@@ -174,16 +176,45 @@ describe('waitForCreatedRuntimeSettled', () => {
   test('ready 且运行中 → 立即 ok（join 路径返回前已置 ready 的形态）', async () => {
     const runtime = registerRuntime('gate-unit', 's-ready', { ready: true });
     const startedAt = Date.now();
-    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-ready', 1000, 5);
+    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-ready', 1000);
     assert.equal(settled.ok, true);
     assert.equal(settled.runtime, runtime);
     assert.ok(Date.now() - startedAt < 100, 'ready 路径不得轮询等待');
   });
 
+  test('目标 runtime 发出 READY 即唤醒创建，不等下一个轮询周期', async () => {
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+    const runtime = registerRuntime('gate-unit', 's-ready-event', { process: child });
+    let outcome;
+    const waiting = waitForCreatedRuntimeSettled('gate-unit', 's-ready-event', 1000).then(value => { outcome = value; });
+    notifyRuntimeReady('gate-unit', 's-other');
+    notifyRuntimeReady('gate-unit', 's-ready-event');
+    await new Promise(setImmediate);
+    assert.equal(outcome, undefined, '就绪通知不能替代当前运行时的就绪事实');
+    runtime.ready = true;
+    notifyRuntimeReady('gate-unit', 's-ready-event');
+    await new Promise(setImmediate);
+    assert.deepEqual(outcome, { ok: true, runtime });
+    assert.equal(child.listenerCount('exit'), 0);
+    await waiting;
+  });
+
+  test('进程在等待中退出 → 立即失败', async () => {
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+    const runtime = registerRuntime('gate-unit', 's-exit-event', { process: child });
+    let outcome;
+    const waiting = waitForCreatedRuntimeSettled('gate-unit', 's-exit-event', 1000).then(value => { outcome = value; });
+    child.exitCode = 1;
+    child.emit('exit', 1);
+    await new Promise(setImmediate);
+    assert.deepEqual(outcome, { ok: false, runtime });
+    await waiting;
+  });
+
   test('进程存活但永不 ready → 窗口耗尽后 timedOut', async () => {
     registerRuntime('gate-unit', 's-hang', { ready: false });
     const startedAt = Date.now();
-    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-hang', 80, 5);
+    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-hang', 80);
     assert.equal(settled.ok, false);
     assert.equal(settled.timedOut, true);
     assert.ok(Date.now() - startedAt >= 75, '必须等满窗口才判超时');
@@ -193,14 +224,14 @@ describe('waitForCreatedRuntimeSettled', () => {
     const runtime = registerRuntime('gate-unit', 's-dead', { stopped: true });
     runtime.process = makeFakeProcess({ dead: true });
     const startedAt = Date.now();
-    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-dead', 5000, 5);
+    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-dead', 5000);
     assert.equal(settled.ok, false);
     assert.equal(settled.timedOut, undefined);
     assert.ok(Date.now() - startedAt < 100, '退出事实已知，不得干等');
   });
 
   test('记录不存在 → 立即失败，runtime 为 null', async () => {
-    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-missing', 5000, 5);
+    const settled = await waitForCreatedRuntimeSettled('gate-unit', 's-missing', 5000);
     assert.equal(settled.ok, false);
     assert.equal(settled.runtime, null);
   });
@@ -238,7 +269,7 @@ describe('POST /protoclaw/prebuilt_sessions 创建就绪闸门', () => {
     const { handler, deletes, exitWaits } = buildHarness({
       runtimeReadyWaitMs: 150,
       onStart: (agent, sessionId) => {
-        // 挂死进程：一直活着的冷 spawn 记录（无 processGroupKey）
+        // 挂死进程：一直活着的冷 spawn 记录
         registerRuntime(agent.id, sessionId, { ready: false });
       },
     });
@@ -257,6 +288,29 @@ describe('POST /protoclaw/prebuilt_sessions 创建就绪闸门', () => {
     assert.equal(exitWaits[0], runtime.process);
   });
 
+  test('冷 spawn 带 processGroupKey 超时 → 仍 kill 残留进程（不得用 processGroupKey 判共享 join）', async () => {
+    // 回归：shared-by-project 模式下冷 spawn 记录也带 processGroupKey（供后续
+    // 会话共享复用）。旧回滚逻辑据此误判为共享 join 而不杀进程，留下孤立
+    // 子进程在 identity 握手上超时退出。
+    const { handler, deletes, exitWaits } = buildHarness({
+      runtimeReadyWaitMs: 150,
+      onStart: (agent, sessionId) => {
+        registerRuntime(agent.id, sessionId, {
+          ready: false,
+          processGroupKey: 'programming-helper::d:/proj',
+          joinedExistingSharedProcess: false,
+        });
+      },
+    });
+    const { nextError } = await invoke(handler, { agentId: 'programming-helper', title: 'x' });
+    assert.ok(nextError);
+    assert.equal(nextError.code, 'runtime_start_timeout');
+    assert.equal(deletes.length, 1);
+    const runtime = managedAgents.get(getManagedRuntimeKey('programming-helper', 'session-new-1'));
+    assert.equal(runtime.process.killed, true, '冷 spawn 超时必须杀掉残留进程');
+    assert.equal(exitWaits.length, 1, 'kill 后必须等待退出');
+  });
+
   test('共享进程 add-session 被拒（startManagedAgent 抛错）→ 回滚但不动共享进程', async () => {
     let joinProcess = null;
     const { handler, deletes, exitWaits } = buildHarness({
@@ -266,6 +320,7 @@ describe('POST /protoclaw/prebuilt_sessions 创建就绪闸门', () => {
         const runtime = registerRuntime(agent.id, sessionId, {
           ready: false,
           processGroupKey: 'programming-helper::d:/proj',
+          joinedExistingSharedProcess: true,
         });
         joinProcess = runtime.process;
         throw new Error('add-session timeout after 10000ms');

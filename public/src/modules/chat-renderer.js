@@ -38,24 +38,29 @@
  *   （ClawToast）、../i18n.js（t）、i18n-environment-state（getCurrentLanguage）、
  *   orchestration-state（currentRuntimeAgentId）、chat-viewport（视口域 11 个入口）。
  * 依赖（仍 classic，window 晚绑定；定义域见行尾）：
- *   getEmptyStateHtml（app-core）、renderCurrentMainView / isChatSurfaceActive
- *   （app-ui）、ensureChatRuntimeIndicator（runtime-status）、switchAgent（app-main）、
+ *   getEmptyStateHtml（app-core）、renderCurrentMainView（app-ui）、
+ *   ensureChatRuntimeIndicator（runtime-status）、switchAgent（app-main）、
  *   openSettings（model-settings）、RemoteConnections.getRemoteAssetPrefix 与
  *   `window.__PROTOCLAW_APP_URL__`（远程资源前缀，模块按需探测，缺席即原样返回）。
  *
  * 导出：渲染入口与纯投影函数（见文件末尾 export 块）。
- * 桥键（domain `chat-renderer`，12 个）：render / renderChatEmptyState /
+ * 桥键（domain `chat-renderer`，11 个）：render /
  *   appendNewMessages / updateLastMessage / toggleMessage / toggleErrorGroup /
  *   openImageZoom / computeAssistantErrorGroups / syncRowCollapseState /
  *   settleAllRowCollapseStates / syncCollapseStates / getMessageRollbackEditActionHtml
  *   —— 逐键消费证据（含注销条件）见文件末尾注。
  * 分发器动作（data-action 命名空间 chat.*，注册见文件尾部）。
  */
-import { renderMarkdown, escapeHtml, enhanceMarkdownTables, enhanceMathInElement } from './markdown-utils.js';
+import { renderMarkdown, escapeHtml, enhanceMarkdownTables, enhanceMathInElement, openImageZoom } from './markdown-utils.js';
+import { fileReferenceIcon, fileReferenceLabel, normalizeFileReference } from './file-reference-format.js';
+import { createRichUiFenceRenderer, hasChatRichUi, mountChatRichUi, updateAssistantRichUiBody } from './chat-rich-ui.js';
+import { _sessionMeta, _sessionViewIdentity, _sessionViewGeneration } from './session-view-identity-state.js';
+import { readConversationVisit } from './conversation-visit.js';
 import { openPanelRequest } from './debug-panel-host.js';
 import {
   parseToolResult, renderJsonHighlight, applyTemplate,
   getToolDisplayName, getToolRenderTemplate, clearTruncatedHighlightData,
+  getTruncatedHighlightDataEntries, restoreTruncatedHighlightDataEntries, getTemplateEpoch,
 } from './template-engine.js';
 import { canRollbackMessage, updateRollbackActionVisibility } from './input-actions.js';
 import { applyConversationProcessState } from './chat-process-visibility.js';
@@ -66,6 +71,8 @@ import { revealMeasuredChatRow } from './chat-row-visibility.js';
 import { prependTimeSeparatorHtml, formatChatTimestamp, resolveEchoTimeSeparator, renderTimeSeparatorHtml } from './message-timeline.js';
 import { resolveToolProgressForCall } from './tool-progress.js';
 import { requestRollbackEdit } from './rollback-dialog-runtime.js';
+import { collectUserRowChips } from './user-row-chips.js';
+import { libraryImageUrl, resolveImageAssetUrl } from './image-asset-url.js';
 import { ClawToast } from './toast-notify.js';
 import { t } from '../i18n.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
@@ -74,10 +81,11 @@ import { currentMessages, toolRenderConfigs } from './session-view-storage.js';
 import { allAgents } from './agent-store-state.js';
 import { _lastRenderedChatSig, setLastRenderedChatSig } from './render-entry-state.js';
 import { chatSurface } from './p2-bootstrap-chat-surface.js';
+import { isChatSurfaceActive } from './workspace-surface-mode.js';
 import {
   runWithSuppressedChatViewportObservers, notifyChatViewportMutation,
   cancelChatScrollSettlement, updateFollowLatestButton, getToggleButtonLabel,
-  consumePendingChatScrollRestore, consumePendingChatViewportAnchor,
+  consumePendingChatViewportAnchor,
   captureChatViewportAnchor, applyChatViewportAnchor, lockChatViewportToBottomNow,
   getChatScrollContextKey, scheduleFollowLatestSettlePass,
 } from './chat-viewport.js';
@@ -85,6 +93,32 @@ import {
 // 等价重建 app-core 的 DOM 引用（见头注 R3：元素从不替换）。
 const container = document.getElementById('chat-container');
 let _optimisticEchoContextKey = '';
+
+// Markdown 图片里的本地路径按会话工作目录解析（服务端 /protoclaw/local-image
+// 读文件）。_sessionMeta 是当前所选会话的元数据，随会话切换同步更新。
+function chatMarkdownOptions() {
+  return { fileLinks: true, localImageBaseDir: String(_sessionMeta?.openDirectory || '') };
+}
+
+function renderAssistantMarkdown(content) {
+  return renderMarkdown(content, { ...chatMarkdownOptions(), renderFence: createRichUiFenceRenderer() });
+}
+
+function mountAssistantRichUi(scope) {
+  const visit = readConversationVisit();
+  const generation = _sessionViewGeneration;
+  const runtimeId = currentRuntimeAgentId;
+  const identity = _sessionViewIdentity;
+  mountChatRichUi(scope, identity?.sessionId ? [identity.agentId, identity.sessionId] : null, (mount) => {
+    if (visit !== readConversationVisit() || generation !== _sessionViewGeneration
+      || (!visit && runtimeId !== currentRuntimeAgentId) || !isChatSurfaceActive()) return;
+    const shouldFollow = chatSurface.followLatestEnabled;
+    const anchor = shouldFollow ? null : captureChatViewportAnchor();
+    runWithSuppressedChatViewportObservers(mount);
+    if (anchor) applyChatViewportAnchor(anchor);
+    notifyChatViewportMutation({ reason: 'rich-ui-ready', shouldFollow, preserveAnchor: anchor });
+  });
+}
 
 /**
  * Data-driven welcome page decision: when process is hidden and neither user
@@ -191,6 +225,124 @@ function getMessageActionButtonsHtml(msg, index) {
   return html;
 }
 
+// ── 请求计时（行内摘要：输出 token · 用时；悬停明细含首字 / 生成 / 速度） ──
+// 口径与框架 core 的 readRequestTiming 一致（两边必须同步）：
+//   首字延迟 = 首个流式片段 − 请求发出；解码时长 = 完成 − 首个片段；
+//   速度读数两种来源：
+//     - 多段（streamSegments >= 2）：丢弃含歧义的第一段（其 token 的生成时刻不可观测），
+//       后续段的 token 按字符占比估算，用时取「第一段结束 → 完成」；
+//       首片段为正文时隐藏推理 token 先从分子扣除。
+//     - 单段（整段到达）或旧数据无分段信息：整体吞吐下限 outputTokens ÷ 总耗时，
+//       展示加 > 前缀。
+// 非流式请求没有首片段时刻：只显示总耗时。
+function formatTimingDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return Math.round(ms) + 'ms';
+  if (ms < 10000) return (ms / 1000).toFixed(1) + 's';
+  return Math.round(ms / 1000) + 's';
+}
+
+function hasMessageTiming(msg) {
+  return !!(msg && msg.role === 'assistant' && msg.timing
+    && typeof msg.timing.requestStartedAt === 'number'
+    && typeof msg.timing.completedAt === 'number'
+    && Number.isFinite(msg.timing.requestStartedAt)
+    && Number.isFinite(msg.timing.completedAt));
+}
+
+// 速度读数（与框架 core readRequestTiming 同一口径）
+function resolveTimingSpeed(timing, outputTokens, reasoningTokens) {
+  if (typeof timing.firstTokenAt !== 'number' || !Number.isFinite(timing.firstTokenAt)) return null;
+  if (!(outputTokens > 0)) return null;
+  const streamSegments = (typeof timing.streamSegments === 'number' && Number.isFinite(timing.streamSegments))
+    ? timing.streamSegments : null;
+  if (
+    streamSegments !== null && streamSegments >= 2
+    && typeof timing.firstSegmentEndAt === 'number' && Number.isFinite(timing.firstSegmentEndAt)
+    && typeof timing.firstSegmentChars === 'number' && Number.isFinite(timing.firstSegmentChars)
+    && typeof timing.streamChars === 'number' && Number.isFinite(timing.streamChars) && timing.streamChars > 0
+  ) {
+    const restChars = timing.streamChars - timing.firstSegmentChars;
+    const restMs = Math.max(0, timing.completedAt - timing.firstSegmentEndAt);
+    const hiddenReasoning = timing.firstTokenKind === 'thinking' ? 0 : reasoningTokens;
+    const visibleTokens = Math.max(0, outputTokens - hiddenReasoning);
+    const restTokens = restChars > 0 ? visibleTokens * (restChars / timing.streamChars) : 0;
+    if (restMs > 0 && restTokens > 0) {
+      return {
+        mode: 'segments',
+        tokPerSec: restTokens / (restMs / 1000),
+        tokens: restTokens,
+        ms: restMs,
+        segments: streamSegments,
+      };
+    }
+  }
+  const requestMs = Math.max(0, timing.completedAt - timing.requestStartedAt);
+  if (requestMs <= 0) return null;
+  return {
+    mode: 'overall',
+    tokPerSec: outputTokens / (requestMs / 1000),
+    tokens: outputTokens,
+    ms: requestMs,
+    segments: streamSegments,
+  };
+}
+
+function formatTimingSpeed(speed) {
+  return (speed.mode === 'overall' ? '>' : '') + Math.round(speed.tokPerSec) + ' tok/s';
+}
+
+function getMessageTimingMetaHtml(msg) {
+  if (!hasMessageTiming(msg)) return '';
+  const timing = msg.timing;
+  const isZh = getCurrentLanguage() === 'zh';
+  const requestMs = Math.max(0, timing.completedAt - timing.requestStartedAt);
+  const hasFirst = typeof timing.firstTokenAt === 'number' && Number.isFinite(timing.firstTokenAt);
+  const ttftMs = hasFirst ? Math.max(0, timing.firstTokenAt - timing.requestStartedAt) : null;
+  const decodeMs = hasFirst ? Math.max(0, timing.completedAt - timing.firstTokenAt) : null;
+  const usage = msg.usage || {};
+  const outputTokens = typeof usage.outputTokens === 'number' ? usage.outputTokens : 0;
+  const reasoningTokens = typeof usage.reasoningTokens === 'number' ? usage.reasoningTokens : 0;
+  const speed = resolveTimingSpeed(timing, outputTokens, reasoningTokens);
+
+  // 行内摘要：输出 token 总数 · 用时（更细的时长拆分与速度仍在悬停明细）
+  let summaryParts = [];
+  if (outputTokens > 0) summaryParts.push(outputTokens + ' tok');
+  summaryParts.push(formatTimingDuration(requestMs));
+
+  // 悬停明细：总耗时 / 首字 / 生成 / 输出 / 重试
+  let detailLines = [];
+  detailLines.push(t('msg_timing_total') + ' ' + formatTimingDuration(requestMs));
+  if (ttftMs !== null) {
+    detailLines.push(t('msg_timing_ttft') + ' ' + formatTimingDuration(ttftMs)
+      + (timing.firstTokenKind === 'thinking' ? (isZh ? '（思考）' : ' (thinking)') : ''));
+    if (speed && speed.mode === 'segments') {
+      detailLines.push(t('msg_timing_decode') + ' ' + formatTimingDuration(speed.ms)
+        + ' · ' + Math.round(speed.tokPerSec) + ' tok/s'
+        + (isZh
+          ? '（估算：丢弃首段，取后 ' + (speed.segments - 1) + ' / ' + speed.segments + ' 段）'
+          : ' (estimate: first segment dropped, last ' + (speed.segments - 1) + ' of ' + speed.segments + ' segments)'));
+    } else if (speed && speed.mode === 'overall') {
+      detailLines.push(t('msg_timing_decode') + ' '
+        + (isZh ? '整段到达 · 整体吞吐（下限）' : 'single segment · overall (lower bound)')
+        + ' ' + formatTimingSpeed(speed));
+    } else if (decodeMs !== null) {
+      detailLines.push(t('msg_timing_decode') + ' ' + formatTimingDuration(decodeMs));
+    }
+  }
+  if (outputTokens > 0) {
+    detailLines.push(t('msg_timing_output') + ' ' + outputTokens + ' tok'
+      + (reasoningTokens > 0 ? ' · ' + t('msg_timing_reasoning') + ' ' + reasoningTokens + ' tok' : ''));
+  }
+  let retryParts = [];
+  if (timing.emptyRetries > 0) retryParts.push(t('msg_timing_retry_empty') + ' ×' + timing.emptyRetries);
+  if (timing.adapterRetries > 0) retryParts.push(t('msg_timing_retry_adapter') + ' ×' + timing.adapterRetries);
+  if (retryParts.length) detailLines.push(t('msg_timing_retries') + ' ' + retryParts.join(' · '));
+
+  return '<span class="message-timing" title="' + escapeHtml(detailLines.join('\n')) + '">'
+    + escapeHtml(summaryParts.join(' · ')) + '</span>';
+}
+
 // Read results are collapsed to 160px by default. Build only the first eight
 // lines until the user expands the message, instead of highlighting/mounting
 // every hidden line in every historical read. The original message stays intact.
@@ -261,7 +413,7 @@ function getAssistantErrorMeta(msg) {
 // 是凭证恢复失败的终态（ADR-0028），内嵌"重新配置凭证"直达设置面板。
 function renderAssistantErrorBlock(msg) {
   const meta = getAssistantErrorMeta(msg);
-  if (!meta) return `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
+  if (!meta) return `<div class="markdown-body">${renderMarkdown(msg.content, chatMarkdownOptions())}</div>`;
   const facts = [];
   if (meta.category) facts.push(meta.category);
   if (meta.statusCode) facts.push('HTTP ' + meta.statusCode);
@@ -383,7 +535,7 @@ function renderMessage(msg, index) {
   const role = msg.role;
   const msgId = `msg-${index}`;
   let contentHtml = '';
-  let metaHtml = `<div class="role-badge">${role}</div>` + getMessageActionButtonsHtml(msg, index);
+  let metaHtml = `<div class="role-badge">${role}</div>` + getMessageTimingMetaHtml(msg) + getMessageActionButtonsHtml(msg, index);
 
   if (role === 'user' || role === 'system') {
     let style = '';
@@ -463,7 +615,7 @@ function renderMessage(msg, index) {
     } else if (getAssistantErrorMeta(msg)) {
       innerContent += renderAssistantErrorBlock(msg);
     } else {
-      innerContent += `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
+      innerContent += `<div class="markdown-body">${renderAssistantMarkdown(msg.content)}</div>`;
     }
 
     if (msg.toolCalls && msg.toolCalls.length > 0) {
@@ -639,7 +791,7 @@ function appendNewMessages(newMessages, startIndex) {
     render(currentMessages);
     return;
   }
-  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && window.isChatSurfaceActive();
+  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && isChatSurfaceActive();
   const chatViewportTopBefore = container.scrollTop;
   // 移除空状态
   const emptyState = container.querySelector('.empty-state');
@@ -712,6 +864,7 @@ function appendNewMessages(newMessages, startIndex) {
         markAssistantBirthProcessState(appendedRow);
         enhanceMathInElement(appendedRow);
         enhanceMarkdownTables(appendedRow);
+        mountAssistantRichUi(appendedRow);
       }
     });
     // 改写快照随 tool 消息抵达：若对应调用块已在早前批次渲染，补装徽章（幂等）
@@ -757,6 +910,26 @@ function appendNewMessages(newMessages, startIndex) {
 let _optimisticEchoes = []; // { text, images, matchImages, fromIndex, el }
 const _optimisticEchoRows = new WeakSet();
 
+// ── 全量渲染 HTML 复用 ──────────────────────────────────────────
+// 切换会话整段重建 DOM，同一会话来回切换时消息签名不变，marked /
+// highlight.js 的整段构建（744 条实测 0.3~0.6s）没有变化却每次重做。
+// 按会话上下文缓存构建结果与截断高亮数据（id 已固化在字符串里），渲染签名
+// （含模板代次、工具配置）与渲染环境（语言、子代理列表）任一变即重建；
+// 模板后到会改变模板代次 → 签名不同 → 缓存条目天然失效。容量与视图缓存同量级。
+const _renderHtmlCache = new Map();
+const MAX_CACHED_RENDER_HTML = 4;
+
+function getRenderHtmlCacheKey(contextKey) {
+  if (!contextKey) return '';
+  const agents = Array.isArray(allAgents)
+    ? allAgents.map(agent => `${agent?.id || ''}:${agent?.name || ''}`).join(',')
+    : '';
+  // 时间分隔线的文案带日期前缀，按「今天」判同天（formatChatTimestamp），跨日即失效。
+  const today = new Date();
+  const day = `${today.getFullYear()}-${today.getMonth()}-${today.getDate()}`;
+  return `${contextKey}\u0001${getCurrentLanguage()}\u0001${hashChatSignaturePart(agents)}\u0001${day}`;
+}
+
 /**
  * 容器里此刻是否有可见的待确认临时行。欢迎页判定以它为准（见
  * isWelcomeTranscript / renderChatEmptyState）：临时行可见期间欢迎页必须让位，
@@ -786,7 +959,7 @@ function restoreWelcomeAfterEchoRemoval(transcript = currentMessages) {
   // 与挂载前提对称：临时行只在聊天表面挂载，移除后的恢复也只在聊天表面进行。
   // 切到工作空间首页时 #chat-container 正承载首页 DOM，此时补画欢迎页会把首页
   // 冲掉；下次回到聊天表面由 renderCurrentMainView 正常决定视图。
-  if (typeof window.isChatSurfaceActive === 'function' && !window.isChatSurfaceActive()) return;
+  if (!isChatSurfaceActive()) return;
   if (!isWelcomeTranscript(transcript)) return;
   renderChatEmptyState();
 }
@@ -948,8 +1121,8 @@ function pushOptimisticUserEcho(options) {
   }
 }
 
-function mountOptimisticUserEcho({ text, images, matchImages = images, skillActivations, sessionReferences, topicReferences, fromIndex = currentMessages.length, requireCommandIdentity = false, runtimeId } = {}, pending) {
-  if (typeof window.isChatSurfaceActive !== 'function' || !window.isChatSurfaceActive() || !container) return null;
+function mountOptimisticUserEcho({ text, images, matchImages = images, skillActivations, sessionReferences, topicReferences, fileReferences, fromIndex = currentMessages.length, requireCommandIdentity = false, runtimeId } = {}, pending) {
+  if (!isChatSurfaceActive() || !container) return null;
   const echoText = (typeof text === 'string' && text.length > 0) ? text : ' ';
   const safeImages = Array.isArray(images) ? images : [];
   const safeMatchImages = Array.isArray(matchImages) ? matchImages : safeImages;
@@ -962,10 +1135,11 @@ function mountOptimisticUserEcho({ text, images, matchImages = images, skillActi
     '<div class="message-meta"><div class="role-badge">user</div>' + messageCopyActionHtml('') + '</div>'
     + '<div class="message-content markdown-body">' + renderMarkdown(echoText, { fileLinks: true }) + '</div>'
     + renderUserImages(safeImages)
-    // 顺序与正式行一致：技能 → 会话引用 → 主题引用。
+    // 顺序与正式行一致：技能 → 会话引用 → 主题引用 → 文件引用。
     + renderSkillChips(skillActivations)
     + renderSessionReferenceChips(sessionReferences)
-    + renderTopicReferenceChips(topicReferences);
+    + renderTopicReferenceChips(topicReferences)
+    + renderFileReferenceChips(fileReferences);
   // 时间分隔线预渲染（message-timeline.js）：回显气泡上屏的同时出线，消除
   // "消息先出现、分隔线随真实消息回流才插入把内容往下搓一下"的滞后跳动。
   // 本地时钟近似 + 保守余量（resolveEchoTimeSeparator）；真实行的分隔线落地后，
@@ -1017,7 +1191,7 @@ function mountOptimisticUserEcho({ text, images, matchImages = images, skillActi
   updateFollowLatestButton();
   notifyChatViewportMutation({
     reason: 'append',
-    shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+    shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
     preserveTop: null,
     allowChase: false,
     preferSmooth: false,
@@ -1116,7 +1290,7 @@ function updateLastMessage(msg) {
     render(currentMessages);
     return;
   }
-  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && window.isChatSurfaceActive();
+  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && isChatSurfaceActive();
   const chatViewportTopBefore = container.scrollTop;
   const lastIndex = currentMessages.length - 1;
 
@@ -1186,10 +1360,13 @@ function updateLastMessage(msg) {
     // 错误终态变化（流式正文 → execution 盖戳抵达）也走整行重建：重建经
     // renderMessage 单入口，红框判定不会因 patch 路径绕过。
     const errorStateMismatch = !!lastRow.querySelector('.tool-error') !== !!getAssistantErrorMeta(msg);
+    // 计时元信息在请求完成后才随消息抵达：末行 patch 路径只重建正文，需升级整行重建
+    const timingMetaMismatch = hasMessageTiming(msg) !== !!lastRow.querySelector('.message-timing');
     const needsStructuralRebuild =
       (Array.isArray(msg.toolCalls) ? msg.toolCalls.length : 0) !== callCountInRow
       || (!!msg.reasoning && !lastRow.querySelector('.reasoning-block'))
-      || errorStateMismatch;
+      || errorStateMismatch
+      || timingMetaMismatch;
     if (needsStructuralRebuild) {
       runWithSuppressedChatViewportObservers(() => {
         lastRow.insertAdjacentHTML('beforebegin', renderMessage(msg, lastIndex));
@@ -1205,12 +1382,13 @@ function updateLastMessage(msg) {
       const contentEl = lastRow.querySelector('.markdown-body:not(.reasoning-content)');
       if (contentEl) {
         runWithSuppressedChatViewportObservers(() => {
-          contentEl.innerHTML = renderMarkdown(msg.content || '');
+          updateAssistantRichUiBody(contentEl, renderAssistantMarkdown(msg.content || ''));
         });
       }
       enhanceMathInElement(lastRow);
       enhanceMarkdownTables(lastRow);
     }
+    runWithSuppressedChatViewportObservers(() => mountAssistantRichUi(lastRow));
   } else {
     enhanceMathInElement(lastRow);
   }
@@ -1270,7 +1448,8 @@ function markAssistantBirthProcessState(row) {
   if (!content) return;
   const hasVisibleChild = Array.from(content.children).some((child) => {
     if (child.classList.contains('markdown-body')) {
-      return String(child.textContent || '').trim().length > 0;
+      // 纯图片消息没有文字，但图片是可见内容，不能整行隐藏（隐藏过程模式）
+      return String(child.textContent || '').trim().length > 0 || Boolean(child.querySelector('img'));
     }
     if (child.classList.contains('reasoning-block')
       || child.classList.contains('tool-call-container')) {
@@ -1487,7 +1666,6 @@ function render(messages, { followNewBaseline = false } = {}) {
       // 不要 preventDefault：那会让 target=_blank 的链接点击完全无效。
     });
   }
-  clearTruncatedHighlightData();
   if (isWelcomeTranscript(messages)) {
     // 欢迎态分支不渲染任何消息行（隐藏过程下的 system 行本就不该出现）。
     // 欢迎页本身只在没有可见临时行时上屏（不变量见 renderChatEmptyState）；
@@ -1506,10 +1684,12 @@ function render(messages, { followNewBaseline = false } = {}) {
   // optimistic cache render → loadAgentData render with identical data.
   const _sig = buildChatRenderSignature(messages);
   if (_sig === _lastRenderedChatSig && container.querySelector('.message-row')) {
-    // Equivalent HTML can belong to a new Session. Reuse the rows, not the
-    // outgoing reading position. The standard settle path pins synchronously.
-    if (followNewBaseline) scheduleFollowLatestSettlePass();
-    return;
+    // Stateful islands cannot carry their controls across a Session baseline,
+    // even when the two transcripts have identical source.
+    if (!followNewBaseline || !hasChatRichUi(container)) {
+      if (followNewBaseline) scheduleFollowLatestSettlePass();
+      return;
+    }
   }
   setLastRenderedChatSig(_sig);
   const pendingEchoNodes = _optimisticEchoes.filter(echo => echo.el?.isConnected)
@@ -1518,16 +1698,27 @@ function render(messages, { followNewBaseline = false } = {}) {
   // 连续错误聚合投影（渲染层）：组内非首消息由组首行统一渲染。
   const errorGroupPlan = computeAssistantErrorGroups(messages).plan;
 
-  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && window.isChatSurfaceActive();
+  const shouldFollowAfterMutation = chatSurface.followLatestEnabled && isChatSurfaceActive();
   const toolCallsById = messages.some(msg => msg.role === 'tool')
     ? indexToolCalls(messages) : null;
   refreshRewriteIndex(messages);
-  const html = messages.map((msg, index) => {
+  const htmlCacheKey = getRenderHtmlCacheKey(contextKey);
+  const cachedHtmlEntry = htmlCacheKey ? _renderHtmlCache.get(htmlCacheKey) : null;
+  const htmlCacheHit = !!(cachedHtmlEntry && cachedHtmlEntry.sig === _sig);
+  let html;
+  if (htmlCacheHit) {
+    restoreTruncatedHighlightDataEntries(cachedHtmlEntry.truncated);
+    html = cachedHtmlEntry.html;
+  } else {
+  // 截断高亮表只在新构建时重置：放在 render 入口会让签名去重的早退把
+  // 缓存恢复的条目清掉，截断展开随之失效（缓存复用实测）。
+  clearTruncatedHighlightData();
+  html = messages.map((msg, index) => {
     const role = msg.role;
     const msgId = `msg-${index}`;
     let contentHtml = '';
     let rowAttrs = '';
-    let metaHtml = `<div class="role-badge">${role}</div>` + getMessageActionButtonsHtml(msg, index);
+    let metaHtml = `<div class="role-badge">${role}</div>` + getMessageTimingMetaHtml(msg) + getMessageActionButtonsHtml(msg, index);
 
     if (role === 'user' || role === 'system') {
       let style = '';
@@ -1611,7 +1802,7 @@ function render(messages, { followNewBaseline = false } = {}) {
       } else if (getAssistantErrorMeta(msg)) {
         innerContent += renderAssistantErrorBlock(msg);
       } else {
-        innerContent += `<div class="markdown-body">${renderMarkdown(msg.content, { fileLinks: true })}</div>`;
+        innerContent += `<div class="markdown-body">${renderAssistantMarkdown(msg.content)}</div>`;
       }
 
       if (msg.toolCalls && msg.toolCalls.length > 0) {
@@ -1663,6 +1854,18 @@ function render(messages, { followNewBaseline = false } = {}) {
     // 用户消息时间分隔线（message-timeline.js）：无时间锚时透传原行
     return prependTimeSeparatorHtml(messages, index, rowHtml);
   }).join('');
+  if (htmlCacheKey) {
+    _renderHtmlCache.delete(htmlCacheKey);
+    _renderHtmlCache.set(htmlCacheKey, {
+      sig: _sig,
+      html,
+      truncated: getTruncatedHighlightDataEntries(),
+    });
+    while (_renderHtmlCache.size > MAX_CACHED_RENDER_HTML) {
+      _renderHtmlCache.delete(_renderHtmlCache.keys().next().value);
+    }
+  }
+  }
 
   const chatContextKey = getChatScrollContextKey();
   const savedScrollAnchor = consumePendingChatViewportAnchor();
@@ -1675,7 +1878,6 @@ function render(messages, { followNewBaseline = false } = {}) {
     ? captureChatViewportAnchor()
     : null;
   const renderAnchor = savedScrollAnchor || rebuildAnchor;
-  const legacyScrollTop = consumePendingChatScrollRestore() ?? container.scrollTop;
   runWithSuppressedChatViewportObservers(() => {
     container.innerHTML = html;
     for (const node of pendingEchoNodes) {
@@ -1702,6 +1904,7 @@ function render(messages, { followNewBaseline = false } = {}) {
     clearProcessDistance(container);
     enhanceMathInElement(container);
     enhanceMarkdownTables(container);
+    mountAssistantRichUi(container);
   }, 220);
 
   // 全量渲染落地后消费 reveal 标记：自动展开只在新错误并入组的当次渲染生效
@@ -1734,9 +1937,10 @@ function render(messages, { followNewBaseline = false } = {}) {
     reason: 'render-full',
     shouldFollow: shouldFollowAfterMutation,
     preserveAnchor: renderAnchor,
-    preserveTop: shouldFollowAfterMutation
-      ? null
-      : (renderAnchor ? container.scrollTop : legacyScrollTop),
+    // An anchored rebuild re-asserts the row position applied above; without
+    // an anchor the placement this render must keep is already on screen, so
+    // no value is registered (there is no second pixel channel).
+    preserveTop: shouldFollowAfterMutation || !renderAnchor ? null : container.scrollTop,
     forceSnap: shouldFollowAfterMutation,
     allowChase: false,
   });
@@ -1774,6 +1978,13 @@ function buildChatRenderSignature(messages) {
   const configKeys = Object.keys(toolRenderConfigs || {}).sort();
   const parts = [
     'messages=' + messages.length,
+    // 模板代次进入签名：真实模板晚于首屏到达时旧渲染（JSON 回退）的签名与
+    // 全量 HTML 缓存条目同时失效，重建由数据驱动而非依赖预热回调手动清签名。
+    'templates=' + getTemplateEpoch(),
+    // Markdown 相对路径图片按会话工作目录（sessionMeta.openDirectory）改写，目录
+    // 可能晚于首屏到达（消息与 detail 并行加载）：进入签名才会触发重渲染，否则
+    // 图片地址停留在未改写的相对路径上。
+    'imageBase=' + hashChatSignaturePart(chatMarkdownOptions().localImageBaseDir),
     'toolConfigs=' + hashChatSignaturePart(configKeys.map(function(key) {
       return key + ':' + stableSerializeForChatSignature(toolRenderConfigs[key]);
     }).join('|')),
@@ -1789,6 +2000,7 @@ function buildChatRenderSignature(messages) {
       toolCallId: msg.toolCallId || '',
       toolCalls: msg.toolCalls || null,
       images: msg.images || null,
+      timing: msg.timing || null,
     };
     const serialized = stableSerializeForChatSignature(renderState);
     parts.push(serialized.length + ':' + hashChatSignaturePart(serialized));
@@ -1828,7 +2040,7 @@ function toggleMessage(id) {
 
     notifyChatViewportMutation({
       reason: 'message-toggle',
-      shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+      shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
       preserveTop: chatSurface.followLatestEnabled ? null : chatViewportTopBefore,
       forceSnap: false,
       allowChase: false,
@@ -1856,7 +2068,7 @@ const toggleReasoning = function(id) {
 
     notifyChatViewportMutation({
       reason: 'reasoning-toggle',
-      shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+      shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
       preserveTop: chatSurface.followLatestEnabled ? null : chatViewportTopBefore,
       forceSnap: false,
       allowChase: false,
@@ -1878,6 +2090,13 @@ const copyMessageContent = async function(index, btn, pendingText = '') {
       text = JSON.stringify(JSON.parse(text), null, 2);
     } catch (e) { /* 非 JSON 文本，保持原文 */ }
   }
+  if (!await copyChatText(text, btn)) {
+    const isZh = getCurrentLanguage() === 'zh';
+    ClawToast.show({ id: 'chat-copy-msg', status: 'error', title: isZh ? '复制失败' : 'Failed to copy message' });
+  }
+};
+
+async function copyChatText(text, btn) {
   let ok = false;
   if (navigator.clipboard && window.isSecureContext) {
     try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { ok = false; }
@@ -1896,11 +2115,7 @@ const copyMessageContent = async function(index, btn, pendingText = '') {
       document.body.removeChild(ta);
     } catch (e) { ok = false; }
   }
-  if (!ok) {
-    const isZh = getCurrentLanguage() === 'zh';
-    ClawToast.show({ id: 'chat-copy-msg', status: 'error', title: isZh ? '复制失败' : 'Failed to copy message' });
-    return;
-  }
+  if (!ok) return false;
   if (btn) {
     btn.classList.add('copied');
     if (btn._copyResetTimer) clearTimeout(btn._copyResetTimer);
@@ -1908,25 +2123,16 @@ const copyMessageContent = async function(index, btn, pendingText = '') {
       btn.classList.remove('copied');
     }, 1200);
   }
-};
+  return true;
+}
 
 // ── Image rendering ──────────────────────────────────────────────
 
-// 图片资源按宿主机落盘寻址（ADR-0006/0011）：本地会话的附件取自本机
-// IMAGES_DIR，远程会话的附件在连接对端主机的同名存储里，经 /r/<connId>
-// 资产路由由本机代理转发取回。url 与 path 都是上传宿主机上的引用。
+// 图片库路径 → 浏览器地址的规则（宿主机落盘寻址、远程资产前缀、部署前缀）
+// 在 image-asset-url.js，与回退草稿的图片预取共用同一份实现。
 function imageUrlFromImage(img) {
   if (img.url || img.path) {
-    let path = img.url
-      || ('/protoclaw/images/' + encodeURIComponent(img.path.replace(/\\/g, '/').split('/').pop()));
-    const remotePrefix = (typeof window.RemoteConnections?.getRemoteAssetPrefix === 'function'
-      && typeof currentRuntimeAgentId === 'string')
-      ? window.RemoteConnections.getRemoteAssetPrefix(currentRuntimeAgentId)
-      : '';
-    if (remotePrefix && path.startsWith('/protoclaw/images/')) {
-      path = remotePrefix + path;
-    }
-    return window.__PROTOCLAW_APP_URL__?.(path) || path;
+    return resolveImageAssetUrl(img.url || libraryImageUrl(img.path));
   }
   if (img.base64) {
     return 'data:' + (img.mediaType || 'image/png') + ';base64,' + img.base64;
@@ -1939,118 +2145,47 @@ function renderUserImages(images) {
   let thumbs = images.map(function(img) {
     let url = imageUrlFromImage(img);
     if (!url) return '';
+    // 图片自身处理 click / error：点击直接打开原图，加载失败时替换为不可点击占位。
+    // 外层缩略图仍响应边框上的点击；事件委托在 target 的声明动作上终止，避免双开。
     return '<div class="message-img-thumb" data-action="chat.openImageZoom" data-zoom-src="' + escapeHtml(url) + '">' +
-      '<img src="' + url + '" alt="' + escapeHtml(img.source || '') + '" loading="lazy" decoding="async">' +
+      '<img src="' + url + '" alt="' + escapeHtml(img.source || '') + '" data-action="chat.imageInteraction" data-event="click error" data-zoom-src="' + escapeHtml(url) + '" loading="lazy" decoding="async">' +
       '</div>';
   }).join('');
   return '<div class="message-images">' + thumbs + '</div>';
 }
 
 /**
- * 一条 user 消息所属的 chips 数据（技能激活 / 会话引用 / 主题引用分开收集）。
- *
- * 三类事实都只存在于运行时写进对话记录的连续系统行里，写入端各自把结构化数据
- * 放进该行的 tag，正文另有一份给人或模型阅读的文本；这里只读 tag 与 source，
- * 不读取、不解析任何消息正文：
- *   - 技能激活：source 'skill' + tag { kind: 'skill-activation', skill }（框架已有，
- *     Claw 不改写入端）；source 'handoff-seed' 的行带同样 tag，但那是接续时重载的
- *     历史技能，不属于后面那条用户消息，必须排除；
- *   - 会话引用：tag { kind: 'session-reference', references }；
- *   - 主题引用：tag { kind: 'topic-reference', references }。
- *
- * 归属靠位置而非 turn：写入路径（CallStart 与运行中排队插话两个入口）都是先写
- * 技能激活与各功能的提醒消息、再写用户消息；插话路径下提醒与用户消息的 turn
- * 可以不同，因此不能用 turn 做关联键。
- *
- * 向前扫到角色不是 system 的行立即停止——越过一条对话消息就不再属于本行；
- * 其余系统行（字符串 tag 的账本提醒、时间感知等）跳过、不中断，它们可能夹在
- * 这些事实行与用户消息之间。
- *
- * 顺序 = 行内取 tag.references 的存储顺序（即发送时的顺序），行与行之间取对话
- * 顺序。扫描是倒序的，所以按**行**入列、收尾反转行序再摊平；先摊平再整体
- * reverse 会把同一行内部的引用也倒过来。
- *
- * 去重：同一条用户消息下按身份只保留对话顺序上的第一次出现。回退（rollback_to_call）
- * 的截断点落在提醒行之后、用户消息之前，旧提醒行会留在记录里；用户重新发送时若
- * 又挂了同一个引用，同一用户消息前就会出现两组提醒行，不去重会画出两个药丸。
- * 身份键与会话引用选择器一致（会话 agentId+sessionId、主题 agentId+topicId、
- * 技能用技能名）；身份键所需字段缺失的畸形条目不参与去重、原样保留。
+ * 缩略图加载失败 → 显式占位。破图图标只是浏览器默认表现，用户分不清是地址
+ * 错了还是仍在加载；放大预览对一个取不回的地址也没有意义，所以整块缩略图
+ * （含外层的放大动作）一起换成不可点开的占位。
  */
-function collectUserRowChips(messages, index) {
-  const result = { skillActivations: [], sessionReferences: [], topicReferences: [] };
-  if (!Array.isArray(messages) || !Number.isInteger(index)) return result;
-  // 倒序扫描按行收集：每行的引用作为一个整体入列，行内数组保持存储顺序。
-  const rows = [];
-  for (let i = index - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (!msg || msg.role !== 'system') break;
-    const tag = msg.tag;
-    if (!tag || typeof tag !== 'object' || Array.isArray(tag)) continue;
-    if (tag.kind === 'skill-activation') {
-      // 接续截面重放的技能（handoff-seed）标签形状相同但不是本条消息触发的。
-      const skill = typeof tag.skill === 'string' ? tag.skill.trim() : '';
-      if (msg.source === 'skill' && skill) rows.push({ skills: [skill], session: [], topic: [] });
-      continue;
-    }
-    if (!Array.isArray(tag.references)) continue;
-    // tag 是从会话快照读回的 JSON，单个条目仍可能不是对象；药丸渲染按字段取用，
-    // 非对象条目在这里滤掉，避免一行坏数据把整次渲染抛断。
-    const refs = tag.references.filter(item => item && typeof item === 'object');
-    if (refs.length === 0) continue;
-    if (tag.kind === 'session-reference') rows.push({ skills: [], session: refs, topic: [] });
-    else if (tag.kind === 'topic-reference') rows.push({ skills: [], session: [], topic: refs });
-  }
-  rows.reverse(); // 行序回到对话顺序；行内数组原样不动
-
-  const seen = { skills: new Set(), session: new Set(), topic: new Set() };
-  for (const row of rows) {
-    for (const skill of row.skills) {
-      if (seen.skills.has(skill)) continue;
-      seen.skills.add(skill);
-      result.skillActivations.push(skill);
-    }
-    for (const ref of row.session) {
-      const key = sessionReferenceIdentity(ref);
-      if (key && seen.session.has(key)) continue;
-      if (key) seen.session.add(key);
-      result.sessionReferences.push(ref);
-    }
-    for (const ref of row.topic) {
-      const key = topicReferenceIdentity(ref);
-      if (key && seen.topic.has(key)) continue;
-      if (key) seen.topic.add(key);
-      result.topicReferences.push(ref);
-    }
-  }
-  return result;
+function replaceUnavailableImage(img) {
+  const thumb = img.closest?.('.message-img-thumb');
+  if (!thumb) return;
+  const zh = getCurrentLanguage() === 'zh';
+  const placeholder = document.createElement('div');
+  placeholder.className = 'message-img-unavailable';
+  placeholder.textContent = zh ? '图片不可用' : 'Image unavailable';
+  // 悬停可见的排查线索：附件来源与请求地址
+  placeholder.title = (zh ? '图片未能加载' : 'The image failed to load')
+    + '\n' + (img.getAttribute('alt') || '') + '\n' + (img.getAttribute('src') || '');
+  thumb.replaceWith(placeholder);
 }
 
-/**
- * 会话引用的身份键（与会话引用选择器的去重键同源：`agentId/sessionId`）。
- * 任一字段缺失返回空串——畸形条目因此不参与去重。
- */
-function sessionReferenceIdentity(ref) {
-  const agentId = typeof ref.agentId === 'string' ? ref.agentId.trim() : '';
-  const sessionId = typeof ref.sessionId === 'string' ? ref.sessionId.trim() : '';
-  return agentId && sessionId ? agentId + '/' + sessionId : '';
-}
-
-/** 主题引用的身份键（`agentId/topicId`，与主题引用选择器的去重键同源）。 */
-function topicReferenceIdentity(ref) {
-  const agentId = typeof ref.agentId === 'string' ? ref.agentId.trim() : '';
-  const topicId = typeof ref.topicId === 'string' ? ref.topicId.trim() : '';
-  return agentId && topicId ? agentId + '/' + topicId : '';
-}
+// collectUserRowChips（user 行 chips 的结构化读取）已迁至 user-row-chips.js：
+// 回退草稿捕获与聊天渲染共用同一份读取，且 chat-renderer 已 import
+// rollback-dialog-runtime，回退路径若经本文件取 chips 会成值级环。
 
 /**
  * 正式 user 行的 chips（与临时行共用同一批渲染函数与同一顺序：技能 → 会话 →
  * 主题，位置都在图片缩略图之后），保证临时行被权威行替换时观感不跳变。
  */
 function renderUserRowChips(messages, index) {
-  const { skillActivations, sessionReferences, topicReferences } = collectUserRowChips(messages, index);
+  const { skillActivations, sessionReferences, topicReferences, fileReferences } = collectUserRowChips(messages, index);
   return renderSkillChips(skillActivations)
     + renderSessionReferenceChips(sessionReferences)
-    + renderTopicReferenceChips(topicReferences);
+    + renderTopicReferenceChips(topicReferences)
+    + renderFileReferenceChips(fileReferences);
 }
 
 /**
@@ -2104,42 +2239,36 @@ function renderTopicReferenceChips(references) {
   return chips ? '<div class="message-session-refs">' + chips + '</div>' : '';
 }
 
-function openImageZoom(src) {
-  let existing = document.getElementById('image-zoom-overlay');
-  if (existing) existing.remove();
+function renderFileReferenceChips(references) {
+  if (!Array.isArray(references)) return '';
+  const chips = references.map(normalizeFileReference).filter(Boolean).map(({ path, kind }) => {
+    const escapedPath = escapeHtml(path);
+    const css = 'session-ref-chip file-ref-chip is-echo';
+    const label = fileReferenceIcon(kind) + '<span class="session-ref-chip-label">'
+      + escapeHtml(fileReferenceLabel(path)) + '</span>';
+    if (kind === 'directory') {
+      const copy = getCurrentLanguage() === 'zh' ? '复制文件夹路径' : 'Copy folder path';
+      return `<button type="button" class="${css}" data-action="chat.copyFolderPath" data-folder-path="${escapedPath}" title="${copy}：${escapedPath}">${label}</button>`;
+    }
+    return `<a class="${css}" href="#" data-file-link="true" data-file-path="${escapedPath}" title="${escapedPath}">${label}</a>`;
+  }).join('');
+  return chips ? '<div class="message-session-refs">' + chips + '</div>' : '';
+}
 
-  let overlay = document.createElement('div');
-  overlay.id = 'image-zoom-overlay';
-  overlay.className = 'image-zoom-overlay';
-
-  let img = document.createElement('img');
-  img.src = src;
-  img.onclick = function(e) { e.stopPropagation(); };
-  overlay.appendChild(img);
-
-  // 滚轮缩放：1x 即适配尺寸，向上放大、向下缩小，下限 0.2x 上限 8x
-  let scale = 1;
-  overlay.addEventListener('wheel', function(e) {
-    e.preventDefault();
-    scale = Math.min(8, Math.max(0.2, scale * (e.deltaY < 0 ? 1.1 : 0.9)));
-    img.style.transform = 'scale(' + scale + ')';
-  }, { passive: false });
-
-  let onKey = function(e) {
-    if (e.key === 'Escape') close();
-  };
-  let close = function() {
-    document.removeEventListener('keydown', onKey);
-    overlay.remove();
-  };
-  overlay.onclick = close;
-  document.addEventListener('keydown', onKey);
-
-  document.body.appendChild(overlay);
-};
+// 图片放大查看（openImageZoom）已下沉到 markdown-utils.js：Markdown 图片与消息附带
+// 图片共用同一份实现与同一个 overlay，这里经 chat.openImageZoom 动作转调。
 
 // ── 分发器动作（原模板内联事件收编，命名空间 chat.*）──────────────
 window.ClawFW.actions.registerMany({
+  'chat.copyFolderPath': async (el) => {
+    const path = el.dataset.folderPath;
+    if (!path) return;
+    const ok = await copyChatText(path);
+    const zh = getCurrentLanguage() === 'zh';
+    ClawToast.show({ id: 'chat-copy-folder-path', status: ok ? 'success' : 'error', autoDismiss: 3000,
+      title: ok ? (zh ? '已复制文件夹路径' : 'Folder path copied') : (zh ? '无法复制文件夹路径' : 'Could not copy folder path'),
+    });
+  },
   // 复制消息原文（copyMessageContent 已收敛为模块级）
   'chat.copyMessage': (el, event, index) => {
     const echo = findOptimisticEchoForElement(el);
@@ -2164,7 +2293,14 @@ window.ClawFW.actions.registerMany({
   },
   // 图片缩放（openImageZoom 经桥键服务 claw-host 的 env 转调与各插件面板）
   'chat.openImageZoom': (el) => openImageZoom(el.dataset.zoomSrc),
+  // 图片自身接收点击与加载失败：error 不冒泡，须经 capture 委托；点击用 img 上
+  // 的地址开大图，失败则原位替换为占位，均在此处理而不落到外层动作。
+  'chat.imageInteraction': (el, event) => {
+    if (event.type === 'error') replaceUnavailableImage(el);
+    else if (event.type === 'click') openImageZoom(el.dataset.zoomSrc);
+  },
 });
+window.ClawFW.actions.bindEventType('error', { capture: true });
 
 // 跨模块 API 走 window.ClawFW 命名空间（app-core 全局状态纪律；persistent-input 的
 // 直投回显与 app-main 的对账都经此命名空间取用，属既有协议，不是桥键）。
@@ -2180,6 +2316,9 @@ export {
   shouldShowChatWelcome,
   renderChatEmptyState,
   getMessageActionButtonsHtml,
+  getMessageTimingMetaHtml,
+  formatTimingDuration,
+  hasMessageTiming,
   getMessageRollbackEditActionHtml,
   renderToolResultBody,
   refreshReadResultForMessage,
@@ -2227,7 +2366,6 @@ export {
 /* ── 桥键（domain `chat-renderer`）────────────────────────────────────
    逐键消费面证据（仍未迁移的 classic 消费方 / 本批清单外的已迁 ESM 晚绑定取用）：
    - render                ← app-ui.js（renderCurrentMainView 的聊天分支裸调）
-   - renderChatEmptyState  ← app-ui.js（空会话分支裸调）
    - appendNewMessages     ← app-main.js（轮询 append 裸调）
    - updateLastMessage     ← app-main.js（流式末行 patch 裸调）
    - toggleMessage         ← ph-search-locate.js（window）
@@ -2245,7 +2383,6 @@ export {
    未上桥的导出（渲染投影与纯函数）生产代码零 window 消费面，只服务测试与内联调用。 */
 const bridged = {
   render,
-  renderChatEmptyState,
   appendNewMessages,
   updateLastMessage,
   toggleMessage,
@@ -2259,7 +2396,6 @@ const bridged = {
 };
 // 逐键显式注册（不用循环）：桥债口径按 defineKey 调用点数计量。
 window.KernelState.defineKey('chat-renderer', 'render', bridged.render);
-window.KernelState.defineKey('chat-renderer', 'renderChatEmptyState', bridged.renderChatEmptyState);
 window.KernelState.defineKey('chat-renderer', 'appendNewMessages', bridged.appendNewMessages);
 window.KernelState.defineKey('chat-renderer', 'updateLastMessage', bridged.updateLastMessage);
 window.KernelState.defineKey('chat-renderer', 'toggleMessage', bridged.toggleMessage);

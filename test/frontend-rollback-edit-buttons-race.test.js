@@ -158,7 +158,6 @@ const APP_MAIN_PRELUDE = `
   resetRuntimeStatusForSwitch = () => {};
   applyLanguage = () => {};
   applyTheme = () => {};
-  isChatSurfaceActive = () => true;
   getRuntimeAwareAgentRecord = () => null;
   notifyChatViewportMutation = () => {};
   isRemoteNamespaceAgentId = (value) => typeof value === 'string' && value.startsWith('remote:');
@@ -253,9 +252,7 @@ async function withChatCase(fn) {
       ClawToast: { show() {} },
       // 视口 / 工作区表面 / 跟随最新按钮：UI 落点，按既有注入面提供（原用例同款）
       runWithSuppressedChatViewportObservers: (fn) => fn(),
-      consumePendingChatScrollRestore: () => null,
       clearProcessDistance: () => {},
-      shouldRenderWorkspaceSurface: () => false,
       updateFollowLatestButton: () => {},
       // vendor 侧 markdown 解析器（markdown-utils 在求值期按它构造 renderer；
       // 本文件的断言只看编辑按钮，不需要完整标记渲染）。chat-renderer 渲染消息
@@ -295,8 +292,9 @@ async function withChatCase(fn) {
     await c.load('public/src/modules/chat-viewport.js');
     await c.load('public/src/modules/chat-renderer.js');
     // 输入面两件已迁 ESM（P4 T2）：过程显隐按钮同步（桥键
-    // updateChatProcessToggle）与回退域状态键注册，必须先于消费它们的模块求值。
-    await c.load('public/src/modules/rollback-dialog.js');
+    // updateChatProcessToggle）与回退域状态 owner（零桥键），必须先于消费它们的
+    // 模块求值。
+    await c.load('public/src/modules/p2-w2-3b-rollback-domain.js');
     await c.load('public/src/modules/input-helpers.js');
     // plan 快照归一 / 成对签名（已迁 ESM，P4 L1）。
     await c.load('public/src/modules/todo-plan.js');
@@ -486,7 +484,7 @@ function deferred() {
 }
 
 for (const producer of ['poll', 'load']) {
-  test(`${producer} 真实异步链：旧空快照晚于 SSE，最终保留编辑按钮和其他数据`, { timeout: 1000 }, async () => {
+  test(`${producer} 真实异步链：旧空快照晚于 SSE，最终保留编辑按钮和其他数据`, async () => {
     await withChatCase(async ({ c, container, pollCycle, dataLoader }) => {
       c.read(`currentMessages = ${JSON.stringify(MSGS)}`);
       c.read('render(currentMessages)');

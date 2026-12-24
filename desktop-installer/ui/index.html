@@ -9,9 +9,10 @@
      AgentDevClaw 安装器 UI（Tauri 无边框窗口）
      视觉配方取自 Claw 前端设计系统（docs/reference/design-system.md）：
      - ambient 背景 / 玻璃三件套：public/styles/base.css :root
+     - 窗口光晕：--window-glow（冷灰蓝、低饱和、左上角铺满，与统一弹窗壳同配方）
      - 主按钮蓝 #6391ff：.settings-btn-primary 配方
-     - 弹窗壳 radius 20 + 顶部径向光：.feature-detail-window 配方
-     观感定稿于 desktop/installer-prototype.html（已验收）。
+     - 弹窗壳 radius 20：.feature-detail-window 配方
+     观感与交互已验收（原型文件已随 NSIS 链路退役）。
      ============================================================ */
   :root {
     --text-primary: #ededed;
@@ -21,6 +22,12 @@
     --brand-hover: #5078e6;
     --glass-bg: rgba(20, 20, 23, 0.72);
     --glass-border: rgba(255, 255, 255, 0.06);
+    /* 与 public/styles/base.css 的 --window-glow 同值：冷灰蓝、低饱和低透明，
+       靠明度差给玻璃底一层可见的层次，不走品牌蓝 */
+    --window-glow: radial-gradient(ellipse 480px 300px at 9% 0%,
+      rgba(124, 156, 214, 0.13) 0%,
+      rgba(100, 132, 185, 0.06) 40%,
+      transparent 72%);
     --ambient-base: radial-gradient(ellipse 90% 75% at 55% 42%, #0b0e15 0%, #060709 55%, #050505 100%);
     --ambient-glow-1: rgba(88, 118, 255, 0.07);
     --ambient-glow-2: rgba(166, 166, 231, 0.06);
@@ -37,6 +44,7 @@
   body {
     background-color: #050505;
     background-image:
+      var(--window-glow),
       radial-gradient(ellipse 42% 34% at 62% 24%, var(--ambient-glow-1) 0%, transparent 70%),
       radial-gradient(ellipse 36% 30% at 24% 66%, var(--ambient-glow-2) 0%, transparent 70%),
       radial-gradient(ellipse 30% 26% at 78% 78%, var(--ambient-glow-3) 0%, transparent 70%),
@@ -78,9 +86,9 @@
   /* ── 欢迎屏 ── */
   .welcome { align-items: center; justify-content: center; text-align: center; }
   .logo-wrap { position: relative; margin-bottom: 22px; }
-  .logo-wrap::before {
+  .logo-wrap::before { /* logo 光环：与窗口光晕同一冷灰蓝色相，保持克制 */
     content: ""; position: absolute; inset: -34px; border-radius: 999px;
-    background: radial-gradient(circle, rgba(99,145,255,0.16) 0%, transparent 68%);
+    background: radial-gradient(circle, rgba(124,156,214,0.14) 0%, transparent 68%);
     pointer-events: none;
   }
   .logo-wrap img { width: 92px; height: 92px; position: relative; }
@@ -93,7 +101,24 @@
   }
   .tagline { margin-top: 16px; font-size: 14.5px; color: var(--text-secondary); line-height: 1.65; }
   .upgrade-note { margin-top: 8px; font-size: 13px; color: var(--brand); }
-  .welcome-actions { display: flex; gap: 12px; margin-top: 34px; align-items: center; }
+  /* 标语下细线：对应欢迎页的装饰线配方（细线 + 中央微弱柔光） */
+  .welcome-deco {
+    position: relative; width: 240px; max-width: 100%; height: 1px; margin-top: 22px;
+    border-radius: 0.5px;
+    background: linear-gradient(90deg,
+      transparent 0%,
+      rgba(190, 205, 235, 0.14) 22%,
+      rgba(215, 225, 245, 0.38) 50%,
+      rgba(190, 205, 235, 0.14) 78%,
+      transparent 100%);
+  }
+  .welcome-deco::before {
+    content: ""; position: absolute; top: 50%; left: 50%;
+    width: 72px; height: 2px; transform: translate(-50%, -50%);
+    background: rgba(180, 198, 230, 0.12); filter: blur(6px); border-radius: 1px;
+    pointer-events: none;
+  }
+  .welcome-actions { display: flex; gap: 12px; margin-top: 30px; align-items: center; }
   .welcome-footnote { margin-top: 26px; font-size: 12px; color: var(--text-muted); }
 
   /* ── 按钮 ── */
@@ -220,19 +245,20 @@
       <div class="logo-wrap"><img src="./logo.png" alt="AgentDevClaw"></div>
       <div class="product-name">AgentDevClaw</div>
       <div><span class="version-pill" id="version-pill">v? · 桌面版</span></div>
-      <div class="tagline">以 Agent 为中心的可扩展工作台</div>
+      <div class="tagline">把想法交给 Agent，把时间留给自己</div>
       <div class="upgrade-note" id="upgrade-note" style="display:none"></div>
+      <div class="welcome-deco"></div>
       <div class="welcome-actions">
-        <button class="btn btn-primary" id="btn-go-options">安装</button>
-        <button class="btn btn-secondary" id="btn-go-options-2">自定义选项</button>
+        <button class="btn btn-primary" id="btn-go-options">立即安装</button>
+        <button class="btn btn-secondary" id="btn-go-options-2">自定义安装</button>
       </div>
-      <div class="welcome-footnote">默认安装到用户目录，无需管理员权限 · 用户数据存放于 ~/.agentdev</div>
+      <div class="welcome-footnote">默认安装到当前用户目录，无需管理员权限</div>
     </div>
 
     <!-- 屏 2：选项 -->
     <div class="screen option-screen" id="scr-options">
       <h2 id="options-title">安装选项</h2>
-      <div class="lead">确认安装位置与集成项，随后开始安装。</div>
+      <div class="lead">选择安装位置，以及要添加的快捷方式。</div>
       <div class="option-body">
         <div>
           <div class="field-label">安装位置</div>
@@ -240,7 +266,7 @@
             <input class="path-input" id="path-input" spellcheck="false">
             <button class="btn btn-secondary" id="btn-browse">浏览…</button>
           </div>
-          <div class="disk-note">所需空间 <b>约 500 MB</b> · 应用数据独立存放，卸载不删除</div>
+          <div class="disk-note">约需 <b>500 MB</b> 空间 · 卸载时会保留你的对话与设置</div>
         </div>
         <div>
           <div class="field-label">系统集成</div>
@@ -252,7 +278,7 @@
             <div class="check on" data-check="contextMenu">
               <div class="box"><svg viewBox="0 0 12 12" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><polyline points="2,6.4 4.8,9 10,3"/></svg></div>
               <div class="txt">添加资源管理器右键菜单
-                <small>「在编程小助手中打开 / 创建会话」— 目录空白处右键直达</small>
+                <small>在文件夹空白处右键，用编程小助手打开或新建会话</small>
               </div>
             </div>
             <div class="check on" data-check="startMenuShortcut">
@@ -263,7 +289,7 @@
         </div>
         <div class="screen-actions">
           <button class="btn btn-secondary left" id="btn-back-welcome">← 返回</button>
-          <button class="btn btn-primary" id="btn-install">安装</button>
+          <button class="btn btn-primary" id="btn-install">开始安装</button>
         </div>
       </div>
     </div>
@@ -365,7 +391,7 @@
       const state = await invoke('get_install_state');
       $('options-title').textContent = '卸载';
       document.querySelector('#scr-options .lead').textContent =
-        `将从本机移除 AgentDevClaw${state.currentVersion ? '（v' + state.currentVersion + '）' : ''}。位于 ~/.agentdev 的用户数据与会话不会被删除。`;
+        `将从本机移除 AgentDevClaw${state.currentVersion ? '（v' + state.currentVersion + '）' : ''}。你的对话记录与设置会保留。`;
       $('path-input').value = state.installDir || '';
       $('path-input').disabled = true;
       $('btn-browse').style.display = 'none';
@@ -382,8 +408,10 @@
       $('version-pill').textContent = target ? `v${target} · 桌面版` : '桌面版';
       if (installState.installed) {
         $('upgrade-note').style.display = '';
-        $('upgrade-note').textContent = `检测到已安装版本${ver ? ' v' + ver : ''}，本次将原位升级`;
-        $('btn-go-options').textContent = '升级';
+        $('upgrade-note').textContent = ver && target
+          ? `检测到已安装 v${ver}，将升级到 v${target}`
+          : '检测到已安装版本，将直接升级';
+        $('btn-go-options').textContent = '立即升级';
       }
       $('path-input').value = installState.defaultDir || installState.installDir || '';
     }

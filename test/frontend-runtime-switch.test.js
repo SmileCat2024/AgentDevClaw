@@ -6,8 +6,7 @@ function fixture(overrides = {}) {
   const timers = [];
   const calls = [];
   const state = { pendingSwitchTarget: null, pendingSwitchSerial: 0, navigationEpoch: 0,
-    switchEpoch: 0, runtimeId: 'old', focusedAgentId: 'old', readOnlyMode: false,
-    followLatest: false, restoredScrollTop: 120 };
+    switchEpoch: 0, runtimeId: 'old', focusedAgentId: 'old', readOnlyMode: false };
   const host = {
     state, setTimeout: fn => { timers.push(fn); }, switchAgent: async id => {
       calls.push(['switch', id]);
@@ -23,9 +22,12 @@ function fixture(overrides = {}) {
     deriveSession: id => `session-${id}`, bindSession: (...args) => calls.push(['bind', ...args]),
     updateThreadIndicators() {}, browseOnly: () => false, resetSurface() {}, resetScroll() {},
     resetStatus() {}, activateCollapse() {}, contextKey: id => id,
-    restoreCache: () => true, setPendingScroll: top => calls.push(['scroll', top]),
+    restoreCache: () => true,
+    // 阅读位置只经这两个动作使用（ADR-0064）：离开提交、到达恢复。
+    commitReadingPosition: () => calls.push(['commit']),
+    openReadingPosition: sessionId => calls.push(['open', sessionId]),
     render: () => calls.push(['render', state.runtimeId]), renderPanel() {}, patch() {},
-    emptyOverview: () => ({}), emptyTodo: () => ({}), setFollowLatest() {}, beginFollowWindows() {},
+    emptyOverview: () => ({}), emptyTodo: () => ({}), beginFollowWindows() {},
     renderAgents() {}, fetch: async () => ({ ok: false }), isCalling: () => false,
     applyCalling: (...args) => calls.push(['calling', ...args]), syncActionButton() {},
     warn: error => { throw error; }, error: (...args) => calls.push(['error', ...args]),
@@ -59,14 +61,17 @@ test('navigation between request and flush rejects a deferred focus steal', asyn
   assert.deepEqual(f.calls, []);
 });
 
-test('direct switching binds and renders synchronously, cancels pending work and preserves reading scroll', async () => {
+test('direct switching commits the left position, opens the arrival one and renders synchronously', async () => {
   const data = deferred();
   const f = fixture({ loadData: () => data.promise });
   const pending = f.requestSwitch('superseded', 'launch');
   const switching = f.switchAgent('selected');
   assert.equal(f.state.runtimeId, 'selected');
-  assert.deepEqual(f.calls.slice(0, 5), [['save', 'old'], ['bind', 'selected', 'session-selected'],
-    ['scroll', 120], ['render', 'selected'], ['persist', 'selected']]);
+  // 提交发生在缓存与会话绑定之前（离开的对话仍是页面身份），恢复发生在渲染之前。
+  assert.deepEqual(f.calls.slice(0, 6), [['commit'], ['save', 'old'],
+    ['bind', 'selected', 'session-selected'], ['open', 'session-selected'],
+    ['render', 'selected'], ['persist', 'selected']]);
+  assert.equal(f.calls.some(c => c[0] === 'scroll'), false, 'no pixel channel carries the position');
   assert.equal(f.calls.some(c => c[0] === 'clearLoading'), false, 'loading remains until data lands');
   f.timers[0]();
   assert.deepEqual(await pending, { switched: false, reason: 'superseded' });

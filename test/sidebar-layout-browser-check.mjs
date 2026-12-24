@@ -386,8 +386,48 @@ try {
   await page.screenshot({ path: '.tmp/sidebar-layout-light.png' });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: '.tmp/sidebar-layout-narrow.png' });
+  console.log('PASS dark/light/narrow sidebar layout screenshots');
+
+  const old = fixture.initialAgents.find(agent => agent.id === 'session-demo');
+  const next = { ...old, id: 'runtime-next', runtime_session_id: 'runtime-next',
+    active_workspace_session_id: 'next', source_session_id: 'demo' };
+  const thread = { threadId: 'wt-lamp', agentId: 'programming-helper', headSessionId: 'demo',
+    headSessionTitle: old.name, sessionIds: ['demo'], status: 'open', handoffStartedAt: 0 };
+  const publish = (fact, runtimes) => page.evaluate(list => window.fixtureSetAgents(list), [
+    ...fixture.initialAgents.filter(agent => agent !== old).map(agent => agent.id === thread.agentId
+      ? { ...agent, sidebar_threads: [fact] } : agent),
+    ...runtimes,
+  ]);
+  const row = page.locator('.agent-runtime-item[data-thread-id="wt-lamp"]');
+  const lamp = row.locator('.agent-session-pin-slot > span');
+  const lampAppearance = () => lamp.evaluate(el => {
+    const { borderRightColor, animationName } = getComputedStyle(el);
+    return { color: borderRightColor, animation: animationName };
+  });
+  await publish(thread, [old]);
+  await page.evaluate(() => window.__fixtureSetCalling('session-demo', true));
+  const running = await lampAppearance();
+  assert.deepEqual(running, { color: 'rgb(25, 135, 84)', animation: 'call-spin' });
+  const handoff = { ...thread, status: 'rotating', handoffStartedAt: 1 };
+  await publish(handoff, [old]);
+  assert.equal(await row.count(), 1);
+  assert.equal(await lamp.getAttribute('title'), '上下文接续中');
+  for (const [theme, color] of [['dark', 'rgb(255, 163, 71)'], ['light', 'rgb(155, 74, 0)']]) {
+    await page.evaluate(value => { document.body.dataset.theme = value; }, theme);
+    assert.deepEqual(await lampAppearance(), { color, animation: running.animation });
+  }
+  await publish(handoff, [next]); // old runtime is gone and the successor is not yet the head
+  assert.equal(await page.locator('.agent-runtime-item').count(), 1);
+  assert.deepEqual(await lampAppearance(), { color: 'rgb(155, 74, 0)', animation: running.animation });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.deepEqual(await lampAppearance(), { color: 'rgb(155, 74, 0)', animation: 'none' });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await publish({ ...thread, headSessionId: 'next', sessionIds: ['demo', 'next'] }, [next]);
+  await page.evaluate(() => window.__fixtureSetCalling('runtime-next', true));
+  assert.equal(await row.count(), 1);
+  assert.deepEqual(await lampAppearance(), running);
   assert.deepEqual(errors, []);
-  console.log('PASS dark/light/narrow screenshots and no browser exceptions');
+  console.log('PASS sidebar handoff lamp supersedes running, survives the runtime gap, and clears at head commit');
 } finally {
   await browser.close();
   await fixture.close();

@@ -11,7 +11,6 @@
  *
  * 仍为 classic 的依赖（显式 `window.*` 晚绑定，均为运行期调用）：
  *   - `getCurrentAgentRecord`（app-main，编排域收敛时改 import）
- *   - `ensureUnitMode`（app-ui，渲染入口域收敛时改 import）
  *   - `localizeWorkspaceValue`（app-core，i18n/格式化域收敛时改 import）
  *   - `renderProjectDocsetContent`（域 Q 的 ESM 实现 p2-w2-10-workspace-docset.js
  *     经内核桥暴露的同名键）。刻意不做静态 import：本文件是「首屏 chrome 同步」
@@ -38,6 +37,7 @@ import {
   setCurrentProjectRequirementEdit,
 } from './render-entry-state.js';
 import { localizeWorkspaceValue } from './format-utils.js';
+import { ensureUnitMode } from './workspace-surface-mode.js';
 
 // 加载期 DOM 引用（app-core 的 const 引用，元素从不替换）：解构语义与
 // classic 裸读同一个元素对象。
@@ -57,7 +57,7 @@ export function getCurrentProjectDocset(agent = window.getCurrentAgentRecord()) 
 export function updateProjectDocsetChrome(agent = window.getCurrentAgentRecord()) {
   if (!projectDocsetToggle || !projectDocsetOverlay || !projectDocsetSheet) return;
   const docset = getCurrentProjectDocset(agent);
-  const canShowButton = Boolean(docset?.exists) && window.ensureUnitMode(agent) === 'chat';
+  const canShowButton = Boolean(docset?.exists) && ensureUnitMode(agent) === 'chat';
   projectDocsetToggle.classList.toggle('hidden', !canShowButton);
   projectDocsetToggle.classList.toggle('active', canShowButton && currentProjectDocsetOpen);
   projectDocsetToggle.textContent = getCurrentLanguage() === 'zh' ? '项目文档' : 'Project Docs';

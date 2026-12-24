@@ -33,10 +33,10 @@ import {
 import { sanitizeSessionFragment } from '../shared/string-helpers.js';
 import { USER_DATA_ROOT } from '../shared/constants.js';
 import { getContextHandoffsRoot } from '../context-continuity/handoff-package.js';
+import { normalizeHandoffPackage } from '../shared/handoff-payload.js';
 import { getManagedRuntimeKey } from '../shared/agent-access.js';
 import { releaseRuntimeState } from '../runtime-call-envelope.js';
 import { removeOpenSession } from '../shared/open-sessions-tracker.js';
-import { invalidateSearchIndex } from '../routes/session-search-index.js';
 
 function cleanText(value) {
   return String(value || '').trim();
@@ -52,14 +52,12 @@ function uniqueIds(sessionIds) {
  * @param {Function} [deps.sessionFileResolver] - (agentId, sessionId) => 会话文件路径
  * @param {Function} [deps.sessionIndexUpdate] - (agentId, mutFn) => Promise，session index 事务
  * @param {Function} [deps.removeOpenSessionImpl] - (agentId, sessionId) => Promise
- * @param {Function} [deps.invalidateSearchIndexImpl] - (agentId) => void
  */
 export function createThreadDeleteResources({
   userDataRoot = null,
   sessionFileResolver = getPrebuiltSessionFilePath,
   sessionIndexUpdate = updateSessionIndex,
   removeOpenSessionImpl = removeOpenSession,
-  invalidateSearchIndexImpl = invalidateSearchIndex,
 } = {}) {
   const handoffsRoot = (userDataRoot || USER_DATA_ROOT).trim();
 
@@ -93,12 +91,10 @@ export function createThreadDeleteResources({
       removed.push({ kind: 'session-file', sessionId });
     }
 
-    // 运行恢复跟踪与 search index 是瞬态加速层：best-effort，失败不产生
-    // 线程数据残留（恢复卡片下次校验时自行丢弃已删会话）。
+    // 恢复卡片下次校验时自行丢弃已删会话；搜索同步以会话索引为准。
     for (const sessionId of ids) {
       await removeOpenSessionImpl(normalizedAgentId, sessionId).catch(() => {});
     }
-    invalidateSearchIndexImpl(normalizedAgentId);
 
     return { removed, indexRevision: Number(updated?.revision) || null };
   }
@@ -118,14 +114,14 @@ export function createThreadDeleteResources({
       const filePath = path.join(dirPath, entry.name);
       let handoff;
       try {
-        handoff = JSON.parse(await fsp.readFile(filePath, 'utf8'));
+        handoff = normalizeHandoffPackage(JSON.parse(await fsp.readFile(filePath, 'utf8')));
       } catch {
-        continue; // 不可解析的文件不属于可识别的 handoff 范围，不动
+        continue; // 不可解析 / 不符合接续包 schema 的文件不属于可识别的 handoff 范围，不动
       }
-      const sourceSession = cleanText(handoff?.sourceSessionId);
+      const sourceSession = cleanText(handoff?.identity?.sourceSessionId);
       if (sourceSession && memberSet.has(sourceSession)) {
         await fsp.rm(filePath, { force: true });
-        removed.push({ handoffId: cleanText(handoff?.handoffId) || entry.name });
+        removed.push({ handoffId: cleanText(handoff?.identity?.packageId) || entry.name });
       }
     }
     return { removed };

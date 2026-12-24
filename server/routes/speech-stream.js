@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 
 import { createClawLogger } from '../shared/claw-logger.js';
+import { authenticateInternalToken, isAuthEnabled, requestHasSameOrigin, resolveRequestAuth } from '../auth.js';
 import { readSpeechModelConfig } from './model-config.js';
 
 /**
@@ -48,8 +49,61 @@ function resolveUpstreamUrl(baseUrl) {
   return baseUrl.replace(/^http/, 'ws').replace(/\/+$/, '') + '/audio/stream';
 }
 
+function rejectUpgrade(socket, status, message) {
+  try {
+    socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  } catch {
+    // socket already gone
+  }
+  socket.destroy();
+}
+
+/**
+ * upgrade 不经过 Express 中间件，鉴权与同源校验要在这里补。
+ *
+ * 适用范围：
+ * - 直连内置 HTTPS 入口（TLS 终止在本进程）——本功能新增的入口，始终受保护。
+ * - 同端口模式下的明文入口——同一个 TCP 端口对远端同时开放明文与加密，不能靠
+ *   「防火墙按协议分离」。开启访问保护时，明文升级与 TLS 升级享有同一层保护。
+ * - 未开启同端口 HTTPS 时，明文入口保持历史行为（升级不做鉴权，鉴权由反向代理 /
+ *   本机可达性承担），不改变既有反代与本机录音。
+ *
+ * 开启访问保护时的判定：
+ * - 带 Origin 的浏览器请求：必须有有效身份（会话 Cookie 或 internal bearer），
+ *   且通过同源校验。跨站页面因此拿不到转写通道。
+ * - 无 Origin 的调用方（CLI / 机器）：只认既有的 internal bearer token，**不接受**
+ *   普通浏览器会话顶替——浏览器会话本来就该带 Origin，用它会掩盖请求来源。
+ */
+function authorizeUpgrade(req, { sharedPort }) {
+  const directTls = req.socket?.encrypted === true;
+  if (!directTls && !sharedPort) return { ok: true };
+
+  const hasOrigin = Boolean(req.headers.origin);
+  const authEnabled = isAuthEnabled();
+
+  if (authEnabled) {
+    if (!hasOrigin) {
+      if (!authenticateInternalToken(req)) return { ok: false, status: 401, message: 'Unauthorized' };
+      return { ok: true };
+    }
+    if (!resolveRequestAuth(req)) return { ok: false, status: 401, message: 'Unauthorized' };
+    if (!requestHasSameOrigin(req)) return { ok: false, status: 403, message: 'Forbidden' };
+    return { ok: true };
+  }
+
+  // 访问保护未开启：同端口明文与直连 TLS 入口仍对浏览器校验同源（CLI/机器无
+  // Origin 不受影响），避免跨站页面借共享端口拿到麦克风转写通道。
+  if (hasOrigin && !requestHasSameOrigin(req)) {
+    return { ok: false, status: 403, message: 'Forbidden' };
+  }
+  return { ok: true };
+}
+
 export function setupSpeechStreamProxy(httpServer, options = {}) {
   const readConfig = options.readSpeechConfig || readSpeechModelConfig;
+  // 同端口模式下，明文入口与 TLS 入口在同一个 TCP 端口上，对远端同时可达；
+  // 访问保护开启时两者都要鉴权（见 authorizeUpgrade）。
+  const sharedPort = options.sharedPort === true;
   const wss = new WebSocketServer({ noServer: true });
 
   // 当前进程内唯一的 upgrade 处理者：本路径接管，其余路径无处理者，直接
@@ -64,6 +118,12 @@ export function setupSpeechStreamProxy(httpServer, options = {}) {
     }
     if (pathname !== SPEECH_STREAM_PATH) {
       socket.destroy();
+      return;
+    }
+    const authorized = authorizeUpgrade(req, { sharedPort });
+    if (!authorized.ok) {
+      log.warn(`rejected speech stream upgrade: ${authorized.status}`);
+      rejectUpgrade(socket, authorized.status, authorized.message);
       return;
     }
     wss.handleUpgrade(req, socket, head, (clientWs) => {

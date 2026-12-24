@@ -231,8 +231,6 @@ export function getRuntimeContextKey(runtimeId = window.currentRuntimeAgentId, a
 //   getRuntimeWorkspaceSessionId  ← 裸 app-main（顶栏标题的会话解析，带 typeof 守卫）
 //   getRuntimeContextKey          ← 裸 app-main；window. app-core（打断目标缓存 /
 //                                    collapse 上下文 / runtime view cache）、app-ui、input-render
-//   setViewerSessionBinding       ← 裸 app-main（宿主面 bindSession）
-//   _deriveRuntimeSessionIdFromAgents ← 裸 app-main（宿主面 deriveSession）
 // 注销条件：classic 两件（app-main / desktop-notify）改具名 import，**且**已迁却仍读
 // window 面的四件（sidebar-render / runtime-status / app-ui / input-render，本轮禁区）
 // 收敛为具名 import 后，逐键删除 defineKey 与 `delete window.<key>`。
@@ -247,8 +245,6 @@ const bridgeState = {
   getAgentRuntimeId,
   getRuntimeWorkspaceSessionId,
   getRuntimeContextKey,
-  setViewerSessionBinding,
-  _deriveRuntimeSessionIdFromAgents,
 };
 // 逐键注册（不用循环压成一个调用点：桥债口径按调用点数静态统计，循环会让
 // 键数增长在台账里不可见）。
@@ -260,8 +256,6 @@ window.KernelState.defineKey('identity', 'getActiveSessionId', bridgeState.getAc
 window.KernelState.defineKey('identity', 'getAgentRuntimeId', bridgeState.getAgentRuntimeId);
 window.KernelState.defineKey('identity', 'getRuntimeWorkspaceSessionId', bridgeState.getRuntimeWorkspaceSessionId);
 window.KernelState.defineKey('identity', 'getRuntimeContextKey', bridgeState.getRuntimeContextKey);
-window.KernelState.defineKey('identity', 'setViewerSessionBinding', bridgeState.setViewerSessionBinding);
-window.KernelState.defineKey('identity', '_deriveRuntimeSessionIdFromAgents', bridgeState._deriveRuntimeSessionIdFromAgents);
 window.KernelState.claim('identity', {
   get: (key) => bridgeState[key],
   set: (key, value) => { bridgeState[key] = value; },

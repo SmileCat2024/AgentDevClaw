@@ -54,12 +54,7 @@ const {
 const { selectFallbackSession } = await import('../server/routes/session-helpers.js');
 const { deriveDirectoryPhProjectsFromSessions } = await import('../server/routes/workspace-projects.js');
 const { ProgrammingHelperProjectAdapter } = await import('../server/routes/dispatch.js');
-const {
-  ensureSearchIndex,
-  searchSessionsContent,
-  invalidateSearchIndex,
-  getSearchIndexPath,
-} = await import('../server/routes/session-search-index.js');
+const { searchSessionsContent } = await import('../server/routes/session-search-index.js');
 const { getPrebuiltAgentSessionDir, getPrebuiltSessionFilePath, writeSessionIndex, readSessionIndex, closeAllSessionDbs } = await import('../server/shared/session-access.js');
 const { managedAgents } = await import('../server/shared/agent-access.js');
 const { getSessionProjectId } = await import('../server/shared/session-project.js');
@@ -350,7 +345,6 @@ describe('044 内容搜索归属', () => {
   }
 
   before(async () => {
-    invalidateSearchIndex(AGENT);
     const records = [
       dirSession('d1'),
       projectSession('a1', projectA.id),
@@ -375,48 +369,18 @@ describe('044 内容搜索归属', () => {
     assert.equal(all.results.length, 3); // 全局搜索可见三类（审计语义）
   });
 
-  test('旧 v2 持久缓存（无 projectId）经索引元数据补身份，不重读正文', async () => {
-    // 构造旧缓存：条目无 projectId、msgs 完整、fileMtimeMs 与索引一致
-    const records = [
-      dirSession('d1'),
-      projectSession('a1', projectA.id),
-      projectSession('b1', projectB.id),
-    ];
-    const oldEntries = {};
-    for (const record of records) {
-      oldEntries[record.id] = {
-        sessionId: record.id,
-        title: record.title,
-        openDirectory: record.openDirectory,
-        // 无 projectId —— 044 之前的 v2 形状
-        sessionType: 'main',
-        archived: false,
-        todo: false,
-        updatedAt: record.updatedAt,
-        createdAt: record.createdAt,
-        messageCount: 1,
-        fileMtimeMs: record.fileMtimeMs,
-        msgs: [{ i: 0, r: 'user', t: 'legacy cached needle' }],
-      };
-    }
-    writeFileSync(getSearchIndexPath(AGENT),
-      JSON.stringify({ version: 2, entries: oldEntries }), 'utf8');
-    invalidateSearchIndex(AGENT); // 清内存缓存，强制走持久层
-
-    // 删掉正文文件：命中缓存的条目不会重读正文；若实现错误重扫，条目会消失
+  test('归属变更立即影响搜索，不用重新读取未变的正文', async () => {
+    const before = await searchSessionsContent(AGENT, 'needle', '', { projectId: projectA.id });
+    assert.deepEqual(before.results.map(r => r.sessionId), ['a1']);
+    const index = await readSessionIndex(AGENT);
+    index.sessions.find(record => record.id === 'a1').projectId = projectB.id;
+    await writeSessionIndex(AGENT, index);
     rmSync(getPrebuiltSessionFilePath(AGENT, 'a1'), { force: true });
 
-    const entries = await ensureSearchIndex(AGENT);
-    assert.equal(entries.get('a1').projectId, projectA.id, 'identity patched from session index');
-    assert.equal(entries.get('a1').msgs.length, 1, 'msgs preserved from cache');
-    assert.match(entries.get('a1').msgs[0].t, /legacy cached needle/);
-    assert.equal(entries.get('d1').projectId, '');
-
-    // 补身份后的搜索按归属隔离：目录过滤命中 d1（同为 legacy 文案的目录会话）
-    const aResults = await searchSessionsContent(AGENT, 'legacy', '', { projectId: projectA.id });
-    assert.deepEqual(aResults.results.map((r) => r.sessionId), ['a1']);
-    const dirResults = await searchSessionsContent(AGENT, 'legacy', dirD, {});
-    assert.deepEqual(dirResults.results.map((r) => r.sessionId), ['d1']);
+    assert.equal((await searchSessionsContent(AGENT, 'needle', '', { projectId: projectA.id })).total, 0);
+    const moved = await searchSessionsContent(AGENT, 'needle', '', { projectId: projectB.id });
+    assert.deepEqual(moved.results.map(r => r.sessionId).sort(), ['a1', 'b1']);
+    assert.equal(moved.results.find(r => r.sessionId === 'a1').matches[0].snippet, 'needle in project a');
   });
 });
 

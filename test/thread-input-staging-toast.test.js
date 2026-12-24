@@ -160,21 +160,20 @@ async function submitQueuedInputWith(deliveryAttempt, { holdReceipt = false, cal
         fetch: async () => { throw new Error('unexpected fetch'); },
       },
       classic: (sandbox) => {
+        // 内核桥基础设施先就位；桥键由 app-core 自己注册（桥键唯一注册制）——
+        // 输入面链静态依赖 app-core，手工 defineKey 会撞车。
         sandbox.loadSource('public/src/modules/kernel-state.js');
-        // 桥接期真初值（生产由 app-core 在 classic 相注册，ESM owner 认领时吸收）
-        sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
-        sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', 'runtime-1');
-        sandbox.KernelState.defineKey('orchestration', '_switchEpoch', 0);
       },
     }, async (c) => {
-      // 焦点 runtime / 会话视图快照：生产由切换链与轮询写入各自 owner
+      // 焦点 runtime / 会话视图快照：生产由切换链与轮询写入各自 owner。
+      // 必须在整图装载之后写：app-core 求值时的 defineKey 会对已认领域写入注册
+      // 初值，提前播种会被覆盖（生产时序同样是注册 → 认领 → 运行期写值）。
       const orchestration = await c.load('public/src/modules/orchestration-state.js');
-      orchestration.setCurrentRuntimeAgentId('runtime-1');
       const storage = await c.load('public/src/modules/session-view-storage.js');
+      const persistent = await c.load('public/src/modules/persistent-input.js');
+      orchestration.setCurrentRuntimeAgentId('runtime-1');
       storage.setCurrentMessages([]);
       storage.setCurrentInputRequests([]);
-      // 输入面实现（P4 输入面批次起是 ESM）
-      const persistent = await c.load('public/src/modules/persistent-input.js');
       // toast-notify 在模块求值期把自己挂上 window.ClawToast（夹具桩会被覆盖）：
       // 本用例只断言提示内容，按记录器落位。
       c.window.ClawToast = { show: (value) => toasts.push(value), update() {} };

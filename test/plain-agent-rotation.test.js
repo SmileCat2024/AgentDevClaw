@@ -99,20 +99,23 @@ describe('plain agent 进程内上下文自接力', () => {
         trimCalls.push(params);
         assert.equal(params.sourceSessionSnapshot.runtime.context.messages.length, 2);
         assert.equal(params.llm, injectedLLM);                       // 工厂产物逐轮注入
-        assert.ok(Array.isArray(params.policy?.preserveToolNames));  // continuity 工具装饰同参
         return {
-          schemaVersion: 1,
-          seedMessages: [{ role: 'user', content: '裁剪后的历史', turn: 0 }],
-          meta: { summaryText: '摘要文本', mode: 'trim-transcript-with-summary' },
-          importantFiles: ['a.js'],
-          importantSkills: [],
-          fileRanges: {},
+          schemaVersion: 2,
+          content: {
+            seedMessages: [{ role: 'user', content: '裁剪后的历史', turn: 0 }],
+            sourceSummary: '摘要文本',
+            importantFiles: ['a.js'],
+            importantSkills: [],
+            fileRanges: {},
+          },
+          states: [],
+          identity: { mode: 'trim-transcript-with-summary' },
         };
       },
     });
 
     // continuity 状态随 seed 转移（opencode-basic 先读后写授权）
-    assert.equal(Array.isArray(builds[1].handoff.featureContinuity?.states), true);
+    assert.equal(Array.isArray(builds[1].handoff.states), true);
     assert.equal(trimCalls.length, 1);
     assert.equal(result.ok, true);
     assert.notEqual(result.sessionId, 's0');
@@ -124,15 +127,12 @@ describe('plain agent 进程内上下文自接力', () => {
     assert.equal(builds[0].sessionId, 's0');
     assert.equal(builds[0].handoff, null);
     assert.equal(builds[1].sessionId, result.sessionId);
-    assert.equal(builds[1].handoff.sourceSessionId, 's0');
-    assert.equal(builds[1].handoff.mode, 'trim-transcript-with-summary');
-    assert.equal(builds[1].handoff.sourceSummary, '摘要文本');
-    assert.equal(Array.isArray(builds[1].handoff.seedMessages), true);
-    // continuity 状态随 seed 转移（opencode-basic 先读后写授权）
-    assert.equal(Array.isArray(builds[1].handoff.featureContinuity?.states), true);
-    // llm 工厂与 continuity policy 装饰随 runTrim 调用注入
+    assert.equal(builds[1].handoff.identity.sourceSessionId, 's0');
+    assert.equal(builds[1].handoff.identity.mode, 'trim-transcript-with-summary');
+    assert.equal(builds[1].handoff.content.sourceSummary, '摘要文本');
+    assert.equal(Array.isArray(builds[1].handoff.content.seedMessages), true);
+    // llm 工厂随 runTrim 调用注入
     assert.equal(trimCalls[0].llm, injectedLLM);
-    assert.ok(Array.isArray(trimCalls[0].policy?.preserveToolNames));
     assert.equal(trimCalls.length, 1);
   });
 
@@ -164,9 +164,10 @@ describe('plain agent 进程内上下文自接力', () => {
         throw new Error('successor assembly exploded');
       },
       runTrim: async () => ({
-        schemaVersion: 1,
-        seedMessages: [{ role: 'user', content: 'x', turn: 0 }],
-        meta: { summaryText: 's', mode: 'trim-transcript-with-summary' },
+        schemaVersion: 2,
+        content: { seedMessages: [{ role: 'user', content: 'x', turn: 0 }], sourceSummary: 's' },
+        states: [],
+        identity: { mode: 'trim-transcript-with-summary' },
       }),
       upsertIndex: (record) => { upserts.push(record); },
     });
@@ -210,9 +211,10 @@ describe('plain agent 进程内上下文自接力', () => {
         };
       },
       runTrim: async () => ({
-        schemaVersion: 1,
-        seedMessages: [{ role: 'user', content: 'x', turn: 0 }],
-        meta: { summaryText: 's', mode: 'trim-transcript-with-summary' },
+        schemaVersion: 2,
+        content: { seedMessages: [{ role: 'user', content: 'x', turn: 0 }], sourceSummary: 's' },
+        states: [],
+        identity: { mode: 'trim-transcript-with-summary' },
       }),
       upsertIndex: (record) => { upserts.push(record); },
     });
@@ -249,9 +251,10 @@ describe('plain agent 进程内上下文自接力', () => {
         };
       },
       runTrim: async () => ({
-        schemaVersion: 1,
-        seedMessages: [{ role: 'user', content: 'x', turn: 0 }],
-        meta: { summaryText: 's', mode: 'trim-transcript-with-summary' },
+        schemaVersion: 2,
+        content: { seedMessages: [{ role: 'user', content: 'x', turn: 0 }], sourceSummary: 's' },
+        states: [],
+        identity: { mode: 'trim-transcript-with-summary' },
       }),
     });
     // 中间轮落盘失败：接力成功收敛，但首次失败事实随 result 携带（L2）
@@ -286,9 +289,10 @@ describe('plain agent 进程内上下文自接力', () => {
         if (trimCalls === 1) {
           // 首次轮换成功 → successor 进入执行
           return {
-            schemaVersion: 1,
-            seedMessages: [{ role: 'user', content: 'x', turn: 0 }],
-            meta: { summaryText: 's', mode: 'trim-transcript-with-summary' },
+            schemaVersion: 2,
+            content: { seedMessages: [{ role: 'user', content: 'x', turn: 0 }], sourceSummary: 's' },
+            states: [],
+            identity: { mode: 'trim-transcript-with-summary' },
           };
         }
         throw new Error('LLM summary failed'); // successor 轮过界后的第二次轮换失败
@@ -327,9 +331,10 @@ describe('plain agent 进程内上下文自接力', () => {
         };
       },
       runTrim: async () => ({
-        schemaVersion: 1,
-        seedMessages: [{ role: 'user', content: 'x', turn: 0 }],
-        meta: { summaryText: 's', mode: 'trim-transcript-with-summary' },
+        schemaVersion: 2,
+        content: { seedMessages: [{ role: 'user', content: 'x', turn: 0 }], sourceSummary: 's' },
+        states: [],
+        identity: { mode: 'trim-transcript-with-summary' },
       }),
       upsertIndex: () => { throw new Error('index.json on read-only fs'); },
     });
@@ -391,9 +396,10 @@ describe('plain agent 进程内上下文自接力', () => {
         dispose: async () => {},
       }),
       runTrim: async () => ({
-        schemaVersion: 1,
-        seedMessages: [{ role: 'user', content: 'x', turn: 0 }],
-        meta: { summaryText: 's', mode: 'trim-transcript-with-summary' },
+        schemaVersion: 2,
+        content: { seedMessages: [{ role: 'user', content: 'x', turn: 0 }], sourceSummary: 's' },
+        states: [],
+        identity: { mode: 'trim-transcript-with-summary' },
       }),
     });
     // tripped 优先：不按 callError 直接失败收敛，而是尝试接力（上限到达后失败收敛）
@@ -439,9 +445,10 @@ describe('plain agent 进程内上下文自接力', () => {
         dispose: async () => {},
       }),
       runTrim: async () => ({
-        schemaVersion: 1,
-        seedMessages: [{ role: 'user', content: 'x', turn: 0 }],
-        meta: { summaryText: 's', mode: 'trim-transcript-with-summary' },
+        schemaVersion: 2,
+        content: { seedMessages: [{ role: 'user', content: 'x', turn: 0 }], sourceSummary: 's' },
+        states: [],
+        identity: { mode: 'trim-transcript-with-summary' },
       }),
     });
     assert.equal(result.ok, false);

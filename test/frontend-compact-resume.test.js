@@ -54,3 +54,48 @@ for (const failure of ['network', 'http', 'json']) {
     assert.equal(f.events.some(e => e[0] === 'threads'), false);
   });
 }
+
+function feedbackFixture(overrides = {}) {
+  const calls = [];
+  const f = fixture({
+    feedback: (operationId, kind) => {
+      calls.push(['create', operationId, kind]);
+      return {
+        begin: () => calls.push(['begin']),
+        settle: result => calls.push(['settle', result]),
+        fail: error => calls.push(['fail', error?.message]),
+      };
+    },
+    ...overrides,
+  });
+  return { ...f, calls };
+}
+
+test('manual succession drives one feedback handle: begin → settle with the request kind', async () => {
+  const f = feedbackFixture();
+  const result = await f.createCompactedResumeSession('host', 'source', 'trim', null, null, null, { reason: 'trim' });
+  assert.deepEqual(f.calls, [['create', 'op-trim', 'trim'], ['begin'], ['settle', result]]);
+
+  const summary = feedbackFixture();
+  await summary.createCompactedResumeSession('host', 'source');
+  assert.deepEqual(summary.calls.map(c => c[0]), ['create', 'begin', 'settle']);
+  assert.deepEqual(summary.calls[0], ['create', 'op-summary', 'summary']);
+});
+
+test('ledger handoff failures reach the same feedback handle; feedback:false opts out', async () => {
+  const error = Object.assign(new Error('summary timed out'), { code: 'compact_failed' });
+  const failed = feedbackFixture({ submitThreadHandoff: async () => { throw error; } });
+  await assert.rejects(failed.createCompactedResumeSession('host', 'source'), /summary timed out/);
+  assert.deepEqual(failed.calls.map(c => c[0]), ['create', 'begin', 'fail']);
+  assert.deepEqual(failed.calls[2], ['fail', 'summary timed out']);
+  assert.deepEqual(failed.events.at(-1), ['stop']);
+
+  const committed = feedbackFixture({ submitThreadHandoff: async () => ({ sessionId: 'successor' }) });
+  const result = await committed.createCompactedResumeSession('host', 'source', 'trim', null, null, null, { reason: 'trim' });
+  assert.deepEqual(result, { sessionId: 'successor' });
+  assert.deepEqual(committed.calls.map(c => c[0]), ['create', 'begin', 'settle']);
+
+  const silent = feedbackFixture();
+  await silent.createCompactedResumeSession('host', 'source', 'summarized-nine-section', null, null, null, { feedback: false });
+  assert.deepEqual(silent.calls, [], 'legacy callers keep their own toast');
+});

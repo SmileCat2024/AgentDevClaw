@@ -2,7 +2,7 @@
 // 面板契约（ADR-0032 决策 3 用户语言模型）：按时间倒序呈现「精简 / 摘要
 // 发生前的完整记录」存档卡（时间锚 + 触发方式 + 规模），head 不在存档
 // 列表；查看原文走 view_session_record；从这段继续 = 整代保留的分支
-// （cutMsgIndexEnd 到最后一条消息），成功后经 open_session 打开新对话。
+// （cutMsgIndexEnd 到最后一条消息），由分支流程接管导航，不再二次激活。
 //
 // 装载路线（P2 测试改造）：ph-thread-history 已迁 ESM，经 withP2EsmCase
 // 真实 import（每 case 整图隔离）；classic 侧先载 action-dispatcher（模块
@@ -143,19 +143,19 @@ test('整代保留：从这段继续 → 分支 cut 到最后一条消息，成�
     await mod.openThreadHistory('programming-helper', 'wt-1');
     assert.ok(findOverlay(created), '前置：面板已打开');
     // 程序化公开入口（window.PhThreadHistory 是既有 API，面板动作经它转调）
+    c.window.ClawFW.actions.register('sessionDialogs.branchFromArchive', async options => {
+      branchCalls.push(options);
+      return { newSessionId: 'sess-new' };
+    });
     await c.window.PhThreadHistory.continueFrom('sess-arch');
     return { created, toasts, actions };
   });
   assert.equal(branchCalls.length, 1, '一次分支请求');
-  assert.deepEqual(branchCalls[0], {
-    agentId: 'programming-helper',
-    sourceSessionId: 'sess-arch',
-    cutMsgIndexEnd: 2, // 3 条消息 → 保留到索引 2（整代）
-  });
+  assert.equal(branchCalls[0].agentId, 'programming-helper');
+  assert.equal(branchCalls[0].sessionId, 'sess-arch');
+  assert.equal(branchCalls[0].cutMsgIndexEnd, 2);
   assert.ok(toasts.some((t) => String(t.title).includes('新对话')), '成功提示');
-  assert.equal(actions.length, 1, '面板关闭后打开新对话');
-  assert.equal(JSON.parse(actions[0]).type, 'open_session');
-  assert.equal(JSON.parse(actions[0]).sessionId, 'sess-new');
+  assert.equal(actions.length, 0, '分支负责导航，不再发送 activate');
   assert.equal(findOverlay(created).parentNode, null, '成功后面板已从宿主摘除');
 });
 

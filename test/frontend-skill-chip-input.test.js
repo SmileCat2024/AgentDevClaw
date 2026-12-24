@@ -161,19 +161,22 @@ async function submitWith(options) {
         fetch: async () => ({ ok: true, status: 200, json: async () => ({ success: true, delivery: 'input' }) }),
       },
       classic: (sandbox) => {
+        // 内核桥基础设施必须最先就位；桥键本身由 app-core 在自己求值时注册
+        // （桥键唯一注册制）——本用例的输入面链静态依赖 app-core，故不再手工
+        // defineKey，初值改由用例体经 owner setter 写入。
         sandbox.loadSource('public/src/modules/kernel-state.js');
-        sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
-        sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', 'runtime-1');
-        sandbox.KernelState.defineKey('orchestration', '_switchEpoch', 0);
       },
     }, async (c) => {
+      // 先装完整图再播种状态：输入面链静态依赖 app-core，app-core 求值时的
+      // defineKey 会对已认领域写入注册初值（null）——提前播种会被这一步覆盖。
+      // 生产时序也是「注册 → 认领 → 运行期写值」。
       const orchestration = await c.load('public/src/modules/orchestration-state.js');
+      const storage = await c.load('public/src/modules/session-view-storage.js');
+      const persistent = await c.load('public/src/modules/persistent-input.js');
       orchestration.setCurrentRuntimeAgentId('runtime-1');
       orchestration.setSwitchEpoch(0);
-      const storage = await c.load('public/src/modules/session-view-storage.js');
       storage.setCurrentMessages([]);
       storage.setCurrentInputRequests([]);
-      const persistent = await c.load('public/src/modules/persistent-input.js');
       c.window.ClawToast = { show() {}, update() {} };
       await persistent.submitQueuedInput();
     });

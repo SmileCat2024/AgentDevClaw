@@ -153,12 +153,23 @@ describe('T007 S16: server 重启后线程现场完整恢复（跨 control 实�
       assert.equal(record.pendingSuccession?.fromSessionId, 's1', '挡板跨重启保留');
 
       // 恢复服务按落盘状态收敛（确定性：状态驱动，非 TTL）
-      const recovery = createThreadRecoveryService({ threadControl: b.control });
+      const frames = [];
+      const recovery = createThreadRecoveryService({
+        threadControl: b.control,
+        publishThreadEvent: (threadId, payload) => frames.push({ threadId, payload }),
+      });
       const report = await recovery.convergeInterruptedSuccessions();
       assert.equal(report.converged.length, 1);
       const after = await b.core.getThread(thread.threadId);
       assert.equal(after.pendingSuccession, null, '收敛后不留挡板');
       assert.equal(after.status, 'rotation_failed', '明确失败态');
+      // 失败事实帧（ADR-0078）：清扫落失败同样通知前端即时对账
+      assert.equal(frames.length, 1);
+      assert.equal(frames[0].threadId, thread.threadId);
+      assert.equal(frames[0].payload.kind, 'thread.handoff-failed');
+      assert.equal(frames[0].payload.threadId, thread.threadId);
+      assert.equal(frames[0].payload.reason, report.converged[0].reason);
+      assert.equal(frames[0].payload.stage, report.converged[0].stage);
     } finally {
       if (b) b.cleanup();
       a.cleanup();

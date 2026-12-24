@@ -67,7 +67,6 @@ export function createSessionDataLoaderHost() {
     },
     loadTemplates: () => loadFeatureTemplateMap(),
     refreshBadges: () => {
-      if (window.GenUIPanel) window.GenUIPanel.forceRefresh();
       if (window.BgPanel) window.BgPanel.refreshBadge();
     },
     // 桥接期：定义于 runtime-status（运行时状态域收敛时移除）

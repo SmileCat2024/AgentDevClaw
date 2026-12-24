@@ -82,7 +82,6 @@ function makeDeleteEnvironment({ failRemoveSessions = false, failRemoveSessionsM
       return { revision: sessionsCalls };
     },
     removeOpenSessionImpl: async () => {},
-    invalidateSearchIndexImpl: () => {},
   });
   const deleteService = createThreadDeleteService({
     control,

@@ -2,8 +2,9 @@
  * annotations.css — 会话标注（对话流内高亮 + 浮动弹窗 + rail 面板列表）
  *
  * 视觉规则（design-system.md）：
- * - 标注视觉 = 琥珀虚线下划线 + 下半部荧光带反馈（评审迭代定稿），颜色引用
- *   --warning-color 语义 token，双主题自动跟随（浅色主题向文字色压暗补偿）；
+ * - 标注视觉 = 琥珀虚线下划线 + 下半部荧光带反馈（评审迭代定稿）：下划线
+ *   颜色走 --annotation-underline-color（默认 #ffd761，可在通用设置自定义），
+ *   hover 荧光带仍取 --warning-color；
  * - 选中工具条 = 有容器、无形按钮：容器是轻玻璃浮条（--glass-bg 三件套
  *   + 轻影），按钮为纯文字动作项，hover 才给极轻底，全部按钮同款同色；
  * - 控件圆角胶囊、字号 12 整档、间距 8 的倍数；
@@ -17,7 +18,7 @@
 mark.anno-highlight {
   background: transparent;
   color: inherit;
-  --anno-underline-color: var(--warning-color);
+  --anno-underline-color: var(--annotation-underline-color, #ffd761);
   text-decoration: none;
   /* 用背景绘制连续下划线，避免 text-decoration 的浏览器间距差异。 */
   background-image: linear-gradient(var(--anno-underline-color), var(--anno-underline-color));
@@ -54,11 +55,6 @@ mark.anno-highlight.anno-hover-peer {
   background-size: 100% 100%, 100% 1px;
   background-position: left top, left bottom;
   background-repeat: no-repeat, repeat-x;
-}
-
-/* 浅色主题下 warning 色与白底对比不足，向文字色压暗一档 */
-body[data-theme="light"] mark.anno-highlight {
-  --anno-underline-color: color-mix(in srgb, var(--warning-color) 75%, var(--text-primary));
 }
 
 /* 面板定位命中时的闪烁提示：下半部荧光带脉冲（同 STYLE/02 半遮语言，终态透明） */

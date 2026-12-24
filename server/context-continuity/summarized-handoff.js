@@ -4,14 +4,12 @@ import { promises as fs } from 'fs';
 import {
   getContextHandoffFilePath,
 } from './handoff-package.js';
-import {
-  exportFeatureContinuity,
-} from './feature-continuity.js';
 import { runInProcessSummary } from './inprocess-summary.js';
 import {
-  HANDOFF_SCHEMA_VERSION,
+  CONTINUITY_PACKAGE_SCHEMA_VERSION,
   normalizeSummaryPolicy,
   buildSummarySeedMessage,
+  exportContinuityStates,
 } from '@agentdevjs/core';
 import { SESSION_TRANSFORMATION_TIMEOUT_MS } from '../shared/constants.js';
 
@@ -153,57 +151,71 @@ export async function writeSummarizedHandoffPackage({
   appendixContent = '',
 }) {
   const policy = normalizeSummaryPolicy(rawPolicy);
-  const continuity = featureContinuity && typeof featureContinuity === 'object'
+  const states = Array.isArray(featureContinuity)
     ? featureContinuity
-    : exportFeatureContinuity(sourceSessionSnapshot, { mode: 'summarized-nine-section' });
+    : exportContinuityStates(sourceSessionSnapshot, { mode: 'summarized-nine-section' });
   const createdAt = new Date().toISOString();
   const handoffId = `handoff-${Date.now()}-${randomUUID().slice(0, 8)}`;
   const summaryText = cleanMultilineText(rawSummaryText);
+  const rawSourceCallIndex = sourceSessionSnapshot?.runtime?.callIndex;
+  const sourceCallIndex = typeof rawSourceCallIndex === 'number' && Number.isFinite(rawSourceCallIndex)
+    ? rawSourceCallIndex
+    : undefined;
   if (!summaryText) {
     throw new Error('Summary text is required for summarized handoff');
   }
 
+  const seedMessages = [buildSummarySeedMessage(summaryText)];
   const handoff = {
-    schemaVersion: HANDOFF_SCHEMA_VERSION,
-    handoffId,
-    createdAt,
-    compilerVersion: HANDOFF_COMPILER_VERSION,
-    seedKind: 'summary-message',
-    mode: 'summarized-nine-section',
-    summaryShape: policy.summaryShape,
-    sourceAgentId: sanitizeFragment(agentId),
-    sourceSessionId: sanitizeFragment(sessionId),
-    sourceRecord: buildSourceRecord(sourceRecord),
-    policy,
-    stats: {
-      attemptCount: Number.isFinite(attemptCount) ? Number(attemptCount) : null,
-      rawResponseChars: typeof rawResponse === 'string' ? rawResponse.length : 0,
-      summaryChars: summaryText.length,
-    },
-    sourceSummary: summaryText,
-    summaryArtifact: {
-      shape: policy.summaryShape,
-      rawResponse: typeof rawResponse === 'string' ? rawResponse : '',
-      summaryText,
-    },
-    compactOutput: {
-      sessionTitle: typeof sessionTitle === 'string' ? sessionTitle.trim() : '',
+    schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+    content: {
+      seedMessages,
+      seedBoundary: {
+        seedMessageCount: seedMessages.length,
+        appendedInjection: [{ kind: 'summary', messageIndex: seedMessages.length - 1 }],
+      },
+      sourceSummary: summaryText,
       importantFiles: Array.isArray(importantFiles) ? importantFiles : [],
       importantSkills: Array.isArray(importantSkills) ? importantSkills : [],
       fileRanges: typeof fileRanges === 'object' && fileRanges !== null ? fileRanges : {},
+      ...(cleanMultilineText(appendixContent)
+        ? { appendix: { kind: 'recent-user-input', content: cleanMultilineText(appendixContent) } }
+        : {}),
     },
-    sessionTimestamp: typeof sessionTimestamp === 'string' && sessionTimestamp ? sessionTimestamp : null,
-    gitMeta: gitMeta && typeof gitMeta === 'object' ? {
-      branch: cleanInlineText(gitMeta.branch),
-      commitHash: cleanInlineText(gitMeta.commitHash),
-      commitMessage: cleanInlineText(gitMeta.commitMessage),
-      isDirty: !!gitMeta.isDirty,
-    } : null,
-    featureContinuity: continuity,
-    seedMessages: [buildSummarySeedMessage(summaryText)],
-    ...(cleanMultilineText(appendixContent)
-      ? { appendix: { kind: 'recent-user-input', content: cleanMultilineText(appendixContent) } }
-      : {}),
+    states,
+    identity: {
+      packageId: handoffId,
+      sourceSessionId: sanitizeFragment(sessionId),
+      mode: 'summarized-nine-section',
+      ...(sourceCallIndex !== undefined ? { sourceCallIndex } : {}),
+    },
+    bookkeeping: {
+      createdAt,
+      compilerVersion: HANDOFF_COMPILER_VERSION,
+      seedKind: 'summary-message',
+      summaryShape: policy.summaryShape,
+      sourceAgentId: sanitizeFragment(agentId),
+      sourceRecord: buildSourceRecord(sourceRecord),
+      policy,
+      stats: {
+        attemptCount: Number.isFinite(attemptCount) ? Number(attemptCount) : null,
+        rawResponseChars: typeof rawResponse === 'string' ? rawResponse.length : 0,
+        summaryChars: summaryText.length,
+      },
+      summaryArtifact: {
+        shape: policy.summaryShape,
+        rawResponse: typeof rawResponse === 'string' ? rawResponse : '',
+        summaryText,
+      },
+      sessionTitle: typeof sessionTitle === 'string' ? sessionTitle.trim() : '',
+      sessionTimestamp: typeof sessionTimestamp === 'string' && sessionTimestamp ? sessionTimestamp : null,
+      gitMeta: gitMeta && typeof gitMeta === 'object' ? {
+        branch: cleanInlineText(gitMeta.branch),
+        commitHash: cleanInlineText(gitMeta.commitHash),
+        commitMessage: cleanInlineText(gitMeta.commitMessage),
+        isDirty: !!gitMeta.isDirty,
+      } : null,
+    },
   };
 
   const handoffPath = getContextHandoffFilePath(userDataRoot, agentId, handoffId);

@@ -1,9 +1,10 @@
 import { listenHttp } from '../local-features/http-test-listener.mjs';
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'fs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { once } from 'node:events';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -139,12 +140,14 @@ describe('model-preset-resolver', () => {
       rmSync(tempDir, { recursive: true, force: true });
     });
 
-    it('returns null when metadata.json does not exist', () => {
+    // 本组的 null 以「隔离数据目录内没有 default.json」为前提：Claw 默认模型缺席，
+    // 三级回退全部落空。回退成功的路径见下方 fixture-based success paths。
+    it('returns null when metadata.json does not exist and no Claw default model is configured', () => {
       const result = resolveAgentModelLLM('/nonexistent/path/xyz');
       assert.equal(result, null);
     });
 
-    it('returns null when metadata has no modelPresets', () => {
+    it('returns null when metadata has no modelPresets and no Claw default model is configured', () => {
       const agentDir = join(tempDir, 'no-presets');
       mkdirSync(agentDir, { recursive: true });
       writeFileSync(join(agentDir, 'metadata.json'), JSON.stringify({ name: 'test' }));
@@ -157,7 +160,7 @@ describe('model-preset-resolver', () => {
     // metadata 缺失 / 无 modelPresets / 无可回退 default / 非法 JSON 的
     // 纯逻辑路径；成功路径由下方 fixture-based success paths 用例覆盖。
 
-    it('returns null when neither role nor default has a preset', () => {
+    it('returns null when neither role nor default has a preset and no Claw default model is configured', () => {
       const agentDir = join(tempDir, 'no-default');
       mkdirSync(agentDir, { recursive: true });
       writeFileSync(join(agentDir, 'metadata.json'), JSON.stringify({
@@ -512,6 +515,60 @@ describe('model-preset-resolver', () => {
         assert.ok(result);
         assert.equal(result.modelName, 'fixture-model-a');
       });
+
+      // ── 第三级回退：工作空间没给角色配预设时取 Claw 默认模型（default.json）──
+      // 与启动链同源：对话模型（default 角色）解析得出，摘要 / 标题用的 system
+      // 角色就不能为空。default.json 没有测试缝，写进隔离数据目录并逐例清理——
+      // 本文件其余「返回 null」的用例仍以它缺席为前提。
+      describe('Claw default model fallback', () => {
+        const clawDefaultPath = join(DATA_DIR, 'default.json');
+        const inlineClawDefault = {
+          provider: 'anthropic',
+          model: 'fixture-default-model',
+          baseUrl: 'https://fixture-default.example/api',
+          apiKey: 'fixture-default-key',
+        };
+        const writeClawDefault = (defaultModel) => writeFileSync(
+          clawDefaultPath,
+          JSON.stringify({ defaultModel }),
+        );
+        const fieldsOf = (model) => model && [model.presetName, model.modelName, model.presetRole];
+
+        afterEach(() => {
+          rmSync(clawDefaultPath, { force: true });
+        });
+
+        it('resolves the Claw default model for a role the workspace never configured', () => {
+          const agentDir = writeAgentMetadata('unconfigured-workspace', {});
+          writeClawDefault(inlineClawDefault);
+          assert.deepEqual(fieldsOf(resolveAgentModelLLM(agentDir, 'system', { configPath })), [
+            GLOBAL_DEFAULT_PRESET_NAME, 'fixture-default-model', 'system',
+          ]);
+        });
+
+        it('keeps the workspace preset ahead of the Claw default model', () => {
+          const agentDir = writeAgentMetadata('configured-workspace', { default: 'fixture-anthropic' });
+          writeClawDefault(inlineClawDefault);
+          // system 角色未单独配置 → 取工作空间 default 预设，而不是 Claw 默认模型
+          assert.deepEqual(fieldsOf(resolveAgentModelLLM(agentDir, 'system', { configPath })), [
+            'fixture-anthropic', 'fixture-model-a', 'system',
+          ]);
+        });
+
+        it('resolves a named Claw default preset through the same presets seam', () => {
+          const agentDir = writeAgentMetadata('unconfigured-named-default', {});
+          writeClawDefault({ model: 'fixture-model-b', presetName: 'fixture-openai-chat' });
+          assert.deepEqual(fieldsOf(resolveAgentModelLLM(agentDir, 'system', { configPath })), [
+            'fixture-openai-chat', 'fixture-model-b', 'system',
+          ]);
+        });
+
+        it('returns null only when the Claw default model is unusable too', () => {
+          const agentDir = writeAgentMetadata('unconfigured-no-default', {});
+          writeClawDefault({});
+          assert.equal(resolveAgentModelLLM(agentDir, 'system', { configPath }), null);
+        });
+      });
     });
 
     describe('resolveGlobalDefaultLLM / modelPresetResolver (__default__ alias)', () => {
@@ -635,6 +692,7 @@ describe('remote Claw preset resolution', () => {
     });
     assert.equal(resolved.config.model, 'GLM-5');
     assert.equal(resolved.config.baseUrl, origin + '/model-api/v1');
+    assert.equal(resolved.config.requestCompression, 'gzip');
     assert.deepEqual(resolved.config.customHeaders.at(-1), { key: 'X-Claw-Model-Id', value: id, valueMode: 'static' });
   });
 
@@ -665,9 +723,12 @@ describe('remote Claw model calls', () => {
   it('sends the catalog id header and the display name on a real request', async () => {
     const received = [];
     const server = createServer((req, res) => {
-      let raw = '';
-      req.on('data', (chunk) => { raw += chunk; });
+      const chunks = [];
+      req.on('data', (chunk) => { chunks.push(chunk); });
       req.on('end', () => {
+        // 远程 Claw 预设默认以 Content-Encoding: gzip 发送请求体（协议文档「调用」一节）
+        const rawBody = Buffer.concat(chunks);
+        const raw = (req.headers['content-encoding'] === 'gzip' ? gunzipSync(rawBody) : rawBody).toString('utf8');
         received.push({ headers: req.headers, body: raw ? JSON.parse(raw) : {} });
         res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'close' });
         res.end('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1,

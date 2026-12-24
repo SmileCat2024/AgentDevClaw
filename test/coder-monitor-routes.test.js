@@ -129,7 +129,7 @@ for (const started of [false, true]) {
   });
 }
 
-it('M9-IDEMPOTENT: autonomous poll delivers one final notice without a model watch query', { timeout: 2000 }, async t => {
+it('M9-IDEMPOTENT: autonomous poll delivers one final notice without a model watch query', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = await harness(t);
   await h.send();

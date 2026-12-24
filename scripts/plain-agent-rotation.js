@@ -8,12 +8,12 @@
  *   1. context-rotation-trigger 过界打断当前轮（onTrip 回调）；
  *   2. saveSession 落盘源会话 → 读取快照；
  *   3. 框架权威组合变换 TrimTranscriptWithSummaryTransformation 产出
- *      SuccessorSeed（Claw 装配层 runTrimTranscriptWithSummary：快照 +
- *      continuity 装饰 + 模型预设注入，与 compact / summary 共享实现）；
- *   4. 组装 HandoffSeedPayload（不落 handoff 包文件——进程内接力没有
- *      跨进程传输需求，seed 直接交给新 agent 实例）；
+ *      接续包 ContinuityPackage（Claw 装配层 runTrimTranscriptWithSummary：
+ *      快照读取 + 模型预设解析 + 重试，与 compact / summary 共享实现）；
+ *   4. 补包身份后把接续包经 HandoffSeedFeature 交给 successor（不落 handoff
+ *      包文件——进程内接力没有跨进程传输需求）；
  *   5. 退役旧 agent，构建 successor（新 LLM 实例 + 底座 + metadata
- *      features + HandoffSeedFeature + importFeatureContinuity），
+ *      features + HandoffSeedFeature + constructContext 状态导入），
  *      以框架 R3 恢复指令语义续跑原目标。
  *
  * 每轮接力 = 全新 agent 实例 + 全新模型实例，context-rotation-trigger 的
@@ -22,9 +22,8 @@
  * 报告 head session。
  */
 
+import { CONTINUITY_PACKAGE_SCHEMA_VERSION } from '@agentdevjs/core';
 import { runTrimTranscriptWithSummary } from '../server/context-continuity/trim-appended-summary.js';
-import { buildTrimWithSummarySeedFields } from '../server/context-continuity/handoff-package.js';
-import { applyContinuityToolPolicy, exportFeatureContinuity } from '../server/context-continuity/feature-continuity.js';
 
 /**
  * 恢复指令。措辞逐字对齐框架 WorkThread 的 R3 官方默认
@@ -174,7 +173,7 @@ export async function executePlainCallWithRotation({
             sessionType: 'plain',
             source: 'cli',
             resumeMode: 'auto-rotation',
-            parentSessionId: handoff?.sourceSessionId || persistedHead,
+            parentSessionId: handoff?.identity?.sourceSessionId || persistedHead,
             rotationRound: successions,
           });
         } catch (err) {
@@ -264,10 +263,10 @@ export async function executePlainCallWithRotation({
         sessionId: persistedHead, // 快照真身：save 失败窗口内与 sessionId 可能不同
         sourceSessionSnapshot: snapshot,
         // 摘要 LLM 由 runner 以工厂注入（每轮新实例，OAuth 凭证不冻结在
-        // 启动时刻）；缺省时 runTrim 落回 agentDir 预设解析。continuity
-        // 工具装饰与工作区 compact 路径同参（runTrim docstring 的调用方契约）。
+        // 启动时刻）；缺省时 runTrim 落回 agentDir 预设解析。trim 策略走
+        // 框架默认值。
         ...(typeof trimSource.llm === 'function' ? { llm: trimSource.llm() } : {}),
-        policy: applyContinuityToolPolicy({}),
+        policy: {},
       });
     } catch (err) {
       return failureResult({
@@ -282,23 +281,25 @@ export async function executePlainCallWithRotation({
     }
 
     const successorId = newPlainSessionId();
-    // SuccessorSeed → HandoffSeedPayload 字段提取与 server 落盘写侧
-    // （writeTrimWithSummaryHandoffPackage）共用同一构建器：框架 payload
-    // 增字段只改一处回退链，不再平行手拼。
-    const seedFields = buildTrimWithSummarySeedFields(seed);
+    // 框架权威组合变换直接产出规范接续包（ContinuityPackage，ADR-0074 D7）：
+    // content / states / identity / bookkeeping 四段同构，plain 进程内接力
+    // 只补包身份（packageId、源会话 id），不再手拼旧 handoff payload。
     handoff = {
-      packageId: `plain-handoff-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      sourceSessionId: sessionId,
-      mode: 'trim-transcript-with-summary',
-      sourceSummary: seedFields.summaryText,
-      seedMessages: seedFields.seedMessages,
-      importantFiles: seedFields.importantFiles,
-      importantSkills: seedFields.importantSkills,
-      fileRanges: seedFields.fileRanges,
-      featureContinuity: exportFeatureContinuity(snapshot, { mode: 'trim-transcript' }),
+      schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+      content: seed?.content && typeof seed.content === 'object'
+        ? seed.content
+        : { seedMessages: [] },
+      states: Array.isArray(seed?.states) ? seed.states : [],
+      identity: {
+        ...(seed?.identity && typeof seed.identity === 'object' ? seed.identity : {}),
+        packageId: `plain-handoff-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        sourceSessionId: sessionId,
+        mode: (seed?.identity?.mode) || 'trim-transcript-with-summary',
+      },
+      ...(seed?.bookkeeping && typeof seed.bookkeeping === 'object' ? { bookkeeping: seed.bookkeeping } : {}),
     };
 
-    log(`[PlainRotation] context tripped — rotating round ${successions + 1}: ${sessionId} -> ${successorId} (seed=${seedFields.seedMessages?.length ?? 0} messages)`);
+    log(`[PlainRotation] context tripped — rotating round ${successions + 1}: ${sessionId} -> ${successorId} (seed=${handoff.content.seedMessages?.length ?? 0} messages)`);
 
     try { await currentAgent.dispose(); } catch { /* 旧实例释放失败不阻断接力 */ }
 

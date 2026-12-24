@@ -25,7 +25,6 @@ if (!tgzPath || !existsSync(tgzPath)) {
 // 数据根隔离必须在 import server 模块前设置（constants.js import 时解析）
 const dataDir = mkdtempSync(join(tmpdir(), 'plugin-smoke-'));
 process.env.AGENTDEV_DATA_DIR = dataDir;
-process.env.npm_config_registry = process.env.npm_config_registry || 'https://registry.npmmirror.com';
 
 const express = (await import('express')).default;
 const { setupFeatureRepositoryRoutes } = await import('../server/routes/feature-repository.js');

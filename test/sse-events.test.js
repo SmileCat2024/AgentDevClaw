@@ -26,7 +26,11 @@ import { tmpdir } from 'node:os';
 import express from 'express';
 import compression from 'compression';
 
-import { createSseEventsModule, createSseCompressionFilter } from '../server/routes/sse-events.js';
+import {
+  createSseEventsModule,
+  createSseCompressionFilter,
+  publishQueuedInputsChanged,
+} from '../server/routes/sse-events.js';
 
 // ── Test helpers ──────────────────────────────────────────────────
 
@@ -290,6 +294,24 @@ describe('sse-events: event publishing', () => {
     assert.ok(await s.readUntil((tx) => (tx.match(/: hb/g) || []).length >= 2));
     assert.ok(!s.state.text.includes('event: notification'));
     assert.equal(h.mod.stats().eidSeq, 0);
+  });
+
+  it('host cancellation can publish a fresh queued-inputs snapshot without a worker event', async (t) => {
+    const fake = makeFakeWorker();
+    const h = makeHarness(t, { worker: fake.worker });
+    await h.start();
+    const s = await h.openStream();
+    await s.readUntil(hasHello);
+
+    // 宿主停止在账本取消排队输入后，队列快照已经为空；没有 worker 事件可转发
+    fake.state.queuedInputs.set('a1', []);
+    publishQueuedInputsChanged('a1');
+    assert.ok(await s.readUntil((tx) => tx.includes('event: queued-inputs')), 'queued-inputs frame missing');
+
+    const frame = events(s.state.text).find((f) => f.event === 'queued-inputs');
+    assert.equal(frame.data.kind, 'queued-inputs');
+    assert.equal(frame.data.agentId, 'a1');
+    assert.deepEqual(frame.data.data, []);
   });
 });
 

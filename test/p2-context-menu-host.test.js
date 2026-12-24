@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
-import { APP_CORE_DOMAIN, prepareEsmModules } from './p2-classic-hosts.js';
+import { APP_CORE_DOMAIN, hasBridgeAccessor, prepareEsmModules } from './p2-classic-hosts.js';
 
 const ADAPTER = 'public/src/modules/p2-bootstrap-context-menu.js';
 const KEYS = [
@@ -34,18 +34,19 @@ const caseOptions = () => ({
 
 test('classic 时点可用：初值、freeze 与 get/set 访问器语义', async () => {
   await withP2EsmCase(caseOptions(), async (c) => {
-    // app-core 自 P4 T5 起是 ESM：6 个键经 domain `app-core` 的桥键（非枚举访问器）
-    // 与工厂同源可达，模块装载前、后都是同一份状态。
+    // app-core 是 ESM：6 个键只在工厂里（get/set 成对），window 上没有产品桥访问器。
     assert.equal(c.read('typeof createP2BootstrapContextMenuHost'), 'function');
-    assert.equal(c.read('window.hasOwnProperty("contextMenuAgentId")'), true);
-    assert.equal(c.read('Object.getOwnPropertyDescriptor(window, "contextMenuAgentId").enumerable'), false);
+    for (const key of KEYS) {
+      assert.equal(hasBridgeAccessor(c.window, key), false, `${key} 不经 defineKey 注册`);
+    }
 
     const host = c.read('createP2BootstrapContextMenuHost()');
     assert.equal(Object.isFrozen(host), true, 'host 必须冻结，不能作为第二份状态容器');
 
     for (const key of KEYS) {
       assert.equal(host[key], null, `${key} 初值是 name 声明处的 null`);
-      assert.equal(host[key], c.read(key), `${key} 读取转发到原声明`);
+      assert.equal(host[key], c.read('createP2BootstrapContextMenuHost()')[key],
+        `${key} 每次取工厂都转发到同一声明`);
 
       const descriptor = Object.getOwnPropertyDescriptor(host, key);
       assert.equal(typeof descriptor.get, 'function', `${key} 需要 getter`);
@@ -59,20 +60,21 @@ test('classic 时点可用：初值、freeze 与 get/set 访问器语义', async
     assert.throws(() => { host.extra = 1; }, TypeError);
     assert.throws(() => { delete host.contextMenuAgentId; }, TypeError);
     host.contextMenuAgentId = 'agent-strict';
-    assert.equal(c.read('contextMenuAgentId'), 'agent-strict');
+    assert.equal(c.read('createP2BootstrapContextMenuHost()').contextMenuAgentId, 'agent-strict');
   });
 });
 
-test('装载前的 classic 写入保留；classic ↔ ESM 双向读写同一状态与同一引用', async () => {
+test('适配模块装载前的写入保留；适配面与工厂双向读写同一状态与同一引用', async () => {
   await withP2EsmCase(caseOptions(), async (c) => {
-    // 模拟装载前（打开菜单的 classic 路径）写入全部 6 键。
-    c.read('contextMenuAgentId = "agent-boot"');
-    c.read('contextMenuAgentMode = "child-runtime"');
-    c.read('contextMenuCompactAction = { sessionId: "sess-boot", compactType: "summary" }');
-    c.read('contextMenuProjectAgentId = "agent-proj"');
-    c.read('contextMenuProjectId = "proj-boot"');
-    c.read('contextMenuFeatureRepoPackageId = "pkg-boot"');
-    const actionRef = c.read('contextMenuCompactAction');
+    // 模拟装载适配模块之前的写入（打开菜单的路径）：写在工厂上，落进 app-core 声明。
+    const boot = c.read('createP2BootstrapContextMenuHost()');
+    boot.contextMenuAgentId = 'agent-boot';
+    boot.contextMenuAgentMode = 'child-runtime';
+    boot.contextMenuCompactAction = { sessionId: 'sess-boot', compactType: 'summary' };
+    boot.contextMenuProjectAgentId = 'agent-proj';
+    boot.contextMenuProjectId = 'proj-boot';
+    boot.contextMenuFeatureRepoPackageId = 'pkg-boot';
+    const actionRef = boot.contextMenuCompactAction;
 
     const { contextMenuUi } = await c.load(ADAPTER);
 
@@ -84,21 +86,22 @@ test('装载前的 classic 写入保留；classic ↔ ESM 双向读写同一状�
     assert.equal(contextMenuUi.contextMenuProjectId, 'proj-boot');
     assert.equal(contextMenuUi.contextMenuFeatureRepoPackageId, 'pkg-boot');
 
-    // ESM 写 → classic 读（关闭菜单的清空路径）。
+    // 适配面写 → 另一个工厂实例读（关闭菜单的清空路径）。
+    const host = c.read('createP2BootstrapContextMenuHost()');
     contextMenuUi.contextMenuAgentId = 'agent-esm';
-    assert.equal(c.read('contextMenuAgentId'), 'agent-esm');
+    assert.equal(host.contextMenuAgentId, 'agent-esm');
     contextMenuUi.contextMenuAgentMode = 'prebuilt-runtime';
-    assert.equal(c.read('contextMenuAgentMode'), 'prebuilt-runtime');
+    assert.equal(host.contextMenuAgentMode, 'prebuilt-runtime');
     contextMenuUi.contextMenuProjectId = null;
-    assert.equal(c.read('contextMenuProjectId'), null);
+    assert.equal(host.contextMenuProjectId, null);
     const nextAction = { sessionId: 'sess-esm' };
     contextMenuUi.contextMenuCompactAction = nextAction;
-    assert.equal(c.read('contextMenuCompactAction'), nextAction, 'ESM 写入的对象被原声明原样持有');
+    assert.equal(host.contextMenuCompactAction, nextAction, '适配面写入的对象被原声明原样持有');
 
-    // classic 写 → ESM 读。
-    c.read('contextMenuFeatureRepoPackageId = "pkg-classic"');
+    // 工厂写 → 适配面读。
+    host.contextMenuFeatureRepoPackageId = 'pkg-classic';
     assert.equal(contextMenuUi.contextMenuFeatureRepoPackageId, 'pkg-classic');
-    c.read('contextMenuProjectAgentId = null');
+    host.contextMenuProjectAgentId = null;
     assert.equal(contextMenuUi.contextMenuProjectAgentId, null);
   });
 });
@@ -124,7 +127,8 @@ test('导出面唯一且无等待面；新 case 是独立实例、初值复原',
   });
 
   await withP2EsmCase(caseOptions(), async (c) => {
-    assert.equal(c.read('contextMenuAgentId'), null, '上一 case 的写入不得残留到新沙箱');
+    assert.equal(c.read('createP2BootstrapContextMenuHost()').contextMenuAgentId, null,
+      '上一 case 的写入不得残留到新沙箱');
     const { contextMenuUi } = await c.load(ADAPTER);
     for (const key of KEYS) assert.equal(contextMenuUi[key], null, `${key} 新 case 回到声明初值`);
   });

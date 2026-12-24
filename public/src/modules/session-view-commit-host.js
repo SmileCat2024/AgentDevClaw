@@ -17,10 +17,8 @@ const policy = createSessionViewCommit({
 });
 export const { isSessionViewInputRequestsCurrent,
   isSessionViewTokenCurrent, commitSessionViewState, commitSessionViewPatch } = policy;
-window.KernelState.defineKey('session-view-commit', 'isSessionViewInputRequestsCurrent', isSessionViewInputRequestsCurrent);
 window.KernelState.defineKey('session-view-commit', 'isSessionViewTokenCurrent', isSessionViewTokenCurrent);
 window.KernelState.defineKey('session-view-commit', 'commitSessionViewState', commitSessionViewState);
-window.KernelState.defineKey('session-view-commit', 'commitSessionViewPatch', commitSessionViewPatch);
 window.KernelState.claim('session-view-commit', {
   get: (key) => policy[key],
   set: (key, value) => { policy[key] = value; },

@@ -99,7 +99,23 @@ function iconForStatus(status) {
 
 // ── Container management ──
 
+let modalContainer = null;
+
 function ensureContainer() {
+  // 弹窗遮罩（.feature-detail-overlay）挂在 body、盖住 .main-content 的整个层叠上下文
+  // （.main-content 自带 isolation + container-type）。有弹窗打开时，提示条留在
+  // .main-content 里会被遮罩压暗且点不到，所以改挂到 body 级容器，浮在遮罩之上。
+  if (document.querySelector('.feature-detail-overlay')) {
+    if (modalContainer && modalContainer.parentNode) return modalContainer;
+    modalContainer = document.getElementById('toast-container-modal');
+    if (!modalContainer) {
+      modalContainer = document.createElement('div');
+      modalContainer.id = 'toast-container-modal';
+      modalContainer.className = 'toast-container is-modal-level';
+      document.body.appendChild(modalContainer);
+    }
+    return modalContainer;
+  }
   if (container && container.parentNode) return container;
   container = document.getElementById('toast-container');
   if (!container) {

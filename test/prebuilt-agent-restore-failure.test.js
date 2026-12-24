@@ -170,10 +170,10 @@ function handoffPathFor(name) {
 function writeContinuityHandoff(name, marker) {
   const path = handoffPathFor(name);
   writeFileSync(path, JSON.stringify({
-    sourceSessionId: 'shared-good',
-    featureContinuity: {
-      states: [{ featureName: PROBE_FEATURE_NAME, protocol: PROBE_PROTOCOL, state: { marker } }],
-    },
+    schemaVersion: 2,
+    content: { seedMessages: [] },
+    states: [{ featureName: PROBE_FEATURE_NAME, protocol: PROBE_PROTOCOL, state: { marker } }],
+    identity: { sourceSessionId: 'shared-good', mode: 'trim-transcript' },
   }), 'utf8');
   return path;
 }
@@ -292,7 +292,7 @@ describe('预制 Agent 快照恢复失败不覆盖原快照（真实 runtime）'
     const child = forkRuntime('shared-good');
     const getOutput = captureRuntimeOutput(child);
 
-    // 1) 初始会话 ENOENT → 新会话路径 → preInjectCallStart + saveSession 落盘。
+    // 1) 初始会话 ENOENT → 新会话路径 → constructContext + saveSession 落盘。
     //    初始会话无 session-ready IPC，以 stdout READY 行为就绪锚。
     await waitForChildStdout(child, 'READY session=shared-good', 'shared-good 应进入 READY');
     assert.ok(fs.existsSync(snapshotPath('shared-good')), 'ENOENT 新会话仍正常保存');

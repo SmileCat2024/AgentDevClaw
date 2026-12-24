@@ -50,7 +50,6 @@ export const THREAD_HOST_STUBS = {
   hasPendingSessionNavigation: () => false,
   resetRuntimeBackedSurfaceState: () => {},
   setPendingChatViewportAnchor: () => {},
-  setPendingChatScrollRestore: () => {},
   getReadOnlySessionTarget: () => null,
   closeReadOnlySession: () => {},
   activateUserCollapseStateForContext: () => {},
@@ -100,7 +99,6 @@ export const THREAD_HOST_STUBS = {
   getEmptyTodoPlan: () => ({ tasks: [] }),
   getEmptyOverview: () => ({}),
   getEmptyHookInspector: () => ({ lifecycleOrder: [], features: [], hooks: [] }),
-  refreshVisibleWorkspacePanelData: () => {},
   beginFollowLatestCooldown: () => {},
   beginFollowLatestEntryWindow: () => {},
   requestFollowLatest: () => {},
@@ -262,9 +260,14 @@ export const THREAD_BASE_ENDPOINTS = [
   /^\/protoclaw\/remote_catalog$/,
   // 项目清单与快照同批并行发出（首屏不再等已连接列表）：带 agentId 查询串。
   /^\/protoclaw\/ph_project\/projects(\?|$)/,
+  // 创意工坊项目清单同样随首屏快照并行加载（侧栏按项目分组解析名称）。
+  /^\/protoclaw\/creative_workshop\/projects(\?|$)/,
   /^\/protoclaw\/app_info$/,
   /^\/protoclaw\/auth\/status$/,
   /^\/protoclaw\/invoke(\?|$)/,
+  // 侧栏操作诊断（sidebar-operations 的 250ms 合批刷新）：任何触发侧栏操作的
+  // 用例都可能在其生命周期内撞上定时刷新，属于真实模块的后台端点而非被测依赖。
+  /^\/protoclaw\/sidebar_diagnostics/,
   // app-ui（P4 T2 末件）进入整图后带来的装载期拉取：model-preset-cache 的模型
   // 预置清单（ensureClawModelPresets / getClawModelPresets 的真实端点）。
   /^\/protoclaw\/model_config$/,
@@ -281,6 +284,9 @@ export const THREAD_BASE_ENDPOINTS = [
   // ui-prefs 带 agentId 查询参数（debug-panel-host 的 rail 偏好拉取，P4 T2 后随
   // 该模块进入 ESM 图），端点相同、查询串不同，允许 pattern 需放行 query。
   /^\/api\/feature-ui\/(ui-prefs|declarations)(\?|$)/,
+  // 布局记录写入口（panel-layout-store 的 PUT）：ADR-0067 后 right 栏的
+  // `openPage` 镜像随主视图对账写回（同值不写，只在页面变化时发一笔）。
+  /^\/api\/feature-ui\/layout$/,
 ];
 
 /**

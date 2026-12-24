@@ -3,7 +3,8 @@
  *
  * 覆盖：
  *  - 入口渲染：工具条多选（本地 PH only）、条目 checkbox、ctx 菜单项（本地 PH）
- *  - 弹窗目标：仅同目录（默认 ↔ 项目 ↔ 项目），当前归属禁用；跨目录不支持文案
+ *  - 弹窗目标：仅同目录（默认 ↔ 项目 ↔ 项目），当前归属禁用并标「当前」；
+ *    头部目录行说明同目录范围，标题带已选数
  *  - 单条入口归属来源：会话记录冻结 owner（projectId/openDirectory），不取页面焦点
  *  - 请求形状：POST sessions_move { agentId, sessionIds, target }
  *  - busy 409：可读提示、不假成功、状态不动
@@ -424,7 +425,9 @@ describe('移动 — 弹窗目标与归属来源', () => {
       assert.match(overlayHtml, /Alpha/);
       assert.match(overlayHtml, /Beta/);
       assert.doesNotMatch(overlayHtml, /Elsewhere/, 'cross-directory project must not be a target');
-      assert.match(overlayHtml, /跨目录移动暂不支持/, 'copy states cross-directory is unsupported');
+      // 同目录范围由头部目录行承载（目录名 + 路径），不写成段解释文案
+      assert.match(overlayHtml, /feature-detail-subtitle ph-pj-dirline/, 'directory line states the same-directory scope');
+      assert.match(overlayHtml, /已选 2 个对话/, 'selected count is shown');
       // 当前归属 = directory（批量全部是目录会话）→ 默认目标禁用
       assert.match(overlayHtml, /ph-move-target-item disabled">[^<]*<input[^>]*disabled/);
     });
@@ -546,7 +549,7 @@ describe('移动 — 请求与响应', () => {
 
   it('成功：切片重拉（同归属）+ loadAgents 侧栏重投影 + 搜索 retry（有查询时）', async () => {
     await withMoveCase({ entities: ENTITIES, sessionsMeta: DIR_SLICE(['s1']) }, async (s) => {
-      s.c.read('phSearchQuery = "needle"');
+      s.c.window.createP2BootstrapPhSessionHost().phSearchQuery = 'needle';
       await openMoveForSelection(s);
       const job = s.moveDialog.form.listeners.submit[0]({ preventDefault() {} });
       await flush();

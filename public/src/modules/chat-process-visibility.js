@@ -6,6 +6,11 @@
  * 按 R1 只保留唯一 classic 实现 `updateChatProcessToggle`（首屏同步链触达，见
  * input-helpers.js 头注）。搬移不改行为：函数体逐行保留。
  *
+ * 偏好归属（ADR-0064 §2）：显隐选择按可编辑对话记在
+ * modules/chat-process-preference.js（chatSurface.showChatProcess 的投影就写它），
+ * 只有没有可编辑对话的视图才落这里的 localStorage 全局偏好。本模块因此只是
+ * 用户显式切换的入口，不参与导航 / 渲染回放。
+ *
  * 时序审计（R1/R2/R4）：
  *   - 本文件的键在 classic 相零触达：`applyConversationProcessState` 的唯一
  *     classic 消费方是 chat-renderer 的渲染函数（消息上屏后才调用），
@@ -32,9 +37,11 @@
  *     applyProcessDistance / clearProcessDistance / precomputeViewportIdx）、
  *     渲染签名（render-entry-state 的 setLastRenderedChatSig）、消息存储
  *     （currentMessages）。
+ *   - 已迁 ESM 直接 import：表面判定（workspace-surface-mode 的
+ *     isChatSurfaceActive）。
  *   - 仍 classic 的显式 window 晚绑定（原实现同为运行期调用）：
  *     `updateChatProcessToggle`（input-helpers）、`syncCollapseStates` /
- *     `render`（chat-renderer）、`isChatSurfaceActive`（app-ui）、
+ *     `render`（chat-renderer）、
  *     `notifyChatViewportMutation`（chat-viewport）、
  *     `ensureChatRuntimeIndicator`（runtime-status，原实现带 `typeof` 守卫，
  *     此处保留）。
@@ -48,8 +55,14 @@ import {
 } from './lazy-tool-content.js';
 import { setLastRenderedChatSig } from './render-entry-state.js';
 import { currentMessages } from './session-view-storage.js';
+import { activeProcessPreferenceKey } from './chat-process-preference.js';
+import { isChatSurfaceActive } from './workspace-surface-mode.js';
 
+// 可编辑对话的选择已经落在该对话的记录里（chatSurface 的 setter 写对话键，页面内
+// 有效），这里只维护没有可编辑对话的视图（只读浏览等）沿用的全局持久化偏好——
+// 否则一次对话内的切换会改写其它视图的初始值。
 function saveChatProcessVisibility() {
+  if (activeProcessPreferenceKey()) return;
   try {
     localStorage.setItem(chatSurface.CHAT_PROCESS_VISIBILITY_KEY, chatSurface.showChatProcess ? 'true' : 'false');
   } catch (error) {
@@ -75,7 +88,8 @@ function syncAssistantProcessOnlyRows(root = domRefs.container, fromIndex = 0) {
     );
     const visibleContent = Array.from(content.children).some((child) => {
       if (child.classList.contains('markdown-body')) {
-        return String(child.textContent || '').trim().length > 0;
+        // 纯图片消息没有文字，但图片是可见内容，不能整行隐藏（隐藏过程模式）
+        return String(child.textContent || '').trim().length > 0 || Boolean(child.querySelector('img'));
       }
       if (child.classList.contains('reasoning-block')) {
         return !child.classList.contains('process-hidden')
@@ -111,9 +125,14 @@ export function applyConversationProcessState(root = domRefs.container, fromInde
 
   syncAssistantProcessOnlyRows(root, fromIndex);
   if (!chatSurface.showChatProcess) {
-    // Hide mode: safe to sync all (most rows are display:none, early-return)
+    // Hide mode: settle the whole session in two batches (read every row's
+    // height, then apply every collapse). syncCollapseStates interleaves the
+    // per-row write with the next row's scrollHeight read, so each collapsible
+    // row forces a full-tree synchronous reflow — measured at ~25ms per row on
+    // an 18K-node tree and 10s total for a 431-row session; the batched form
+    // pays one layout flush instead. Same call show mode already uses.
     // 桥接期：定义域 chat-renderer（聊天渲染域收敛时改 import）。
-    window.syncCollapseStates(root);
+    window.settleAllRowCollapseStates(root);
   }
   // Show mode: skip syncCollapseStates entirely — it reads scrollHeight
   // on all 1,427 rows causing layout thrashing (27s).
@@ -196,17 +215,17 @@ export function toggleChatProcessVisibility() {
   // 桥接期：定义域 chat-viewport（视口域收敛时改 import）。
   window.notifyChatViewportMutation({
     reason: 'process-toggle',
-    shouldFollow: chatSurface.followLatestEnabled && window.isChatSurfaceActive(),
+    shouldFollow: chatSurface.followLatestEnabled && isChatSurfaceActive(),
     forceSnap: true,
     allowChase: false,
   });
 }
 
 // 函数键按值转发：classic 侧若整体替换该全局（诊断 / 测试接管），语义与原顶层
-// function 声明一致——后续裸调命中替换后的实现。
-const bridgeValues = { applyConversationProcessState, toggleChatProcessVisibility };
+// function 声明一致——后续裸调命中替换后的实现。applyConversationProcessState
+// 只有 chat-renderer 的具名 import 消费方，不上桥。
+const bridgeValues = { toggleChatProcessVisibility };
 
-window.KernelState.defineKey('chat-process-visibility', 'applyConversationProcessState', applyConversationProcessState);
 window.KernelState.defineKey('chat-process-visibility', 'toggleChatProcessVisibility', toggleChatProcessVisibility);
 window.KernelState.claim('chat-process-visibility', {
   get(key) {

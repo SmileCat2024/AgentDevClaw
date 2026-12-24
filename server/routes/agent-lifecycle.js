@@ -28,7 +28,7 @@ import { resolveRuntimeControlTarget } from '../shared/operation-target.js';
 import { bareId, resolveForwardHostTarget, forwardProtoclawRoute, readForwardTargetError } from '../shared/remote-forward.js';
 import { buildLocalFailureResponse, readOperationMetadata } from '../shared/operation-contract.js';
 import { convergeThreadBoardOnDeliberateStop } from '../thread-control/deliberate-stop-convergence.js';
-import { assertSessionNotStarting } from '../shared/session-operation.js';
+import { assertSessionNotStarting, getSessionOperation } from '../shared/session-operation.js';
 import { blocksPortalRuntimeStart } from './im-config.js';
 
 // ADR-0011：远程写幂等闸。远程目标 + 无 idempotencyKey → 400 且请求不过隧道；
@@ -300,6 +300,7 @@ export function createAgentLifecycleModule(ctx) {
     onCoderJobDispatch: ctx.onCoderJobDispatch,
     onCoderSessionExit: ctx.onCoderSessionExit,
     manualStop: ctx.manualStop,
+    recordStartup: ctx.recordStartup,
   });
 
   // ── Stop managed agent ────────────────────────────────────────
@@ -372,6 +373,9 @@ export function createAgentLifecycleModule(ctx) {
     app.get('/protoclaw/health', (_req, res) => {
       const state = serviceLifecycle?.getState?.() || 'ready';
       const ready = state === 'ready';
+      // uptimeSeconds / memoryMb 供首页「系统状态」小组件展示（ADR-0043），只是
+      // 进程自身的只读事实，不改变健康契约的判定字段（ok / state）。
+      const memory = process.memoryUsage();
       res.status(ready ? 200 : 503).json({
         ok: ready,
         state,
@@ -379,6 +383,11 @@ export function createAgentLifecycleModule(ctx) {
         pid: process.pid,
         appPort: APP_PORT,
         viewerPort: VIEWER_PORT,
+        uptimeSeconds: Math.floor(process.uptime()),
+        memoryMb: {
+          rss: Math.round(memory.rss / 1048576),
+          heapUsed: Math.round(memory.heapUsed / 1048576),
+        },
       });
     });
 
@@ -507,7 +516,11 @@ export function createAgentLifecycleModule(ctx) {
         const meta = state.ready ? await readWorkspaceSessionMeta(agentId, sessionId) : null;
         const current = getRuntime();
         state = describeRuntimeReadiness(current, current === state.runtime ? state.viewerAgent : null);
-        const { runtime, viewerAgent, viewerConnected, ready, lifecycle } = state;
+        const { runtime, viewerAgent, viewerConnected, ready } = state;
+        // start holds the exact session lease through preparation before the
+        // runtime record exists. Never synthesize readiness or mask an exit.
+        const lifecycle = !runtime && getSessionOperation(agentId, sessionId) === 'start'
+          ? 'starting' : state.lifecycle;
         const status = buildStatus(agentId, sessionId);
         res.json({
           operationId: String(req.query.operationId || '').trim() || null,

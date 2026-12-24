@@ -47,6 +47,7 @@ const {
   createPhProject,
   renamePhProject,
   rebindPhProject,
+  getPhProject,
   setPhProjectArchived,
   previewPhProjectDeletion,
   deletePhProject,
@@ -558,6 +559,73 @@ describe('046 删除：执行与安全边界', () => {
     assert.ok(existsSync(getPhManagedProjectDir(project.id)), '不捎带删除托管目录');
     const index = await readSessionIndex(AGENT);
     assert.equal(index.sessions.filter((s) => s.projectId === project.id).length, 0);
+  });
+
+  test('保留对话（keepSessions）：会话改为目录会话留在原目录，项目与配置删除，空闲实例精确释放', async () => {
+    const helpers = makeHelpers();
+    const dirK = makeExternalDir('claw-ph-del-keep-');
+    const project = await createPhProject({ name: 'K', workDirectory: dirK });
+    const s1 = await createProjectSession(helpers, project.id);
+    const s2 = await createProjectSession(helpers, project.id);
+    ensureConfigFile(project.id);
+    const other = await createPhProject({ name: 'K-other', workDirectory: makeExternalDir('claw-ph-del-keep-o-') });
+    const otherSession = await createProjectSession(helpers, other.id);
+    const runtimes = new Map([[s1.id, { viewerAgentId: `view-${s1.id}`, busy: { callActive: false, queued: [] } }]]);
+    const { stops, deps } = makeDeleteDeps(runtimes);
+    // 会话文件由 runtime 首次持久化时才落盘，这里以「删除链未被调用」为准
+    const deleteCalls = [];
+    const realDelete = deps.deletePrebuiltSession;
+    deps.deletePrebuiltSession = async (agentId, sessionId) => {
+      deleteCalls.push(sessionId);
+      return realDelete(agentId, sessionId);
+    };
+
+    const result = await deletePhProject(project.id, { keepSessions: true }, deps);
+
+    assert.deepEqual(new Set(result.keptSessions), new Set([s1.id, s2.id]));
+    assert.deepEqual(result.deletedSessions, [], '会话不经删除链');
+    assert.deepEqual(deleteCalls, [], '会话删除未被调用');
+    assert.equal(stops.length, 1);
+    assert.equal(stops[0].sessionId, s1.id);
+    assert.equal(stops[0].opts?.waitForPersistence, true);
+    const index = await readSessionIndex(AGENT);
+    const kept = index.sessions.filter((s) => [s1.id, s2.id].includes(s.id));
+    assert.equal(kept.length, 2, '会话仍在索引');
+    for (const record of kept) {
+      assert.equal(record.projectId, undefined, '项目归属移除');
+      assert.equal(normDir(record.openDirectory), normDir(dirK), '按项目原目录落为目录会话');
+    }
+    assert.equal(index.sessions.find((s) => s.id === otherSession.id).projectId, other.id, '其他项目会话不动');
+    assert.equal(result.featureConfigDeleted, true, '项目层配置删除');
+    assert.ok(existsSync(dirK), '工作目录不动');
+    await assert.rejects(getPhProject(project.id), (error) => error.statusCode === 404, '项目记录移除');
+  });
+
+  test('保留对话：有执行中会话 → 409 拒绝且零状态变化（不删项目、不改归属、不停实例）', async () => {
+    const helpers = makeHelpers();
+    const project = await createPhProject({ name: 'K-busy', workDirectory: makeExternalDir('claw-ph-del-keep-b-') });
+    const s1 = await createProjectSession(helpers, project.id);
+    const runtimes = new Map([[s1.id, { viewerAgentId: `view-${s1.id}`, busy: { callActive: true, queued: [] } }]]);
+    const { stops, deps } = makeDeleteDeps(runtimes);
+    await assert.rejects(
+      deletePhProject(project.id, { keepSessions: true }, deps),
+      (error) => error.statusCode === 409 && error.code === 'ph_project_busy',
+    );
+    assert.equal(stops.length, 0, '不停实例');
+    assert.ok(await getPhProject(project.id), '项目仍在');
+    assert.equal((await readSessionIndex(AGENT)).sessions.find((s) => s.id === s1.id).projectId, project.id, '归属未改');
+  });
+
+  test('保留对话与删除托管目录互斥：400 拒绝，零状态变化', async () => {
+    const helpers = makeHelpers();
+    const project = await createPhProject({ name: 'K-mix', workDirectory: '' });
+    await createProjectSession(helpers, project.id);
+    const { deps } = makeDeleteDeps(new Map());
+    await assert.rejects(
+      deletePhProject(project.id, { keepSessions: true, deleteManagedDirectory: true }, deps),
+      (error) => error.statusCode === 400 && error.code === 'ph_project_delete_invalid_request',
+    );
+    assert.ok(await getPhProject(project.id), '项目仍在');
   });
 
   test('外部项目 + 显式要求删目录：409 拒绝且零状态变化（外部目录绝不删除）', async () => {

@@ -82,7 +82,10 @@ function buildSidebarDiagnosticPhaseEvent(operation, phase, fields = {}) {
 }
 
 function scheduleSidebarDiagnosticFlush(delayMs = 250) {
-  if (_sidebarDiagnosticFlushTimer !== null || typeof navigator === 'undefined') return;
+  // 宿主窗口不在（页面卸载 / 测试沙箱收尾）时不再排程：残留定时器回调会落到
+  // 已销毁的 window 上抛 ReferenceError，而诊断上报本身不值得报错。
+  if (_sidebarDiagnosticFlushTimer !== null || typeof navigator === 'undefined'
+    || typeof window === 'undefined' || typeof window.setTimeout !== 'function') return;
   _sidebarDiagnosticFlushTimer = window.setTimeout(() => {
     _sidebarDiagnosticFlushTimer = null;
     void flushSidebarDiagnosticEvents();
@@ -225,8 +228,10 @@ function normalizeSidebarOperation(raw = {}) {
   const agentId = String(raw.agentId || raw.ownerAgentId || '').trim();
   // 归属身份（ticket 044）：项目会话的操作（乐观条目）携带 projectId，
   // 此时 projectDir 只是文件环境，不作为分组身份——归一时清空，避免项目
-  // 会话的乐观条目被归进同路径目录 D 的组。
+  // 会话的乐观条目被归进同路径目录 D 的组。创意工坊的 workshopProjectId
+  // 同理（侧栏按工坊项目分组，不按目录）。
   const projectId = String(raw.projectId || '').trim();
+  const workshopProjectId = String(raw.workshopProjectId || '').trim();
   return {
     schemaVersion: 1,
     operationId,
@@ -237,10 +242,12 @@ function normalizeSidebarOperation(raw = {}) {
     sourceSessionId,
     sessionId: sourceSessionId,
     sourceRuntimeId: String(raw.sourceRuntimeId || '').trim(),
+    ...(raw.threadId ? { threadId: String(raw.threadId).trim() } : {}),
     targetSessionId: String(raw.targetSessionId || '').trim(),
     targetRuntimeId: String(raw.targetRuntimeId || '').trim(),
     projectId,
-    projectDir: projectId ? '' : String(raw.projectDir || '').trim(),
+    workshopProjectId,
+    projectDir: projectId || workshopProjectId ? '' : String(raw.projectDir || '').trim(),
     projectName: String(raw.projectName || '').trim(),
     title: String(raw.title || '').trim(),
     serverRevision: raw.serverRevision !== null
@@ -437,6 +444,37 @@ function getPendingSessionRemovalIds(agentId) {
     && !['failed', 'settled'].includes(operation.phase)
     && operation.sourceSessionId
   )).map((operation) => operation.sourceSessionId));
+}
+
+// 归档 / 删除对话的退场操作类型。操作在提交瞬间入表、回执或失败时
+// finishSidebarOperation 删除，因此「在表内」即「退场在途」。
+// 左栏叶子隐藏、首页列表行隐藏、主视图退场与打开守卫共用此判定，保证
+// 同一操作只有一个可见时点（frontend-rendering-patterns §12h）。
+const CONVERSATION_EXIT_OPERATION_TYPES = new Set([
+  'archive',
+  'archive-close',
+  'delete',
+  'thread-archive',
+  'thread-delete',
+]);
+
+// 该对话是否正被归档 / 删除（退场意图在途）。`runtimeId` 用来覆盖从
+// 侧栏 runtime 叶子发起的操作（sourceRuntimeId 记录的是 runtime 身份）；
+// 普通的「关闭 Agent」（stop）不改变对话归属，不算退场意图。
+function isConversationExitPending(agentId, target = {}) {
+  const owner = String(agentId || '').trim();
+  const sessionId = String(target?.sessionId || '').trim();
+  const threadId = String(target?.threadId || '').trim();
+  const runtimeId = String(target?.runtimeId || '').trim();
+  if (!sessionId && !threadId && !runtimeId) return false;
+  for (const operation of _sidebarOperations.values()) {
+    if (!CONVERSATION_EXIT_OPERATION_TYPES.has(operation.type)) continue;
+    if (owner && operation.agentId && operation.agentId !== owner) continue;
+    if (threadId && operation.threadId === threadId) return true;
+    if (sessionId && operation.sourceSessionId === sessionId) return true;
+    if (runtimeId && operation.sourceRuntimeId === runtimeId) return true;
+  }
+  return false;
 }
 
 // Server snapshots (light snapshot / agent_detail) can lag behind a committed
@@ -680,6 +718,8 @@ export {
   releasePendingRuntimeStop,
   isRuntimeStopPending,
   reconcilePendingRuntimeStops,
+  // 对话退场意图（归档 / 删除在途）
+  isConversationExitPending,
   // 会话快照合并与增量应用
   mergeWorkspaceSessionSnapshots,
   applySessionMutationDelta,

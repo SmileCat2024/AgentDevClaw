@@ -1,4 +1,5 @@
 import { createRuntimeSwitch } from './runtime-switch.js';
+import { findProjectedConversationThread } from './conversation-visit.js';
 import { clearChatLoadingSession } from './chat-loading-host.js';
 import * as navigation from './orchestration-state.js';
 import * as agents from './agent-store-state.js';
@@ -18,11 +19,10 @@ Object.defineProperties(state, {
   focusedAgentId: { get: () => agents.focusedAgentId, set: agents.setFocusedAgentId },
   readOnlyMode: { get: () => agents.readOnlyMode, set: agents.setReadOnlyMode },
   lastRenderedWorkspaceHtml: { get: () => view.lastRenderedWorkspaceHtml, set: view.setLastRenderedWorkspaceHtml },
-  restoredScrollTop: { get: () => navigation._restoredScrollTop, set: navigation.setRestoredScrollTop },
 });
 const transaction = createRuntimeSwitch({
   ...host,
-  threadForSession: (agentId, sessionId) => window.getThreadForSession?.(agentId, sessionId),
+  threadForSession: (agentId, sessionId) => findProjectedConversationThread(agents.allAgents, agentId, { sessionId }),
   saveCache: saveCurrentRuntimeToCache,
   restoreCache: restoreRuntimeFromCache,
   // 静态环内惰性转调（同 session-data-loader-host）：环可能先求值本模块。

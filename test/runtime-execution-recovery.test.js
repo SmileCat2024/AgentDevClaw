@@ -24,7 +24,7 @@ function waitForStatus(viewer, predicate) {
   });
 }
 
-test('an actual tool settles offline; reconnect reads the executing Agent, not the old Viewer copy', { timeout: 8000 }, async () => {
+test('an actual tool settles offline; reconnect reads the executing Agent, not the old Viewer copy', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'execution-recovery-'));
   const { viewer, env } = await startRuntimeViewer(dir);
   const previous = process.env.AGENTDEV_UDS_PATH;

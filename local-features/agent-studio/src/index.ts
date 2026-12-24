@@ -350,9 +350,6 @@ export class AgentStudioFeature implements AgentFeature {
   }
 
   async injectProjectState(ctx: CallStartContext): Promise<void> {
-    // 会话创建时 run-prebuilt-agent 会以空输入调用 preInjectCallStart 预注入；
-    // 首轮真实调用会再次触发 CallStart，跳过空输入避免同一轮注入两次。
-    if (!ctx.input || !ctx.input.trim()) return;
     const directory = await this.resolveDirectory();
     const loaded = await this.loadDirectory(directory);
     const runs = await readRuns(directory);

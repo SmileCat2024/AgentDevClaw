@@ -52,11 +52,10 @@ const FIXTURE_PAGE = (sidebar, initialAgents) => `<!doctype html><html><head>
       _agentCallActive, _recentlyFinishedRuntimes, _interruptSuppression,
     });
     // 状态 owner 域的桥键初值（与 app-core 的注册初值一致；模块 claim 时吸收）。
+    // 只登记仍上桥的键：loadAgentsInFlight / lastAgentListRefreshAt /
+    // lastCallStateRefreshAt 的初值已搬进 agent-store-state.js，生产不再注册。
     KernelState.defineKey('agent-store', 'allAgents', []);
     KernelState.defineKey('agent-store', 'focusedAgentId', null);
-    KernelState.defineKey('agent-store', 'loadAgentsInFlight', null);
-    KernelState.defineKey('agent-store', 'lastAgentListRefreshAt', 0);
-    KernelState.defineKey('agent-store', 'lastCallStateRefreshAt', 0);
     KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
     KernelState.defineKey('render-entry', 'activeFeaturePanel', null);
     KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');

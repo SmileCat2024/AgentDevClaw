@@ -20,6 +20,31 @@ function cleanValue(value) {
 
 const PARTIAL_COMPACT_BOUNDARY_MARKER = '[PARTIAL_COMPACT_START]';
 
+/**
+ * 按 callIndex 定位轮次锚点：第 N 轮 checkpoint 的 contextBoundary 就是该轮
+ * 所有内容（注入行与用户消息）之前的位置（ADR-0074 D6/D10）。压缩与分支
+ * 都只认这一个定义，不按消息形态另行推导。
+ */
+function locateContextBoundary(agent, callIndex) {
+  const lists = [agent?._callCheckpoints, agent?.rollbackHistory].filter(Array.isArray);
+  let legacyFound = false;
+  for (const list of lists) {
+    for (const entry of list) {
+      if (!entry || entry.callIndex !== callIndex) continue;
+      if (entry.kind === 'context-boundary'
+        && entry.contextBoundary
+        && Number.isInteger(entry.contextBoundary.messagesLength)) {
+        return entry.contextBoundary;
+      }
+      if (entry.runtime?.context) legacyFound = true;
+    }
+  }
+  if (legacyFound) {
+    throw new Error(`callIndex=${callIndex} 的 checkpoint 是旧版全量快照，缺少 contextBoundary，无法定位轮次起点`);
+  }
+  throw new Error(`找不到 callIndex=${callIndex} 对应的 checkpoint，无法定位轮次起点`);
+}
+
 // 摘要模型的结构化输出通道：约定「所有摘要内容只能经此工具返回」，execute 为
 // no-op（此工具从不真正执行，仅作为 LLM 输出 schema 与结果载体）。
 const RECORD_COMPACTION_CONTEXT_TOOL = createTool({
@@ -276,35 +301,12 @@ export function createSummaryHandlers(ctx) {
         throw new Error('当前上下文为空，无法生成摘要');
       }
 
-      // Find pivot message index by callIndex (counting user turns)
-      let pivotMsgIndex = -1;
-      let userTurnCount = 0;
-      for (let i = 0; i < rawMessages.length; i++) {
-        if (rawMessages[i].role === 'user') {
-          const turn = Number.isFinite(rawMessages[i].turn) ? Number(rawMessages[i].turn) : userTurnCount;
-          if (turn === callIndex) {
-            pivotMsgIndex = i;
-            break;
-          }
-          userTurnCount++;
-        }
-      }
-      // Fallback: use message index-based heuristic
-      if (pivotMsgIndex < 0) {
-        let count = 0;
-        for (let i = 0; i < rawMessages.length; i++) {
-          if (rawMessages[i].role === 'user') {
-            if (count === callIndex) {
-              pivotMsgIndex = i;
-              break;
-            }
-            count++;
-          }
-        }
-      }
-
-      if (pivotMsgIndex < 0) {
-        throw new Error(`找不到 callIndex=${callIndex} 对应的消息位置`);
+      // 第 N 轮起点 = 第 N 轮 checkpoint 的边界（ADR-0074 D10）。边界在本轮
+      // 注入与用户消息之前，摘要从该位置之后开始。
+      const boundary = locateContextBoundary(agent, callIndex);
+      const pivotMsgIndex = boundary.messagesLength;
+      if (pivotMsgIndex > rawMessages.length) {
+        throw new Error(`callIndex=${callIndex} 的 checkpoint 边界(${pivotMsgIndex})超出当前上下文(${rawMessages.length})`);
       }
 
       const messagesToSummarize = rawMessages.slice(pivotMsgIndex);
@@ -317,7 +319,6 @@ export function createSummaryHandlers(ctx) {
       // 1. Generate summary BEFORE rolling back (so we don't lose the messages)
       const summaryResult = await generatePartialInProcessSummary(rawMessages, pivotMsgIndex, feedback);
 
-      const keptMessages = rawMessages.slice(0, pivotMsgIndex);
       const summaryContent = buildPartialCompactSummaryContent(summaryResult.summaryText, {
         messagesSummarized: messagesToSummarize.length,
         feedback,
@@ -342,19 +343,9 @@ export function createSummaryHandlers(ctx) {
       const restoredCallIndex = typeof agent._callIndex === 'number' ? Number(agent._callIndex) : callIndex - 1;
       const reminderTurn = Math.max(0, restoredCallIndex + 1);
 
-      // Verify the rollback produced the expected prefix; if not, fall back to
-      // explicit restore (with rebuilt enrichedMessages from post-rollback state).
-      const postRollbackMessages = ctxObj.getAll();
-      if (postRollbackMessages.length === keptMessages.length) {
-        ctxObj.addSystemMessage(summaryContent, reminderTurn, 'partial-compact');
-      } else {
-        console.warn(`[ProtoClaw Runtime] 部分压缩: 回滚后消息数 (${postRollbackMessages.length}) 与预期 (${keptMessages.length}) 不一致，使用显式 restore`);
-        const postRollbackEnriched = typeof ctxObj.getAllEnriched === 'function' ? ctxObj.getAllEnriched() : [];
-        const finalMessages = [...keptMessages, {
-          role: 'system', content: summaryContent, turn: reminderTurn,
-        }];
-        ctxObj.restore({ version: 2, messages: finalMessages, enrichedMessages: postRollbackEnriched, sequence: postRollbackEnriched.length });
-      }
+      // 回退结果就是唯一权威：不再用自算前缀校验，也不再用 ctx.restore 覆盖
+      // 回退结果（ADR-0074 D10）。摘要作为替代追加在轮次边界之后。
+      ctxObj.addSystemMessage(summaryContent, reminderTurn, 'partial-compact');
 
       // 4. Save and sync final state.
       await agent.saveSession(ctx.sessionId, ctx.sessionStore);

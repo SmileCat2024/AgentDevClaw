@@ -36,6 +36,7 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 import { getWorkspaceSessions } from './session-ui.js';
 import { allAgents, setAllAgents } from './agent-store-state.js';
 import { buildWorkspaceProjectKey } from './assembly-data.js';
+import { creativeWorkshopProjects } from './workshop-projects.js';
 
 /**
  * Stable descending sort comparator for sessions and projects.
@@ -245,16 +246,29 @@ export function getPathLeaf(value) {
  * 纯函数：输入是 wire child 条目（buildChildRuntimeEntry 归一后）+ 宿主
  * workspace_sessions 的 sessionId→目录映射（大小写校正），输出分组身份。
  *
- * 归属规则：projectId 非空 = 项目会话 → 独立项目身份组（projectKey
- * 'prj:<id>'，不带 projectDir——项目组不是目录操作入口）；否则按目录分组
- * （sessionDirMap 校正后的目录）。openDirectory 是文件环境：项目会话的
- * openDirectory 只是创建时记录，绝不能用来分组（否则 A/B 混进同路径
- * 目录 D 的组）。显示名不参与身份比较（契约：侧栏组键）。
+ * 归属规则：projectId 非空 = PH 项目会话 → 独立项目身份组（projectKey
+ * 'prj:<id>'，不带 projectDir——项目组不是目录操作入口）；创意工坊会话按
+ * 工坊项目分（workshopProjectId → 'cwp:<id>'，直属对话归「默认」组，键
+ * 'cwp:'），不以目录分组；其余按目录分组（sessionDirMap 校正后的目录）。
+ * openDirectory 是文件环境：项目会话的 openDirectory 只是创建时记录，绝不
+ * 能用来分组（否则 A/B 混进同路径目录 D 的组）。显示名不参与身份比较
+ * （契约：侧栏组键）。
  */
 export function resolveSidebarChildProjectGroup(entry, sessionDirMap) {
+  const zh = getCurrentLanguage() === 'zh';
+  const workshopProjectId = String(entry?.workshopProjectId || '').trim();
+  if (workshopProjectId) {
+    const entity = (creativeWorkshopProjects.projects || [])
+      .find((project) => project.id === workshopProjectId);
+    return {
+      projectKey: 'cwp:' + workshopProjectId,
+      projectName: entity?.name || (zh ? '项目名称不可用' : 'Project name unavailable'),
+      projectDir: '',
+      projectId: '',
+    };
+  }
   const projectId = String(entry?.projectId || '').trim();
   if (projectId) {
-    const zh = getCurrentLanguage() === 'zh';
     const entity = (phProjectEntities.projects || [])
       .find((project) => project.id === projectId);
     return {
@@ -262,6 +276,14 @@ export function resolveSidebarChildProjectGroup(entry, sessionDirMap) {
       projectName: entity?.name || (zh ? '项目名称不可用' : 'Project name unavailable'),
       projectDir: '',
       projectId,
+    };
+  }
+  if (String(entry?.ownerId || '').trim() === 'creative-workshop') {
+    return {
+      projectKey: 'cwp:',
+      projectName: zh ? '默认' : 'Default',
+      projectDir: '',
+      projectId: '',
     };
   }
   let dir = String(entry?.openDirectory || '').trim();
@@ -361,6 +383,8 @@ function normalizePhProjectEntity(raw) {
     createdAt: String(raw?.createdAt || '').trim(),
     updatedAt: String(raw?.updatedAt || '').trim(),
     lastActivityAt: String(raw?.lastActivityAt || '').trim(),
+    // 会话索引内该项目的对话数（服务端随列表下发；旧服务端 / 索引不可读为 null）
+    sessionCount: Number.isInteger(raw?.sessionCount) && raw.sessionCount >= 0 ? raw.sessionCount : null,
   };
 }
 
@@ -613,6 +637,17 @@ export function getPhProjectsInDirectory(openDirectory) {
 }
 
 /**
+ * 该目录是否为数据目录下的托管目录（服务端分配给托管项目的工作目录）。
+ * 托管目录下不提供「新建项目」：新建固定建在当前目录，新项目会落进托管路径。
+ */
+export function isPhManagedDirectory(openDirectory) {
+  if (!openDirectory) return false;
+  const dirId = phDirIdOf(openDirectory);
+  return (phProjectEntities.projects || [])
+    .some((p) => p.directorySource === 'managed' && phDirIdOf(p.openDirectory) === dirId);
+}
+
+/**
  * 项目绑定目录的呈现桶（渲染层用）：目录目标指向项目绑定目录（非注册目录桶）
  * 时合成 directory 桶，仅驱动 surface 呈现与目录切片——不进目录注册表。
  */
@@ -818,17 +853,6 @@ export function hasWorkspaceSessions(agent = window.getCurrentAgentRecord()) {
   return getWorkspaceSessions(agent).length > 0;
 }
 
-export function canEnterWorkspaceChat(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) return true;
-  if (window.isUiOnlyUnit(agent)) return false;
-  // A newly committed session is a valid chat target before its runtime is
-  // connected. Allow the caller to keep the chat surface mounted while startup
-  // finishes instead of falling back to the workspace home because the session
-  // list has not been refreshed yet.
-  if (typeof window.hasPendingSessionNavigation === 'function' && window.hasPendingSessionNavigation(agent)) return true;
-  return hasWorkspaceSessions(agent);
-}
 
 export function getWorkspaceFormStorageKey(agentId) {
   return `protoclaw:workspace-form:${agentId}`;
@@ -893,7 +917,6 @@ export function getWorkspaceBlockData(agent, blockId) {
 //   ensurePhProjectEntitiesLoaded   ← classic sidebar-render
 //   getPhBrowsingTarget             ← classic app-main
 //   getPhSessionOwnershipParams     ← classic sidebar-render
-//   canEnterWorkspaceChat           ← classic app-ui
 //   getAgentWorkspaceState          ← classic app-main / app-ui / claw-host / sidebar-render
 //   updateAgentRecord               ← classic app-main
 // 已注销的桥键（classic 消费方归零，消费方全部为 ESM 直接 import）：
@@ -908,8 +931,9 @@ export function getWorkspaceBlockData(agent, blockId) {
 //   getPhDirectoryNavigationList / getWorkspaceFormStorageKey / getWorkspaceBlockData /
 //   updateAgentWorkspaceState 等）。
 // 无桥（唯一消费已改 import）：setPhBrowsingTarget / clearPhBrowsingTarget /
-//   getProjectLocalHostAgentId；phDirIdOf / normalizePhProjectEntity / 比较与活动时间 helper
-//   为模块私有。
+//   getProjectLocalHostAgentId；phDirIdOf / normalizePhProjectEntity / 比较与活动
+//   时间 helper 为模块私有。canEnterWorkspaceChat 不在本模块：它随表面判定下沉到
+//   workspace-surface-mode（唯一实现，app-ui / workspace-blocks 具名 import 那里）。
 // 注销条件：上列剩余 classic 消费方迁移后删除对应 defineKey 并下调桥债基线。
 const bridgeApi = {
   getPathLeaf,
@@ -917,7 +941,6 @@ const bridgeApi = {
   ensurePhProjectEntitiesLoaded,
   getPhBrowsingTarget,
   getPhSessionOwnershipParams,
-  canEnterWorkspaceChat,
   getAgentWorkspaceState,
   updateAgentRecord,
 };
@@ -930,7 +953,6 @@ window.KernelState.defineKey('project-data', 'resolveSidebarChildProjectGroup', 
 window.KernelState.defineKey('project-data', 'ensurePhProjectEntitiesLoaded', ensurePhProjectEntitiesLoaded);
 window.KernelState.defineKey('project-data', 'getPhBrowsingTarget', getPhBrowsingTarget);
 window.KernelState.defineKey('project-data', 'getPhSessionOwnershipParams', getPhSessionOwnershipParams);
-window.KernelState.defineKey('project-data', 'canEnterWorkspaceChat', canEnterWorkspaceChat);
 window.KernelState.defineKey('project-data', 'getAgentWorkspaceState', getAgentWorkspaceState);
 window.KernelState.defineKey('project-data', 'updateAgentRecord', updateAgentRecord);
 window.KernelState.claim('project-data', {

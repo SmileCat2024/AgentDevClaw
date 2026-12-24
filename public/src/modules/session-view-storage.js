@@ -6,43 +6,59 @@
  * normalize, or clone them. The window accessors remain the compatibility
  * surface for classic readers and writers until their consumers migrate.
  */
-let currentMessages;
-let currentInputRequests;
-let toolRenderConfigs;
-let TOOL_NAMES;
+// 初值分两类：currentHookInspector 及其签名、currentOverviewSignature、
+// currentTodoPlanSignature 仍在桥上，初值来自 app-core.js 的注册行，claim 吸收
+// classic 相的早写；其余键是纯模块状态，不经桥读写，初值写在本文件的声明里
+// （都是独立字面量，没有跨文件共享的引用）。
+let currentMessages = [];
+let currentInputRequests = [];
+let toolRenderConfigs = {};
+let TOOL_NAMES = {};
 let currentHookInspector;
 let currentHookInspectorSignature;
-let currentOverviewSnapshot;
+let currentOverviewSnapshot = {
+  updatedAt: 0,
+  context: {
+    messageCount: 0,
+    charCount: 0,
+    toolCallCount: 0,
+    turnCount: 0,
+  },
+  usageStats: {
+    totalUsage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    },
+    calls: [],
+    totalRequests: 0,
+    totalCacheHitRequests: 0,
+  },
+};
 let currentOverviewSignature;
-let currentTodoPlan;
+let currentTodoPlan = {
+  feature: 'todo',
+  updatedAt: 0,
+  counter: 0,
+  tasks: [],
+  summary: { total: 0, pending: 0, inProgress: 0, completed: 0, cancelled: 0, blocked: 0 },
+};
 let currentTodoPlanSignature;
 
 window.KernelState.claim('session-view-storage', {
   get(key) {
     switch (key) {
-      case 'currentMessages': return currentMessages;
-      case 'currentInputRequests': return currentInputRequests;
-      case 'toolRenderConfigs': return toolRenderConfigs;
-      case 'TOOL_NAMES': return TOOL_NAMES;
       case 'currentHookInspector': return currentHookInspector;
       case 'currentHookInspectorSignature': return currentHookInspectorSignature;
-      case 'currentOverviewSnapshot': return currentOverviewSnapshot;
       case 'currentOverviewSignature': return currentOverviewSignature;
-      case 'currentTodoPlan': return currentTodoPlan;
       case 'currentTodoPlanSignature': return currentTodoPlanSignature;
     }
   },
   set(key, value) {
     switch (key) {
-      case 'currentMessages': currentMessages = value; break;
-      case 'currentInputRequests': currentInputRequests = value; break;
-      case 'toolRenderConfigs': toolRenderConfigs = value; break;
-      case 'TOOL_NAMES': TOOL_NAMES = value; break;
       case 'currentHookInspector': currentHookInspector = value; break;
       case 'currentHookInspectorSignature': currentHookInspectorSignature = value; break;
-      case 'currentOverviewSnapshot': currentOverviewSnapshot = value; break;
       case 'currentOverviewSignature': currentOverviewSignature = value; break;
-      case 'currentTodoPlan': currentTodoPlan = value; break;
       case 'currentTodoPlanSignature': currentTodoPlanSignature = value; break;
     }
   },

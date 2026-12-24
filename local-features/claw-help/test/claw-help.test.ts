@@ -42,5 +42,6 @@ test('agentdevclaw-help 技能文档随构建落到 source 同级', () => {
     'skills.md',
     'troubleshooting.md',
     'ui-tour.md',
+    'workspace-config.md',
   ]);
 });

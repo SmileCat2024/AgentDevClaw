@@ -96,12 +96,6 @@ function renderSessionArchivedBadge(session) {
   return '<span class="workspace-history-archived">' + escapeHtml(isZh ? '已归档' : 'Archived') + '</span>';
 }
 
-function renderSessionTodoBadge(session) {
-  if (!session || session.todo !== true) return '';
-  let isZh = getCurrentLanguage() === 'zh';
-  return '<span class="workspace-history-todo">' + escapeHtml(isZh ? '待办' : 'TODO') + '</span>';
-}
-
 function renderSessionTitleAiButton(session) {
   let isZh = getCurrentLanguage() === 'zh';
   // onmousedown 保留内联（mousedown 不在 action-dispatcher 默认绑定，bindEventType
@@ -373,11 +367,12 @@ async function generateSessionTitle(sessionId, btnElement) {
 
 // ── Session Title Double-Click Edit ──────────────────────────────────────────
 
-function handleSessionTitleDoubleClick(event) {
+function handleSessionTitleDoubleClick(titleDiv, event) {
+  // 事件委托的 currentTarget 是 document；在编辑框内双击应保持原生选词。
+  if (event.target.closest('input')) return;
   event.preventDefault();
   event.stopPropagation();
 
-  const titleDiv = event.currentTarget;
   const sessionItem = titleDiv.closest('[data-prebuilt-session-id]');
   if (!sessionItem) return;
 
@@ -386,6 +381,9 @@ function handleSessionTitleDoubleClick(event) {
   if (!sessionId || !agentId) return;
 
   const currentTitle = titleDiv.textContent.trim();
+  // 搜索标题包含命中高亮；取消或保存失败时原样放回。
+  const originalNodes = [...titleDiv.childNodes];
+  const restoreTitle = () => titleDiv.replaceChildren(...originalNodes);
   const isSessionId = currentTitle.startsWith('session-');
 
   // Show AI generate button when entering edit mode
@@ -409,7 +407,7 @@ function handleSessionTitleDoubleClick(event) {
     saved = true;
     const newTitle = input.value.trim();
     if (!newTitle || newTitle === currentTitle) {
-      titleDiv.textContent = currentTitle || sessionId;
+      restoreTitle();
       // Hide AI button when exiting edit mode
       if (aiButton) {
         aiButton.classList.add('session-title-ai-btn-hidden');
@@ -432,7 +430,7 @@ function handleSessionTitleDoubleClick(event) {
           if (session) session.title = newTitle;
         }
       } else {
-        titleDiv.textContent = currentTitle || sessionId;
+        restoreTitle();
         console.error('Failed to update session title:', result.error);
       }
       // Hide AI button when exiting edit mode
@@ -440,7 +438,7 @@ function handleSessionTitleDoubleClick(event) {
         aiButton.classList.add('session-title-ai-btn-hidden');
       }
     } catch (error) {
-      titleDiv.textContent = currentTitle || sessionId;
+      restoreTitle();
       console.error('Failed to update session title:', error);
       // Hide AI button when exiting edit mode
       if (aiButton) {
@@ -467,7 +465,7 @@ function handleSessionTitleDoubleClick(event) {
       e.preventDefault();
       if (isGeneratingTitle) return; // Don't close while generating
       saved = true;
-      titleDiv.textContent = currentTitle || sessionId;
+      restoreTitle();
       // Hide AI button when exiting edit mode
       if (aiButton) {
         aiButton.classList.add('session-title-ai-btn-hidden');
@@ -687,7 +685,6 @@ export {
   isCompactedResumeSession,
   renderSessionResumeBadge,
   renderSessionArchivedBadge,
-  renderSessionTodoBadge,
   renderSessionTitleAiButton,
   getSessionContextLength,
   getSessionCompressRatio,
@@ -710,7 +707,7 @@ export {
 // 已注销（消费方改直引即触发）：getWorkspaceSessionById（全部消费方 assembly-actions /
 // ctx-menu-items / fw-config-panel / session-dialogs / trim-page / workspace-actions 均
 // 已具名 import，classic 侧零消费面）、sortPhSessionsByMode / renderSessionResumeBadge /
-// renderSessionArchivedBadge / renderSessionTodoBadge / renderSessionTitleAiButton /
+// renderSessionArchivedBadge / renderSessionTitleAiButton /
 // renderSessionTokenBar / phLoadOpenSessionsCard / handleSessionTitleDoubleClick /
 // _phOpenSessionsCache —— 全部消费方（ESM session-list-render）已 import；这些键只保留
 // 命名导出（_phOpenSessionsCache 另有 live binding 与 setPhOpenSessionsCache 写入口）。

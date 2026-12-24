@@ -64,7 +64,12 @@ export function renderBrandCard() {
   }
 }
 
-async function _initAppInfo() {
+/**
+ * 拉取品牌信息并填充名片 / 版本 chip。
+ * 不参与首屏渲染（chip 默认隐藏），由启动链在首屏可用之后调用：提前发出只会
+ * 和首屏关键数据请求抢 HTTP/1.1 连接。
+ */
+export async function initAppInfo() {
   try {
     const response = await fetch('/protoclaw/app_info');
     const payload = await response.json();
@@ -81,12 +86,33 @@ async function _initAppInfo() {
 }
 
 /* 名片触发：点击 brand-area 切换（原为悬停展开，滑过标题即误触）。
-   点击卡片内部不关闭（便于复制版本号、点仓库链接）；点击外部或 Esc 关闭。 */
+   点击卡片内部不关闭（便于复制版本号、点仓库链接）；点击外部或 Esc 关闭。
+   名片是独立浮层：挂到 body 下（.sidebar 的 backdrop-filter 会为 fixed 后代建
+   包含块、overflow:hidden 还会裁边，留在侧栏内宽度会被左栏宽度束缚），打开时
+   按 brand-area / sidebar-header 的视口坐标写 left/top。 */
 const _brandArea = document.querySelector('.brand-area');
 const _brandCard = document.getElementById('brand-card');
 
+if (_brandCard && document.body && _brandCard.parentElement !== document.body) {
+  document.body.appendChild(_brandCard);
+}
+
+function _placeBrandCard() {
+  if (!_brandCard || !_brandArea) return;
+  const areaRect = _brandArea.getBoundingClientRect();
+  const header = typeof _brandArea.closest === 'function' ? _brandArea.closest('.sidebar-header') : null;
+  const headerRect = header ? header.getBoundingClientRect() : areaRect;
+  const margin = 12;
+  const width = _brandCard.offsetWidth;
+  const left = Math.max(margin, Math.min(areaRect.left, window.innerWidth - width - margin));
+  _brandCard.style.left = Math.round(left) + 'px';
+  _brandCard.style.top = Math.round(headerRect.bottom - 1) + 'px';
+}
+
 function _setBrandCardOpen(open) {
-  if (_brandCard) _brandCard.classList.toggle('open', open);
+  if (!_brandCard) return;
+  if (open) _placeBrandCard();
+  _brandCard.classList.toggle('open', open);
 }
 
 if (_brandArea && _brandCard) {
@@ -102,6 +128,11 @@ if (_brandArea && _brandCard) {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') _setBrandCardOpen(false);
   });
+  // 窗口尺寸变化（含窄屏自动收起左栏）时收起：fixed 浮层不随侧栏收起一起隐藏，
+  // 留着会悬在已收起的左栏原地
+  window.addEventListener('resize', () => {
+    if (_brandCard.classList.contains('open')) _setBrandCardOpen(false);
+  });
 }
 
 // ── 兼容桥（ESM 域 claim）───────────────────────────────────────────
@@ -114,4 +145,3 @@ window.KernelState.claim('app-info', {
   set: (key, value) => { bridged[key] = value; },
 });
 
-_initAppInfo();

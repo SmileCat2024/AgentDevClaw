@@ -24,6 +24,7 @@
  */
 import { t } from '../i18n.js';
 import { chatSurface } from './p2-bootstrap-chat-surface.js';
+import { shouldRenderWorkspaceSurface } from './workspace-surface-mode.js';
 
 // DOM 引用原为 app-core 的 classic 顶层 const（全局词法绑定，ESM 侧取不到
 // window 属性）→ 模块求值期等价重建查询：元素从不替换，deferred 模块执行时
@@ -34,7 +35,7 @@ function updateChatProcessToggle() {
   if (!chatProcessToggle) return;
   // 聊天界面常驻显示：数据未到位也不隐藏，与 chat-context-bar 同一显隐
   // 逻辑（非聊天界面时隐藏），避免加载期间按钮出现/消失的布局跳动。
-  const show = !window.shouldRenderWorkspaceSurface(); // 桥接期：定义于 app-ui（编排域收敛时移除）
+  const show = !shouldRenderWorkspaceSurface();
   chatProcessToggle.classList.toggle('hidden', !show);
   if (!show) return;
   // 过程可见性开关是 app-core 的 classic 顶层状态，统一经 chatSurface 宿主适配读写。

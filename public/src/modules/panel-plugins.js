@@ -31,6 +31,16 @@ import { getCurrentLanguage } from './i18n-environment-state.js';
 
 const DECLARATIONS = [
   {
+    id: 'workshop-preview', pluginId: 'panel-workshop-preview',
+    url: '/src/panel-plugins/workshop-preview.js',
+    meta: {
+      when: { surfaces:['chat'], agentIds:['creative-workshop'] }, binding:{level:'conversation'},
+      title: () => getCurrentLanguage() === 'zh' ? '创作预览' : 'Creative preview',
+      label:{ zh:'创作预览', en:'Creative preview' }, description:{zh:'当前画面与渲染任务',en:'Current work and renders'},
+      icon:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9l5 3-5 3z"/></svg>',order:15,
+    },
+  },
+  {
     id: 'session-controls',
     pluginId: 'panel-session-controls',
     url: '/src/panel-plugins/session-controls.js',

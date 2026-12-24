@@ -416,8 +416,11 @@ describe('044 前端投影往返（真实 server 输出 → 真实前端投影�
           html = named.run('renderSidebarChildItems(collectRuntimeEntriesForPrebuilt(allAgents[0], allAgents), "programming-helper")');
         },
       };
+      // 在飞读的状态 owner 是 agent-store 模块（已撤桥）：经集中入口写入，
+      // 不再作为沙箱普通属性。
+      await c.injectState('agent-store', 'loadAgentsInFlight', null);
       Object.assign(named, {
-        performance: { now: () => 0 }, loadAgentsInFlight: null,
+        performance: { now: () => 0 },
         loadedAgentDetailIds: new Set(), suppressSidebarRerender: false,
         pendingPrebuiltAgentIds: new Set(), focusedAgentId: 'programming-helper',
         groupConnectedAgents: () => ({ external: [] }),
@@ -429,6 +432,9 @@ describe('044 前端投影往返（真实 server 输出 → 真实前端投影�
       });
       fx.setFetch(async (url) => {
         if (url === '/api/agents') return { ok: true, json: async () => ({ agents: [] }) };
+        if (url === '/protoclaw/creative_workshop/projects') {
+          return { ok: true, json: async () => ({ ok: true, projects: [] }) };
+        }
         assert.equal(url, '/protoclaw/ph_project/projects?agentId=programming-helper');
         requests += 1;
         return { ok: true, json: async () => ({ projects: [
@@ -478,8 +484,9 @@ describe('044 前端投影往返（真实 server 输出 → 真实前端投影�
       const projects = live.window.ClawFW.phProjectEntities;
       projects.loaded = true;
       projects.projects = [{ id: PROJECT_A, name: '项目 A' }, { id: PROJECT_B, name: '项目 B' }];
+      await c.injectState('agent-store', 'loadAgentsInFlight', null);
       Object.assign(live, {
-        performance: { now: () => 0 }, loadAgentsInFlight: null,
+        performance: { now: () => 0 },
         loadedAgentDetailIds: new Set(), suppressSidebarRerender: false,
         invoke: async () => agents,
         refreshAgentCallStates: async () => {},
@@ -704,6 +711,200 @@ describe('044 前端投影往返（真实 server 输出 → 真实前端投影�
       assert.equal(bySession.get('d1').projectKey, '');
       assert.equal(bySession.get('d1').projectDir, DIR_D);
       assert.equal(bySession.has('x1'), false, 'identity-less operation yields no synthetic entry');
+    });
+  });
+});
+
+describe('侧栏组身份作用域与创意工坊项目分组', () => {
+  const CW_PROJECT = 'cwp_aaaaaaaaaaaa';
+  const cwRecord = (id, extra = {}) => ({
+    id,
+    title: id + '-title',
+    sessionType: 'main',
+    workspaceAgentId: 'main',
+    archived: false,
+    createdAt: '2026-10-01T00:00:00Z',
+    updatedAt: '2026-10-05T00:00:00Z',
+    messageCount: 1,
+    preview: 'p',
+    fileSize: 10,
+    fileMtimeMs: 1,
+    tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    modelName: 'm',
+    contextLength: null,
+    compressRatio: 80,
+    hasSummary: false,
+    metaVersion: 3,
+    ...extra,
+  });
+  const cwWireChild = (runtimeId, record) => buildChildRuntimeAgent({
+    id: runtimeId, name: runtimeId, connected: true,
+  }, {
+    agentId: 'creative-workshop',
+    sessionId: record.id,
+    sessionMeta: sessionRecordToWorkspaceMeta(record),
+  });
+
+  test('同一目录在两个工作空间下折叠互不影响', async () => {
+    const clickListeners = [];
+    await withFrontend({ onSidebarClickListener: (listener) => { clickListeners.push(listener); } }, async (ctx) => {
+      const hostPH = {
+        id: 'programming-helper', source: 'prebuilt',
+        workspace_sessions: {
+          sessions: [buildLightPrebuiltSessionRecord('programming-helper', SESSIONS_D1)],
+          activeSessionId: '',
+        },
+        workspace_state: { phProjects: [] },
+      };
+      const childrenPH = [serverWireChild(SESSIONS_D1, 'rt-d1')];
+      const hostCoder = {
+        id: 'coder', source: 'prebuilt',
+        workspace_sessions: { sessions: [], activeSessionId: '' },
+        workspace_state: {},
+      };
+      const childCoder = {
+        id: 'rt-coder-dir', runtime_session_id: 'rt-coder-dir', source: 'child', parent_id: 'coder',
+        active_workspace_session_id: 'c1', active_workspace_session_title: 'Coder chat',
+        open_directory: DIR_D, connected: true,
+      };
+      const render = () => ({
+        ph: ctx.run(`renderSidebarChildItems(
+          collectRuntimeEntriesForPrebuilt(${JSON.stringify(hostPH)}, ${JSON.stringify(childrenPH)}),
+          'programming-helper'
+        )`),
+        coder: ctx.run(`renderSidebarChildItems(
+          collectRuntimeEntriesForPrebuilt(${JSON.stringify(hostCoder)}, ${JSON.stringify([childCoder])}),
+          'coder'
+        )`),
+      });
+      const before = render();
+      assert.match(before.ph, /data-project-key="D:\/code\/shared-dir" data-project-owner="programming-helper"/);
+      assert.match(before.coder, /data-project-key="D:\/code\/shared-dir" data-project-owner="coder"/);
+
+      const classes = new Set();
+      const groupEl = {
+        dataset: { projectKey: DIR_D, projectOwner: 'programming-helper' },
+        classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name) },
+      };
+      const header = { closest: (selector) => (selector === '.agent-runtime-project-group' ? groupEl : null) };
+      const toggle = { closest: (selector) => (selector === '.agent-runtime-project-header' ? header : null) };
+      const event = {
+        target: {
+          closest: (selector) => (selector === '.project-collapse-arrow, .project-collapse-label' ? toggle : null),
+        },
+      };
+      for (const listener of clickListeners) await listener(event);
+      assert.ok(classes.has('collapsed'), '折叠动作作用在被点击的组上');
+
+      const after = render();
+      assert.match(after.ph, /agent-runtime-project-group collapsed" data-project-key="D:\/code\/shared-dir" data-project-owner="programming-helper"/);
+      assert.doesNotMatch(after.coder, /agent-runtime-project-group collapsed/,
+        '另一个工作空间下同路径的目录组不受影响');
+    });
+  });
+
+  test('创意工坊会话按工坊项目分组而不是目录；直属归默认', async () => {
+    await withFrontend({}, async (ctx, c) => {
+      const store = await c.load('public/src/modules/workshop-projects.js');
+      store.creativeWorkshopProjects.projects = [{ id: CW_PROJECT, name: '海报项目' }];
+      store.creativeWorkshopProjects.loaded = true;
+      const inProjectA = cwRecord('w1', { workshopProjectId: CW_PROJECT, openDirectory: DIR_D });
+      const inProjectB = cwRecord('w2', { workshopProjectId: CW_PROJECT, openDirectory: 'D:/other-art' });
+      const direct = cwRecord('direct', { openDirectory: DIR_D });
+      const host = {
+        id: 'creative-workshop', source: 'prebuilt',
+        workspace_sessions: {
+          sessions: [inProjectA, inProjectB, direct]
+            .map((record) => buildLightPrebuiltSessionRecord('creative-workshop', record)),
+          activeSessionId: '',
+        },
+        workspace_state: { forms: {} },
+      };
+      const children = [cwWireChild('rt-cw0', inProjectA), cwWireChild('rt-cw1', inProjectB), cwWireChild('rt-cw2', direct)];
+      const result = ctx.run(`(() => {
+        const entries = collectRuntimeEntriesForPrebuilt(${JSON.stringify(host)}, ${JSON.stringify(children)});
+        return {
+          entries: entries.map((e) => ({
+            sessionId: e.sessionId, projectKey: e.projectKey || '',
+            projectName: e.projectName || '', projectDir: e.projectDir || '',
+          })),
+          html: renderSidebarChildItems(entries, 'creative-workshop'),
+        };
+      })()`);
+      const bySession = new Map(result.entries.map((entry) => [entry.sessionId, entry]));
+      assert.equal(bySession.get('w1').projectKey, 'cwp:' + CW_PROJECT);
+      assert.equal(bySession.get('w2').projectKey, 'cwp:' + CW_PROJECT);
+      assert.equal(bySession.get('w1').projectDir, '');
+      assert.equal(bySession.get('w2').projectDir, '');
+      assert.equal(bySession.get('w1').projectName, '海报项目');
+      assert.equal(bySession.get('w2').projectName, '海报项目');
+      assert.equal(bySession.get('direct').projectKey, 'cwp:');
+      assert.equal(bySession.get('direct').projectDir, '');
+      assert.match(bySession.get('direct').projectName, /默认|Default/);
+
+      const groups = result.html.split('agent-runtime-project-group').slice(1);
+      const projectGroup = groups.find((group) => group.includes('data-project-key="cwp:' + CW_PROJECT + '"'));
+      const defaultGroup = groups.find((group) => group.includes('data-project-key="cwp:"'));
+      assert.ok(projectGroup, '项目组以工坊项目身份渲染');
+      assert.ok(defaultGroup, '直属会话归默认组');
+      for (const runtimeId of ['rt-cw0', 'rt-cw1']) {
+        assert.ok(projectGroup.includes('data-agent-id="' + runtimeId + '"'), runtimeId);
+      }
+      assert.ok(defaultGroup.includes('data-agent-id="rt-cw2"'));
+      assert.ok(!groups.some((group) => group.includes('data-project-key="' + DIR_D + '"')),
+        '创意工坊会话不得再按目录分组');
+    });
+  });
+
+  test('创意工坊线程占位沿用 head 的工坊项目归属，不退回目录组', async () => {
+    await withFrontend({}, async (ctx, c) => {
+      const store = await c.load('public/src/modules/workshop-projects.js');
+      store.creativeWorkshopProjects.projects = [{ id: CW_PROJECT, name: '海报项目' }];
+      store.creativeWorkshopProjects.loaded = true;
+      const host = {
+        id: 'creative-workshop', source: 'prebuilt',
+        workspace_sessions: { sessions: [], activeSessionId: '' },
+        sidebar_threads: [{
+          threadId: 'wt-cw', agentId: 'creative-workshop', status: 'rotating',
+          handoffStartedAt: 1000, headSessionId: 'cw-head', sessionIds: ['cw-head'],
+          headProjectId: '', headProjectDir: DIR_D, headWorkshopProjectId: CW_PROJECT,
+        }],
+      };
+      const entries = ctx.run(`collectRuntimeEntriesForPrebuilt(${JSON.stringify(host)}, [])`);
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].source, 'thread-relay');
+      assert.equal(entries[0].projectKey, 'cwp:' + CW_PROJECT);
+      assert.equal(entries[0].projectName, '海报项目');
+      assert.equal(entries[0].projectDir || '', '');
+    });
+  });
+
+  test('工坊项目操作占位携带 workshopProjectId，进入项目组', async () => {
+    await withFrontend({}, async (ctx, c) => {
+      const store = await c.load('public/src/modules/workshop-projects.js');
+      store.creativeWorkshopProjects.projects = [{ id: CW_PROJECT, name: '海报项目' }];
+      store.creativeWorkshopProjects.loaded = true;
+      const result = ctx.run(`(() => {
+        const op = SidebarOperations.beginSidebarOperation({
+          type: 'create', kind: 'create', phase: 'committing',
+          agentId: 'creative-workshop', sourceSessionId: '', targetSessionId: 'cw-new',
+          workshopProjectId: '${CW_PROJECT}', projectDir: '${DIR_D}',
+        });
+        const normalized = SidebarOperations.getSidebarOperation(op.operationId);
+        const host = { id: 'creative-workshop', source: 'prebuilt', workspace_sessions: { sessions: [] } };
+        const entries = collectRuntimeEntriesForPrebuilt(host, []);
+        const entry = entries.find((item) => item.sidebarOperation?.operationId === op.operationId);
+        return {
+          normalized: { workshopProjectId: normalized.workshopProjectId, projectDir: normalized.projectDir },
+          entry: entry && { projectKey: entry.projectKey || '', projectName: entry.projectName || '', projectDir: entry.projectDir || '' },
+        };
+      })()`);
+      assert.equal(result.normalized.workshopProjectId, CW_PROJECT);
+      assert.equal(result.normalized.projectDir, '', '项目身份下目录不参与分组');
+      assert.ok(result.entry, '操作占位条目存在');
+      assert.equal(result.entry.projectKey, 'cwp:' + CW_PROJECT);
+      assert.equal(result.entry.projectName, '海报项目');
+      assert.equal(result.entry.projectDir, '');
     });
   });
 });

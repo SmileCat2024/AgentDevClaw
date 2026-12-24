@@ -1,9 +1,12 @@
 /**
  * P2 第一波批次 3（设置覆盖层与面板）——ESM 化后的真实行为与兼容面。
  *
- * 覆盖本批 6 个原位 ESM 化的模块：
+ * 覆盖本批 5 个原位 ESM 化的模块：
  *   app-info / workspace-settings / container-images / usage-info-overlay /
- *   annotations / remote-claw-settings
+ *   annotations
+ *
+ * remote-claw-settings（手机扫码中继设置面）已随该功能停用整体撤下：模块、设置
+ * 入口与装载清单都删除，本批不再覆盖它。
  *
  * bg-panel 不在本批迁移范围：它的首屏注册（rail 按钮由注册表派生）与交互、
  * 生命周期同处 classic 相，拆成"classic 注册 + ESM 实现"必然引入 ready 等待，
@@ -39,15 +42,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
+import { createStyleDeclaration } from './helpers/dom-style.js';
 import { prepareClassicSandbox } from './p2-classic-hosts.js';
 
 const MODULES = {
-  appInfo: 'public/src/modules/app-info.js',
+   appInfo: 'public/src/modules/app-info.js',
   workspaceSettings: 'public/src/modules/workspace-settings.js',
   containerImages: 'public/src/modules/container-images.js',
   usageInfo: 'public/src/modules/usage-info-overlay.js',
   annotations: 'public/src/modules/annotations.js',
-  remoteClaw: 'public/src/modules/remote-claw-settings.js',
   markdownUtils: 'public/src/modules/markdown-utils.js',
   i18n: 'public/src/modules/i18n-environment-state.js',
   agentStore: 'public/src/modules/agent-store-state.js',
@@ -72,7 +75,7 @@ function createElementStub(id = '') {
     textContent: '',
     value: '',
     hidden: false,
-    style: {},
+    style: createStyleDeclaration(),
     dataset: {},
     children: [],
     className: '',
@@ -102,11 +105,17 @@ function createElementStub(id = '') {
   };
 }
 
-function createDocumentStub() {
+function createDocumentStub({ generalSettings = true } = {}) {
   const byId = new Map();
+  let documentStub;
+  const generalSettingsHost = generalSettings ? createElementStub('general-settings-host') : null;
+  const generalSettingsContent = generalSettings ? createElementStub('general-settings-content') : null;
+  if (generalSettingsHost) {
+    generalSettingsHost.querySelector = (selector) => selector === '#general-settings-content' ? generalSettingsContent : null;
+  }
   // getElementById 的调用记录：用来钉住"数据未到位时调用零 DOM 写入"
   const lookups = [];
-  const documentStub = {
+  documentStub = {
     lookups,
     byId,
     /** 预登记/取回一个元素桩（用例要直接断言它的写入时先拿到稳定引用）。 */
@@ -119,6 +128,8 @@ function createDocumentStub() {
     // 与前端 vm 默认 document 的口径一致（查找仍逐次记账）。
     getElementById(id) {
       lookups.push(id);
+      if (id === 'general-settings-host') return generalSettingsHost;
+      if (id === 'general-settings-content') return generalSettingsContent;
       return documentStub.ensure(id);
     },
     querySelector() { return null; },
@@ -184,7 +195,9 @@ async function withBatch3Case(options, fn) {
   const { documentStub, fetch: fetchImpl, globals = {} } = options;
   const consoleErrors = [];
   const consoleWarns = [];
-  const defaultFetch = async () => ({ ok: false, status: 0, json: async () => ({}) });
+  const defaultFetch = async (url) => String(url) === '/protoclaw/auth/status'
+    ? ({ ok: true, status: 200, json: async () => ({ enabled: false, configured: false, authenticated: true }) })
+    : ({ ok: false, status: 0, json: async () => ({}) });
   return withP2EsmCase({
     globals: {
       // markdown-utils 求值期的 vendor 依赖（真实库由 index.html 的 vendor
@@ -265,6 +278,9 @@ test('app-info：数据未到位时调用零 DOM 写入（初始 _appInfo=null�
     const i18n = await c.load(MODULES.i18n);
     const mod = await c.load(MODULES.appInfo);
 
+    // 品牌信息不参与首屏渲染：模块求值期不发请求，由启动链在首屏可用后调 initAppInfo()
+    void mod.initAppInfo();
+
     // 初始值证据：app_info 请求尚未放行 → _appInfo 仍为 null → 立即 return，不查 DOM
     assert.equal(documentStub.byId.get('brand-card-desc').textContent, '', '装载阶段尚不应写入名片');
     const lookupsBefore = documentStub.lookups.length;
@@ -332,9 +348,9 @@ test('workspace-settings：window 入口与 action 注册不变，配额处理�
 
 test('workspace-settings：面板开合状态归模块私有，渲染与关停走同一状态', async () => {
   const documentStub = createDocumentStub();
-  const host = documentStub.ensure('workspace-settings-overlay-host');
-  const container = documentStub.ensure('workspace-settings-container');
-  documentStub.ensure('workspace-settings-status');
+  const host = documentStub.ensure('general-settings-host');
+  const generalSettingsContent = documentStub.ensure('general-settings-content');
+  documentStub.ensure('workspace-settings-overlay-host');
   const fetchCalls = [];
   await withBatch3Case({
     documentStub,
@@ -361,11 +377,15 @@ test('workspace-settings：面板开合状态归模块私有，渲染与关停�
         permissionDefaults: { 'notifications.finish': 'auto' } },
       { id: 'programming-helper', name: 'PH', source: 'prebuilt', visibility: 'persistent' },
     ]);
+    host.innerHTML = '<section class="feature-detail-window general-settings-window"></section>';
+    generalSettingsContent.innerHTML = '<div id="general-workspace-container"></div>';
+    const container = documentStub.ensure('workspace-settings-container');
 
     const mod = await c.load(MODULES.workspaceSettings);
     mod.openWorkspaceSettings();
-    assert.match(host.innerHTML, /工作空间/, '弹层骨架立即渲染');
-    assert.match(host.innerHTML, /wsSettings\.close/);
+    assert.match(host.innerHTML, /general-settings-window/, 'General Settings 提供承载 workspace 子页的弹层');
+    assert.equal(generalSettingsContent.innerHTML, '<div id="general-workspace-container"></div>');
+    assert.equal(container.id, 'workspace-settings-container');
     await waitFor(() => /Coder/.test(container.innerHTML), '面板行渲染');
 
     assert.doesNotMatch(container.innerHTML, /PH/, 'persistent 工作空间不上策略项');
@@ -375,8 +395,8 @@ test('workspace-settings：面板开合状态归模块私有，渲染与关停�
     assert.ok(fetchCalls.some((call) => call.url === '/protoclaw/workspace_settings'));
 
     // 关停走真实分发器（data-action="wsSettings.close" 的注册实现）
-    await c.window.ClawFW.actions.invoke('wsSettings.close');
-    assert.equal(host.innerHTML, '', '关闭后弹层内容清空');
+     await c.window.ClawFW.actions.invoke('wsSettings.close');
+     assert.equal(documentStub.byId.get('workspace-settings-overlay-host').innerHTML, '');
     assert.equal(c.window.ClawFW.workspaceSettingsOpen, undefined, '开合状态不再写 window.ClawFW');
     assertNotGlobal(c, 'workspaceSettingsOpen', '开合状态归模块私有');
   });
@@ -465,64 +485,5 @@ test('annotations：window.ClawAnnotations 指向命名导出，Toast 走 ESM �
       'findOccurrence', 'occurrenceFor', 'buildTextModel']) {
       assertNotGlobal(c, key, `${key} 不应再是全局键`);
     }
-  });
-});
-
-// ── remote-claw-settings ──────────────────────────────────────────
-
-test('remote-claw-settings：名片内联事件所需的 window 函数与命名导出一一对应', async () => {
-  const documentStub = createDocumentStub();
-  await withBatch3Case({ documentStub }, async (c) => {
-    const mod = await c.load(MODULES.remoteClaw);
-    const pairs = {
-      openRemoteClawSettings: 'openRemoteClawSettings',
-      closeRemoteClawSettings: 'closeRemoteClawSettings',
-      connectRemoteClaw: 'connectRemoteClaw',
-      createRemoteClawPairing: 'createRemoteClawPairing',
-      disconnectRemoteClaw: 'disconnectRemoteClaw',
-      unregisterRemoteClaw: 'unregisterRemoteClaw',
-      remoteClawSetView: 'setView',
-      remoteClawResetPairing: 'remoteClawResetPairing',
-      useRemoteClawMobileUrl: 'useRemoteClawMobileUrl',
-    };
-    for (const [windowKey, exportName] of Object.entries(pairs)) {
-      assert.equal(typeof mod[exportName], 'function', `缺少导出 ${exportName}`);
-      assert.equal(c.window[windowKey], mod[exportName], `window.${windowKey} 必须指向同一实现`);
-    }
-    for (const key of ['state', 'render', 'renderSetup', 'ensureHost', 'el']) {
-      assertNotGlobal(c, key, `${key} 不应再是全局键`);
-    }
-  });
-});
-
-test('remote-claw-settings：打开未连接态渲染配置表单并读取 connector 配置', async () => {
-  const documentStub = createDocumentStub();
-  const host = documentStub.ensure('remote-claw-overlay-host');
-  await withBatch3Case({
-    documentStub,
-    fetch: async (url) => {
-      if (String(url) === '/protoclaw/remote_claw/config') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            config: { relayUrl: 'https://relay.example.test', workspaceName: 'MyClaw' },
-            runtime: { lanUrls: ['http://192.168.1.9:8080'] },
-          }),
-        };
-      }
-      return { ok: true, status: 200, json: async () => ({}) };
-    },
-  }, async (c) => {
-    const mod = await c.load(MODULES.remoteClaw);
-
-    await mod.openRemoteClawSettings();
-    assert.match(host.innerHTML, /rc-overlay/);
-    assert.match(host.innerHTML, /开启远程访问/, '未连接时进入 setup 视图');
-    assert.match(host.innerHTML, /https:\/\/relay\.example\.test/, '表单填入服务端返回的 relayUrl');
-    assert.match(host.innerHTML, /MyClaw/);
-
-    mod.closeRemoteClawSettings();
-    assert.equal(host.innerHTML, '');
   });
 });

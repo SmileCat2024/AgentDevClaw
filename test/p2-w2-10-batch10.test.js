@@ -66,58 +66,39 @@ const STATE_MODULES = {
 
 /**
  * 本批桥面声明清单（穷举）。逐键来源见各模块末尾的「兼容桥」注释：
- *   - workspace-blocks 23 键 / assembly-data 15 键 / assembly-actions 19 键：
- *     app-ui 的块渲染、assembly.* 与 workspace 动作、ctx-menu-handlers 的删除确认；
- *   - fw-config-panel 19 键 = 13 个 fw* 入口 + renderProjectListBlock + 5 个 app-ui 渲染器（补充漏兼容）；
- *   - feature-config 1 键（FW 详情配置区）；workspace-docset 4 键（块渲染 +
- *     classic 首屏 updateProjectDocsetChrome 的转调）。
+ *   - assembly-actions 11 键 / assembly-data 3 键 / workspace-blocks 3 键：
+ *     app-ui 的 assembly.* 与 workspace 动作注册、workspace-actions 的动作分派；
+ *   - fw-config-panel 13 键 = 12 个 fw* 入口 + renderProjectListBlock；
+ *   - workspace-docset 2 键（overlay 开关与内容渲染的 classic 转调）。
+ *     feature-config 的 renderFWFeatureSettings 只经 app-ui 具名 import 消费，零桥键。
+ * 其余键的消费方已全部改直接 import，见 IMPORT_ONLY_KEYS。
  * 多注册（造无消费桥）、少注册（漏兼容）、重复注册都会让穷举用例变红。
  */
 const BRIDGE_SURFACE = {
-  'feature-config': [
-    'renderFWFeatureSettings',
-  ],
   'workspace-docset': [
-    'renderWorkspaceArtifactsBlock', 'renderProjectDocsetBlock',
     'renderProjectDocsetContent', 'toggleProjectDocsetOverlay',
   ],
   'workspace-blocks': [
-    'shouldRenderBlock', 'renderWorkspaceHero', 'renderWorkspaceActionGroup',
-    'renderWorkspaceLauncherGrid', 'renderWorkspaceForm', 'renderFlowEditorBlock',
-    'renderWorkspaceStatusGrid', 'getFeatureRepositoryData', 'getRepoLocaleText',
-    'parseWorkspaceListField', 'getAssemblyPresetLabel', 'getAssemblyPresetDescription',
-    'ASSEMBLY_PRESET_FEATURES', 'ASSEMBLY_BUNDLE_FEATURES', 'applyAssemblyPreset',
-    'setBundleFilter', 'getAssemblyStageLabel', 'getAssemblyFeatureLabel',
-    'buildAssemblyGeneratedPrompt', 'getAssemblyPromptValue', 'getFeatureTypeLabel',
-    'renderFeatureRepositoryBlock', 'renderAssemblyWorkbenchBlock',
+    'getFeatureRepositoryData', 'applyAssemblyPreset', 'setBundleFilter',
   ],
   'assembly-data': [
-    // buildWorkspaceProjectKey 的桥已注销（project-data 直接 import），仍作命名导出。
-    // normalizeWorkspaceStartupDraft / saveWorkspaceFormDraft 同属已注销桥（见 IMPORT_ONLY_KEYS）。
-    'isAssemblySession', 'isAssemblySessionRunning', 'getAssemblySessionStatus',
-    'normalizeAssemblyDraft',
-    'getAssemblyDisplayName', 'getAssemblyEnvironmentState',
-    'getAssemblyEnvironmentStatusLabel', 'getAssemblyEnvironmentStatusTone',
-    'renderAssemblyStatusChip', 'getAssemblySavedConfigSummary', 'getAssemblyEditorMode',
-    'getWorkspaceFormDraft', 'updateAssemblyDraftField',
-    'commitAssemblyDraftField', 'toggleAssemblyStage',
+    // 消费方（app-ui 的装配工作台渲染、assembly-actions、workspace-actions、
+    // session-list-render、ctx-menu-items、fw-config-panel、feature-config、
+    // workspace-blocks、project-data）全部直接 import，桥已注销，见 IMPORT_ONLY_KEYS。
+    'updateAssemblyDraftField', 'commitAssemblyDraftField', 'toggleAssemblyStage',
   ],
   'fw-config-panel': [
     'fwSwitchSection', 'fwOpenPromptEditor', 'fwOpenProjectPicker', 'fwBackToList',
     'fwToggleFeature', 'fwSetFeatureFilter', 'fwOpenFeatureImport', 'fwSetFeatureQuery',
-    'fwCommitFeatureQuery', 'fwGetFeatureQuery', 'fwRerender', 'fwCreateNewAgent',
+    'fwCommitFeatureQuery', 'fwGetFeatureQuery', 'fwCreateNewAgent',
     'fwOpenProjectDetail', 'renderProjectListBlock',
-    'renderFWCreateDialog', 'renderFWConfirmDialog', 'renderFWPromptDialog',
-    'renderFWSwitchProjectDialog', 'renderFWFeatureImportDialog',
   ],
   'assembly-actions': [
     'updateWorkspaceFormDraft', 'toggleWorkspaceSelection',
-    'createAssemblyEnvironment', 'launchAssemblyInstance', 'resetAssemblyDraft',
+    'createAssemblyEnvironment', 'launchAssemblyInstance',
     'switchAssemblyEditingTarget', 'toggleAssemblyControlPanel', 'jumpAssemblyStage',
-    'loadSavedAssemblyConfig', 'launchAssemblyConfig', 'deleteSavedAssemblyConfig',
-    'launchSavedAssemblyRun', 'fwLaunchConfig', 'fwResumeRun', 'deleteAssemblySessionRecord',
-    'loadAssemblySessionIntoDraft', 'stopAssemblySessionRuntime', 'chooseWorkspaceDirectory',
-    'getSavedAssemblyConfigs',
+    'fwLaunchConfig', 'fwResumeRun',
+    'stopAssemblySessionRuntime', 'chooseWorkspaceDirectory',
   ],
 };
 
@@ -126,9 +107,44 @@ const BRIDGE_SURFACE = {
  * 断言面 = 命名导出仍在（真实模块命名空间）+ window 侧缺席（无访问器）。
  */
 const IMPORT_ONLY_KEYS = {
-  'assembly-actions': ['applyWorkspaceBundle'],
-  'assembly-data': ['normalizeWorkspaceStartupDraft', 'saveWorkspaceFormDraft'],
-  'fw-config-panel': ['maybeWarnAssemblySessionDrift'],
+  'workspace-docset': ['renderWorkspaceArtifactsBlock', 'renderProjectDocsetBlock'],
+  'workspace-blocks': [
+    // 消费方（app-ui 的块渲染与 ClawHost.blocks 注册、fw-config-panel、
+    // ctx-menu-handlers、assembly-data / assembly-actions / feature-config）全部
+    // 直接 import。
+    'shouldRenderBlock', 'renderWorkspaceHero', 'renderWorkspaceActionGroup',
+    'renderWorkspaceLauncherGrid', 'renderWorkspaceForm', 'renderFlowEditorBlock',
+    'renderWorkspaceStatusGrid', 'getRepoLocaleText',
+    'parseWorkspaceListField', 'getAssemblyPresetLabel', 'getAssemblyPresetDescription',
+    'ASSEMBLY_PRESET_FEATURES', 'ASSEMBLY_BUNDLE_FEATURES',
+    'getAssemblyStageLabel', 'getAssemblyFeatureLabel',
+    'buildAssemblyGeneratedPrompt', 'getAssemblyPromptValue', 'getFeatureTypeLabel',
+    'renderFeatureRepositoryBlock', 'renderAssemblyWorkbenchBlock',
+  ],
+  'assembly-actions': [
+    'applyWorkspaceBundle',
+    // 消费方全部直接 import：app-ui 的装配区块渲染、ctx-menu-handlers 的删除确认、
+    // fw-config-panel 的配置加载，以及本模块内部的 fw* 按钮包装。
+    'getSavedAssemblyConfigs', 'deleteSavedAssemblyConfig', 'loadSavedAssemblyConfig',
+    'resetAssemblyDraft', 'launchAssemblyConfig', 'launchSavedAssemblyRun',
+    // 无窗口消费方，实现保留、仅作命名导出。
+    'deleteAssemblySessionRecord', 'loadAssemblySessionIntoDraft',
+  ],
+  'assembly-data': [
+    'normalizeWorkspaceStartupDraft', 'saveWorkspaceFormDraft',
+    'isAssemblySession', 'isAssemblySessionRunning', 'getAssemblySessionStatus',
+    'normalizeAssemblyDraft', 'getAssemblyDisplayName', 'getAssemblyEnvironmentState',
+    'getAssemblyEnvironmentStatusLabel', 'getAssemblyEnvironmentStatusTone',
+    'renderAssemblyStatusChip', 'getAssemblySavedConfigSummary', 'getAssemblyEditorMode',
+    'getWorkspaceFormDraft',
+  ],
+  'fw-config-panel': [
+    'maybeWarnAssemblySessionDrift',
+    // app-ui 的 renderFWList / renderFWDetail 与 ctx-menu-handlers 已直接 import。
+    'fwRerender',
+    'renderFWCreateDialog', 'renderFWConfirmDialog', 'renderFWPromptDialog',
+    'renderFWSwitchProjectDialog', 'renderFWFeatureImportDialog',
+  ],
 };
 
 /** 零消费 / 模块私有 helper：一律不得造桥（穷举已覆盖，这里给失败时更直白的诊断）。 */
@@ -627,9 +643,10 @@ test('仍有 classic 消费方的键经桥暴露：注册全集与命名导出�
     }
 
     // 2b) 仅 ESM import 消费的键：命名导出仍在真实命名空间，window 侧完全缺席
+    // （导出形态按键的性质不同——函数与预设表常量都算命名导出）
     for (const [domain, keys] of Object.entries(IMPORT_ONLY_KEYS)) {
       for (const key of keys) {
-        assert.equal(typeof mods[domain][key], 'function',
+        assert.notEqual(mods[domain][key], undefined,
           `${domain}:${key} 应仍是命名导出（消费方直接 import）`);
         assert.equal(Object.prototype.hasOwnProperty.call(c.window, key), false,
           `${key} 的桥已注销，window 上不得再有该键`);

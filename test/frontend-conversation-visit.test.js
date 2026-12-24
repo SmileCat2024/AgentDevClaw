@@ -10,6 +10,7 @@ for (const isThread of [false, true]) {
       runtime_session_id: 'runtime-a', active_workspace_session_id: 'session-a' };
     const thread = { threadId: 'wt-a', agentId: host.id, headSessionId: 'session-a',
       sessionIds: ['session-a'], status: 'open' };
+    host.sidebar_threads = isThread ? [thread] : [];
     const navigations = [];
     await withThreadCaseEnv({
       label: 'conversation-visit',
@@ -35,7 +36,9 @@ for (const isThread of [false, true]) {
         if (isThread) seedThreadFacts(sandbox, [thread]);
       },
     }, async ({ c }) => {
-      const ui = await c.load('public/src/app-ui.js');
+      // 表面判定已下沉到 workspace-surface-mode：用例直接取真实 owner 模块，
+      // 断言面与生产同一份实现（app-ui 不再转发这两个名字）。
+      const ui = await c.load('public/src/modules/workspace-surface-mode.js');
       const view = await c.load('public/src/modules/session-view-state.js');
       const switching = await c.load('public/src/modules/runtime-switch-host.js');
       const retirement = await c.load('public/src/modules/runtime-not-found-host.js');

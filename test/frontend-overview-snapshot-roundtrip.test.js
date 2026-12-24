@@ -73,8 +73,6 @@ function loadContextBarCase({ overview, agent }, probe) {
       prepareEsmModules(sandbox, APP_CORE_DOMAIN);
       sandbox.followLatestEnabled = false;
       sandbox.container = { scrollTop: 0 };
-      sandbox.shouldRenderWorkspaceSurface = () => false;
-      sandbox.isChatSurfaceActive = () => false;
       sandbox.getRuntimeAwareAgentRecord = () => agent;
       sandbox.notifyChatViewportMutation = () => {};
       prepareEsmModules(sandbox, SESSION_VIEW_DOMAIN);
@@ -88,6 +86,155 @@ function loadContextBarCase({ overview, agent }, probe) {
     return probe(c, contextBar);
   });
 }
+
+// ── usageStats 计时（首字 / 速度）透传 + 弹层展示 ──────────
+
+describe('overview 用量计时透传与上下文条弹层', () => {
+  const TIMING = {
+    requests: 2,
+    requestMs: 5000,
+    ttftMs: 1300,
+    ttftRequests: 2,
+    outputTokens: 250,
+  };
+  const LAST_TIMING = {
+    requestStartedAt: 10000,
+    firstTokenAt: 10800,
+    firstTokenKind: 'thinking',
+    firstSegmentEndAt: 11000,
+    firstSegmentChars: 200,
+    streamChars: 400,
+    streamSegments: 2,
+    completedAt: 12300,
+  };
+
+  it('normalizeOverviewSnapshot 保留合法计时，非法值归零 / null', async () => {
+    await loadOverviewDataCase((overview) => {
+      const out = overview.normalizeOverviewSnapshot({
+        usageStats: {
+          totalUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          calls: [],
+          totalRequests: 2,
+          totalCacheHitRequests: 0,
+          lastRequestUsage: { inputTokens: 10, outputTokens: 100, reasoningTokens: 40 },
+          timing: TIMING,
+          lastRequestTiming: LAST_TIMING,
+        },
+      });
+      assert.deepEqual(out.usageStats.timing, TIMING);
+      assert.equal(out.usageStats.lastRequestTiming.firstTokenKind, 'thinking');
+      assert.equal(out.usageStats.lastRequestTiming.completedAt, 12300);
+      // 分段字段随白名单透传（速度估算依赖它们）
+      assert.deepEqual(
+        {
+          streamSegments: out.usageStats.lastRequestTiming.streamSegments,
+          firstSegmentEndAt: out.usageStats.lastRequestTiming.firstSegmentEndAt,
+          firstSegmentChars: out.usageStats.lastRequestTiming.firstSegmentChars,
+          streamChars: out.usageStats.lastRequestTiming.streamChars,
+        },
+        { streamSegments: 2, firstSegmentEndAt: 11000, firstSegmentChars: 200, streamChars: 400 },
+      );
+
+      const invalid = overview.normalizeOverviewSnapshot({ usageStats: { timing: { requests: 'x' }, lastRequestTiming: { requestStartedAt: 'x' } } });
+      assert.equal(invalid.usageStats.timing.requests, 0);
+      assert.equal(invalid.usageStats.lastRequestTiming, null);
+
+      const empty = overview.getEmptyOverviewSnapshot();
+      assert.equal(empty.usageStats.timing, null);
+      assert.equal(empty.usageStats.lastRequestTiming, null);
+    });
+  });
+
+  it('上下文条弹层分为上下文 / 最近请求 / 会话累计三组，计时归入最近请求', async () => {
+    const agent = { id: 'ph', workspace_sessions: { sessions: [], activeSessionId: 's1' } };
+    await loadContextBarCase({
+      agent,
+      overview: {
+        contextLength: 100000,
+        usageStats: {
+          totalUsage: { inputTokens: 60, outputTokens: 200, totalTokens: 260, cacheReadTokens: 30, reasoningTokens: 20 },
+          calls: [],
+          totalRequests: 2,
+          totalCacheHitRequests: 0,
+          lastRequestUsage: { inputTokens: 10, outputTokens: 100, reasoningTokens: 40 },
+          timing: TIMING,
+          lastRequestTiming: LAST_TIMING,
+        },
+      },
+    }, (c, contextBar) => {
+      c.read('updateChatContextBar()');
+      const detail = contextBar._ccbDetailData;
+      assert.deepEqual(detail.timing, TIMING);
+      assert.equal(detail.lastRequestTiming.firstTokenKind, 'thinking');
+
+      const html = contextBar._buildCcbPopupHtml(detail);
+      // 三个分组标题按层级顺序出现
+      const ctxIdx = html.indexOf('ccb-popup-group-title">上下文<');
+      const lastIdx = html.indexOf('ccb-popup-group-title">最近请求<');
+      const sessionIdx = html.indexOf('ccb-popup-group-title">会话累计<');
+      assert.ok(ctxIdx >= 0 && lastIdx > ctxIdx && sessionIdx > lastIdx,
+        `expected group order 上下文 → 最近请求 → 会话累计: ${html}`);
+
+      // 最近请求组：token 行与计时行在同一组（多段：首字 800ms；100tok × 200/400 = 50 tok / 1.3s ≈ 38 tok/s）
+      assert.ok(html.includes('入 10 · 出 100 · 推理 40'), `popup missing last-request tokens: ${html}`);
+      assert.ok(html.includes('首字 / 速度') && html.includes('800ms · 38 tok/s'), `popup missing last-request timing: ${html}`);
+      assert.ok(html.includes('用时') && html.includes('>2.3s<'), `popup missing last-request duration: ${html}`);
+
+      // 会话累计组：合并的 token 行 + 平均首字 / 会话速度 / LLM 用时各自独立成行
+      assert.ok(html.includes('入 60 · 出 200 · 缓存读 30 · 推理 20'), `popup missing session tokens: ${html}`);
+      assert.ok(html.includes('>平均首字<') && html.includes('>650ms<'), `popup missing avg TTFT: ${html}`);
+      assert.ok(html.includes('>会话速度<') && html.includes('&gt;50 tok/s'), `popup missing session speed: ${html}`);
+      assert.ok(html.includes('LLM 用时</span>') && html.includes('>5.0s<'), `popup missing LLM time: ${html}`);
+    });
+  });
+
+  it('弹层越出视口右缘时按实际尺寸夹回视口内', async () => {
+    const agent = { id: 'ph', workspace_sessions: { sessions: [], activeSessionId: 's1' } };
+    await loadContextBarCase({ agent, overview: {} }, (c, contextBar) => {
+      c.window.innerWidth = 1000;
+      c.window.innerHeight = 800;
+      assert.equal(typeof contextBar._positionPopupWithinViewport, 'function');
+      const makePopup = () => ({
+        style: {},
+        getBoundingClientRect() {
+          const left = parseFloat(this.style.left) || 0;
+          const top = parseFloat(this.style.top) || 0;
+          return { left, top, right: left + 300, bottom: top + 120, width: 300, height: 120 };
+        },
+      });
+      // 触发区在 header 右侧：原始 left 使弹层右缘 1250 > 1000-8 → 夹到 692
+      const clamped = makePopup();
+      contextBar._positionPopupWithinViewport(clamped, 950, 20);
+      assert.equal(clamped.style.left, '692px');
+      assert.equal(clamped.style.top, '20px');
+      // 未越界时保持原位置
+      const inView = makePopup();
+      contextBar._positionPopupWithinViewport(inView, 100, 20);
+      assert.equal(inView.style.left, '100px');
+      // 下缘越界同样夹回
+      const low = makePopup();
+      contextBar._positionPopupWithinViewport(low, 100, 750);
+      assert.equal(low.style.top, '672px');
+    });
+  });
+
+  it('无计时数据时不产出计时行', async () => {
+    const agent = { id: 'ph', workspace_sessions: { sessions: [], activeSessionId: 's1' } };
+    await loadContextBarCase({
+      agent,
+      overview: { usageStats: { totalUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, calls: [], totalRequests: 1, totalCacheHitRequests: 0 } },
+    }, (c, contextBar) => {
+      c.read('updateChatContextBar()');
+      const detail = contextBar._ccbDetailData;
+      assert.equal(detail.timing, null);
+      assert.equal(detail.lastRequestTiming, null);
+      const html = contextBar._buildCcbPopupHtml(detail);
+      assert.ok(!html.includes('tok/s'));
+      assert.ok(!html.includes('LLM 用时'));
+      assert.ok(!html.includes('最近请求'));
+    });
+  });
+});
 
 // ── normalizeOverviewSnapshot: field passthrough ──────────
 

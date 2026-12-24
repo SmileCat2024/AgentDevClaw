@@ -38363,7 +38363,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { createRoot } from "../shared/react-dom-client.js?v=^19.3.1";
 
 // public/src/react-panels/workspace-files/style.css
-var style_default = '/* \u6587\u4EF6\u9762\u677F\u6837\u5F0F\uFF08DSH \u5F0F\uFF09\u3002\n   \u9875\u7B7E\u6761\u672C\u4F53\u590D\u7528\u5168\u5C40 gen-ui-surface-tabs \u4F53\u7CFB\uFF0C\u6B64\u5904\u53EA\u505A wf \u57DF\u5185\u7684\u8986\u76D6\u4E0E\u8865\u5145\uFF1A\n   \u975E\u6FC0\u6D3B\u9875\u7B7E\u7ED9\u53EF\u89C1\u8F6E\u5ED3\uFF08\u7528\u6237\u53CD\u9988\uFF1A\u9ED8\u8BA4\u6001\u592A"\u65E0\u754C"\uFF09\u3001divider \u5E26\u53EF\u89C6\u5206\u9694\u7EBF\u3001\n   \u6587\u4EF6\u7C7B\u578B\u56FE\u6807\u914D\u8272\u53D6\u81EA DSH design-platform \u7684\u9759\u6001 token \u503C\u3002 */\n\n/* \u5BF9\u8BDD\u9875\u7B7E\u6761\uFF08.feature-panel-scene*\uFF09\u6837\u5F0F\u7EDF\u4E00\u5728\u58F3\u5C42 public/styles/layout.css\uFF1B\n   \u56FA\u5B9A\u5165\u53E3\u662F\u5F53\u524D\u9875\u7B7E\u4E0A\u7684\u52A0\u53F7\uFF08files-scenes.js \u6E32\u67D3\uFF09\uFF0C\u9762\u677F\u5185\u90E8\u4E0D\u518D\u6709\u73B0\u573A\u76F8\u5173 UI\u3002 */\n\n.wf-panel {\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  overflow: hidden;\n  /* \u6587\u6863\u9884\u89C8\u5E95\u8272\u4E0E\u9875\u9762\u8D28\u611F\uFF1A\u53D6 DSH design-platform \u7684\n     bg-document-preview\uFF08\u6DF1 rgb(21,21,23) / \u6D45 rgb(235,238,242)\uFF09\u4E0E\n     elevation-prominent \u7684\u9875\u5F71\u53E3\u5F84\uFF0C\u53CC\u4E3B\u9898\u6210\u5BF9\u5B9A\u4E49\u3002 */\n  --wf-doc-bg: #151517;\n  --wf-page-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);\n  --wf-doc-font: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", -apple-system, "Segoe UI", sans-serif;\n}\n\nbody[data-theme="light"] .wf-panel {\n  --wf-doc-bg: #ebecf2;\n  --wf-page-shadow: 0 2px 12px rgba(15, 23, 42, 0.16);\n}\n\n.wf-pane-row {\n  display: flex;\n  flex-direction: row;\n  flex: 1 1 auto;\n  min-height: 0;\n}\n\n.wf-pane-row.is-vertical {\n  flex-direction: column;\n}\n\n.wf-pane {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n}\n\n/* \u2500\u2500 \u9875\u7B7E\u6761\u8986\u76D6\uFF1A\u975E\u6FC0\u6D3B\u6001\u7ED9\u8F6E\u5ED3 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n/* \u5206\u884C\u5E03\u5C40\uFF1AcomputeTabRows \u786E\u5B9A\u6027\u5206\u884C\uFF08\u5BB9\u91CF = ceil(\u5BB9\u5668\u5BBD/104)\uFF09\uFF0C\u5916\u5C42\u7EB5\u5411\u5806\u53E0\u3002\n   \u884C\u662F\u6A2A\u5411\u6EDA\u52A8\u5BB9\u5668\uFF08\u6EDA\u52A8\u6761\u9690\u85CF\uFF09\uFF1A\u88AB\u88C1\u5207\u7684\u9875\u7B7E\u4ECD\u53EF\u8BBF\u95EE\u2014\u2014\u9009\u4E2D\u65F6 JS \u81EA\u52A8\n   \u6EDA\u52A8\u8BA9\u5B83\u5B8C\u6574\u9732\u51FA\uFF08\u542B\u5173\u95ED\u6309\u94AE\uFF09\uFF0C\u70B9\u5DE6\u4FA7\u90E8\u5206\u9690\u85CF\u9879\u5219\u5F80\u56DE\u6EDA\u52A8\u3002 */\n.wf-tabstrip {\n  display: flex;\n  flex-direction: column;\n  flex-wrap: nowrap;\n  /* \u8986\u76D6\u5168\u5C40 .gen-ui-surface-tabs \u7684 align-items: flex-end\uFF1A\n     \u5217\u65B9\u5411\u4E0B\u5B83\u4F1A\u8BA9\u884C\u6536\u7F29\u5230\u5185\u5BB9\u5BBD\u5E76\u6C34\u5E73\u53F3\u5BF9\u9F50\uFF0C\u5DE6\u4FA7\u51FA\u73B0\u83AB\u540D\u7A7A\u6863 */\n  align-items: stretch;\n  /* \u9996\u884C\u6D6E\u8D77\u4F59\u91CF\uFF1A\u5438\u6536\u9996\u884C margin-top \u7684\u4E0A\u63A2\uFF0C\u4F7F\u6D6E\u8D77/\u9634\u5F71\u5B8C\u6574\u843D\u5728\n     .wf-panel\uFF08overflow: hidden\uFF09\u4EE5\u5185\u2014\u2014\u5426\u5219\u6070\u597D\u5728\u9762\u677F\u9876\u7F18\n     \uFF08\u5BBF\u4E3B\u9762\u677F title \u533A\u4E0B\u6CBF\uFF09\u88AB\u88C1\u6389\u3002 */\n  padding-top: 2px;\n}\n\n/* \u5360\u6EE1\uFF1A\u5265\u6389\u590D\u7528 .settings-tab-bar \u7684\u80F6\u56CA\u5BB9\u5668\u6837\u5F0F\uFF084px padding + \u534A\u900F\u660E\u5E95\n   + 12px \u5706\u89D2\uFF09\u2014\u2014\u9875\u7B7E\u4E0E\u5185\u5BB9\u533A\u9876\u6EE1\u5206\u533A\u8FB9\u7F18\uFF08\u7528\u6237\u53CD\u9988\u5206\u533A\u4E24\u4FA7\u6709\u5185\u8FB9\u8DDD\uFF09\u3002 */\n.wf-tabstrip.settings-tab-bar {\n  padding: 0;\n  background: transparent;\n  border-radius: 0;\n}\n\n/* \u6587\u4EF6\u9762\u677F\u4E13\u7528\u7D27\u51D1\u9875\u7B7E\uFF1A\u51CF\u5C11\u9875\u7B7E\u6761\u4E0E\u9875\u7B7E\u672C\u8EAB\u5360\u636E\u7684\u5782\u76F4\u7A7A\u95F4\u3002 */\n.wf-panel .wf-tabstrip .gen-ui-surface-tab-item {\n  height: 30px;\n  min-height: 30px;\n  padding-block: 2px;\n}\n\n.wf-panel .wf-tabstrip .gen-ui-surface-tab {\n  min-height: 22px;\n  padding-block: 2px;\n  font-size: 11px;\n}\n\n.wf-panel .wf-tabstrip .gen-ui-surface-tab-close {\n  width: 20px;\n  height: 20px;\n  font-size: 13px;\n}\n\n/* \u53F3\u7F18\u5360\u6EE1\uFF1A\u58F3\u5C42 .feature-panel-body \u7EDF\u4E00 margin-right: 6px \u662F\u6EDA\u52A8\u6761\u9884\u7559\uFF0C\n   \u672C\u9762\u677F\u5185\u90E8\u81EA\u7BA1\u6EDA\u52A8\u3001body \u6C38\u4E0D\u6EDA\u52A8\uFF0C6px \u662F\u7EAF\u635F\u8017\u3002\u6302\u8F7D\u7C7B\u7531 app-ui.js\n   mountBody \u6DFB\u52A0/\u79FB\u9664\u3002 */\n.feature-panel-body.wf-full-bleed {\n  margin-right: 0;\n}\n\n.wf-tab-row {\n  display: flex;\n  flex-wrap: nowrap;\n  min-width: 0;\n  width: 100%;\n  overflow-x: auto;\n  scrollbar-width: none;\n  /* \u957F\u6309\u201C\u62FF\u8D77\u201D\u7684\u6D6E\u8D77\u4E0E\u9634\u5F71\u9700\u8981\u7AD6\u5411\u4F59\u91CF\uFF1A\u884C\u662F\u6EDA\u52A8\u5BB9\u5668\uFF0C\u4E24\u4E2A\u65B9\u5411\u90FD\u4F1A\u88C1\u526A\n     \u6EA2\u51FA\u5185\u5BB9\u3002padding \u628A\u4F59\u91CF\u7EB3\u5165\u88C1\u526A\u533A\uFF08\u53EF\u89C1\uFF09\uFF0C\u8D1F margin \u62B5\u6D88\u5E03\u5C40\u589E\u9AD8\u2014\u2014\n     \u91CD\u53E0\u533A\u53EA\u53D1\u751F\u5728\u76F8\u90BB\u884C\u7684\u7A7A\u767D padding \u5E26\uFF0C\u5185\u5BB9\u6761\u5E26\u4ECD\u9996\u5C3E\u76F8\u63A5\uFF1B\n     \u9996\u884C\u7684\u4E0A\u63A2\u7531 .wf-tabstrip \u7684 padding-top \u5438\u6536\u3002 */\n  padding-top: 2px;\n  padding-bottom: 1px;\n  margin-top: -2px;\n  margin-bottom: -1px;\n}\n\n.wf-tab-row::-webkit-scrollbar {\n  display: none;\n}\n\n/* \u591A\u884C\u6A21\u5F0F\uFF1A\u9875\u7B7E\u4EE5\u538B\u7F29\u6863\uFF08104 = \u5168\u5C40 tab-item min-width\uFF09\u4E3A\u57FA\u51C6\uFF1B\n   \u975E\u672B\u884C\u7981\u6B62\u62C9\u4F38\uFF08flex-grow 0\uFF09\u2014\u2014\u62C9\u4F38\u4F1A\u628A\u884C\u5C3E\u9875\u7B7E\u5B8C\u5168\u63A8\u51FA\u884C\u5916\uFF0C\n   \u8FDD\u53CD\u300C\u53EA\u6709\u5B8C\u5168\u9690\u85CF\u624D\u6362\u884C\u300D\u7684\u5206\u884C\u5224\u5B9A\uFF1B\u672B\u884C\uFF08\u884C\u5C3E\uFF09\u5141\u8BB8\u62C9\u4F38\u94FA\u6EE1\u3002 */\n.wf-tabstrip.is-multi .wf-tab-row .gen-ui-surface-tab-item {\n  flex: 1 1 88px;\n  min-width: 88px;\n  max-width: 160px;\n}\n\n.wf-tabstrip.is-multi .wf-tab-row:not(:last-child) .gen-ui-surface-tab-item {\n  flex-grow: 0;\n}\n\n.wf-panel .gen-ui-surface-tab-item.is-active {\n  /* \u6CBF\u7528\u5171\u4EAB\u9875\u7B7E\u7684\u539F\u6709\u5F62\u6001\uFF0C\u53EA\u589E\u5F3A\u539F\u6709\u5E95\u8272\u3001\u8FB9\u6846\u4E0E\u6587\u5B57\u7684\u660E\u6697\u5BF9\u6BD4\u3002 */\n  border-color: #56565f;\n  background: #303036;\n  color: #ffffff;\n}\n\n.wf-panel .gen-ui-surface-tab-item.is-active .gen-ui-surface-tab {\n  color: #ffffff;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item.is-active {\n  border-color: #aeb9d3;\n  background: #e3e8f2;\n  color: #172033;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item.is-active .gen-ui-surface-tab {\n  color: #172033;\n}\n\n.wf-panel .gen-ui-surface-tab-item:not(.is-active) {\n  border-color: #2b2b30;\n  background: #141416;\n}\n\n.wf-panel .gen-ui-surface-tab-item:not(.is-active):hover {\n  background: #1d1d21;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item:not(.is-active) {\n  border-color: #d9d9de;\n  background: #ececee;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item:not(.is-active):hover {\n  background: #e3e3e6;\n}\n\n.wf-tab-icon {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  margin-right: 6px;\n}\n\n.wf-tab-label {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* \u2500\u2500 divider\uFF1A\u53EF\u89C6\u5206\u9694\u7EBF + \u62D6\u62FD\u70ED\u533A \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-divider {\n  position: relative;\n  z-index: 1;\n  flex: 0 0 1px;\n  cursor: col-resize;\n  touch-action: none;\n}\n\n.wf-divider.is-horizontal {\n  flex-basis: 1px;\n  cursor: row-resize;\n}\n\n/* \u53EF\u89C1\u5206\u9694\u7EBF\u5360\u636E pane \u8FB9\u754C\u672C\u8EAB\uFF0C\u4E0D\u7559\u4E24\u4FA7\u89C6\u89C9\u7A7A\u9699\uFF1B\u900F\u660E\u4F2A\u5143\u7D20\u5411\u4E24\u4FA7\u6269\u5C55\n   \u62D6\u62FD\u70ED\u533A\uFF0C\u4FDD\u6301\u6613\u4E8E\u6293\u53D6\u7684 9px \u547D\u4E2D\u8303\u56F4\u3002 */\n.wf-divider::before {\n  content: "";\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  left: -4px;\n  width: 9px;\n  cursor: col-resize;\n}\n\n.wf-divider.is-horizontal::before {\n  top: -4px;\n  right: 0;\n  bottom: auto;\n  left: 0;\n  width: auto;\n  height: 9px;\n  cursor: row-resize;\n}\n\n.wf-divider::after {\n  content: "";\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  left: 0;\n  width: 1px;\n  background: var(--border-color, rgba(255, 255, 255, 0.1));\n  transition: background 120ms ease, box-shadow 120ms ease;\n}\n\n.wf-divider.is-horizontal::after {\n  top: 0;\n  right: 0;\n  bottom: auto;\n  left: 0;\n  width: auto;\n  height: 1px;\n}\n\n.wf-divider:hover::after,\n.wf-divider:active::after {\n  background: var(--accent, #4f6bed);\n  box-shadow: 0 0 0 0.5px var(--accent, #4f6bed);\n}\n\n.wf-pane-row.is-vertical .wf-pane {\n  width: 100%;\n}\n\n/* \u2500\u2500 pane \u5185\u5BB9\u533A \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-pane-body {\n  position: relative;\n  display: flex;\n  flex: 1 1 auto;\n  min-height: 0;\n  overflow: hidden;\n}\n\n/* \u9875\u7B7E\u5185\u5BB9\u5217\u5F0F\u6392\u5217\uFF1A\u591A\u6BB5\u5F0F\u89C6\u56FE\uFF08\u5982\u6587\u6863\u5DE5\u5177\u6761 + \u5185\u5BB9\u533A\uFF09\u4E0A\u4E0B\u5806\u53E0\uFF0C\n   \u5355\u6BB5\u5F0F\u89C6\u56FE\uFF08\u4EE3\u7801/\u8868\u683C/\u5A92\u4F53\uFF09\u7167\u5E38\u7531\u81EA\u8EAB flex:1 \u6491\u6EE1\u3002 */\n.wf-tab-page {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n}\n\n.wf-empty {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  justify-content: center;\n  padding: 24px 12px;\n  color: var(--text-muted, #98a2b3);\n  font-size: 12px;\n}\n\n/* \u6811\u4E2D\u7684\u52A0\u8F7D/\u7A7A\u76EE\u5F55/\u9519\u8BEF\u72B6\u6001\u662F\u4E00\u6761\u5B50\u9879\uFF0C\u4E0D\u662F\u5360\u6EE1\u89C6\u53E3\u7684\u7A7A\u6001\u9762\u677F\u3002 */\n.wf-tree-state {\n  display: flex;\n  width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px;\n  color: var(--text-muted, #98a2b3);\n  font-size: 12px;\n  line-height: 20px;\n  text-align: left;\n}\n\n.wf-error { color: #e5484d; }\n\n/* \u2500\u2500 \u9762\u677F\u6EDA\u52A8\u533A\u7EDF\u4E00\u7EC6\u6EDA\u52A8\u6761 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   \u9879\u76EE\u65E2\u6709 thin \u914D\u65B9\uFF08layout.css \u540C\u6B3E\u6807\u51C6\u5C5E\u6027\uFF09\uFF1A\u5168\u5C40 ::-webkit 8px \u6EDA\u52A8\u6761\n   \u5728\u7A84\u680F\u9762\u677F\u91CC\u663E\u5F97\u7C97\u7B28\uFF08\u7528\u6237\u53CD\u9988\uFF09\uFF0C\u7EC6\u6761 + \u534A\u900F\u660E thumb \u66F4\u534F\u8C03\u3002\n   Chrome 121+ \u6807\u51C6\u5C5E\u6027\u4F18\u5148\u4E8E\u5168\u5C40 ::-webkit \u89C4\u5219\uFF0C\u65E0\u9700\u79C1\u6709\u8986\u76D6\u3002 */\n.wf-tree,\n.wf-code-wrap,\n.wf-md,\n.wf-csv-wrap,\n.wf-docx-scroll,\n.wf-image-stage {\n  scrollbar-width: thin;\n  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;\n}\n\nbody[data-theme="light"] .wf-tree,\nbody[data-theme="light"] .wf-code-wrap,\nbody[data-theme="light"] .wf-md,\nbody[data-theme="light"] .wf-csv-wrap,\nbody[data-theme="light"] .wf-docx-scroll,\nbody[data-theme="light"] .wf-image-stage {\n  scrollbar-color: rgba(0, 0, 0, 0.22) transparent;\n}\n\n/* \u2500\u2500 \u6587\u4EF6\u6811 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-tree {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  min-height: 0;\n  overflow: auto;\n  padding: 4px 0 12px 6px;\n}\n\n.wf-tree-state.wf-retry {\n  border: 0;\n  background: transparent;\n  color: var(--accent, #4f6bed);\n  cursor: pointer;\n  font: inherit;\n  font-size: 12px;\n}\n\n.wf-entry {\n  display: flex;\n  width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px;\n  border: 0;\n  background: transparent;\n  color: var(--text-primary, #1f2329);\n  cursor: pointer;\n  font: inherit;\n  font-size: 12px;\n  line-height: 20px;\n  text-align: left;\n}\n\n.wf-entry:hover { background: rgba(128, 128, 140, 0.12); }\n\n.wf-entry.wf-unsupported {\n  color: var(--text-muted, #98a2b3);\n  cursor: default;\n}\n\n.wf-entry.wf-unsupported:hover { background: transparent; }\n\n.wf-entry-icon {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  justify-content: center;\n  width: 18px;\n  /* \u76EE\u5F55\u56FE\u6807\u4E09\u7EA7\u58A8\u8272\uFF1ADSH design-platform \u9759\u6001\u503C\uFF08\u6DF1\u8272\u4E3B\u9898 neutral-bluish-400 /\n     \u6D45\u8272 neutral-bluish-600\uFF09\u3002\u4E0D\u53D6 --text-muted\uFF1A\u5176\u8FD0\u884C\u65F6\u503C\u8FC7\u6D45\uFF0C\n     \u56FE\u6807\u5728\u4E24\u4E3B\u9898\u4E0B\u90FD\u53D1\u865A\uFF08\u7528\u6237\u53CD\u9988\uFF09\uFF0C\u9759\u6001\u503C\u4FDD\u8BC1\u4E24\u4E3B\u9898\u4E0B\u90FD\u4E0E DSH \u540C\u5BF9\u6BD4\u5EA6\u3002 */\n  color: rgb(173, 178, 184);\n}\n\nbody[data-theme="light"] .wf-entry-icon {\n  color: rgb(129, 133, 140);\n}\n\n.wf-entry-name {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* \u6587\u4EF6\u7C7B\u578B\u914D\u8272\uFF08DSH design-platform \u9759\u6001 token \u503C\uFF09 */\n.wf-ft { display: inline-flex; line-height: 0; }\n.wf-ft-code, .wf-ft-html, .wf-ft-markdown { color: rgb(65, 118, 230); }\n.wf-ft-excel { color: rgb(34, 197, 94); }\n.wf-ft-image, .wf-ft-video { color: rgb(139, 118, 246); }\n.wf-ft-other { color: rgb(207, 211, 214); }\n.wf-ft-pdf { color: rgb(236, 19, 19); }\n.wf-ft-ppt { color: rgb(245, 158, 11); }\n.wf-ft-word { color: rgb(86, 134, 254); }\n.wf-ft-code-brand { color: inherit; }\n\n/* \u2500\u2500 \u4EE3\u7801\u89C6\u56FE \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-code-wrap {\n  display: flex;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n  overflow: auto;\n  /* \u65E0\u72EC\u7ACB\u5E95\u8272\uFF1A\u878D\u5165\u9762\u677F\u80CC\u666F\uFF08\u7528\u6237\u53CD\u9988\u5E95\u677F\u989C\u8272\u4E0D\u597D\u770B\uFF09 */\n}\n\n.wf-gutter {\n  flex: 0 0 auto;\n  padding: 10px 8px 10px 12px;\n  border-right: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));\n  color: var(--text-muted, #98a2b3);\n  /* Fira Code \u5728\u5F53\u524D Windows \u73AF\u5883\u672A\u5B89\u88C5\uFF1B\u4EE5\u7CFB\u7EDF\u5DF2\u5B89\u88C5\u7684 Cascadia Code \u4E3A\u9996\u9009\uFF0C\n     \u5E76\u7528\u7A0D\u5F3A\u5B57\u91CD\u4FDD\u8BC1\u884C\u53F7\u4E0E\u4EE3\u7801\u6B63\u6587\u7684\u7B14\u753B\u5BC6\u5EA6\u4E00\u81F4\u3002 */\n  font-family: "Cascadia Code", "Cascadia Mono", "Fira Code", "Source Code Pro", "JetBrains Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace;\n  font-size: 12px;\n  font-weight: 600;\n  line-height: 1.55;\n  text-align: right;\n  user-select: none;\n  white-space: pre;\n}\n\n.wf-code {\n  flex: 1 1 auto;\n  margin: 0;\n  padding: 10px 16px;\n  font-family: "Cascadia Code", "Cascadia Mono", "Fira Code", "Source Code Pro", "JetBrains Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace;\n  font-size: 12px;\n  font-weight: 600;\n  line-height: 1.55;\n  white-space: pre;\n}\n\n/* \u5168\u5C40 highlight.js \u4E3B\u9898\u4F1A\u7ED9 code.hljs \u52A0\u72EC\u7ACB\u80CC\u666F\u548C padding\uFF0C\u5BFC\u81F4\u4EE3\u7801\u533A\u51FA\u73B0\n   \u4E0E\u9762\u677F\u5E95\u8272\u4E0D\u540C\u7684\u8272\u5757\uFF1B\u5728\u672C\u9884\u89C8\u4E2D\u660E\u786E\u7EE7\u627F\u4EE3\u7801\u533A\u5B57\u91CD\u5E76\u4FDD\u6301\u900F\u660E\u3002 */\n.wf-code > code,\n.wf-code > code.hljs {\n  padding: 0 !important;\n  background: transparent !important;\n  font: inherit;\n}\n\n/* \u2500\u2500 markdown / csv / \u5BCC\u5A92\u4F53 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-md {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: auto;\n  padding: 14px 18px;\n}\n\n.wf-csv-wrap {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-height: 0;\n  overflow: auto;\n}\n\n/* Word \u6587\u6863\u6D41\uFF1A\u6EDA\u52A8\u4E0E\u56DB\u5468\u7559\u767D\u7531\u5916\u6846\u627F\u62C5\uFF0C\u9875\u9762\u7F29\u653E\u4E0D\u6539\u53D8\u7559\u767D\u3002\n   scrollbar-gutter: stable \u8BA9\u300C\u51FA\u73B0\u7EB5\u5411\u6EDA\u52A8\u6761 \u2192 \u53EF\u7528\u5BBD\u53D8\u5C0F \u2192 \u9875\u66F4\u77EE \u2192\n   \u6EDA\u52A8\u6761\u6D88\u5931\u300D\u7684\u6765\u56DE\u6296\u52A8\u53EA\u53D1\u751F\u4E00\u6B21\u3002 */\n.wf-docx-scroll {\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 12px;\n  overflow: auto;\n  background: var(--wf-doc-bg);\n  scrollbar-gutter: stable;\n}\n\n/* \u9875\u5BB9\u5668\uFF1A\u5BBD\u5EA6\u8DDF\u968F\u9875\u81EA\u8EAB\uFF08Word \u9875\u9762 96dpi \u5BBD\uFF09\uFF0C\u6574\u9875\u5BBD\u5EA6\u7531 JS \u91CF\u51FA\u540E\n   \u4F5C\u4E3A 100% \u57FA\u51C6\u3002\u7A84\u9762\u677F\u4E0B\u6309\u6BD4\u4F8B\u7F29\u5C0F\u6574\u9875\uFF0C\u800C\u4E0D\u662F\u8BA9\u6B63\u6587\u6309\u7A84\u680F\u91CD\u6392\u3002 */\n.wf-docx-pages {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 12px;\n  width: max-content;\n  max-width: none;\n  margin: 0 auto;\n  font-family: var(--wf-doc-font);\n}\n\n/* docx-preview \u4EA7\u51FA\u7684\u6BCF\u4E00\u9875\uFF1A\u7EB8\u5F20\u672C\u8EAB\u5360\u6EE1\u9875\u5BBD\u3001\u767D\u5E95 + \u9875\u5F71\u3002\n   \u7F29\u653E\u5728\u300C\u9875\u300D\u4E0A\u800C\u4E0D\u662F\u9875\u5BB9\u5668\u4E0A\u2014\u2014\u9875\u95F4\u8DDD\u4FDD\u6301\u56FA\u5B9A 12px\uFF0C\u4E0D\u968F\u500D\u7387\u53D8\u5927\u53D8\u5C0F\u3002 */\n.wf-docx-pages > section {\n  flex: none;\n  background: #ffffff;\n  color: #1f2329;\n  box-shadow: var(--wf-page-shadow);\n  zoom: var(--wf-docx-scale, 1);\n}\n\n.wf-csv-table {\n  border-collapse: collapse;\n  min-width: 100%;\n  font-size: 12px;\n}\n\n.wf-csv-table td {\n  max-width: 320px;\n  overflow: hidden;\n  padding: 4px 10px;\n  border-bottom: 1px solid var(--border-color, rgba(255, 255, 255, 0.06));\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.wf-csv-table tr.wf-csv-head td {\n  position: sticky;\n  top: 0;\n  background: var(--panel-bg, #141416);\n  color: var(--text-primary, #1f2329);\n  font-weight: 600;\n}\n\n.wf-csv-note {\n  padding: 8px 12px;\n  color: var(--text-muted, #98a2b3);\n  font-size: 11px;\n  text-align: center;\n}\n\n.wf-binary-frame {\n  flex: 1 1 auto;\n  width: 100%;\n  border: 0;\n  background: #ffffff;\n}\n\n.wf-media-stage {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  justify-content: center;\n  min-height: 0;\n  padding: 16px;\n}\n\n.wf-media-stage video {\n  max-width: 100%;\n  max-height: 100%;\n}\n\n.wf-media-audio audio { width: min(420px, 100%); }\n\n/* \u2500\u2500 \u6587\u6863\u89C6\u56FE\uFF08\u56FE\u7247 / Word \u5171\u7528\uFF09\uFF1A\u5DE5\u5177\u6761 + \u5185\u5BB9\u533A \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   \u5DE5\u5177\u6761\u662F\u5185\u5BB9\u533A\u7684\u4E0A\u4E00\u884C\u5144\u5F1F\u8282\u70B9\uFF08\u5217\u65B9\u5411\u6392\u5217\uFF09\u3002\u6B64\u524D\u4E24\u8005\u76F4\u63A5\u6302\u5728 flex \u884C\n   \u5BB9\u5668\u91CC\uFF0C\u5DE5\u5177\u6761\u88AB\u538B\u6210\u5DE6\u4FA7\u7AD6\u6761\u3001\u56FE\u7247\u53EA\u5269 357px \u5BBD\u2014\u2014\u5217\u5F0F\u5BB9\u5668\u662F\u5E03\u5C40\u524D\u63D0\u3002 */\n.wf-doc-view {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n}\n\n/* \u6587\u6863\u5DE5\u5177\u6761\uFF1A\u5DE6\u4FA7\u5C3A\u5BF8/\u9875\u6570\uFF0C\u53F3\u4FA7\u7F29\u653E\u6863\u4F4D + \u9002\u5E94\u5BBD\u5EA6\u5F00\u5173 */\n.wf-doc-bar {\n  display: flex;\n  flex: 0 0 auto;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 6px 10px;\n  border-bottom: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));\n  color: var(--text-muted, #98a2b3);\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.wf-doc-meta {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.wf-doc-zoom {\n  display: flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 2px;\n}\n\n.wf-doc-step {\n  display: inline-flex;\n  width: 22px;\n  height: 22px;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--text-secondary, #667085);\n  cursor: pointer;\n}\n\n.wf-doc-step:hover {\n  background: var(--hover-bg, rgba(255, 255, 255, 0.06));\n  color: var(--text-primary, #1f2329);\n}\n\n.wf-doc-zoom-value {\n  min-width: 38px;\n  color: var(--text-secondary, #667085);\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.wf-doc-fit {\n  padding: 2px 8px;\n  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.16));\n  border-radius: 6px;\n  background: transparent;\n  color: var(--text-secondary, #667085);\n  cursor: pointer;\n  font: inherit;\n  font-size: 11px;\n}\n\n.wf-doc-fit:hover { color: var(--text-primary, #1f2329); }\n\n.wf-doc-fit.is-active {\n  border-color: rgba(99, 145, 255, 0.55);\n  background: rgba(99, 145, 255, 0.16);\n  color: var(--text-primary, #1f2329);\n}\n\n/* Word \u6E32\u67D3\u4E2D\uFF1A\u5C45\u4E2D\u6587\u6848\u6D6E\u5728\u672A\u5C31\u7EEA\u7684\u9875\u5BB9\u5668\u4E4B\u4E0A\uFF0C\u907F\u514D\u7A7A\u767D\u7B49\u5F85 */\n.wf-docx-stage {\n  position: relative;\n  display: flex;\n  flex: 1 1 auto;\n  min-height: 0;\n}\n\n.wf-docx-status {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--text-secondary, #667085);\n  font-size: 12px;\n  pointer-events: none;\n}\n\n/* \u2500\u2500 \u56FE\u7247\u89C6\u56FE \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   \u5E27\uFF08frame\uFF09\u8DDF\u968F\u6EDA\u52A8\u533A\u5BBD\u9AD8\uFF1A\u5C0F\u4E8E\u89C6\u53E3\u7684\u56FE\u88AB margin:auto \u5C45\u4E2D\uFF1B\u5927\u4E8E\u89C6\u53E3\n   \u7684\u56FE\u6491\u5F00\u5E27\u5E76\u6EDA\u52A8\uFF0C\u5BBD\u56FE\u4E0D\u4F1A\u51FA\u73B0\u300C\u5DE6\u53F3\u90FD\u88C1\u6389\u3001\u5DE6\u8FB9\u6EDA\u4E0D\u56DE\u6765\u300D\u7684\u5C45\u4E2D\u6EA2\u51FA\u3002 */\n.wf-image-stage {\n  display: flex;\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 12px;\n  overflow: auto;\n  scrollbar-gutter: stable;\n}\n\n.wf-image-stage.is-pannable { cursor: grab; }\n\n.wf-image-stage.is-panning {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.wf-image-frame {\n  display: flex;\n  box-sizing: border-box;\n  width: 100%;\n  min-width: 100%;\n  height: max-content;\n  min-height: 100%;\n}\n\n.wf-image-surface {\n  display: block;\n  flex: none;\n  margin: auto;\n}\n\n.wf-image-surface img {\n  display: block;\n  width: 100%;\n  height: auto;\n  max-width: none;\n  border-radius: 8px;\n  user-select: none;\n  -webkit-user-drag: none;\n}\n\n/* \u2500\u2500 \u62D6\u62FD\u505C\u9760 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n/* \u5B9E\u9645\u62D6\u52A8\u4E2D\uFF1A\u6E90\u9875\u7B7E\u56DE\u5230\u539F\u4F4D\u6DE1\u5316\uFF08dragstart \u65F6\u7684\u62D6\u5F71\u5FEB\u7167\u5DF2\u662F\u201C\u6D6E\u8D77\u201D\u5F62\u6001\uFF09\uFF0C\n   \u4E0D\u518D\u5360\u7528\u6D6E\u8D77\u6837\u5F0F\uFF0C\u907F\u514D\u6DE1\u5316\u548C\u9634\u5F71\u53E0\u52A0\u663E\u5F97\u6D51\u6D4A\u3002 */\n.wf-panel.is-dragging .gen-ui-surface-tab-item.is-drag-source {\n  opacity: 0.45;\n  transform: none;\n  box-shadow: none;\n}\n\n.wf-draggable-tab { cursor: pointer; position: relative; }\n.wf-draggable-tab .gen-ui-surface-tab { width: 100%; }\n.wf-tab-row { position: relative; }\n\n/* \u957F\u6309\u201C\u62FF\u8D77\u201D\uFF1A\u9875\u7B7E\u6D6E\u8D77\u5230\u5176\u4F59\u9875\u7B7E\u4E4B\u4E0A\uFF0C\u5F3A\u8C03\u8FB9\u6846\u547C\u5E94\u63D2\u5165\u7EBF\u7684\u84DD\u8272\uFF0C\n   \u660E\u786E\u544A\u77E5\u5DF2\u8FDB\u5165\u53EF\u62D6\u62FD\u72B6\u6001\u3002\u7AD6\u5411\u6D6E\u8D77\u4F9D\u8D56\u884C\u5BB9\u5668\u7684\u4F59\u91CF\uFF08\u89C1 .wf-tab-row\uFF09\u3002 */\n.wf-panel .gen-ui-surface-tab-item.is-drag-ready {\n  cursor: grab;\n  z-index: 6;\n  transform: translateY(-2px) scale(1.05);\n  border-color: rgba(107, 145, 255, 0.75);\n  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.45);\n  transition: transform 130ms ease, box-shadow 130ms ease, border-color 130ms ease;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item.is-drag-ready {\n  border-color: rgba(76, 106, 219, 0.6);\n  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.22);\n}\n\n.wf-panel .wf-tab-row-drop-indicator {\n  position: absolute;\n  z-index: 3;\n  top: 4px;\n  bottom: 4px;\n  width: 3px;\n  transform: translateX(-50%);\n  border-radius: 3px;\n  background: #6b91ff;\n  pointer-events: none;\n  box-shadow: 0 0 6px rgba(93, 133, 255, 0.72);\n}\n\n.wf-pane-body { position: relative; }\n\n.wf-pane-body.is-docking > .wf-tab-page {\n  /* \u76F4\u63A5\u6A21\u7CCA\u9875\u9762\u5185\u5BB9\uFF0C\u4E0D\u4F9D\u8D56 backdrop-filter \u5BF9\u4E0B\u5C42\u5408\u6210\u9762\u7684\u53D6\u6837\u3002 */\n  filter: blur(5px);\n  transition: filter 140ms ease-out;\n}\n\n.wf-dock-scrim {\n  position: absolute;\n  inset: 0;\n  z-index: 2;\n  /* \u534A\u900F\u660E\u5E95\u8272\u4E0E\u4E0B\u5C42\u5185\u5BB9\u7684\u76F4\u63A5\u6A21\u7CCA\u5171\u540C\u5F62\u6210\u6BDB\u73BB\u7483\uFF0C\u800C\u975E\u5355\u72EC\u7684\u53D8\u6697\u906E\u7F69\u3002 */\n  background: color-mix(in srgb, var(--panel-bg, #17171b) 38%, transparent);\n  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary, #fff) 12%, transparent);\n  pointer-events: none;\n  animation: wf-dock-scrim-in 140ms ease-out both;\n}\n\n.wf-dock-hint {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  left: 0;\n  width: 50%;\n  box-sizing: border-box;\n  display: flex;\n  padding: 8px;\n  transform: none;\n  z-index: 3;\n  pointer-events: none;\n}\n\n.wf-dock-hint.wf-dock-right { left: 50%; }\n\n/* \u4E0A\u4E0B\u65B9\u5411\u53EA\u5141\u8BB8\u5411\u4E0B\u65B0\u589E\uFF1A\u843D\u533A\u4E25\u683C\u8986\u76D6\u5185\u5BB9\u533A\u4E0B\u534A\u90E8\u3002 */\n.wf-dock-hint.wf-dock-bottom {\n  top: 50%;\n  bottom: 0;\n  left: 0;\n  width: 100%;\n  padding: 4px;\n}\n\n/* DSH \u7684 dockkit \u4EE5\u5F31\u5316\u5E95\u5C42\u5185\u5BB9 + \u5185\u7F29\u843D\u533A\u5361\u7247\u8868\u8FBE\u76EE\u6807\uFF1B\u4EC5\u5F53\u524D\u843D\u533A\n   \u4F7F\u7528\u5F3A\u8C03\u8272\uFF0C\u907F\u514D\u84DD\u8272\u5B9E\u5E95\u906E\u6321\u6587\u4EF6\u9884\u89C8\u3002 */\n.wf-dock-hint.wf-dock-center {\n  left: 0;\n  width: 100%;\n}\n\n.wf-dock-card {\n  display: flex;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  padding: 12px;\n  overflow: hidden;\n  border: 1.5px dashed var(--border-color, rgba(255, 255, 255, 0.24));\n  border-radius: 10px;\n  color: var(--text-secondary, #a3a3ad);\n  background: color-mix(in srgb, var(--panel-bg, #17171b) 22%, transparent);\n  transition: color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out;\n  animation: wf-dock-card-in 140ms ease-out both;\n}\n\n.wf-dock-hint:not(.wf-dock-center) .wf-dock-card { border-color: color-mix(in srgb, var(--border-color, #383842) 72%, transparent); }\n.wf-dock-hint[data-drop-active] .wf-dock-card {\n  color: var(--accent, #4f6bed);\n  border-color: color-mix(in srgb, var(--accent, #4f6bed) 86%, var(--text-primary, #fff));\n  background: color-mix(in srgb, var(--accent, #4f6bed) 13%, transparent);\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary, #fff) 7%, transparent);\n}\n\n.wf-dock-glyph {\n  flex: none;\n  width: 20px;\n  height: 20px;\n}\n\n.wf-dock-label {\n  max-width: 100%;\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 1.4;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n@keyframes wf-dock-card-in {\n  from { opacity: 0; transform: scale(0.98); }\n  to { opacity: 1; transform: none; }\n}\n\n@keyframes wf-dock-scrim-in {\n  from { opacity: 0; }\n  to { opacity: 1; }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .wf-dock-scrim,\n  .wf-dock-card { animation: none; }\n}\n';
+var style_default = '/* \u6587\u4EF6\u9762\u677F\u6837\u5F0F\uFF08DSH \u5F0F\uFF09\u3002\n   \u9875\u7B7E\u6761\u672C\u4F53\u590D\u7528\u5BBF\u4E3B surface-tabs.css\uFF0C\u6B64\u5904\u53EA\u505A wf \u57DF\u5185\u7684\u8986\u76D6\u4E0E\u8865\u5145\uFF1A\n   \u975E\u6FC0\u6D3B\u9875\u7B7E\u7ED9\u53EF\u89C1\u8F6E\u5ED3\uFF08\u7528\u6237\u53CD\u9988\uFF1A\u9ED8\u8BA4\u6001\u592A"\u65E0\u754C"\uFF09\u3001divider \u5E26\u53EF\u89C6\u5206\u9694\u7EBF\u3001\n   \u6587\u4EF6\u7C7B\u578B\u56FE\u6807\u914D\u8272\u53D6\u81EA DSH design-platform \u7684\u9759\u6001 token \u503C\u3002 */\n\n.wf-panel {\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  overflow: hidden;\n  /* \u6587\u6863\u9884\u89C8\u5E95\u8272\u4E0E\u9875\u9762\u8D28\u611F\uFF1A\u53D6 DSH design-platform \u7684\n     bg-document-preview\uFF08\u6DF1 rgb(21,21,23) / \u6D45 rgb(235,238,242)\uFF09\u4E0E\n     elevation-prominent \u7684\u9875\u5F71\u53E3\u5F84\uFF0C\u53CC\u4E3B\u9898\u6210\u5BF9\u5B9A\u4E49\u3002 */\n  --wf-doc-bg: #151517;\n  --wf-page-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);\n  --wf-doc-font: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", -apple-system, "Segoe UI", sans-serif;\n}\n\nbody[data-theme="light"] .wf-panel {\n  --wf-doc-bg: #ebecf2;\n  --wf-page-shadow: 0 2px 12px rgba(15, 23, 42, 0.16);\n}\n\n.wf-pane-row {\n  display: flex;\n  flex-direction: row;\n  flex: 1 1 auto;\n  min-height: 0;\n}\n\n.wf-pane-row.is-vertical {\n  flex-direction: column;\n}\n\n.wf-pane {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n}\n\n/* \u2500\u2500 \u9875\u7B7E\u6761\u8986\u76D6\uFF1A\u975E\u6FC0\u6D3B\u6001\u7ED9\u8F6E\u5ED3 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n/* \u5206\u884C\u5E03\u5C40\uFF1AcomputeTabRows \u786E\u5B9A\u6027\u5206\u884C\uFF08\u5BB9\u91CF = ceil(\u5BB9\u5668\u5BBD/104)\uFF09\uFF0C\u5916\u5C42\u7EB5\u5411\u5806\u53E0\u3002\n   \u884C\u662F\u6A2A\u5411\u6EDA\u52A8\u5BB9\u5668\uFF08\u6EDA\u52A8\u6761\u9690\u85CF\uFF09\uFF1A\u88AB\u88C1\u5207\u7684\u9875\u7B7E\u4ECD\u53EF\u8BBF\u95EE\u2014\u2014\u9009\u4E2D\u65F6 JS \u81EA\u52A8\n   \u6EDA\u52A8\u8BA9\u5B83\u5B8C\u6574\u9732\u51FA\uFF08\u542B\u5173\u95ED\u6309\u94AE\uFF09\uFF0C\u70B9\u5DE6\u4FA7\u90E8\u5206\u9690\u85CF\u9879\u5219\u5F80\u56DE\u6EDA\u52A8\u3002 */\n.wf-tabstrip {\n  display: flex;\n  flex-direction: column;\n  flex-wrap: nowrap;\n  /* \u8986\u76D6\u5168\u5C40 .gen-ui-surface-tabs \u7684 align-items: flex-end\uFF1A\n     \u5217\u65B9\u5411\u4E0B\u5B83\u4F1A\u8BA9\u884C\u6536\u7F29\u5230\u5185\u5BB9\u5BBD\u5E76\u6C34\u5E73\u53F3\u5BF9\u9F50\uFF0C\u5DE6\u4FA7\u51FA\u73B0\u83AB\u540D\u7A7A\u6863 */\n  align-items: stretch;\n  /* \u9996\u884C\u6D6E\u8D77\u4F59\u91CF\uFF1A\u5438\u6536\u9996\u884C margin-top \u7684\u4E0A\u63A2\uFF0C\u4F7F\u6D6E\u8D77/\u9634\u5F71\u5B8C\u6574\u843D\u5728\n     .wf-panel\uFF08overflow: hidden\uFF09\u4EE5\u5185\u2014\u2014\u5426\u5219\u6070\u597D\u5728\u9762\u677F\u9876\u7F18\n     \uFF08\u5BBF\u4E3B\u9762\u677F title \u533A\u4E0B\u6CBF\uFF09\u88AB\u88C1\u6389\u3002 */\n  padding-top: 2px;\n}\n\n/* \u5360\u6EE1\uFF1A\u5265\u6389\u590D\u7528 .settings-tab-bar \u7684\u80F6\u56CA\u5BB9\u5668\u6837\u5F0F\uFF084px padding + \u534A\u900F\u660E\u5E95\n   + 12px \u5706\u89D2\uFF09\u2014\u2014\u9875\u7B7E\u4E0E\u5185\u5BB9\u533A\u9876\u6EE1\u5206\u533A\u8FB9\u7F18\uFF08\u7528\u6237\u53CD\u9988\u5206\u533A\u4E24\u4FA7\u6709\u5185\u8FB9\u8DDD\uFF09\u3002 */\n.wf-tabstrip.settings-tab-bar {\n  padding: 0;\n  background: transparent;\n  border-radius: 0;\n}\n\n/* \u6587\u4EF6\u9762\u677F\u4E13\u7528\u7D27\u51D1\u9875\u7B7E\uFF1A\u51CF\u5C11\u9875\u7B7E\u6761\u4E0E\u9875\u7B7E\u672C\u8EAB\u5360\u636E\u7684\u5782\u76F4\u7A7A\u95F4\u3002 */\n.wf-panel .wf-tabstrip .gen-ui-surface-tab-item {\n  height: 30px;\n  min-height: 30px;\n  padding-block: 2px;\n}\n\n.wf-panel .wf-tabstrip .gen-ui-surface-tab {\n  min-height: 22px;\n  padding-block: 2px;\n  font-size: 11px;\n}\n\n.wf-panel .wf-tabstrip .gen-ui-surface-tab-close {\n  width: 20px;\n  height: 20px;\n  font-size: 13px;\n}\n\n/* \u53F3\u7F18\u5360\u6EE1\uFF1A\u58F3\u5C42 .feature-panel-body \u7EDF\u4E00 margin-right: 6px \u662F\u6EDA\u52A8\u6761\u9884\u7559\uFF0C\n   \u672C\u9762\u677F\u5185\u90E8\u81EA\u7BA1\u6EDA\u52A8\u3001body \u6C38\u4E0D\u6EDA\u52A8\uFF0C6px \u662F\u7EAF\u635F\u8017\u3002\u6302\u8F7D\u7C7B\u7531 app-ui.js\n   mountBody \u6DFB\u52A0/\u79FB\u9664\u3002 */\n.feature-panel-body.wf-full-bleed {\n  margin-right: 0;\n}\n\n.wf-tab-row {\n  display: flex;\n  flex-wrap: nowrap;\n  min-width: 0;\n  width: 100%;\n  overflow-x: auto;\n  scrollbar-width: none;\n  /* \u201C\u62FF\u8D77\u201D\u6001\u7684\u6D6E\u8D77\u4E0E\u9634\u5F71\u9700\u8981\u7AD6\u5411\u4F59\u91CF\uFF1A\u884C\u662F\u6EDA\u52A8\u5BB9\u5668\uFF0C\u4E24\u4E2A\u65B9\u5411\u90FD\u4F1A\u88C1\u526A\n     \u6EA2\u51FA\u5185\u5BB9\u3002padding \u628A\u4F59\u91CF\u7EB3\u5165\u88C1\u526A\u533A\uFF08\u53EF\u89C1\uFF09\uFF0C\u8D1F margin \u62B5\u6D88\u5E03\u5C40\u589E\u9AD8\u2014\u2014\n     \u91CD\u53E0\u533A\u53EA\u53D1\u751F\u5728\u76F8\u90BB\u884C\u7684\u7A7A\u767D padding \u5E26\uFF0C\u5185\u5BB9\u6761\u5E26\u4ECD\u9996\u5C3E\u76F8\u63A5\uFF1B\n     \u9996\u884C\u7684\u4E0A\u63A2\u7531 .wf-tabstrip \u7684 padding-top \u5438\u6536\u3002 */\n  padding-top: 2px;\n  padding-bottom: 1px;\n  margin-top: -2px;\n  margin-bottom: -1px;\n}\n\n.wf-tab-row::-webkit-scrollbar {\n  display: none;\n}\n\n/* \u591A\u884C\u6A21\u5F0F\uFF1A\u9875\u7B7E\u4EE5\u538B\u7F29\u6863\uFF08104 = \u5168\u5C40 tab-item min-width\uFF09\u4E3A\u57FA\u51C6\uFF1B\n   \u975E\u672B\u884C\u7981\u6B62\u62C9\u4F38\uFF08flex-grow 0\uFF09\u2014\u2014\u62C9\u4F38\u4F1A\u628A\u884C\u5C3E\u9875\u7B7E\u5B8C\u5168\u63A8\u51FA\u884C\u5916\uFF0C\n   \u8FDD\u53CD\u300C\u53EA\u6709\u5B8C\u5168\u9690\u85CF\u624D\u6362\u884C\u300D\u7684\u5206\u884C\u5224\u5B9A\uFF1B\u672B\u884C\uFF08\u884C\u5C3E\uFF09\u5141\u8BB8\u62C9\u4F38\u94FA\u6EE1\u3002 */\n.wf-tabstrip.is-multi .wf-tab-row .gen-ui-surface-tab-item {\n  flex: 1 1 88px;\n  min-width: 88px;\n  max-width: 160px;\n}\n\n.wf-tabstrip.is-multi .wf-tab-row:not(:last-child) .gen-ui-surface-tab-item {\n  flex-grow: 0;\n}\n\n.wf-panel .gen-ui-surface-tab-item.is-active {\n  /* \u6CBF\u7528\u5171\u4EAB\u9875\u7B7E\u7684\u539F\u6709\u5F62\u6001\uFF0C\u53EA\u589E\u5F3A\u539F\u6709\u5E95\u8272\u3001\u8FB9\u6846\u4E0E\u6587\u5B57\u7684\u660E\u6697\u5BF9\u6BD4\u3002 */\n  border-color: #56565f;\n  background: #303036;\n  color: #ffffff;\n}\n\n.wf-panel .gen-ui-surface-tab-item.is-active .gen-ui-surface-tab {\n  color: #ffffff;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item.is-active {\n  border-color: #aeb9d3;\n  background: #e3e8f2;\n  color: #172033;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item.is-active .gen-ui-surface-tab {\n  color: #172033;\n}\n\n.wf-panel .gen-ui-surface-tab-item:not(.is-active) {\n  border-color: #2b2b30;\n  background: #141416;\n}\n\n.wf-panel .gen-ui-surface-tab-item:not(.is-active):hover {\n  background: #1d1d21;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item:not(.is-active) {\n  border-color: #d9d9de;\n  background: #ececee;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item:not(.is-active):hover {\n  background: #e3e3e6;\n}\n\n.wf-tab-icon {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  margin-right: 6px;\n}\n\n.wf-tab-label {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* \u2500\u2500 divider\uFF1A\u53EF\u89C6\u5206\u9694\u7EBF + \u62D6\u62FD\u70ED\u533A \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-divider {\n  position: relative;\n  z-index: 1;\n  flex: 0 0 1px;\n  cursor: col-resize;\n  touch-action: none;\n}\n\n.wf-divider.is-horizontal {\n  flex-basis: 1px;\n  cursor: row-resize;\n}\n\n/* \u53EF\u89C1\u5206\u9694\u7EBF\u5360\u636E pane \u8FB9\u754C\u672C\u8EAB\uFF0C\u4E0D\u7559\u4E24\u4FA7\u89C6\u89C9\u7A7A\u9699\uFF1B\u900F\u660E\u4F2A\u5143\u7D20\u5411\u4E24\u4FA7\u6269\u5C55\n   \u62D6\u62FD\u70ED\u533A\uFF0C\u4FDD\u6301\u6613\u4E8E\u6293\u53D6\u7684 9px \u547D\u4E2D\u8303\u56F4\u3002 */\n.wf-divider::before {\n  content: "";\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  left: -4px;\n  width: 9px;\n  cursor: col-resize;\n}\n\n.wf-divider.is-horizontal::before {\n  top: -4px;\n  right: 0;\n  bottom: auto;\n  left: 0;\n  width: auto;\n  height: 9px;\n  cursor: row-resize;\n}\n\n.wf-divider::after {\n  content: "";\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  left: 0;\n  width: 1px;\n  background: var(--border-color, rgba(255, 255, 255, 0.1));\n  transition: background 120ms ease, box-shadow 120ms ease;\n}\n\n.wf-divider.is-horizontal::after {\n  top: 0;\n  right: 0;\n  bottom: auto;\n  left: 0;\n  width: auto;\n  height: 1px;\n}\n\n.wf-divider:hover::after,\n.wf-divider:active::after {\n  background: var(--accent, #4f6bed);\n  box-shadow: 0 0 0 0.5px var(--accent, #4f6bed);\n}\n\n.wf-pane-row.is-vertical .wf-pane {\n  width: 100%;\n}\n\n/* \u2500\u2500 pane \u5185\u5BB9\u533A \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-pane-body {\n  position: relative;\n  display: flex;\n  flex: 1 1 auto;\n  min-height: 0;\n  overflow: hidden;\n}\n\n/* \u9875\u7B7E\u5185\u5BB9\u5217\u5F0F\u6392\u5217\uFF1A\u591A\u6BB5\u5F0F\u89C6\u56FE\uFF08\u5982\u6587\u6863\u5DE5\u5177\u6761 + \u5185\u5BB9\u533A\uFF09\u4E0A\u4E0B\u5806\u53E0\uFF0C\n   \u5355\u6BB5\u5F0F\u89C6\u56FE\uFF08\u4EE3\u7801/\u8868\u683C/\u5A92\u4F53\uFF09\u7167\u5E38\u7531\u81EA\u8EAB flex:1 \u6491\u6EE1\u3002 */\n.wf-tab-page {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n  overflow: hidden;\n}\n\n.wf-empty {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  justify-content: center;\n  padding: 24px 12px;\n  color: var(--text-muted, #98a2b3);\n  font-size: 12px;\n}\n\n/* \u6811\u4E2D\u7684\u52A0\u8F7D/\u7A7A\u76EE\u5F55/\u9519\u8BEF\u72B6\u6001\u662F\u4E00\u6761\u5B50\u9879\uFF0C\u4E0D\u662F\u5360\u6EE1\u89C6\u53E3\u7684\u7A7A\u6001\u9762\u677F\u3002 */\n.wf-tree-state {\n  display: flex;\n  width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px;\n  color: var(--text-muted, #98a2b3);\n  font-size: 12px;\n  line-height: 20px;\n  text-align: left;\n}\n\n.wf-error { color: #e5484d; }\n\n/* \u2500\u2500 \u9762\u677F\u6EDA\u52A8\u533A\u7EDF\u4E00\u7EC6\u6EDA\u52A8\u6761 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   \u9879\u76EE\u65E2\u6709 thin \u914D\u65B9\uFF08layout.css \u540C\u6B3E\u6807\u51C6\u5C5E\u6027\uFF09\uFF1A\u5168\u5C40 ::-webkit 8px \u6EDA\u52A8\u6761\n   \u5728\u7A84\u680F\u9762\u677F\u91CC\u663E\u5F97\u7C97\u7B28\uFF08\u7528\u6237\u53CD\u9988\uFF09\uFF0C\u7EC6\u6761 + \u534A\u900F\u660E thumb \u66F4\u534F\u8C03\u3002\n   Chrome 121+ \u6807\u51C6\u5C5E\u6027\u4F18\u5148\u4E8E\u5168\u5C40 ::-webkit \u89C4\u5219\uFF0C\u65E0\u9700\u79C1\u6709\u8986\u76D6\u3002 */\n.wf-tree,\n.wf-code-wrap,\n.wf-md,\n.wf-csv-wrap,\n.wf-docx-scroll,\n.wf-image-stage {\n  scrollbar-width: thin;\n  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;\n}\n\nbody[data-theme="light"] .wf-tree,\nbody[data-theme="light"] .wf-code-wrap,\nbody[data-theme="light"] .wf-md,\nbody[data-theme="light"] .wf-csv-wrap,\nbody[data-theme="light"] .wf-docx-scroll,\nbody[data-theme="light"] .wf-image-stage {\n  scrollbar-color: rgba(0, 0, 0, 0.22) transparent;\n}\n\n/* \u2500\u2500 \u6587\u4EF6\u6811 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-tree {\n  display: flex;\n  flex: 1 1 auto;\n  flex-direction: column;\n  min-height: 0;\n  overflow: auto;\n  padding: 4px 0 12px 6px;\n}\n\n.wf-tree-state.wf-retry {\n  border: 0;\n  background: transparent;\n  color: var(--accent, #4f6bed);\n  cursor: pointer;\n  font: inherit;\n  font-size: 12px;\n}\n\n.wf-entry {\n  display: flex;\n  width: 100%;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px;\n  border: 0;\n  background: transparent;\n  color: var(--text-primary, #1f2329);\n  cursor: pointer;\n  font: inherit;\n  font-size: 12px;\n  line-height: 20px;\n  text-align: left;\n}\n\n.wf-entry:hover { background: rgba(128, 128, 140, 0.12); }\n\n.wf-entry.wf-unsupported {\n  color: var(--text-muted, #98a2b3);\n  cursor: default;\n}\n\n.wf-entry.wf-unsupported:hover { background: transparent; }\n\n.wf-entry-icon {\n  display: inline-flex;\n  flex: 0 0 auto;\n  align-items: center;\n  justify-content: center;\n  width: 18px;\n  /* \u76EE\u5F55\u56FE\u6807\u4E09\u7EA7\u58A8\u8272\uFF1ADSH design-platform \u9759\u6001\u503C\uFF08\u6DF1\u8272\u4E3B\u9898 neutral-bluish-400 /\n     \u6D45\u8272 neutral-bluish-600\uFF09\u3002\u4E0D\u53D6 --text-muted\uFF1A\u5176\u8FD0\u884C\u65F6\u503C\u8FC7\u6D45\uFF0C\n     \u56FE\u6807\u5728\u4E24\u4E3B\u9898\u4E0B\u90FD\u53D1\u865A\uFF08\u7528\u6237\u53CD\u9988\uFF09\uFF0C\u9759\u6001\u503C\u4FDD\u8BC1\u4E24\u4E3B\u9898\u4E0B\u90FD\u4E0E DSH \u540C\u5BF9\u6BD4\u5EA6\u3002 */\n  color: rgb(173, 178, 184);\n}\n\nbody[data-theme="light"] .wf-entry-icon {\n  color: rgb(129, 133, 140);\n}\n\n.wf-entry-name {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* \u6587\u4EF6\u7C7B\u578B\u914D\u8272\uFF08DSH design-platform \u9759\u6001 token \u503C\uFF09 */\n.wf-ft { display: inline-flex; line-height: 0; }\n.wf-ft-code, .wf-ft-html, .wf-ft-markdown { color: rgb(65, 118, 230); }\n.wf-ft-excel { color: rgb(34, 197, 94); }\n.wf-ft-image, .wf-ft-video { color: rgb(139, 118, 246); }\n.wf-ft-other { color: rgb(207, 211, 214); }\n.wf-ft-pdf { color: rgb(236, 19, 19); }\n.wf-ft-ppt { color: rgb(245, 158, 11); }\n.wf-ft-word { color: rgb(86, 134, 254); }\n.wf-ft-code-brand { color: inherit; }\n\n/* \u2500\u2500 \u4EE3\u7801\u89C6\u56FE \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-code-wrap {\n  display: flex;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n  overflow: auto;\n  /* \u65E0\u72EC\u7ACB\u5E95\u8272\uFF1A\u878D\u5165\u9762\u677F\u80CC\u666F\uFF08\u7528\u6237\u53CD\u9988\u5E95\u677F\u989C\u8272\u4E0D\u597D\u770B\uFF09 */\n}\n\n.wf-gutter {\n  flex: 0 0 auto;\n  padding: 10px 8px 10px 12px;\n  border-right: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));\n  color: var(--text-muted, #98a2b3);\n  /* Fira Code \u5728\u5F53\u524D Windows \u73AF\u5883\u672A\u5B89\u88C5\uFF1B\u4EE5\u7CFB\u7EDF\u5DF2\u5B89\u88C5\u7684 Cascadia Code \u4E3A\u9996\u9009\uFF0C\n     \u5E76\u7528\u7A0D\u5F3A\u5B57\u91CD\u4FDD\u8BC1\u884C\u53F7\u4E0E\u4EE3\u7801\u6B63\u6587\u7684\u7B14\u753B\u5BC6\u5EA6\u4E00\u81F4\u3002 */\n  font-family: "Cascadia Code", "Cascadia Mono", "Fira Code", "Source Code Pro", "JetBrains Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace;\n  font-size: 12px;\n  font-weight: 600;\n  line-height: 1.55;\n  text-align: right;\n  user-select: none;\n  white-space: pre;\n}\n\n.wf-code {\n  flex: 1 1 auto;\n  margin: 0;\n  padding: 10px 16px;\n  font-family: "Cascadia Code", "Cascadia Mono", "Fira Code", "Source Code Pro", "JetBrains Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace;\n  font-size: 12px;\n  font-weight: 600;\n  line-height: 1.55;\n  white-space: pre;\n}\n\n/* \u5168\u5C40 highlight.js \u4E3B\u9898\u4F1A\u7ED9 code.hljs \u52A0\u72EC\u7ACB\u80CC\u666F\u548C padding\uFF0C\u5BFC\u81F4\u4EE3\u7801\u533A\u51FA\u73B0\n   \u4E0E\u9762\u677F\u5E95\u8272\u4E0D\u540C\u7684\u8272\u5757\uFF1B\u5728\u672C\u9884\u89C8\u4E2D\u660E\u786E\u7EE7\u627F\u4EE3\u7801\u533A\u5B57\u91CD\u5E76\u4FDD\u6301\u900F\u660E\u3002 */\n.wf-code > code,\n.wf-code > code.hljs {\n  padding: 0 !important;\n  background: transparent !important;\n  font: inherit;\n}\n\n/* \u2500\u2500 markdown / csv / \u5BCC\u5A92\u4F53 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n.wf-md {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: auto;\n  padding: 14px 18px;\n}\n\n.wf-csv-wrap {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-height: 0;\n  overflow: auto;\n}\n\n/* Word \u6587\u6863\u6D41\uFF1A\u6EDA\u52A8\u4E0E\u56DB\u5468\u7559\u767D\u7531\u5916\u6846\u627F\u62C5\uFF0C\u9875\u9762\u7F29\u653E\u4E0D\u6539\u53D8\u7559\u767D\u3002\n   scrollbar-gutter: stable \u8BA9\u300C\u51FA\u73B0\u7EB5\u5411\u6EDA\u52A8\u6761 \u2192 \u53EF\u7528\u5BBD\u53D8\u5C0F \u2192 \u9875\u66F4\u77EE \u2192\n   \u6EDA\u52A8\u6761\u6D88\u5931\u300D\u7684\u6765\u56DE\u6296\u52A8\u53EA\u53D1\u751F\u4E00\u6B21\u3002 */\n.wf-docx-scroll {\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 12px;\n  overflow: auto;\n  background: var(--wf-doc-bg);\n  scrollbar-gutter: stable;\n}\n\n/* \u9875\u5BB9\u5668\uFF1A\u5BBD\u5EA6\u8DDF\u968F\u9875\u81EA\u8EAB\uFF08Word \u9875\u9762 96dpi \u5BBD\uFF09\uFF0C\u6574\u9875\u5BBD\u5EA6\u7531 JS \u91CF\u51FA\u540E\n   \u4F5C\u4E3A 100% \u57FA\u51C6\u3002\u7A84\u9762\u677F\u4E0B\u6309\u6BD4\u4F8B\u7F29\u5C0F\u6574\u9875\uFF0C\u800C\u4E0D\u662F\u8BA9\u6B63\u6587\u6309\u7A84\u680F\u91CD\u6392\u3002 */\n.wf-docx-pages {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 12px;\n  width: max-content;\n  max-width: none;\n  margin: 0 auto;\n  font-family: var(--wf-doc-font);\n}\n\n/* docx-preview \u4EA7\u51FA\u7684\u6BCF\u4E00\u9875\uFF1A\u7EB8\u5F20\u672C\u8EAB\u5360\u6EE1\u9875\u5BBD\u3001\u767D\u5E95 + \u9875\u5F71\u3002\n   \u7F29\u653E\u5728\u300C\u9875\u300D\u4E0A\u800C\u4E0D\u662F\u9875\u5BB9\u5668\u4E0A\u2014\u2014\u9875\u95F4\u8DDD\u4FDD\u6301\u56FA\u5B9A 12px\uFF0C\u4E0D\u968F\u500D\u7387\u53D8\u5927\u53D8\u5C0F\u3002 */\n.wf-docx-pages > section {\n  flex: none;\n  background: #ffffff;\n  color: #1f2329;\n  box-shadow: var(--wf-page-shadow);\n  zoom: var(--wf-docx-scale, 1);\n}\n\n.wf-csv-table {\n  border-collapse: collapse;\n  min-width: 100%;\n  font-size: 12px;\n}\n\n.wf-csv-table td {\n  max-width: 320px;\n  overflow: hidden;\n  padding: 4px 10px;\n  border-bottom: 1px solid var(--border-color, rgba(255, 255, 255, 0.06));\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.wf-csv-table tr.wf-csv-head td {\n  position: sticky;\n  top: 0;\n  background: var(--panel-bg, #141416);\n  color: var(--text-primary, #1f2329);\n  font-weight: 600;\n}\n\n.wf-csv-note {\n  padding: 8px 12px;\n  color: var(--text-muted, #98a2b3);\n  font-size: 11px;\n  text-align: center;\n}\n\n.wf-binary-frame {\n  flex: 1 1 auto;\n  width: 100%;\n  border: 0;\n  background: #ffffff;\n}\n\n.wf-media-stage {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  justify-content: center;\n  min-height: 0;\n  padding: 16px;\n}\n\n.wf-media-stage video {\n  max-width: 100%;\n  max-height: 100%;\n}\n\n.wf-media-audio audio { width: min(420px, 100%); }\n\n/* \u2500\u2500 \u6587\u6863\u89C6\u56FE\uFF08\u56FE\u7247 / Word \u5171\u7528\uFF09\uFF1A\u5DE5\u5177\u6761 + \u5185\u5BB9\u533A \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   \u5DE5\u5177\u6761\u662F\u5185\u5BB9\u533A\u7684\u4E0A\u4E00\u884C\u5144\u5F1F\u8282\u70B9\uFF08\u5217\u65B9\u5411\u6392\u5217\uFF09\u3002\u6B64\u524D\u4E24\u8005\u76F4\u63A5\u6302\u5728 flex \u884C\n   \u5BB9\u5668\u91CC\uFF0C\u5DE5\u5177\u6761\u88AB\u538B\u6210\u5DE6\u4FA7\u7AD6\u6761\u3001\u56FE\u7247\u53EA\u5269 357px \u5BBD\u2014\u2014\u5217\u5F0F\u5BB9\u5668\u662F\u5E03\u5C40\u524D\u63D0\u3002 */\n.wf-doc-view {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n}\n\n/* \u6587\u6863\u5DE5\u5177\u6761\uFF1A\u5DE6\u4FA7\u5C3A\u5BF8/\u9875\u6570\uFF0C\u53F3\u4FA7\u7F29\u653E\u6863\u4F4D + \u9002\u5E94\u5BBD\u5EA6\u5F00\u5173 */\n.wf-doc-bar {\n  display: flex;\n  flex: 0 0 auto;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 6px 10px;\n  border-bottom: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));\n  color: var(--text-muted, #98a2b3);\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.wf-doc-meta {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.wf-doc-zoom {\n  display: flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 2px;\n}\n\n.wf-doc-step {\n  display: inline-flex;\n  width: 22px;\n  height: 22px;\n  align-items: center;\n  justify-content: center;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--text-secondary, #667085);\n  cursor: pointer;\n}\n\n.wf-doc-step:hover {\n  background: var(--hover-bg, rgba(255, 255, 255, 0.06));\n  color: var(--text-primary, #1f2329);\n}\n\n.wf-doc-zoom-value {\n  min-width: 38px;\n  color: var(--text-secondary, #667085);\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n\n.wf-doc-fit {\n  padding: 2px 8px;\n  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.16));\n  border-radius: 6px;\n  background: transparent;\n  color: var(--text-secondary, #667085);\n  cursor: pointer;\n  font: inherit;\n  font-size: 11px;\n}\n\n.wf-doc-fit:hover { color: var(--text-primary, #1f2329); }\n\n.wf-doc-fit.is-active {\n  border-color: rgba(99, 145, 255, 0.55);\n  background: rgba(99, 145, 255, 0.16);\n  color: var(--text-primary, #1f2329);\n}\n\n/* Word \u6E32\u67D3\u4E2D\uFF1A\u5C45\u4E2D\u6587\u6848\u6D6E\u5728\u672A\u5C31\u7EEA\u7684\u9875\u5BB9\u5668\u4E4B\u4E0A\uFF0C\u907F\u514D\u7A7A\u767D\u7B49\u5F85 */\n.wf-docx-stage {\n  position: relative;\n  display: flex;\n  flex: 1 1 auto;\n  min-height: 0;\n}\n\n.wf-docx-status {\n  position: absolute;\n  inset: 0;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  color: var(--text-secondary, #667085);\n  font-size: 12px;\n  pointer-events: none;\n}\n\n/* \u2500\u2500 \u56FE\u7247\u89C6\u56FE \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   \u5E27\uFF08frame\uFF09\u8DDF\u968F\u6EDA\u52A8\u533A\u5BBD\u9AD8\uFF1A\u5C0F\u4E8E\u89C6\u53E3\u7684\u56FE\u88AB margin:auto \u5C45\u4E2D\uFF1B\u5927\u4E8E\u89C6\u53E3\n   \u7684\u56FE\u6491\u5F00\u5E27\u5E76\u6EDA\u52A8\uFF0C\u5BBD\u56FE\u4E0D\u4F1A\u51FA\u73B0\u300C\u5DE6\u53F3\u90FD\u88C1\u6389\u3001\u5DE6\u8FB9\u6EDA\u4E0D\u56DE\u6765\u300D\u7684\u5C45\u4E2D\u6EA2\u51FA\u3002 */\n.wf-image-stage {\n  display: flex;\n  flex: 1 1 auto;\n  min-height: 0;\n  padding: 12px;\n  overflow: auto;\n  scrollbar-gutter: stable;\n}\n\n.wf-image-stage.is-pannable { cursor: grab; }\n\n.wf-image-stage.is-panning {\n  cursor: grabbing;\n  user-select: none;\n}\n\n.wf-image-frame {\n  display: flex;\n  box-sizing: border-box;\n  width: 100%;\n  min-width: 100%;\n  height: max-content;\n  min-height: 100%;\n}\n\n.wf-image-surface {\n  display: block;\n  flex: none;\n  margin: auto;\n}\n\n.wf-image-surface img {\n  display: block;\n  width: 100%;\n  height: auto;\n  max-width: none;\n  border-radius: 8px;\n  user-select: none;\n  -webkit-user-drag: none;\n}\n\n/* \u2500\u2500 \u62D6\u62FD\u505C\u9760 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\n\n/* \u5B9E\u9645\u62D6\u52A8\u4E2D\uFF1A\u6E90\u9875\u7B7E\u56DE\u5230\u539F\u4F4D\u6DE1\u5316\uFF08dragstart \u65F6\u7684\u62D6\u5F71\u5FEB\u7167\u5DF2\u662F\u201C\u6D6E\u8D77\u201D\u5F62\u6001\uFF09\uFF0C\n   \u4E0D\u518D\u5360\u7528\u6D6E\u8D77\u6837\u5F0F\uFF0C\u907F\u514D\u6DE1\u5316\u548C\u9634\u5F71\u53E0\u52A0\u663E\u5F97\u6D51\u6D4A\u3002 */\n.wf-panel.is-dragging .gen-ui-surface-tab-item.is-drag-source {\n  opacity: 0.45;\n  transform: none;\n  box-shadow: none;\n}\n\n.wf-draggable-tab { cursor: pointer; position: relative; }\n.wf-draggable-tab .gen-ui-surface-tab { width: 100%; }\n.wf-tab-row { position: relative; }\n\n/* \u201C\u62FF\u8D77\u201D\uFF1A\u6309\u4E0B\u540E\u79FB\u52A8\u8D8A\u8FC7 slop \u5373\u8FDB\u5165\u8BE5\u6001\uFF0C\u9875\u7B7E\u6D6E\u8D77\u5230\u5176\u4F59\u9875\u7B7E\u4E4B\u4E0A\uFF0C\u5F3A\u8C03\n   \u8FB9\u6846\u547C\u5E94\u63D2\u5165\u7EBF\u7684\u84DD\u8272\uFF0C\u660E\u786E\u544A\u77E5\u5DF2\u8FDB\u5165\u53EF\u62D6\u62FD\u72B6\u6001\u3002\u7AD6\u5411\u6D6E\u8D77\u4F9D\u8D56\u884C\u5BB9\u5668\u7684\n   \u4F59\u91CF\uFF08\u89C1 .wf-tab-row\uFF09\u3002 */\n.wf-panel .gen-ui-surface-tab-item.is-drag-ready {\n  cursor: grab;\n  z-index: 6;\n  transform: translateY(-2px) scale(1.05);\n  border-color: rgba(107, 145, 255, 0.75);\n  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.45);\n  transition: transform 130ms ease, box-shadow 130ms ease, border-color 130ms ease;\n}\n\nbody[data-theme="light"] .wf-panel .gen-ui-surface-tab-item.is-drag-ready {\n  border-color: rgba(76, 106, 219, 0.6);\n  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.22);\n}\n\n.wf-panel .wf-tab-row-drop-indicator {\n  position: absolute;\n  z-index: 3;\n  top: 4px;\n  bottom: 4px;\n  width: 3px;\n  transform: translateX(-50%);\n  border-radius: 3px;\n  background: #6b91ff;\n  pointer-events: none;\n  box-shadow: 0 0 6px rgba(93, 133, 255, 0.72);\n}\n\n.wf-pane-body { position: relative; }\n\n.wf-pane-body.is-docking > .wf-tab-page {\n  /* \u76F4\u63A5\u6A21\u7CCA\u9875\u9762\u5185\u5BB9\uFF0C\u4E0D\u4F9D\u8D56 backdrop-filter \u5BF9\u4E0B\u5C42\u5408\u6210\u9762\u7684\u53D6\u6837\u3002 */\n  filter: blur(5px);\n  transition: filter 140ms ease-out;\n}\n\n.wf-dock-scrim {\n  position: absolute;\n  inset: 0;\n  z-index: 2;\n  /* \u534A\u900F\u660E\u5E95\u8272\u4E0E\u4E0B\u5C42\u5185\u5BB9\u7684\u76F4\u63A5\u6A21\u7CCA\u5171\u540C\u5F62\u6210\u6BDB\u73BB\u7483\uFF0C\u800C\u975E\u5355\u72EC\u7684\u53D8\u6697\u906E\u7F69\u3002 */\n  background: color-mix(in srgb, var(--panel-bg, #17171b) 38%, transparent);\n  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary, #fff) 12%, transparent);\n  pointer-events: none;\n  animation: wf-dock-scrim-in 140ms ease-out both;\n}\n\n.wf-dock-hint {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  left: 0;\n  width: 50%;\n  box-sizing: border-box;\n  display: flex;\n  padding: 8px;\n  transform: none;\n  z-index: 3;\n  pointer-events: none;\n}\n\n.wf-dock-hint.wf-dock-right { left: 50%; }\n\n/* \u4E0A\u4E0B\u65B9\u5411\u53EA\u5141\u8BB8\u5411\u4E0B\u65B0\u589E\uFF1A\u843D\u533A\u4E25\u683C\u8986\u76D6\u5185\u5BB9\u533A\u4E0B\u534A\u90E8\u3002 */\n.wf-dock-hint.wf-dock-bottom {\n  top: 50%;\n  bottom: 0;\n  left: 0;\n  width: 100%;\n  padding: 4px;\n}\n\n/* DSH \u7684 dockkit \u4EE5\u5F31\u5316\u5E95\u5C42\u5185\u5BB9 + \u5185\u7F29\u843D\u533A\u5361\u7247\u8868\u8FBE\u76EE\u6807\uFF1B\u4EC5\u5F53\u524D\u843D\u533A\n   \u4F7F\u7528\u5F3A\u8C03\u8272\uFF0C\u907F\u514D\u84DD\u8272\u5B9E\u5E95\u906E\u6321\u6587\u4EF6\u9884\u89C8\u3002 */\n.wf-dock-hint.wf-dock-center {\n  left: 0;\n  width: 100%;\n}\n\n.wf-dock-card {\n  display: flex;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n  flex-direction: column;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  padding: 12px;\n  overflow: hidden;\n  border: 1.5px dashed var(--border-color, rgba(255, 255, 255, 0.24));\n  border-radius: 10px;\n  color: var(--text-secondary, #a3a3ad);\n  background: color-mix(in srgb, var(--panel-bg, #17171b) 22%, transparent);\n  transition: color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out;\n  animation: wf-dock-card-in 140ms ease-out both;\n}\n\n.wf-dock-hint:not(.wf-dock-center) .wf-dock-card { border-color: color-mix(in srgb, var(--border-color, #383842) 72%, transparent); }\n.wf-dock-hint[data-drop-active] .wf-dock-card {\n  color: var(--accent, #4f6bed);\n  border-color: color-mix(in srgb, var(--accent, #4f6bed) 86%, var(--text-primary, #fff));\n  background: color-mix(in srgb, var(--accent, #4f6bed) 13%, transparent);\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary, #fff) 7%, transparent);\n}\n\n.wf-dock-glyph {\n  flex: none;\n  width: 20px;\n  height: 20px;\n}\n\n.wf-dock-label {\n  max-width: 100%;\n  overflow: hidden;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 1.4;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n@keyframes wf-dock-card-in {\n  from { opacity: 0; transform: scale(0.98); }\n  to { opacity: 1; transform: none; }\n}\n\n@keyframes wf-dock-scrim-in {\n  from { opacity: 0; }\n  to { opacity: 1; }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .wf-dock-scrim,\n  .wf-dock-card { animation: none; }\n}\n\n/* \u2500\u2500 diff \u9875\u7B7E \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   \u6B63\u6587\u7531 diff2html \u6E32\u67D3\uFF08vendor \u5168\u5C40\u6837\u5F0F\u5DF2\u5728 index.html \u52A0\u8F7D\uFF09\u3002\u8FD9\u91CC\u628A\u5B83\u7684\n   \u914D\u8272\u53D8\u91CF\u91CD\u6620\u5C04\u5230\u9762\u677F\u53CC\u4E3B\u9898 token\u3001\u53BB\u6389\u6587\u4EF6\u5934\u4E0E\u8FB9\u6846\uFF0C\u5E76\u628A\u884C\u53F7\u5355\u5143\u683C\u6539\u56DE\n   \u6B63\u5E38\u8868\u683C\u5217\uFF1A\u5BBD\u5EA6\u6491\u6EE1 max-content\uFF0C\u7531 .wf-diff-body \u7EDF\u4E00\u6A2A/\u7EB5\u5411\u6EDA\u52A8\u3002 */\n\n.wf-tab-diff-icon {\n  width: 14px;\n  justify-content: center;\n  font-size: 13px;\n  font-weight: 700;\n  color: #e6a23c;\n}\n\nbody[data-theme="light"] .wf-tab-diff-icon {\n  color: #b26a00;\n}\n\n.wf-diff {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n  --wf-diff-hunk-bg: #1b2430;\n  --wf-diff-hunk-fg: #8ab4f8;\n  --wf-diff-add-bg: rgba(46, 160, 67, 0.16);\n  --wf-diff-add-strong: rgba(46, 160, 67, 0.4);\n  --wf-diff-del-bg: rgba(248, 81, 73, 0.14);\n  --wf-diff-del-strong: rgba(248, 81, 73, 0.4);\n  --wf-diff-line: rgba(255, 255, 255, 0.08);\n  --wf-diff-muted: #8b8f98;\n  --wf-diff-add-fg: #3fb950;\n  --wf-diff-del-fg: #f85149;\n  --d2h-bg-color: transparent;\n  --d2h-border-color: var(--wf-diff-line);\n  --d2h-dim-color: var(--wf-diff-muted);\n  --d2h-line-border-color: var(--wf-diff-line);\n  --d2h-ins-bg-color: var(--wf-diff-add-bg);\n  --d2h-ins-border-color: transparent;\n  --d2h-ins-highlight-bg-color: var(--wf-diff-add-strong);\n  --d2h-ins-label-color: var(--wf-diff-add-fg);\n  --d2h-del-bg-color: var(--wf-diff-del-bg);\n  --d2h-del-border-color: transparent;\n  --d2h-del-highlight-bg-color: var(--wf-diff-del-strong);\n  --d2h-del-label-color: var(--wf-diff-del-fg);\n  --d2h-change-del-color: var(--wf-diff-del-bg);\n  --d2h-change-ins-color: var(--wf-diff-add-bg);\n  --d2h-info-bg-color: var(--wf-diff-hunk-bg);\n  --d2h-info-border-color: transparent;\n  --d2h-dark-color: #e6e8ee;\n  --d2h-dark-bg-color: transparent;\n  --d2h-dark-border-color: var(--wf-diff-line);\n  --d2h-dark-dim-color: var(--wf-diff-muted);\n  --d2h-dark-line-border-color: var(--wf-diff-line);\n  --d2h-dark-ins-bg-color: var(--wf-diff-add-bg);\n  --d2h-dark-ins-border-color: transparent;\n  --d2h-dark-ins-highlight-bg-color: var(--wf-diff-add-strong);\n  --d2h-dark-ins-label-color: var(--wf-diff-add-fg);\n  --d2h-dark-del-bg-color: var(--wf-diff-del-bg);\n  --d2h-dark-del-border-color: transparent;\n  --d2h-dark-del-highlight-bg-color: var(--wf-diff-del-strong);\n  --d2h-dark-del-label-color: var(--wf-diff-del-fg);\n  --d2h-dark-change-del-color: var(--wf-diff-del-bg);\n  --d2h-dark-change-ins-color: var(--wf-diff-add-bg);\n  --d2h-dark-info-bg-color: var(--wf-diff-hunk-bg);\n  --d2h-dark-info-border-color: transparent;\n}\n\nbody[data-theme="light"] .wf-diff {\n  --wf-diff-hunk-bg: #e6eefc;\n  --wf-diff-hunk-fg: #2b5f9e;\n  --wf-diff-add-bg: #e6f4ea;\n  --wf-diff-add-strong: #b7e1c1;\n  --wf-diff-del-bg: #fdecea;\n  --wf-diff-del-strong: #f7c1c1;\n  --wf-diff-line: rgba(15, 23, 42, 0.08);\n  --wf-diff-muted: #667085;\n  --wf-diff-add-fg: #1a7f37;\n  --wf-diff-del-fg: #cf222e;\n  --d2h-dark-color: #1f2937;\n}\n\n.wf-diff-head {\n  display: flex;\n  flex: 0 0 auto;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  padding: 8px 10px 6px;\n}\n\n.wf-diff-head-main {\n  display: flex;\n  flex: 1 1 auto;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n\n.wf-diff-path {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--text-primary, #e6e8ee);\n}\n\n.wf-diff-status {\n  flex: none;\n  padding: 1px 6px;\n  border: 1px solid var(--wf-diff-line);\n  border-radius: 999px;\n  font-size: 10px;\n  color: var(--wf-diff-muted);\n}\n\n.wf-diff-status.is-added { color: var(--wf-diff-add-fg); border-color: rgba(46, 160, 67, 0.45); }\n.wf-diff-status.is-deleted { color: var(--wf-diff-del-fg); border-color: rgba(248, 81, 73, 0.45); }\n.wf-diff-status.is-modified { color: #d29922; border-color: rgba(210, 153, 34, 0.45); }\n.wf-diff-status.is-renamed { color: #58a6ff; border-color: rgba(88, 166, 255, 0.45); }\n\n.wf-diff-counts {\n  display: inline-flex;\n  flex: none;\n  gap: 4px;\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n}\n\n.wf-diff-add { color: var(--wf-diff-add-fg); }\n.wf-diff-del { color: var(--wf-diff-del-fg); }\n\n.wf-diff-action {\n  flex: none;\n  padding: 2px 8px;\n  border: 1px solid var(--wf-diff-line);\n  border-radius: 6px;\n  background: transparent;\n  color: var(--text-secondary, #aab4c0);\n  font-size: 11px;\n  cursor: pointer;\n}\n\n.wf-diff-action:hover {\n  background: var(--hover-bg, rgba(255, 255, 255, 0.06));\n  color: var(--text-primary, #fff);\n}\n\n/* \u5206\u5E03\u6761\uFF1A\u6574\u6761 = \u6587\u4EF6\u5168\u957F\uFF0C\u6539\u52A8\u533A\u95F4\u6309\u4F4D\u7F6E\u4E0E\u7BC7\u5E45\u6807\u51FA */\n.wf-diff-bar {\n  position: relative;\n  flex: 0 0 auto;\n  height: 10px;\n  margin: 0 10px 6px;\n  border-radius: 4px;\n  background: var(--wf-diff-line);\n  overflow: hidden;\n}\n\n.wf-diff-bar-mark {\n  position: absolute;\n  top: 1px;\n  bottom: 1px;\n  min-width: 3px;\n  padding: 0;\n  border: 0;\n  border-radius: 2px;\n  cursor: pointer;\n  opacity: 0.9;\n}\n\n.wf-diff-bar-mark:hover { opacity: 1; filter: brightness(1.25); }\n.wf-diff-bar-mark.is-add { background: var(--wf-diff-add-fg); }\n.wf-diff-bar-mark.is-del { background: var(--wf-diff-del-fg); }\n.wf-diff-bar-mark.is-mixed { background: linear-gradient(90deg, var(--wf-diff-del-fg), var(--wf-diff-add-fg)); }\n\n.wf-diff-body {\n  position: relative;\n  flex: 1 1 auto;\n  min-width: 0;\n  min-height: 0;\n  overflow: auto;\n  scrollbar-width: thin;\n  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;\n}\n\nbody[data-theme="light"] .wf-diff-body {\n  scrollbar-color: rgba(0, 0, 0, 0.22) transparent;\n}\n\n.wf-diff-truncated {\n  flex-direction: column;\n  gap: 10px;\n}\n\n.wf-diff-html { min-width: 0; }\n.wf-diff-html .d2h-wrapper { background: transparent; color: inherit; text-align: left; }\n.wf-diff-html .d2h-file-wrapper { border: 0; border-radius: 0; margin: 0; background: transparent; }\n.wf-diff-html .d2h-file-header { display: none; }\n.wf-diff-html .d2h-file-diff,\n.wf-diff-html .d2h-code-wrapper { overflow: visible; }\n\n.wf-diff-html .d2h-diff-table {\n  width: max-content;\n  min-width: 100%;\n  border-collapse: separate;\n  border-spacing: 0;\n  font-family: Menlo, Consolas, "Cascadia Mono", monospace;\n  font-size: 12px;\n  line-height: 19px;\n}\n\n.wf-diff-html .d2h-code-linenumber {\n  position: static;\n  display: table-cell;\n  width: 7em;\n  min-width: 0;\n  padding: 0 6px;\n  white-space: nowrap;\n  background: transparent;\n  border: 0;\n  border-right: 1px solid var(--wf-diff-line);\n  color: var(--wf-diff-muted);\n  font-size: 11px;\n  text-align: right;\n}\n\n.wf-diff-html .d2h-code-linenumber .line-num1,\n.wf-diff-html .d2h-code-linenumber .line-num2 {\n  width: 2.8em;\n  padding: 0 2px;\n}\n\n.wf-diff-html .d2h-code-line {\n  display: block;\n  width: auto;\n  padding: 0 12px 0 6px;\n}\n\n.wf-diff-html .d2h-code-line-ctn { width: auto; }\n.wf-diff-html .d2h-code-line-prefix { color: var(--wf-diff-muted); }\n.wf-diff-html .d2h-code-linenumber.d2h-info { color: var(--wf-diff-hunk-fg); }\n\n/* hunk \u5934\u5438\u9876\uFF1A\u6EDA\u957F diff \u65F6\u5F53\u524D\u6BB5\u6807\u9898\u59CB\u7EC8\u53EF\u89C1 */\n.wf-diff-html .d2h-diff-table td.d2h-info {\n  position: sticky;\n  top: 0;\n  z-index: 2;\n  background: var(--wf-diff-hunk-bg);\n  border-color: transparent;\n  color: var(--wf-diff-hunk-fg);\n}\n\n/* hunk \u5934\u53EF\u70B9\u51FB\u6298\u53E0\uFF08DOM \u7EA7\u663E\u793A\u5207\u6362\uFF0C\u4E0D\u6539\u8865\u4E01\u6570\u636E\uFF1B\u5237\u65B0\u540E\u56DE\u5230\u5C55\u5F00\u6001\uFF09 */\n.wf-diff-html .d2h-diff-table td.d2h-info {\n  cursor: pointer;\n  user-select: none;\n}\n\n.wf-diff-html .d2h-diff-table tr.wf-hunk-hidden { display: none; }\n\n.wf-diff-html .d2h-diff-table tr.wf-hunk-collapsed td.d2h-info .d2h-code-line::after {\n  content: "  \u2026 \u5DF2\u6298\u53E0";\n  color: var(--wf-diff-muted);\n  font-family: var(--wf-doc-font);\n  font-size: 11px;\n}\n';
 
 // public/src/react-panels/workspace-files/icons.tsx
 import { useId } from "../shared/react.js?v=^19.3.1";
@@ -38839,55 +38839,39 @@ function FolderCloseIcon({ size = 16, className }) {
   ] });
 }
 
-// public/src/react-panels/workspace-files/scene-address.ts
-var TREE_TAB = "tree";
-var clampRatio = (value) => Math.min(0.8, Math.max(0.2, value));
-function buildSceneAddress(panes, activePaneId, splitRatio, splitDirection) {
-  const withFiles = panes.filter((pane) => Array.isArray(pane.tabs) && pane.tabs.some((id) => id !== TREE_TAB));
-  if (withFiles.length === 0) return null;
-  const activeIndex = Math.max(0, withFiles.findIndex((pane) => pane.id === activePaneId));
-  return {
-    type: "files-scene",
-    target: { panes: withFiles.map((pane) => [...pane.tabs]) },
-    params: {
-      selected: withFiles.map((pane) => pane.active),
-      activePane: activeIndex,
-      splitRatio: clampRatio(splitRatio),
-      splitDirection: splitDirection === "vertical" ? "vertical" : "horizontal"
-    }
-  };
-}
-var isStringArray = (value) => Array.isArray(value) && value.every((item) => typeof item === "string");
-function parseSceneAddress(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const address = raw;
-  if (address.type !== "files-scene" || !address.target || typeof address.target !== "object") return null;
-  const rawPanes = address.target.panes;
-  if (!Array.isArray(rawPanes)) return null;
-  const tabLists = rawPanes.map((pane) => isStringArray(pane) ? pane.filter((id) => id !== "") : []).filter((tabs) => tabs.length > 0);
-  if (tabLists.length === 0) return null;
-  if (!tabLists.some((tabs) => tabs.some((id) => id !== TREE_TAB))) return null;
-  const params = address.params && typeof address.params === "object" ? address.params : {};
-  const selected = isStringArray(params.selected) ? params.selected : [];
-  const panes = tabLists.map((tabs, index) => ({
-    id: index + 1,
-    tabs,
-    active: tabs.includes(selected[index]) ? selected[index] : tabs[0]
-  }));
-  const rawActive = typeof params.activePane === "number" && Number.isInteger(params.activePane) && params.activePane >= 0 && params.activePane < panes.length ? params.activePane : 0;
-  const filePaths = [...new Set(panes.flatMap((pane) => pane.tabs).filter((id) => id !== TREE_TAB))];
-  return {
-    panes,
-    activePaneId: panes[rawActive].id,
-    splitRatio: typeof params.splitRatio === "number" && Number.isFinite(params.splitRatio) ? clampRatio(params.splitRatio) : 0.5,
-    splitDirection: params.splitDirection === "vertical" ? "vertical" : "horizontal",
-    filePaths
-  };
+// public/src/modules/file-reference-format.js
+var FILE_REF_MIME = "application/x-claw-file-ref";
+function normalizeFileReference(value) {
+  const path = value?.path;
+  if (typeof path !== "string" || path.includes("\0")) return null;
+  const normalized = /^[A-Za-z]:[\\/]/.test(path) ? path.replace(/\\/g, "/") : path;
+  if (!/^(?:[A-Za-z]:\/|\/(?!\/))/.test(normalized)) return null;
+  if (value.kind === "directory") {
+    const directory = /^(?:[A-Za-z]:\/|\/)$/u.test(normalized) ? normalized : normalized.replace(/\/+$/, "");
+    return { path: directory, kind: "directory" };
+  }
+  return normalized.endsWith("/") ? null : { path: normalized };
 }
 
 // public/src/react-panels/workspace-files/index.tsx
 import { jsx as jsx2, jsxs as jsxs2 } from "../shared/react-jsx-runtime.js?v=^19.3.1";
-var TREE_TAB2 = "tree";
+var TREE_TAB = "tree";
+var DIFF_TAB_PREFIX = "diff:";
+var DIFF_STATUS_LABEL = {
+  added: "\u65B0\u589E",
+  modified: "\u4FEE\u6539",
+  deleted: "\u5220\u9664",
+  renamed: "\u91CD\u547D\u540D",
+  unchanged: "\u672A\u53D8\u66F4"
+};
+function diffTabId(target) {
+  const baseline = target.commit ? `commit:${target.commit}` : "worktree";
+  return `${DIFF_TAB_PREFIX}${baseline}:${target.path}`;
+}
+function diffTabName(target) {
+  const base = target.path.split("/").pop() || target.path;
+  return target.commit ? `${base} (${target.commit.slice(0, 7)})` : `${base} (\u53D8\u66F4)`;
+}
 var MARKDOWN_EXTENSIONS = /* @__PURE__ */ new Set([".md", ".markdown", ".mdx"]);
 var HTML_EXTENSIONS = /* @__PURE__ */ new Set([".html", ".htm"]);
 var CSV_EXTENSIONS = /* @__PURE__ */ new Set([".csv", ".tsv"]);
@@ -38956,8 +38940,31 @@ function readIdentity(explicit) {
 function identityEquals(a, b) {
   return a.agentId === b.agentId && a.sessionId === b.sessionId;
 }
-function clampRatio2(value) {
+function clampRatio(value) {
   return Math.min(0.8, Math.max(0.2, value));
+}
+async function fetchDiffFor(target, full) {
+  const response = await fetch("/protoclaw/git/diff", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      dir: target.dir,
+      path: target.path,
+      ...target.from ? { from: target.from } : {},
+      ...target.commit ? { commit: target.commit } : {},
+      ...full ? { full: true } : {}
+    })
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(String(data?.error || `HTTP ${response.status}`));
+  return data;
+}
+function joinDiffAbsolutePath(dir, relPath) {
+  const blankRoot = dir.replace(/[\\/]+$/, "");
+  const rel = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!blankRoot) return "/" + rel;
+  const sep = blankRoot.includes("\\") && !blankRoot.includes("/") ? "\\" : "/";
+  return blankRoot + sep + rel.replace(/\//g, sep);
 }
 function streamedPreviewUrl(endpoint, identity, filePath, modifiedAt, size) {
   const params = new URLSearchParams({
@@ -39426,13 +39433,149 @@ function CodeView({ path, content, navigation, active }) {
     highlighted !== null ? /* @__PURE__ */ jsx2("pre", { className: "wf-code", children: /* @__PURE__ */ jsx2("code", { className: "hljs", dangerouslySetInnerHTML: { __html: highlighted } }) }) : /* @__PURE__ */ jsx2("pre", { className: "wf-code", children: /* @__PURE__ */ jsx2("code", { children: content }) })
   ] });
 }
-function FileView({ file, tabId, active, view, onScaleChange }) {
+function renderDiffHtml(patch, theme) {
+  const api = window.Diff2Html;
+  if (!api || typeof api.html !== "function" || !patch) return "";
+  try {
+    return String(api.html(patch, {
+      drawFileList: false,
+      renderNothingWhenEmpty: false,
+      matching: "lines",
+      diffStyle: "word",
+      outputFormat: "line-by-line",
+      colorScheme: theme
+    }) ?? "");
+  } catch {
+    return "";
+  }
+}
+function readBodyTheme() {
+  return typeof document !== "undefined" && document.body?.dataset?.theme === "light" ? "light" : "dark";
+}
+function useBodyTheme() {
+  const [theme, setTheme] = useState(readBodyTheme);
+  useEffect(() => {
+    if (typeof document === "undefined" || !document.body || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => setTheme(readBodyTheme()));
+    observer.observe(document.body, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+  return theme;
+}
+function DiffDistributionBar({ diff, onJump }) {
+  const hunks = diff.hunks;
+  if (hunks.length === 0) return null;
+  const useOld = diff.status === "deleted";
+  const maxHunkEnd = hunks.reduce((max, hunk) => {
+    const start = useOld ? hunk.oldStart : hunk.newStart;
+    const span = Math.max(useOld ? hunk.oldLines : hunk.newLines, 1);
+    return Math.max(max, start + span - 1);
+  }, 0);
+  const total = Math.max(diff.totalLines, maxHunkEnd, 1);
+  return /* @__PURE__ */ jsx2("div", { className: "wf-diff-bar", role: "group", "aria-label": "\u53D8\u66F4\u5206\u5E03", children: hunks.map((hunk, index) => {
+    const start = Math.max(useOld ? hunk.oldStart : hunk.newStart, 1);
+    const span = Math.max(useOld ? hunk.oldLines : hunk.newLines, 1);
+    const left = Math.min((start - 1) / total * 100, 99.2);
+    const width = Math.max(Math.min(span / total * 100, 100 - left), 0.8);
+    const kind = hunk.added > 0 && hunk.removed > 0 ? "mixed" : hunk.added > 0 ? "add" : "del";
+    return /* @__PURE__ */ jsx2(
+      "button",
+      {
+        type: "button",
+        className: `wf-diff-bar-mark is-${kind}`,
+        style: { left: `${left}%`, width: `${width}%` },
+        title: `\u7B2C ${start} \u884C \xB7 +${hunk.added} \u2212${hunk.removed}`,
+        "aria-label": `\u8DF3\u5230\u7B2C ${start} \u884C\u9644\u8FD1\u7684\u6539\u52A8`,
+        onClick: () => onJump(index)
+      },
+      `${start}:${span}`
+    );
+  }) });
+}
+function DiffView({ file, diff, active, onOpenFile, onRequestFull }) {
+  const bodyRef = useRef(null);
+  const theme = useBodyTheme();
+  const html = useMemo(() => renderDiffHtml(diff.patch, theme), [diff.patch, theme]);
+  const target = file.diffTarget;
+  const pathLabel = diff.from && diff.status === "renamed" ? `${diff.from} \u2192 ${diff.path}` : diff.path;
+  const statusLabel = DIFF_STATUS_LABEL[diff.status] ?? diff.status;
+  const showCounts = !diff.binary && (diff.added > 0 || diff.removed > 0);
+  const canOpenSource = !!target && diff.status !== "deleted";
+  const openLabel = target?.commit ? "\u6253\u5F00\u5F53\u524D\u6587\u4EF6" : "\u6253\u5F00\u539F\u6587\u4EF6";
+  const firstChangedLine = diff.hunks.length ? Math.max(diff.hunks[0].newStart, 1) : void 0;
+  const toggleHunkAt = (event) => {
+    const target2 = event.target instanceof Element ? event.target : null;
+    const infoCell = target2?.closest("td.d2h-info");
+    const headerRow = infoCell?.closest("tr");
+    const tbody = headerRow?.closest("tbody");
+    if (!headerRow || !tbody) return;
+    const collapsed = headerRow.classList.toggle("wf-hunk-collapsed");
+    let row = headerRow.nextElementSibling;
+    while (row && !row.querySelector("td.d2h-info")) {
+      row.classList.toggle("wf-hunk-hidden", collapsed);
+      row = row.nextElementSibling;
+    }
+  };
+  const jumpToHunk = (index) => {
+    const container = bodyRef.current;
+    if (!container) return;
+    const header = container.querySelectorAll(".wf-diff-html .d2h-code-linenumber.d2h-info")[index];
+    if (!header) return;
+    const row = header.closest("tr") ?? header;
+    const delta = row.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    container.scrollTo({ top: container.scrollTop + delta - 28, behavior: "smooth" });
+  };
+  return /* @__PURE__ */ jsxs2("div", { className: `wf-diff${active ? " is-active" : ""}`, children: [
+    /* @__PURE__ */ jsxs2("div", { className: "wf-diff-head", children: [
+      /* @__PURE__ */ jsxs2("div", { className: "wf-diff-head-main", children: [
+        /* @__PURE__ */ jsx2("span", { className: "wf-diff-path", title: pathLabel, children: pathLabel }),
+        /* @__PURE__ */ jsx2("span", { className: `wf-diff-status is-${diff.status}`, children: statusLabel }),
+        showCounts && /* @__PURE__ */ jsxs2("span", { className: "wf-diff-counts", children: [
+          diff.added > 0 && /* @__PURE__ */ jsxs2("span", { className: "wf-diff-add", children: [
+            "+",
+            diff.added
+          ] }),
+          diff.removed > 0 && /* @__PURE__ */ jsxs2("span", { className: "wf-diff-del", children: [
+            "\u2212",
+            diff.removed
+          ] })
+        ] })
+      ] }),
+      canOpenSource && /* @__PURE__ */ jsx2(
+        "button",
+        {
+          type: "button",
+          className: "wf-diff-action",
+          title: openLabel,
+          onClick: () => onOpenFile(firstChangedLine),
+          children: openLabel
+        }
+      )
+    ] }),
+    !diff.binary && diff.hunks.length > 0 && /* @__PURE__ */ jsx2(DiffDistributionBar, { diff, onJump: jumpToHunk }),
+    /* @__PURE__ */ jsx2("div", { className: "wf-diff-body", ref: bodyRef, children: diff.status === "unchanged" ? /* @__PURE__ */ jsx2("div", { className: "wf-empty", children: target?.commit ? "\u8BE5\u63D0\u4EA4\u672A\u6539\u52A8\u6B64\u6587\u4EF6" : "\u6587\u4EF6\u6CA1\u6709\u53D8\u66F4\uFF08\u4E0E HEAD \u4E00\u81F4\uFF09" }) : diff.binary ? /* @__PURE__ */ jsx2("div", { className: "wf-empty", children: "\u4E8C\u8FDB\u5236\u6587\u4EF6\u5DF2\u6539\u53D8\uFF0C\u65E0\u6CD5\u663E\u793A\u6587\u672C\u5DEE\u5F02" }) : diff.truncated ? /* @__PURE__ */ jsxs2("div", { className: "wf-empty wf-diff-truncated", children: [
+      /* @__PURE__ */ jsxs2("span", { children: [
+        "\u53D8\u66F4\u8F83\u5927\uFF08+",
+        diff.added,
+        " \u2212",
+        diff.removed,
+        " \u884C\uFF09\uFF0C\u672A\u5C55\u793A\u5DEE\u5F02\u5185\u5BB9"
+      ] }),
+      !file.diffFull && /* @__PURE__ */ jsx2("button", { type: "button", className: "wf-diff-action", onClick: onRequestFull, children: "\u4ECD\u7136\u67E5\u770B\u5168\u6587" })
+    ] }) : html ? /* @__PURE__ */ jsx2("div", { className: "wf-diff-html", onClick: toggleHunkAt, dangerouslySetInnerHTML: { __html: html } }) : /* @__PURE__ */ jsx2("div", { className: "wf-empty", children: "\u6CA1\u6709\u53EF\u663E\u793A\u7684\u5DEE\u5F02\u5185\u5BB9" }) })
+  ] });
+}
+function FileView({ file, tabId, active, view, onScaleChange, onOpenDiffSource, onRequestFullDiff }) {
+  const isDiffTab = tabId.startsWith(DIFF_TAB_PREFIX);
   const preview = file.preview;
-  if (preview.state === "loading") return /* @__PURE__ */ jsx2("div", { className: "wf-empty", children: "\u6B63\u5728\u8BFB\u53D6\u6587\u4EF6\u2026" });
+  if (preview.state === "loading") return /* @__PURE__ */ jsx2("div", { className: "wf-empty", children: isDiffTab ? "\u6B63\u5728\u8BFB\u53D6\u53D8\u66F4\u2026" : "\u6B63\u5728\u8BFB\u53D6\u6587\u4EF6\u2026" });
   if (preview.state === "error") return /* @__PURE__ */ jsxs2("div", { className: "wf-empty wf-error", children: [
-    "\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6\uFF1A",
+    isDiffTab ? "\u65E0\u6CD5\u8BFB\u53D6\u53D8\u66F4\uFF1A" : "\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6\uFF1A",
     preview.message
   ] });
+  if (preview.state === "diff") {
+    return /* @__PURE__ */ jsx2(DiffView, { file, diff: preview.diff, active, onOpenFile: onOpenDiffSource, onRequestFull: onRequestFullDiff });
+  }
   if (preview.state === "image") {
     return /* @__PURE__ */ jsx2(ImageView, { file, tabId, view, onScaleChange });
   }
@@ -39480,7 +39623,7 @@ function insertTabAt(tabs, tabId, targetId, after) {
   withoutDragged.splice(targetIndex + (after ? 1 : 0), 0, tabId);
   return withoutDragged;
 }
-var DRAG_ARM_DELAY = 180;
+var DRAG_ARM_SLOP = 3;
 var DRAG_INTENT_DISTANCE = 24;
 function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSource }) {
   const [panelContext, setPanelContext] = useState(initialPanelContext);
@@ -39517,7 +39660,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
           setTree({});
           setExpanded(/* @__PURE__ */ new Set([""]));
           setFiles({});
-          setPanes([{ id: 1, tabs: [TREE_TAB2], active: TREE_TAB2 }]);
+          setPanes([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
           setActivePaneId(1);
           setSplitRatio(0.5);
           setSplitDirection("horizontal");
@@ -39530,20 +39673,19 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   }, [sceneContextSource]);
   const [identity, setIdentity] = useState(() => readIdentity(panelContext.identity));
   activeIdentityRef.current = identity;
-  const followsCurrentSession = !panelContext.pinned;
   const [tree, setTree] = useState({});
   const [expanded, setExpanded] = useState(() => /* @__PURE__ */ new Set([""]));
   const [files, setFiles] = useState({});
-  const [panes, setPanes] = useState([{ id: 1, tabs: [TREE_TAB2], active: TREE_TAB2 }]);
+  const [panes, setPanes] = useState([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
   const [activePaneId, setActivePaneId] = useState(1);
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [splitDirection, setSplitDirection] = useState("horizontal");
   const [dragTab, setDragTab] = useState(null);
   const [dragReadyTab, setDragReadyTab] = useState(null);
   const [dragOverTab, setDragOverTab] = useState(null);
-  const dragArmTimer = useRef(null);
-  const dragArmedRef = useRef(false);
   const dragArmOrigin = useRef(null);
+  const dragPressTab = useRef(null);
+  const lastPointer = useRef(null);
   const dragStartOrigin = useRef(null);
   const [dockHint, setDockHint] = useState(null);
   const [viewScales, setViewScales] = useState({});
@@ -39609,10 +39751,13 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     }
   }, [panes, tabRows]);
   const renderTab = (pane, tabId) => {
-    const isTree = tabId === TREE_TAB2;
+    const isTree = tabId === TREE_TAB;
+    const isDiff = tabId.startsWith(DIFF_TAB_PREFIX);
     const file = files[tabId];
     const isActive = pane.active === tabId;
     const label = isTree ? "\u6587\u4EF6\u6811" : file?.name ?? (tabId.split("/").pop() || tabId);
+    const target = file?.diffTarget;
+    const tabTitle = isTree ? "\u5DE5\u4F5C\u76EE\u5F55\u6587\u4EF6\u6811" : isDiff ? target ? `${target.path}${target.commit ? ` \xB7 \u63D0\u4EA4 ${target.commit}` : " \xB7 \u5DE5\u4F5C\u533A\u5BF9 HEAD"}` : tabId : tabId;
     return /* @__PURE__ */ jsxs2(
       "div",
       {
@@ -39634,9 +39779,9 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
               className: "gen-ui-surface-tab",
               role: "tab",
               "aria-selected": isActive,
-              title: isTree ? "\u5DE5\u4F5C\u76EE\u5F55\u6587\u4EF6\u6811" : tabId,
+              title: tabTitle,
               children: [
-                /* @__PURE__ */ jsx2("span", { className: "wf-tab-icon", "aria-hidden": "true", children: isTree ? /* @__PURE__ */ jsx2(FolderCloseIcon, { size: 14 }) : /* @__PURE__ */ jsx2(FileTypeIcon, { path: label, size: 14 }) }),
+                isDiff ? /* @__PURE__ */ jsx2("span", { className: "wf-tab-icon wf-tab-diff-icon", "aria-hidden": "true", children: "\xB1" }) : /* @__PURE__ */ jsx2("span", { className: "wf-tab-icon", "aria-hidden": "true", children: isTree ? /* @__PURE__ */ jsx2(FolderCloseIcon, { size: 14 }) : /* @__PURE__ */ jsx2(FileTypeIcon, { path: label, size: 14 }) }),
                 /* @__PURE__ */ jsx2("span", { className: "wf-tab-label", children: label })
               ]
             }
@@ -39661,6 +39806,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   const identityKey = panelContext.instanceKey || `${identity.agentId}:${identity.sessionId}`;
   const stateKeyRef = useRef(null);
   const [sceneReady, setSceneReady] = useState(false);
+  const [sceneTick, setSceneTick] = useState(0);
   useEffect(() => {
     if (stateKeyRef.current === null) return;
     sessionStateCache.set(stateKeyRef.current, {
@@ -39676,7 +39822,6 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     });
   });
   useEffect(() => {
-    if (!followsCurrentSession) return;
     const onViewChanged = (event) => {
       const detail = event.detail;
       const next = readIdentity(detail?.identity ?? null);
@@ -39685,7 +39830,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     };
     window.addEventListener("claw:session-view-changed", onViewChanged);
     return () => window.removeEventListener("claw:session-view-changed", onViewChanged);
-  }, [followsCurrentSession]);
+  }, []);
   const identityGuarded = () => {
     const current = contextRef.current;
     return identityEquals(readIdentity(current.identity ?? null), identity);
@@ -39698,30 +39843,123 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     });
     const body = await response.json();
     if (!response.ok) throw new Error(previewErrorMessage(String(body.error || `HTTP ${response.status}`)));
+    const absolutePath = typeof body.absolutePath === "string" ? body.absolutePath : void 0;
     if (body.kind === "image") {
-      return { state: "image", dataUrl: String(body.dataUrl || ""), mimeType: String(body.mimeType || "") };
+      return {
+        preview: { state: "image", dataUrl: String(body.dataUrl || ""), mimeType: String(body.mimeType || "") },
+        absolutePath
+      };
     }
     if (body.kind === "office-pdf" || body.kind === "pdf" || body.kind === "video" || body.kind === "audio" || body.kind === "docx" || body.kind === "xlsx") {
       const endpoint = body.kind === "office-pdf" ? "office-pdf" : "raw";
-      return { state: body.kind, url: streamedPreviewUrl(endpoint, identity, normalizedPath, body.modifiedAt, body.size), mimeType: String(body.mimeType || "") };
+      return {
+        preview: {
+          state: body.kind,
+          url: streamedPreviewUrl(endpoint, identity, normalizedPath, body.modifiedAt, body.size),
+          mimeType: String(body.mimeType || "")
+        },
+        absolutePath
+      };
     }
-    return { state: "text", content: String(body.content ?? "") };
+    return { preview: { state: "text", content: String(body.content ?? "") }, absolutePath };
   };
   const readFileTab = async (path, readToken, line) => {
-    let preview;
+    let read;
     try {
-      preview = await fetchPreviewFor(path);
+      read = await fetchPreviewFor(path);
     } catch (error) {
-      preview = { state: "error", message: error instanceof Error ? error.message : String(error) };
+      read = { preview: { state: "error", message: error instanceof Error ? error.message : String(error) } };
     }
     if (!identityGuarded()) return;
+    const { preview } = read;
     const navigation = line && preview.state === "text" ? { line } : void 0;
     setFiles((current) => {
       const tab = current[path];
       if (tab?.readToken !== readToken) return current;
-      return { ...current, [path]: { ...tab, preview, readToken: void 0, navigation } };
+      return {
+        ...current,
+        [path]: { ...tab, preview, readToken: void 0, navigation, absolutePath: read.absolutePath || tab.absolutePath }
+      };
     });
   };
+  const readDiffTab = async (tabId, target, readToken, full) => {
+    let preview;
+    try {
+      preview = { state: "diff", diff: await fetchDiffFor(target, full) };
+    } catch (error) {
+      preview = { state: "error", message: error instanceof Error ? error.message : String(error) };
+    }
+    if (!identityGuarded()) return;
+    setFiles((current) => {
+      const tab = current[tabId];
+      if (tab?.readToken !== readToken) return current;
+      return { ...current, [tabId]: { ...tab, preview, readToken: void 0 } };
+    });
+  };
+  const startDiffRead = (tabId, target, full, keepSnapshot) => {
+    const readToken = /* @__PURE__ */ Symbol();
+    setFiles((current) => {
+      const tab = current[tabId];
+      if (!tab) return current;
+      return {
+        ...current,
+        [tabId]: {
+          ...tab,
+          readToken,
+          diffTarget: target,
+          diffFull: full,
+          preview: keepSnapshot && tab.preview.state === "diff" ? tab.preview : { state: "loading" }
+        }
+      };
+    });
+    void readDiffTab(tabId, target, readToken, full);
+  };
+  const openDiffTab = (rawTarget) => {
+    if (!identity.agentId || !identity.sessionId) return;
+    const target = {
+      dir: String(rawTarget.dir || "").trim(),
+      path: String(rawTarget.path || "").replace(/\\/g, "/"),
+      ...rawTarget.from ? { from: String(rawTarget.from).replace(/\\/g, "/") } : {},
+      ...rawTarget.commit ? { commit: String(rawTarget.commit).trim() } : {}
+    };
+    if (!target.dir || !target.path) return;
+    const tabId = diffTabId(target);
+    const targetPane = panes.find((pane) => pane.tabs.includes(tabId)) ?? panes.find((pane) => pane.id === activePaneId) ?? panes[0];
+    if (!targetPane) return;
+    const alreadyActive = targetPane.active === tabId;
+    setPanes((current) => current.map((pane) => pane.id === targetPane.id ? { ...pane, tabs: pane.tabs.includes(tabId) ? pane.tabs : [...pane.tabs, tabId], active: tabId } : pane));
+    setActivePaneId(targetPane.id);
+    setFiles((current) => {
+      const prev = current[tabId];
+      if (prev?.diffTarget) {
+        return { ...current, [tabId]: { ...prev, path: target.path, diffTarget: target, name: diffTabName(target) } };
+      }
+      return {
+        ...current,
+        [tabId]: { path: target.path, name: diffTabName(target), preview: { state: "loading" }, diffTarget: target }
+      };
+    });
+    if (alreadyActive) startDiffRead(tabId, target, !!files[tabId]?.diffFull, true);
+  };
+  const requestFullDiff = (tabId) => {
+    const tab = files[tabId];
+    if (!tab?.diffTarget) return;
+    startDiffRead(tabId, tab.diffTarget, true, true);
+  };
+  const openDiffSource = (tabId, line) => {
+    const tab = files[tabId];
+    const target = tab?.diffTarget;
+    if (!tab || !target) return;
+    const absPath = joinDiffAbsolutePath(target.dir, tab.path);
+    void openFile({ name: tab.path.split("/").pop() || tab.path, path: absPath, kind: "file", supported: true }, line);
+  };
+  const activeTabId = panes.find((pane) => pane.id === activePaneId)?.active ?? "";
+  useEffect(() => {
+    if (!sceneReady || !activeTabId.startsWith(DIFF_TAB_PREFIX)) return;
+    const tab = files[activeTabId];
+    if (!tab?.diffTarget) return;
+    startDiffRead(activeTabId, tab.diffTarget, !!tab.diffFull, true);
+  }, [activeTabId, sceneReady, sceneTick]);
   useEffect(() => {
     if (stateKeyRef.current === identityKey) return;
     while (sessionStateCache.size > MAX_CACHED_SESSIONS) {
@@ -39741,55 +39979,20 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       setViewScales(cached.viewScales ?? {});
       nextPaneId.current = cached.nextPaneId;
     } else {
-      const restored = stateKeyRef.current === null ? parseSceneAddress(panelContext.address) : null;
-      if (restored) {
-        setTree(identity.agentId && identity.sessionId ? { "": { loading: true } } : {});
-        setExpanded(/* @__PURE__ */ new Set([""]));
-        const restoredFiles = Object.fromEntries(restored.filePaths.map((path) => [path, {
-          path,
-          name: path.split("/").pop() || path,
-          preview: { state: "loading" },
-          readToken: /* @__PURE__ */ Symbol()
-        }]));
-        setFiles(restoredFiles);
-        setPanes(restored.panes);
-        setActivePaneId(restored.activePaneId);
-        setSplitRatio(restored.splitRatio);
-        setSplitDirection(restored.splitDirection);
-        setViewScales({});
-        nextPaneId.current = restored.panes.length + 1;
-        for (const [path, tab] of Object.entries(restoredFiles)) void readFileTab(path, tab.readToken);
-      } else {
-        setTree(identity.agentId && identity.sessionId ? { "": { loading: true } } : {});
-        setExpanded(/* @__PURE__ */ new Set([""]));
-        setFiles({});
-        setPanes([{ id: 1, tabs: [TREE_TAB2], active: TREE_TAB2 }]);
-        setActivePaneId(1);
-        setSplitRatio(0.5);
-        setSplitDirection("horizontal");
-        setViewScales({});
-        nextPaneId.current = 2;
-      }
+      setTree(identity.agentId && identity.sessionId ? { "": { loading: true } } : {});
+      setExpanded(/* @__PURE__ */ new Set([""]));
+      setFiles({});
+      setPanes([{ id: 1, tabs: [TREE_TAB], active: TREE_TAB }]);
+      setActivePaneId(1);
+      setSplitRatio(0.5);
+      setSplitDirection("horizontal");
+      setViewScales({});
+      nextPaneId.current = 2;
     }
     stateKeyRef.current = identityKey;
     setSceneReady(true);
+    setSceneTick((tick) => tick + 1);
   }, [identityKey]);
-  const addressReportTimer = useRef(null);
-  useEffect(() => {
-    const report = contextRef.current.setAddress;
-    if (typeof report !== "function") return;
-    if (addressReportTimer.current !== null) clearTimeout(addressReportTimer.current);
-    addressReportTimer.current = setTimeout(() => {
-      addressReportTimer.current = null;
-      contextRef.current.setAddress?.(buildSceneAddress(panes, activePaneId, splitRatio, splitDirection));
-    }, 200);
-    return () => {
-      if (addressReportTimer.current !== null) {
-        clearTimeout(addressReportTimer.current);
-        addressReportTimer.current = null;
-      }
-    };
-  }, [panes, activePaneId, splitRatio, splitDirection]);
   const loadDirectory = useCallback(async (directory) => {
     if (!identity.agentId || !identity.sessionId) return;
     setTree((current) => ({ ...current, [directory]: { ...current[directory], loading: true, error: void 0 } }));
@@ -39821,11 +40024,24 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     const readToken = /* @__PURE__ */ Symbol();
     setFiles((current) => ({
       ...current,
-      [path]: { path, name: entry.name, preview: current[path]?.preview ?? { state: "loading" }, readToken }
+      [path]: {
+        path,
+        name: entry.name,
+        preview: current[path]?.preview ?? { state: "loading" },
+        readToken,
+        // 从文件树打开时条目自带绝对路径；其他来源（对话链接）由读取结果补齐，
+        // 期间保留页签此前已知的绝对路径。
+        absolutePath: entry.absolutePath || current[path]?.absolutePath
+      }
     }));
     void readFileTab(path, readToken, line);
   };
   navigateRef.current = (request) => {
+    const diff = request.params?.diff;
+    if (diff && typeof diff === "object" && typeof diff.dir === "string" && typeof diff.path === "string") {
+      openDiffTab(diff);
+      return;
+    }
     const path = request.target.path.replace(/\\/g, "/");
     const line = request.params?.line;
     const treeEntry = { name: path.split("/").pop() || path, path, kind: "file", supported: true };
@@ -39836,11 +40052,17 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     return sceneContextSource.subscribeNavigation((request) => navigateRef.current(request));
   }, [sceneContextSource, sceneReady]);
   const activateTab = (paneId, tabId) => {
-    setPanes((current) => current.map((pane) => pane.id === paneId && pane.active !== tabId ? { ...pane, active: tabId } : pane));
+    const pane = panes.find((item) => item.id === paneId);
+    const wasActive = pane?.active === tabId;
+    setPanes((current) => current.map((item) => item.id === paneId && item.active !== tabId ? { ...item, active: tabId } : item));
     setActivePaneId(paneId);
+    if (wasActive && tabId.startsWith(DIFF_TAB_PREFIX)) {
+      const tab = files[tabId];
+      if (tab?.diffTarget) startDiffRead(tabId, tab.diffTarget, !!tab.diffFull, true);
+    }
   };
   const closeTab = (paneId, tabId) => {
-    if (tabId === TREE_TAB2) return;
+    if (tabId === TREE_TAB) return;
     const pane = panes.find((item) => item.id === paneId);
     if (!pane) return;
     setFiles((current) => {
@@ -39860,7 +40082,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       if (otherPaneId !== void 0) setActivePaneId(otherPaneId);
       return;
     }
-    const fallbackActive = pane.active === tabId ? pane.tabs[Math.max(0, pane.tabs.indexOf(tabId) - 1)] ?? remaining[0] ?? TREE_TAB2 : pane.active;
+    const fallbackActive = pane.active === tabId ? pane.tabs[Math.max(0, pane.tabs.indexOf(tabId) - 1)] ?? remaining[0] ?? TREE_TAB : pane.active;
     setPanes((current) => current.map((item) => item.id === paneId ? { ...item, tabs: remaining, active: fallbackActive } : item));
   };
   const toggleDirectory = (entry) => {
@@ -39875,43 +40097,56 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     });
   };
   const clearDragArm = () => {
-    if (dragArmTimer.current !== null) clearTimeout(dragArmTimer.current);
-    dragArmTimer.current = null;
-    dragArmedRef.current = false;
     dragArmOrigin.current = null;
+    dragPressTab.current = null;
   };
   const onTabPointerDown = (tabId) => (event) => {
     if (event.button !== 0 || event.pointerType === "touch" || event.target instanceof Element && event.target.closest(".gen-ui-surface-tab-close")) return;
     clearDragArm();
     dragArmOrigin.current = { x: event.clientX, y: event.clientY };
-    dragArmTimer.current = setTimeout(() => {
-      dragArmedRef.current = true;
-      dragArmTimer.current = null;
-      setDragReadyTab(tabId);
-    }, DRAG_ARM_DELAY);
+    dragPressTab.current = tabId;
   };
   useEffect(() => {
     const onPointerMove = (event) => {
-      if (dragArmTimer.current === null || dragArmedRef.current) return;
+      lastPointer.current = { x: event.clientX, y: event.clientY };
       const origin = dragArmOrigin.current;
-      if (origin && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) clearDragArm();
+      if (!origin) return;
+      if ((event.buttons & 1) === 0) {
+        clearDragArm();
+        setDragReadyTab(null);
+        return;
+      }
+      const tabId = dragPressTab.current;
+      if (tabId && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) >= DRAG_ARM_SLOP) {
+        setDragReadyTab(tabId);
+      }
     };
     const onPointerUp = () => {
       clearDragArm();
       setDragReadyTab(null);
     };
+    const onPointerCancel = () => {
+      setDragReadyTab(null);
+    };
     window.addEventListener("pointermove", onPointerMove, true);
     window.addEventListener("pointerup", onPointerUp, true);
-    window.addEventListener("pointercancel", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerCancel, true);
     return () => {
       window.removeEventListener("pointermove", onPointerMove, true);
       window.removeEventListener("pointerup", onPointerUp, true);
-      window.removeEventListener("pointercancel", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerCancel, true);
       clearDragArm();
     };
   }, []);
+  const tabReferencePath = (tabId) => {
+    if (tabId === TREE_TAB) return void 0;
+    return files[tabId]?.absolutePath || normalizeFileReference({ path: tabId })?.path;
+  };
   const onTabDragStart = (tabId) => (event) => {
-    if (!dragArmedRef.current) {
+    const origin = dragArmOrigin.current;
+    const last = lastPointer.current;
+    const moved = !!origin && !!last && Math.hypot(last.x - origin.x, last.y - origin.y) >= DRAG_ARM_SLOP;
+    if (!moved) {
       event.preventDefault();
       return;
     }
@@ -39919,7 +40154,13 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     setDragTab(tabId);
     dragStartOrigin.current = { x: event.clientX, y: event.clientY };
     event.dataTransfer.setData("text/plain", tabId);
-    event.dataTransfer.effectAllowed = "move";
+    const referencePath = tabReferencePath(tabId);
+    if (referencePath) {
+      event.dataTransfer.setData(FILE_REF_MIME, JSON.stringify({ path: referencePath }));
+      event.dataTransfer.effectAllowed = "copyMove";
+    } else {
+      event.dataTransfer.effectAllowed = "move";
+    }
   };
   const moveTabToPosition = (targetPaneId, targetTabId, after) => {
     if (!dragTab || dragTab === targetTabId) return;
@@ -39933,7 +40174,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       const targetTabs = insertTabAt(targetPane.tabs, dragTab, targetTabId, after);
       setPanes((current) => current.map((pane) => {
         if (pane.id === sourcePane.id) {
-          return { ...pane, tabs: sourceRemaining, active: pane.active === dragTab ? sourceRemaining[0] ?? TREE_TAB2 : pane.active };
+          return { ...pane, tabs: sourceRemaining, active: pane.active === dragTab ? sourceRemaining[0] ?? TREE_TAB : pane.active };
         }
         if (pane.id === targetPaneId) return { ...pane, tabs: targetTabs, active: dragTab };
         return pane;
@@ -40034,6 +40275,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
   };
   const onTabDragEnd = () => {
     clearDragArm();
+    lastPointer.current = null;
     setDragReadyTab(null);
     setDragTab(null);
     setDragOverTab(null);
@@ -40091,7 +40333,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
       const sourceRemaining = sourcePane.tabs.filter((id) => id !== dragTab);
       setPanes((current) => current.map((pane) => {
         if (pane.id === sourcePane.id) {
-          return { ...pane, tabs: sourceRemaining, active: pane.active === dragTab ? sourceRemaining[0] ?? TREE_TAB2 : pane.active };
+          return { ...pane, tabs: sourceRemaining, active: pane.active === dragTab ? sourceRemaining[0] ?? TREE_TAB : pane.active };
         }
         if (pane.id === targetPaneId) return { ...pane, tabs: [...pane.tabs, dragTab], active: dragTab };
         return pane;
@@ -40112,7 +40354,7 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     const extent = splitDirection === "horizontal" ? rect.width : rect.height;
     const coordinate = splitDirection === "horizontal" ? event.clientX - rect.left : event.clientY - rect.top;
     if (extent === 0) return;
-    setSplitRatio(clampRatio2(coordinate / extent));
+    setSplitRatio(clampRatio(coordinate / extent));
   };
   const onDividerPointerUp = (event) => {
     event.currentTarget.releasePointerCapture(event.pointerId);
@@ -40135,8 +40377,17 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
           {
             className: `wf-entry ${entry.kind === "directory" ? "wf-directory" : ""} ${!entry.supported && entry.kind === "file" ? "wf-unsupported" : ""}`,
             style: { paddingLeft: `${8 + depth * 14}px` },
-            disabled: entry.kind === "file" && !entry.supported,
-            title: !entry.supported && entry.kind === "file" ? "\u6B64\u6587\u4EF6\u7C7B\u578B\u6682\u4E0D\u652F\u6301\u9884\u89C8" : entry.path,
+            disabled: entry.kind === "file" && !entry.supported && !entry.absolutePath,
+            draggable: !!entry.absolutePath,
+            onDragStart: (event) => {
+              if (!entry.absolutePath) return;
+              event.dataTransfer.setData(FILE_REF_MIME, JSON.stringify({
+                path: entry.absolutePath,
+                ...entry.kind === "directory" ? { kind: "directory" } : {}
+              }));
+              event.dataTransfer.effectAllowed = "copy";
+            },
+            title: !entry.supported && entry.kind === "file" ? "\u6B64\u6587\u4EF6\u7C7B\u578B\u6682\u4E0D\u652F\u6301\u9884\u89C8\uFF0C\u53EF\u62D6\u5230\u804A\u5929\u6846\u5F15\u7528" : entry.path,
             onClick: () => entry.kind === "directory" ? toggleDirectory(entry) : void openFile(entry),
             children: [
               /* @__PURE__ */ jsx2("span", { className: "wf-entry-icon", "aria-hidden": "true", children: entry.kind === "directory" ? expanded.has(entry.path) ? /* @__PURE__ */ jsx2(FolderOpenIcon, { size: 16 }) : /* @__PURE__ */ jsx2(FolderCloseIcon, { size: 16 }) : /* @__PURE__ */ jsx2(FileTypeIcon, { path: entry.name, size: 16 }) }),
@@ -40153,12 +40404,23 @@ function WorkspaceFiles({ panelContext: initialPanelContext = {}, sceneContextSo
     return /* @__PURE__ */ jsx2("div", { className: "wf-tree-state", style: { paddingLeft: depthPadding }, children: directory ? "\u7A7A\u76EE\u5F55" : "\u6682\u65E0\u5185\u5BB9" });
   };
   const renderTabContent = (tabId, active) => {
-    if (tabId === TREE_TAB2) {
+    if (tabId === TREE_TAB) {
       return /* @__PURE__ */ jsx2("div", { className: "wf-tree", children: identity.agentId && identity.sessionId ? renderTreeEntries("") : /* @__PURE__ */ jsx2("div", { className: "wf-tree-state", children: "\u672A\u9009\u62E9\u4F1A\u8BDD" }) });
     }
     const file = files[tabId];
     if (!file) return /* @__PURE__ */ jsx2("div", { className: "wf-empty", children: "\u9875\u7B7E\u5DF2\u5931\u6548" });
-    return /* @__PURE__ */ jsx2(FileView, { file, tabId, active, view: viewScales[tabId] ?? FIT_VIEW, onScaleChange: setViewScale });
+    return /* @__PURE__ */ jsx2(
+      FileView,
+      {
+        file,
+        tabId,
+        active,
+        view: viewScales[tabId] ?? FIT_VIEW,
+        onScaleChange: setViewScale,
+        onOpenDiffSource: (line) => openDiffSource(tabId, line),
+        onRequestFullDiff: () => requestFullDiff(tabId)
+      }
+    );
   };
   return /* @__PURE__ */ jsx2("div", { className: `wf-panel${dragTab ? " is-dragging" : ""}`, children: /* @__PURE__ */ jsx2("div", { className: `wf-pane-row${splitDirection === "vertical" ? " is-vertical" : ""}`, ref: paneRowRef, children: panes.map((pane, index) => /* @__PURE__ */ jsxs2(Fragment, { children: [
     index > 0 && /* @__PURE__ */ jsx2(

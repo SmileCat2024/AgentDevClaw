@@ -30,7 +30,7 @@
  * 仍 classic（调用时点显式 window 晚绑定，各域收敛时改 import）：
  *   - app-core：resolveWorkspaceFallbackAgentId、getRuntimeId、bumpNavigationGuard、
  *     invoke、t（i18n.js）
- *   - app-ui / app-main：renderCurrentMainView、closeCtxMenu、getCurrentAgentRecord
+ *   - app-ui / app-main：renderCurrentMainView、getCurrentAgentRecord
  *   - sidebar-render：renderAgentList；workspace-actions：runWorkspaceAction
  *   - thread-store：getThreadById / getThreadForSession / refreshThreads
  *   - ph-session-move：phOpenSessionMoveDialog
@@ -64,6 +64,7 @@ import {
   refreshSidebarRuntimeAfterMutation,
 } from './external-runtime.js';
 import { navigateToSessionMutationTarget } from './session-mutation.js';
+import { exitDisplayedConversation } from './conversation-exit.js';
 import {
   beginSidebarOperation,
   finishSidebarOperation,
@@ -91,6 +92,7 @@ import { stopObservedTurn } from './manual-stop.js';
 import { updateAgentRecord, getPathLeaf, phFetchSessionsWithOwnership, getPhSessionOwnershipParams } from './project-data.js';
 import { getHostSelectedSessionId, getRuntimeBoundSessionId, getRuntimeId, hostSessionSelectionPatch } from './identity.js';
 import { invoke } from './transport.js';
+import { closeCtxMenu } from './ctx-menu-view.js';
 
 // 桥接期：t 仍定义于 classic public/src/i18n.js（i18n 域收敛时改 import）。
 // 经 window 晚绑定，不取加载期快照。
@@ -126,8 +128,9 @@ function resolveSidebarSessionsPolicy(ns) {
 
 // 工作空间「设置直达」事实族（ADR-0050 宿主操作面的设置入口事实族）：
 // 每个 APP 一组设置快捷项（label + 落点），落点两类：
-//   - phTab：ph-settings 分类页。模型配置 / 插件及配置 / Coder设置页当前
-//     只服务编程小助手域（coder 槽位由其代管行承载）；
+//   - phTab：ph-settings 分类页。模型配置页按 agentId 读写该工作空间自己的
+//     模型预设（agent-configs/<id>.json），任何对话型工作空间可用；插件及
+//     配置 / Coder设置页只服务编程小助手域（coder 槽位由其代管行承载）；
 //   - appSettings：APP 自有设置面板，经 window.ClawFW.appSettingsPanels
 //     注册表查表调用（可拔插约束：不按 APP ID 分支）。
 // 新 APP 接入时在此登记，族成员多到需要声明化时再收敛成 wire 事实
@@ -137,6 +140,9 @@ const WORKSPACE_SETTINGS_SHORTCUTS = {
     { phTab: 'model', label: { zh: '模型设置', en: 'Model Settings' } },
     { phTab: 'feature', label: { zh: '插件及配置', en: 'Plugins & Config' } },
     { phTab: 'coder', label: { zh: 'Coder设置', en: 'Coder Settings' } },
+  ],
+  'creative-workshop': [
+    { phTab: 'model', label: { zh: '模型设置', en: 'Model Settings' } },
   ],
   'memo': [
     { appSettings: 'memo', label: { zh: '设置', en: 'Settings' } },
@@ -481,6 +487,11 @@ async function ctxStopAgent(target) {
     const serverAgentId = (variant === 'managed-runtime') ? ns : id;
     const agent = getExternalRuntimeAgent(serverAgentId);
     const affectedRuntimeId = id || getRuntimeId(agent) || null;
+    const resolveStopSurface = () => (variant === 'remote'
+      ? (window.RemoteConnections?.getEntryHostAgentId?.(id) || null)
+      : ((variant === 'external' || variant === 'child')
+        ? resolveStoppedRuntimeFallback(agent, window.resolveWorkspaceFallbackAgentId)
+        : window.resolveWorkspaceFallbackAgentId(agent)));
     // Clear cached data — runtime is being stopped
     if (affectedRuntimeId) clearAgentRuntimeCache(affectedRuntimeId);
     if (variant !== 'remote') {
@@ -511,6 +522,13 @@ async function ctxStopAgent(target) {
         stopRegistry = null;
       }
     }
+    // 正在观看该 runtime 时与左栏隐藏同一时点退回工作空间首页：stop_agent
+    // 要等 runtime 优雅退役回执（秒级），主视图不必陪等。失败时留在首页，
+    // 条目由 releasePendingRuntimeStop 恢复可见。
+    const exitEpoch = (affectedRuntimeId && currentRuntimeAgentId === affectedRuntimeId)
+      ? exitDisplayedConversation({ runtimeId: affectedRuntimeId }, resolveStopSurface() || '')
+      : null;
+    const exitedOnClick = exitEpoch !== null;
     if (variant === 'external') {
       await closeSidebarExternalRuntime(agent);
     } else if (variant === 'remote') {
@@ -530,12 +548,10 @@ async function ctxStopAgent(target) {
     }
     stopConfirmed = true;
     await refreshSidebarRuntimeAfterMutation();
-    if (affectedRuntimeId && currentRuntimeAgentId === affectedRuntimeId) {
-      const fallbackTarget = variant === 'remote'
-        ? (window.RemoteConnections?.getEntryHostAgentId?.(id) || null)
-        : ((variant === 'external' || variant === 'child')
-          ? resolveStoppedRuntimeFallback(agent, window.resolveWorkspaceFallbackAgentId)
-          : window.resolveWorkspaceFallbackAgentId(agent));
+    // 点击时已退场则不再重复切换；未退场（例如停在别的对话，或请求期间
+    // 用户才切进来）时收口到原行为的回执后回退。
+    if (!exitedOnClick && affectedRuntimeId && currentRuntimeAgentId === affectedRuntimeId) {
+      const fallbackTarget = resolveStopSurface();
       if (fallbackTarget) {
         selectWorkspaceSurface(fallbackTarget);
       }
@@ -625,6 +641,8 @@ async function ctxArchiveAndStopRuntime(target) {
   }
 
   const projectDir = String(currentSession?.openDirectory || '').trim();
+  const archiveThreadId = (typeof window.getThreadForSession === 'function'
+    ? window.getThreadForSession(agentId, sessionId)?.threadId : '') || '';
   const archiveOperation = beginSidebarOperation({
     type: 'archive-close',
     kind: 'archive',
@@ -632,6 +650,7 @@ async function ctxArchiveAndStopRuntime(target) {
     agentId,
     sourceSessionId: sessionId,
     sourceRuntimeId: runtimeId || '',
+    threadId: archiveThreadId,
     projectDir,
     projectName: projectDir ? getPathLeaf(projectDir) : '',
     title: currentSession?.title || sessionId,
@@ -649,6 +668,14 @@ async function ctxArchiveAndStopRuntime(target) {
     setLastRenderedWorkspaceHtml('');
     window.renderCurrentMainView();
   }
+  // 与左栏摘除条目同一时点：正在查看该对话时立刻退回工作空间首页，不等
+  // 归档事务（含 runtime 优雅退役）回执；回执后若有接续目标再由导航接管。
+  const exitEpoch = exitDisplayedConversation({
+    agentId,
+    sessionId,
+    threadId: archiveThreadId,
+    runtimeId: runtimeId || '',
+  }, agentId);
 
   let result = null;
   try {
@@ -675,19 +702,16 @@ async function ctxArchiveAndStopRuntime(target) {
       setLastRenderedWorkspaceHtml('');
       window.renderCurrentMainView();
     }
+    // 归档请求期间由 operation 隐藏；归档回执后由待关停状态接手。
+    // 先登记再结束 operation，避免旧 runtime 在两次渲染之间闪回。
+    if (variant !== 'remote') markPendingRuntimeStop(agentId, sessionId, runtimeId);
     finishSidebarOperation(archiveOperation.operationId, 'settled', {
       serverRevision: result?.revision ?? null,
     });
-    // 乐观退场：归档已提交，源 runtime 的侧栏条目立即消失，不再等导航与
-    // 关停链路走完。stop 仍按原有顺序执行（先导航后关停），轮询快照确认
-    // runtime 消失后抑制自动解除；关停失败时下方 catch 会解除并恢复呈现。
-    if (variant !== 'remote') {
-      markPendingRuntimeStop(agentId, sessionId, runtimeId);
-      invalidateSidebarProjection();
-    }
     const targetSessionId = String(result?.targetSessionId || '').trim();
     if (targetSessionId) {
-      await navigateToSessionMutationTarget(agentId, result, runtimeId);
+      await navigateToSessionMutationTarget(agentId, result, runtimeId,
+        exitEpoch !== null ? { exitedAtEpoch: exitEpoch } : undefined);
     }
   } catch (e) {
     // Revert optimistic archive on failure, then alert
@@ -727,12 +751,14 @@ async function ctxArchiveAndStopRuntime(target) {
       await invoke('stop_agent', { agentId: serverAgentId, sessionId: sId });
     }
     // The archive response has already switched to the replacement session when
-    // available. Only fall back to the workspace surface when no replacement
-    // exists (for example, the project has no remaining active conversations).
-    if (!result?.targetSessionId && affectedRuntimeId && currentRuntimeAgentId === affectedRuntimeId) {
+    // available; the click-time exit already left the conversation otherwise.
+    // Only fall back to the workspace surface when neither happened (no
+    // replacement and the user was not viewing the source at click time).
+    if (exitEpoch === null && !result?.targetSessionId
+      && affectedRuntimeId && currentRuntimeAgentId === affectedRuntimeId) {
       selectWorkspaceSurface(agentId);
     }
-    refreshSidebarRuntimeAfterMutation().catch(e => console.warn(e));
+    await refreshSidebarRuntimeAfterMutation().catch(e => console.warn(e));
   } catch (e) {
     // The archive itself is already committed. Runtime cleanup is independent
     // and must not retroactively mark that session mutation as failed.
@@ -961,12 +987,24 @@ async function ctxArchiveSession(target) {
   const session = getWorkspaceSessionById(agent, sessionId);
   const sourceRuntimeId = currentRuntimeAgentId;
   const nextArchived = session?.listBucket ? session.listBucket !== 'archived' : session?.archived !== true;
+  const archiveThreadId = (typeof window.getThreadForSession === 'function'
+    ? window.getThreadForSession(agentId, sessionId)?.threadId : '') || '';
+  // 会话自己的 runtime（用于退场判定）：不能拿 currentRuntimeAgentId 当
+  // 「正在观看这个会话」的凭据——它可能是另一个对话的 runtime。
+  const sessionRuntime = allAgents.find((item) => (
+    item?.source !== 'prebuilt'
+    && String(item?.parent_id || '') === String(agentId)
+    && getRuntimeBoundSessionId(item) === String(sessionId)
+  )) || null;
+  const sessionRuntimeId = getRuntimeId(sessionRuntime) || '';
   const archiveOperation = beginSidebarOperation({
     type: nextArchived ? 'archive' : 'unarchive',
     kind: nextArchived ? 'archive' : 'unarchive',
     phase: 'committing',
     agentId,
     sourceSessionId: sessionId,
+    sourceRuntimeId: sessionRuntimeId,
+    threadId: archiveThreadId,
     projectDir: session?.openDirectory || '',
     projectName: session?.openDirectory ? getPathLeaf(session.openDirectory) : '',
     title: session?.title || sessionId,
@@ -983,6 +1021,16 @@ async function ctxArchiveSession(target) {
     });
     window.renderCurrentMainView();
   }
+  // 归档（非取消归档）时与左栏摘除条目同一时点退场：正在查看该对话就立刻
+  // 退回工作空间首页，不等归档事务回执。
+  const exitEpoch = nextArchived
+    ? exitDisplayedConversation({
+      agentId,
+      sessionId,
+      threadId: archiveThreadId,
+      runtimeId: sessionRuntimeId,
+    }, agentId)
+    : null;
 
   try {
     const response = await fetch('/protoclaw/prebuilt_sessions/archive', {
@@ -1008,7 +1056,8 @@ async function ctxArchiveSession(target) {
     }
     const targetSessionId = String(result?.targetSessionId || '').trim();
     if (targetSessionId) {
-      await navigateToSessionMutationTarget(agentId, result, sourceRuntimeId);
+      await navigateToSessionMutationTarget(agentId, result, sourceRuntimeId,
+        exitEpoch !== null ? { exitedAtEpoch: exitEpoch } : undefined);
     }
     setLastRenderedWorkspaceHtml('');
     window.renderCurrentMainView();
@@ -1113,7 +1162,7 @@ function dispatchCtxAction(action, target) {
   // 是渲染路径的异步幂等操作，open_app_settings 侧对注册表未就绪做就绪
   // 等待（workspace-actions），此处只负责切换焦点与调用。
   if (typeof action === 'string' && action.startsWith('open-settings:')) {
-    window.closeCtxMenu();
+    closeCtxMenu();
     const dest = action.slice('open-settings:'.length);
     if (ns && allAgents.some((item) => item.id === ns)) {
       (async () => {
@@ -1142,14 +1191,14 @@ function dispatchCtxAction(action, target) {
       break;
 
     case 'rename':
-      window.closeCtxMenu();
+      closeCtxMenu();
       if (ns && sessionId) {
         ctxRenameSession(target);
       }
       break;
 
     case 'generate-title':
-      window.closeCtxMenu();
+      closeCtxMenu();
       if (ns && sid) {
         ctxGenerateTitle({ ...target, sessionId: sid });
       }
@@ -1174,35 +1223,35 @@ function dispatchCtxAction(action, target) {
       break;
 
     case 'restart':
-      window.closeCtxMenu();
+      closeCtxMenu();
       return ctxRestartAgent(target);
 
     case 'stop':
-      window.closeCtxMenu();
+      closeCtxMenu();
       return ctxStopAgent(target);
 
     case 'delete-session':
-      window.closeCtxMenu();
+      closeCtxMenu();
       window.runWorkspaceAction(JSON.stringify({ type: 'delete_session', sessionId: id }));
       break;
 
     case 'delete-session-runtime':
-      window.closeCtxMenu();
+      closeCtxMenu();
       window.runWorkspaceAction(JSON.stringify({ type: 'delete_session', sessionId: sid }));
       break;
 
     case 'archive-session':
-      window.closeCtxMenu();
+      closeCtxMenu();
       ctxArchiveSession(target);
       break;
 
     case 'archive-and-stop':
-      window.closeCtxMenu();
+      closeCtxMenu();
       ctxArchiveAndStopRuntime(target);
       break;
 
     case 'move-session': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       // 本地单条移动入口（批量入口在会话列表工具条多选）。动作经 ADR-0049
       // 声明绑定（claw:move-session）触达，处理器能力存在性仍在此校验。
       if (sid) phOpenSessionMoveDialog([sid]);
@@ -1213,7 +1262,7 @@ function dispatchCtxAction(action, target) {
     // 取反；服务端按作者默认判定删/写覆盖条目，回包后刷新 wire（渲染签名
     // 含 sidebarSessionsPolicy，侧栏重渲即见会话区显隐）。v1 不做乐观更新。
     case 'toggle-sidebar-sessions': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const currentPolicy = resolveSidebarSessionsPolicy(ns);
       if (!currentPolicy) break;
       const nextPolicy = currentPolicy === 'visible' ? 'hidden' : 'visible';
@@ -1243,7 +1292,7 @@ function dispatchCtxAction(action, target) {
     }
 
     case 'todo-session':
-      window.closeCtxMenu();
+      closeCtxMenu();
       // ctxTodoSession 以 id 取 sessionId；runtime 角色的 id 是 runtimeId，
       // 必须回填真实 sessionId（本地条目 id 即 runtimeId 的场景）。
       if (ns && sid) {
@@ -1253,7 +1302,7 @@ function dispatchCtxAction(action, target) {
 
     // 统一「复制 ID」：有线程复制 thread id（定位整条对话），否则 session id
     case 'copy-id': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const threadForId = (sid && typeof window.getThreadForSession === 'function')
         ? window.getThreadForSession(ns, sid) : null;
       const valueToCopy = String(threadForId?.threadId || sid || id || '').trim();
@@ -1268,7 +1317,7 @@ function dispatchCtxAction(action, target) {
 
     // 「查看历史 (N)」：与行内徽标同一入口（050 历史存档面板）
     case 'open-history': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const threadForHistory = (sid && typeof window.getThreadForSession === 'function')
         ? window.getThreadForSession(ns, sid) : null;
       if (threadForHistory?.threadId) {
@@ -1279,7 +1328,7 @@ function dispatchCtxAction(action, target) {
 
     // 主列表行「重命名」对话框（侧栏叶子保持内联编辑 'rename'）
     case 'rename-session':
-      window.closeCtxMenu();
+      closeCtxMenu();
       if (ns && sid) {
         phOpenRenameDialog(ns, sid);
       }
@@ -1290,7 +1339,7 @@ function dispatchCtxAction(action, target) {
     // target 携带值（coder 线程叶子），缺省经会话归属解析（PH 会话叶子/
     // 主列表行——target 不带 threadId）。
     case 'copy-thread-id': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const tid = String(threadId || '').trim();
       if (!tid) break;
       const isZh = getCurrentLanguage() === 'zh';
@@ -1303,7 +1352,7 @@ function dispatchCtxAction(action, target) {
 
     // 「停止」（PH 统一菜单）/「中断线程」（coder 线程菜单）同一端点
     case 'thread-interrupt': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const isZh = getCurrentLanguage() === 'zh';
       const threadToInterrupt = resolveCtxThread();
       (async () => {
@@ -1321,45 +1370,76 @@ function dispatchCtxAction(action, target) {
     }
 
     case 'thread-archive': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const isZh = getCurrentLanguage() === 'zh';
       const threadToArchive = resolveCtxThread();
       if (!threadToArchive?.threadId) break;
-      (async () => {
+      const archiveThreadId = threadToArchive.threadId;
+      const agentId = threadToArchive.agentId || ns;
+      const toastId = 'ctx-thread-archive-' + archiveThreadId;
+      const operation = beginSidebarOperation({ type: 'thread-archive', kind: 'archive',
+        phase: 'committing', agentId, threadId: archiveThreadId,
+        sourceRuntimeId: target.role === 'runtime' ? id : '', sourceSessionId: sid });
+      // 退场与左栏摘除同一点：正在查看该线程就立刻回工作空间首页，不等
+      // 归档事务（含 runtime 优雅退役）回执；首页列表同样按在途操作隐藏行。
+      const exitEpoch = exitDisplayedConversation({
+        agentId,
+        sessionId: sid,
+        threadId: archiveThreadId,
+        runtimeId: target.role === 'runtime' ? id : '',
+      }, ns);
+      setLastRenderedWorkspaceHtml('');
+      window.renderCurrentMainView();
+      return (async () => {
+        let payload;
         try {
-          const payload = await ctxThreadRequest(threadToArchive.threadId, '/protoclaw/threads/' + encodeURIComponent(threadToArchive.threadId) + '/archive');
-          // 文案按归档事务实际发生的事实展示：只有真的取消了排队中的消息
-          // 才说明后果；空闲归档只报结果，避免「什么指令」式的无来由提醒。
-          const cleanup = payload?.cleanup;
-          const cancelled = Number(cleanup?.commandsCancelled) || 0;
-          const partial = cleanup?.status === 'partial';
-          ClawToast.show({
-            id: 'ctx-thread-archive-' + threadToArchive.threadId,
-            status: partial ? 'warning' : 'success',
-            title: isZh
-              ? (partial ? '已归档（部分收尾未确认）' : '已归档')
-              : (partial ? 'Archived (partial cleanup unconfirmed)' : 'Archived'),
-            description: cancelled > 0
-              ? (isZh
-                ? `${cancelled} 条排队中的消息已取消，取消归档后不会自动重新发送。`
-                : `${cancelled} queued message(s) cancelled; unarchiving won't resend them.`)
-              : undefined,
-          });
-          await afterThreadMutation(ns);
-          // 归档事务停掉整链 runtime：若被归档会话正停靠在前台，切回
-          // 工作台面，避免停留在一个已无 runtime 的对话上。
-          if (id && currentRuntimeAgentId === id) {
-            selectWorkspaceSurface(ns);
-          }
+          payload = await ctxThreadRequest(archiveThreadId, '/protoclaw/threads/' + encodeURIComponent(archiveThreadId) + '/archive');
         } catch (error) {
-          ClawToast.error(error?.message || 'Thread archive failed');
+          finishSidebarOperation(operation.operationId, 'failed', { errorCode: 'archive_failed' });
+          setLastRenderedWorkspaceHtml('');
+          window.renderCurrentMainView();
+          ClawToast.show({ id: toastId, status: 'error', title: isZh ? '归档失败' : 'Archive failed', description: error?.message });
+          return;
         }
+
+        // Let the receipt take over before dropping the pending operation. A
+        // connected snapshot started before the receipt must not undo this fact.
+        const host = allAgents.find((agent) => agent.id === agentId);
+        if (payload?.archivedAt && host?.sidebar_threads?.some((thread) => thread.threadId === archiveThreadId)) {
+          updateAgentRecord(agentId, { sidebar_threads: host.sidebar_threads.map((thread) => (
+            thread.threadId === archiveThreadId ? { ...thread, archivedAt: payload.archivedAt } : thread
+          )) });
+        }
+
+        // 文案只报告服务端确认的收尾结果，不把摘除左栏条目当成归档成功。
+        const cleanup = payload?.cleanup;
+        const cancelled = Number(cleanup?.commandsCancelled) || 0;
+        const partial = cleanup?.status === 'partial';
+        ClawToast.show({
+          id: toastId,
+          status: partial ? 'warning' : 'success',
+          title: isZh
+            ? (partial ? '已归档（部分收尾未确认）' : '已归档')
+            : (partial ? 'Archived (partial cleanup unconfirmed)' : 'Archived'),
+          description: cancelled > 0
+            ? (isZh
+              ? `${cancelled} 条排队中的消息已取消，取消归档后不会自动重新发送。`
+              : `${cancelled} queued message(s) cancelled; unarchiving won't resend them.`)
+            : undefined,
+        });
+        if (exitEpoch === null && id && currentRuntimeAgentId === id) selectWorkspaceSurface(ns);
+        await Promise.all([
+          refreshSidebarRuntimeAfterMutation().catch(error => console.warn('Archived thread sidebar refresh failed:', error)),
+          afterThreadMutation(ns).catch(error => console.warn('Archived thread list refresh failed:', error)),
+        ]);
+        // 线程事实刷新落定后再结束操作：否则「操作已结束、线程事实未刷新」
+        // 的一帧里首页列表会把已归档的行放回「我的对话」。
+        finishSidebarOperation(operation.operationId);
       })();
-      break;
     }
 
     case 'thread-unarchive': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const isZh = getCurrentLanguage() === 'zh';
       const threadToRestore = resolveCtxThread();
       if (!threadToRestore?.threadId) break;
@@ -1380,22 +1460,41 @@ function dispatchCtxAction(action, target) {
     }
 
     case 'thread-delete': {
-      window.closeCtxMenu();
+      closeCtxMenu();
       const isZh = getCurrentLanguage() === 'zh';
       const confirmed = window.confirm(isZh
         ? '确定要删除该线程吗？其全部成员会话、交接记录与执行记录将一并删除，不可撤销。'
         : 'Delete this thread? All member sessions, handoff and execution records will be removed. This cannot be undone.');
       if (!confirmed) break;
+      const threadToDelete = resolveCtxThread();
+      const deleteAgentId = threadToDelete?.agentId || ns;
+      const operation = beginSidebarOperation({ type: 'thread-delete', kind: 'delete',
+        phase: 'committing', agentId: deleteAgentId, threadId,
+        sourceRuntimeId: target.role === 'runtime' ? id : '', sourceSessionId: sid });
+      // 删除与左栏摘除同一时点退场：正在查看该线程就立刻回工作空间首页，
+      // 不等删除事务（停整链 runtime）回执。
+      const exitEpoch = exitDisplayedConversation({
+        agentId: deleteAgentId,
+        sessionId: sid,
+        threadId,
+        runtimeId: target.role === 'runtime' ? id : '',
+      }, ns);
+      setLastRenderedWorkspaceHtml('');
+      window.renderCurrentMainView();
       (async () => {
         try {
           await ctxThreadRequest(threadId, '/protoclaw/threads/' + encodeURIComponent(threadId) + '/delete');
           await afterThreadMutation(ns);
           // 与 thread-archive 同口径：删除事务停掉整链 runtime，若被删会话
           // 正停靠在前台，切回工作台面，避免停留在一个已无 runtime 的对话上。
-          if (id && currentRuntimeAgentId === id) {
+          if (exitEpoch === null && id && currentRuntimeAgentId === id) {
             selectWorkspaceSurface(ns);
           }
+          finishSidebarOperation(operation.operationId);
         } catch (error) {
+          finishSidebarOperation(operation.operationId, 'failed', { errorCode: 'delete_failed' });
+          setLastRenderedWorkspaceHtml('');
+          window.renderCurrentMainView();
           ClawToast.error(error?.message || 'Thread delete failed');
         }
       })();

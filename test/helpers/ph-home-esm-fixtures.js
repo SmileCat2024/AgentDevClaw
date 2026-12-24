@@ -314,8 +314,6 @@ export const PH_HOME_CLASSIC_HOSTS = `
   requestFollowLatest = () => {};
   toggleErrorGroup = () => {};
   toggleMessage = () => {};
-  closeCtxMenu = () => {};
-  showCtxMenu = () => {};
   getRemoteHistoryProjectBuckets = () => [];
   isChatSurfaceActive = () => false;
   shouldRenderWorkspaceSurface = () => true;

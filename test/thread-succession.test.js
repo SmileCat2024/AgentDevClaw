@@ -28,7 +28,7 @@ import { promises as fs, mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { WorkThreadRuntimeBridge, HANDOFF_SCHEMA_VERSION } from '@agentdevjs/core';
+import { WorkThreadRuntimeBridge } from '@agentdevjs/core';
 
 const DATA_ROOT = mkdtempSync(path.join(os.tmpdir(), 'claw-t002-recovery-'));
 process.env.AGENTDEV_DATA_DIR = DATA_ROOT;
@@ -536,6 +536,106 @@ describe('T002: 进程重启按落盘状态收敛', () => {
     }
   });
 
+  // ── 启动收敛范围：indexed 预筛 + 在办登记复核 ──────────────────
+  // 监听前只读索引摘要显示「交接未终结」的线程记录；全量范围留给服务就绪
+  // 后的后台补跑，并跳过本进程在办的接续。
+
+  /** 以可控的索引摘要装配恢复服务：记录读写仍走真实 store。 */
+  function recoveryOver(env, listThreads, getThread = id => env.core.getThread(id)) {
+    return createThreadRecoveryService({
+      threadControl: {
+        core: {
+          listThreads,
+          getThread,
+          store: env.core.store,
+          failSessionHandoff: (...args) => env.core.failSessionHandoff(...args),
+          abortSessionHandoff: (...args) => env.core.abortSessionHandoff(...args),
+        },
+      },
+      rotationRegistry: env.registry,
+    });
+  }
+
+  test('indexed scope reads only the threads whose index summary shows an unfinished handoff', async () => {
+    await seedCoderSessionIndex(['s1', 's2', 's3']);
+    const env = makeEnvironment();
+    try {
+      const healthy = await startCoderThread(env, 's1');
+      const interrupted = await startCoderThread(env, 's2');
+      await seedInterruptedHandoff(env, interrupted);
+      // 失败事实已落盘、收敛前崩溃：rotation_failed 且挡板仍在。运行期幽灵
+      // 扫描只认 rotating，这类残留归启动收敛——监听前的索引范围必须读到它。
+      const failedWithBarrier = await startCoderThread(env, 's3');
+      await seedInterruptedHandoff(env, failedWithBarrier);
+      await env.core.failSessionHandoff(failedWithBarrier.threadId, { reason: 'x', stage: 'compact_or_successor' });
+      const failedBefore = await env.core.getThread(failedWithBarrier.threadId);
+      assert.equal(failedBefore.status, 'rotation_failed', '场景前置：失败态');
+      assert.ok(failedBefore.pendingSuccession, '场景前置：挡板仍在');
+
+      const read = [];
+      const recovery = recoveryOver(env, () => env.core.listThreads(), async (id) => {
+        read.push(id);
+        return env.core.getThread(id);
+      });
+      const indexed = await recovery.convergeInterruptedSuccessions({ scope: 'indexed' });
+      assert.deepEqual(indexed.converged.map(row => row.threadId).sort(),
+        [interrupted.threadId, failedWithBarrier.threadId].sort());
+      assert.equal(indexed.examined, 2, '摘要命中的才读记录');
+      assert.ok(!read.includes(healthy.threadId), '健康线程不触记录文件');
+      for (const id of [interrupted.threadId, failedWithBarrier.threadId]) {
+        assert.equal((await env.core.getThread(id)).pendingSuccession, null, `${id} 挡板已收敛`);
+      }
+
+      // 缺省范围仍是全量：健康线程照常读记录
+      read.length = 0;
+      const full = await recovery.convergeInterruptedSuccessions();
+      assert.equal(full.examined, 3);
+      assert.ok(read.includes(healthy.threadId));
+    } finally {
+      await fs.rm(env.root, { recursive: true, force: true });
+    }
+  });
+
+  test('indexed scope trusts the index summary; the full scope still converges a record newer than its index', async () => {
+    await seedCoderSessionIndex(['s1']);
+    const env = makeEnvironment();
+    try {
+      const thread = await startCoderThread(env, 's1');
+      await seedInterruptedHandoff(env, thread);
+      // 崩溃落在「记录已写、索引未写」之间：摘要还是健康态
+      const staleIndex = recoveryOver(env, async () => [
+        { threadId: thread.threadId, status: 'open', handoffStartedAt: 0, handoffStage: null },
+      ]);
+      const preListen = await staleIndex.convergeInterruptedSuccessions({ scope: 'indexed' });
+      assert.equal(preListen.examined, 0);
+      assert.ok((await env.core.getThread(thread.threadId)).pendingSuccession, '监听前不动它');
+
+      const background = await staleIndex.convergeInterruptedSuccessions();
+      assert.equal(background.converged.length, 1);
+      assert.equal((await env.core.getThread(thread.threadId)).pendingSuccession, null);
+    } finally {
+      await fs.rm(env.root, { recursive: true, force: true });
+    }
+  });
+
+  test('full scope leaves a registry-active rotation untouched', async () => {
+    const env = makeEnvironment();
+    try {
+      const thread = await startCoderThread(env, 's1');
+      await seedInterruptedHandoff(env, thread);
+      env.registry.begin(thread.threadId, { reason: 'summary' });
+
+      const active = await env.recovery.convergeInterruptedSuccessions();
+      assert.equal(active.converged.length, 0, '有接续编排在办，不是崩溃残留');
+      assert.ok((await env.core.getThread(thread.threadId)).pendingSuccession, '挡板原样保留');
+
+      env.registry.end(thread.threadId);
+      const released = await env.recovery.convergeInterruptedSuccessions();
+      assert.equal(released.converged.length, 1, '登记释放后才按落盘状态收敛');
+    } finally {
+      await fs.rm(env.root, { recursive: true, force: true });
+    }
+  });
 });
 
 // ─── 5b. 运行期幽灵挡板收敛（rotation-registry 事实判定）──────────
@@ -659,6 +759,7 @@ describe('T002: compact / summary / trim 共享入口（不各自实现继承逻
   let sessionRoutes;
   let handoffHelpers;
   let rotationSrc;
+  let orchestratorSrc;
 
   before(async () => {
     sessionRoutes = await fs.readFile(
@@ -670,27 +771,33 @@ describe('T002: compact / summary / trim 共享入口（不各自实现继承逻
     rotationSrc = await fs.readFile(
       new URL('../server/thread-control/thread-rotation.js', import.meta.url), 'utf8',
     );
+    orchestratorSrc = await fs.readFile(
+      new URL('../server/thread-control/succession-orchestrator.js', import.meta.url), 'utf8',
+    );
   });
 
-  test('compact_and_resume route commits through the shared commit point in both branches', () => {
+  test('compact_and_resume route delegates both branches to the succession orchestrator (ADR-0077)', () => {
     const start = sessionRoutes.indexOf("app.post('/protoclaw/context_handoffs/compact_and_resume'");
     const end = sessionRoutes.indexOf("app.post('/protoclaw/prebuilt_sessions/activate'", start);
     const route = sessionRoutes.slice(start, end);
-    const commitCalls = route.split('commitSuccession({').length - 1;
-    assert.ok(commitCalls >= 2, `detached 与同步分支都经 commitSuccession（实际 ${commitCalls} 处）`);
-    // READY 门禁证据：successorReady 来自 compact 流程的 ready 结果
-    assert.match(route, /successorReady:\s*result\?\.agent\s*!=\s*null/);
-    // 生成阶段失败（detached catch + 同步外层 catch）都收敛挡板：
-    // detached 走服务层 failSuccession，同步 catch 直走 integration 的
-    // failSessionSuccession（failSuccession 的底层，规避 catch 引用 try
-    // 作用域标识）
-    assert.ok(route.includes('failSuccession({'), 'detached 失败路径经共享失败收敛');
-    assert.ok(route.includes('failSessionSuccession({'), '同步失败路径经共享失败收敛');
+    const executeCalls = route.split('executeSuccession({').length - 1;
+    assert.ok(executeCalls >= 2, `detached 与同步分支都经统一编排（实际 ${executeCalls} 处）`);
+    assert.equal((route.split('commitSuccession({').length - 1), 0, '路由不再自行调用提交点');
+    assert.equal((route.split('failSessionSuccession({').length - 1), 0, '路由不再直调 integration 的失败收敛');
+    assert.ok(!route.includes('threadSuccession.failSuccession'), '路由不再直调提交服务的失败收敛');
+    assert.match(route, /seedContinuation:\s*false/, '手动接续显式免播恢复指令');
+    // 统一编排内：提交点 READY 门证据与唯一失败收口
+    assert.match(orchestratorSrc, /successorReady:\s*result\?\.agent\s*!=\s*null/);
+    assert.match(orchestratorSrc, /commitSuccession\(/);
+    assert.match(orchestratorSrc, /failSuccession\(/);
   });
 
-  test('context guard rotation commits through the shared commit point', () => {
-    assert.match(rotationSrc, /commitSuccession/);
-    assert.match(rotationSrc, /successorReady:\s*result\?\.agent\s*!=\s*null/);
+  test('context guard rotation delegates to the same succession orchestrator', () => {
+    assert.match(rotationSrc, /executeSuccession\(\{/);
+    assert.match(rotationSrc, /admitted:\s*true/);
+    assert.match(rotationSrc, /seedContinuation:\s*true/, '自动接续保持播种恢复指令');
+    assert.doesNotMatch(rotationSrc, /seedContinuation:\s*false/, '自动接续不免播恢复指令');
+    assert.equal((rotationSrc.split('commitSuccession({').length - 1), 0, '自动接续不再自行调用提交点');
   });
 
   test('all three paths share one successor creation entry (createCompactedResumeFromHandoff)', () => {

@@ -66,19 +66,15 @@ function dropReference(document, spec, item) {
 
 for (const [kind, spec] of Object.entries(KINDS)) {
   describe(`${kind} reference dropped on a sidebar entry`, () => {
-    it('is visible once the target thread conversation is opened (thread resolved from the thread index)', async () => {
+    it('is visible once the target thread conversation is opened (thread carried by the sidebar row)', async () => {
       const document = makeDocumentStub();
       await withP2EsmCase({ classic, globals: { document, Node: FakeNode } }, async (c) => {
         const picker = await c.load(spec.picker);
         const ownership = await c.load(VISIT);
         // 页面正停在另一条对话上：读取侧走对话键，而不是运行时组合键
         ownership.selectEditableConversation({ agentId: 'programming-helper', sessionId: 's-1', threadId: 'wt-1' });
-        // 运行中条目不带 data-thread-id：线程身份按会话查线程索引（与 switchAgent 同源）
-        c.window.getThreadForSession = (agentId, sessionId) => (
-          agentId === 'programming-helper' && sessionId === 's-9' ? { threadId: 'wt-9' } : null
-        );
         dropReference(document, spec, makeSidebarItem({
-          runtimeId: 'rt-9', agentId: 'programming-helper', sessionId: 's-9', title: '目标会话',
+          runtimeId: 'rt-9', agentId: 'programming-helper', sessionId: 's-9', threadId: 'wt-9', title: '目标会话',
         }));
 
         // 仍停在原对话：引用不属于这里
@@ -115,12 +111,9 @@ for (const [kind, spec] of Object.entries(KINDS)) {
         const picker = await c.load(spec.picker);
         const ownership = await c.load(VISIT);
         ownership.selectEditableConversation({ agentId: 'programming-helper', sessionId: 's-1', threadId: 'wt-1' });
-        c.window.getThreadForSession = (agentId, sessionId) => (
-          agentId === 'programming-helper' && sessionId === 's-old-head' ? { threadId: 'wt-9' } : null
-        );
         // 投放时条目显示的是当时的 head
         dropReference(document, spec, makeSidebarItem({
-          runtimeId: 'rt-old', agentId: 'programming-helper', sessionId: 's-old-head', title: '目标会话',
+          runtimeId: 'rt-old', agentId: 'programming-helper', sessionId: 's-old-head', threadId: 'wt-9', title: '目标会话',
         }));
 
         // 接续已换头：同一对话的新一代 Session 被打开，引用仍在
@@ -135,9 +128,8 @@ for (const [kind, spec] of Object.entries(KINDS)) {
         const picker = await c.load(spec.picker);
         const ownership = await c.load(VISIT);
         ownership.selectEditableConversation({ agentId: 'programming-helper', sessionId: 's-9', threadId: 'wt-9' });
-        c.window.getThreadForSession = (agentId, sessionId) => (
-          agentId === 'programming-helper' && sessionId === 's-9' ? { threadId: 'wt-9' } : null
-        );
+        // The creation receipt has already opened the thread; the sidebar row
+        // does not yet carry its membership, and the board may still be empty.
         let previewRenders = 0;
         c.window._renderAttachmentPreview = () => { previewRenders += 1; };
 

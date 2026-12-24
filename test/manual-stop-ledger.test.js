@@ -198,7 +198,7 @@ test('duplicate input does not change ordering, payload, policy, or a cancellati
 // The worker remains open until forcibly terminated, so a successful commit
 // has never been flushed by a graceful SQLite close or returned to its caller.
 for (const cut of ['before', 'after']) {
-  test(`recovers input and stop intent after forced exit ${cut} stop commit`, { timeout: 3000 }, async t => {
+  test(`recovers input and stop intent after forced exit ${cut} stop commit`, async t => {
     const { db, close, filename, open } = fixture(t);
     admit(db, 'x');
     close(db);

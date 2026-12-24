@@ -430,3 +430,41 @@ describe('slash-menu：ESM 兼容面', () => {
     assert.equal(typeof module.SlashMenu.registerCommands, 'function');
   });
 });
+
+// ── 回退还原（rollback-draft-restore 的两个纯函数）──────────────────────
+//
+// 承诺：记录里的技能激活事实（技能名）只还原成当前清单里仍存在的 prompt 型
+// 命令，其余如实报缺失；正文只剥「开头、整段匹配、且属于本轮激活集合」的
+// `/短名` 片段——集合来自记录，不是对任意正文做命令解析。
+
+describe('slash-menu：回退还原的 pill 解析与正文剥前缀', () => {
+  it('resolves recorded skill names against the current prompt-command list and reports the rest as missing', async () => {
+    const { module } = await loadSlashMenu();
+    module.SlashMenu.registerCommands([
+      { name: 'skill.kept', kind: 'prompt', destination: 'session' },
+      { name: 'trim', destination: 'host', handler() {} },
+      { name: 'force.continue', kind: 'invoke', destination: 'session', handler() {} },
+    ]);
+
+    const { prompts, missing } = module.ClawSlash.resolveRestorablePrompts(['kept', 'gone', 'kept', 'trim', 'continue']);
+
+    assert.deepEqual(prompts.map(cmd => cmd.name), ['skill.kept'],
+      '只有仍在清单里的 prompt 型命令还原为 pill，重复的技能名只还原一次');
+    assert.deepEqual(missing, ['gone', 'trim', 'continue'],
+      '已下线的技能、host 命令与 invoke 命令都不还原为 pill，如实报缺失');
+  });
+
+  it('strips only the leading /name segments that belong to the activated skill set', async () => {
+    const { module } = await loadSlashMenu();
+    const strip = module.ClawSlash.stripActivatedPrefixes;
+
+    assert.equal(strip('/kept /gone look at this', ['kept', 'gone']), 'look at this', '发送时拼进去的多枚前缀全部剥掉');
+    assert.equal(strip('/kept please read /etc/hosts', ['kept']), 'please read /etc/hosts',
+      '只剥开头：正文中间的斜杠词原样保留');
+    assert.equal(strip('/notes look at this', ['kept']), '/notes look at this',
+      '开头斜杠词不属于本轮激活的技能：原样保留（不从正文解析命令）');
+    assert.equal(strip('/kept/with/slashes body', ['kept']), '/kept/with/slashes body', '必须整段等于技能名');
+    assert.equal(strip('/kept body', []), '/kept body', '记录里没有激活事实时不剥任何东西');
+    assert.equal(strip('plain body', ['kept']), 'plain body');
+  });
+});

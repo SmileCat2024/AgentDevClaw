@@ -6,7 +6,7 @@
  */
 
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
+import { exec } from 'child_process';
 import type { AgentFeature, FeatureInitContext, Tool, PackageInfo, FeatureManifestDefinition } from '@agentdevjs/core';
 import { getPackageInfoFromSource } from '@agentdevjs/core';
 import { GitHubClient } from './client.js';
@@ -35,6 +35,7 @@ export class GitHubShellFeature implements AgentFeature {
 
   private _packageInfo: PackageInfo | null = null;
   private _token: string | null = null;
+  private _ghTokenProbed = false;
   private _apiBaseUrl: string | undefined;
   private _defaults: GitHubToolDefaults = {};
   private _enabledToolsets: Set<string>;
@@ -175,10 +176,7 @@ export class GitHubShellFeature implements AgentFeature {
       if (newToolsets.size > 0) this._enabledToolsets = newToolsets;
     }
 
-    // 如果没有 token，尝试从 gh CLI 读取
-    if (!this._token) {
-      this._token = resolveGhToken();
-    }
+    this.probeGhTokenOnce();
 
     const logger = ctx.logger;
     if (logger) {
@@ -214,15 +212,12 @@ export class GitHubShellFeature implements AgentFeature {
       }
     }
 
-    // gh CLI 兜底
-    if (!this._token) {
-      this._token = resolveGhToken();
-    }
+    this.probeGhTokenOnce();
 
-    // 即使没有 token 也创建 client，工具调用时会自然返回认证错误
-    const effectiveToken = this._token || '';
+    // 即使没有 token 也创建 client，工具调用时会自然返回认证错误。
+    // token 用提供者读取：gh 探测是异步的，结果到达后后续调用自动用上。
     const client = new GitHubClient({
-      token: effectiveToken,
+      token: () => this._token || '',
       apiBaseUrl: this._apiBaseUrl,
     });
 
@@ -231,6 +226,19 @@ export class GitHubShellFeature implements AgentFeature {
       createGitHubShellAdapters(client, this._defaults, this._enabledToolsets),
     )];
   }
+
+  private probeGhTokenOnce(): void {
+    if (this._token || this._ghTokenProbed) return;
+    // Core calls getAsyncTools before onInitiate. A missing login is also
+    // a result: probing again here cannot update the client already registered.
+    this._ghTokenProbed = true;
+    // 异步探测：Windows 上每次 spawn 子进程在慢机器上可达数百毫秒，不能
+    // 阻塞 feature 初始化（启动时序里串行 await 每个 feature）。client
+    // 通过 token 提供者读 this._token，探测结果晚到也能被后续调用用上。
+    void resolveGhToken().then((token) => {
+      if (token && !this._token) this._token = token;
+    });
+  }
 }
 
 /**
@@ -238,16 +246,16 @@ export class GitHubShellFeature implements AgentFeature {
  * gh 仅作为 token 来源，不用于任何实际 API 调用。
  * 失败时静默返回 null。
  */
-function resolveGhToken(): string | null {
-  try {
-    const output = execSync('gh auth token', {
-      encoding: 'utf8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const token = output.trim();
-    return token || null;
-  } catch {
-    return null;
-  }
+function resolveGhToken(): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      exec('gh auth token', { encoding: 'utf8', timeout: 5000, windowsHide: true }, (error, stdout) => {
+        if (error) return resolve(null);
+        const token = String(stdout || '').trim();
+        resolve(token || null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
 }

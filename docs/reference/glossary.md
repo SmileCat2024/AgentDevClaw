@@ -51,7 +51,7 @@
 
 ## 会话连续性（消费 @agentdevjs/core）
 
-- **Session（快照）** — 会话快照 + SuccessorSeed（变换产物），落盘为 handoff 包。
+- **Session（快照）** — 会话快照 + 接续包 ContinuityPackage（变换产物，单一 schema），落盘为 handoff 包。_Avoid_: SuccessorSeed（旧名，已随 ADR-0074 D7 退役）。
 - **Transformation** — 官方变换：Trim / Summary / 组合。LLM 经 `TransformContext.llm` 进程内注入。
   _Avoid_: 在 Claw 侧自写 trim + summary 组合逻辑——唯一权威是框架 `TrimTranscriptWithSummaryTransformation`。
 - **WorkThread** — 线程状态机与看板，数据目录 `~/.agentdev/AgentDevClaw/threads/`。

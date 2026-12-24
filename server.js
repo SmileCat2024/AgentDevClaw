@@ -2,11 +2,9 @@ import express from 'express';
 import compression from 'compression';
 import zlib from 'node:zlib';
 import { execFile } from 'child_process';
-import { existsSync, readFileSync, promises as fs } from 'fs';
-import os from 'os';
+import { existsSync } from 'fs';
 import path from 'path';
 import process from 'process';
-import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import { ViewerWorker } from '@agentdevjs/viewer';
@@ -16,6 +14,7 @@ import {
 } from './server/context-continuity/handoff-package.js';
 import { exportSummarizedHandoffPackage, writeSummarizedHandoffPackage } from './server/context-continuity/summarized-handoff.js';
 import { loadSessionSnapshot } from './server/context-continuity/inprocess-summary.js';
+import { registerClawContinuityProtocols } from './server/context-continuity/feature-continuity.js';
 import { ClawMCPServer } from './server/claw-mcp.js';
 import { registerMCPGatewayRoutes } from './server/mcp-gateway/routes.js';
 import { getGatewayManager } from './server/mcp-gateway/manager.js';
@@ -35,7 +34,10 @@ import {
 import { securityHeadersMiddleware } from './server/shared/security-headers.js';
 import { createServiceLifecycle } from './server/service-lifecycle.js';
 import { createManualStopService } from './server/manual-stop-service.js';
+import { requestHighPerformance } from './server/runtime-executor/windows-power-qos.js';
 import { ensureAppPortAvailable } from './server/boot/port-recovery.js';
+import { resolveHttpsListenerConfig } from './server/boot/https-config.js';
+import { createHttpsListener, closeAppListener } from './server/boot/https-listener.js';
 import { migrateLegacyAppConfig } from './server/app-config-migration.js';
 import { runStudioFeatureMigration } from './server/routes/studio-feature-migration.js';
 import { migrateLegacyCodexSlotName } from './server/codex-account-migration.js';
@@ -60,12 +62,13 @@ import {
   FEATURE_MANIFEST_NAME,
   WORKSPACE_SESSION_AGENT_IDS, HIDDEN_PREBUILT_AGENT_IDS,
   PROJECT_DOCSET_SUBPATH, APP_CONFIG_ROOT, DEFAULT_MODEL_CONFIG_TEMPLATE_PATH,
-  MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, REMOTE_CLAW_CONFIG_PATH,
-  APP_ORIGIN, resolveInstanceUdsPath, resolveUserDataDir,
+  MODEL_CONFIG_PATH, MODEL_PRESETS_PATH,
+  resolveInstanceUdsPath, resolveUserDataDir,
 } from './server/shared/constants.js';
 import { sanitizeSessionFragment, cleanSessionText, isWorkspaceSessionAgent, log, getAssemblyWorkspaceDir, normalizeClientAgentId, parseListField } from './server/shared/string-helpers.js';
 import { createMemorySampler, resolveSampleIntervalMs } from './server/shared/memory-diagnostics.js';
 import { createFirstPaintIndexRenderer } from './server/shared/modulepreload.js';
+import { FRONTEND_VENDOR_MOUNTS, createFrontendBundleService } from './server/shared/frontend-bundle.js';
 import { compareSemver, uniqueStrings } from './server/shared/feature-utils.js';
 import { readJson, readJsonSafe, ensureDir } from './server/shared/fs-helpers.js';
 import { openDirectoryInSystem } from './server/shared/system-opener.js';
@@ -103,7 +106,7 @@ import { setupFeatureConfigRoutes } from './server/routes/feature-config.js';
 import { validatePluginSettingsWrite } from './server/feature-runtime/plugin-settings-context.js';
 import { setupPreflightRoutes } from './server/routes/preflight.js';
 import { setupFsOperationsRoutes } from './server/routes/fs-operations.js';
-import { setupWorkspaceFileRoutes } from './server/routes/workspace-files.js';
+import { setupWorkspaceFileRoutes, resolveSessionRoot } from './server/routes/workspace-files.js';
 import { setupGitRoutes } from './server/routes/git.js';
 import {
   setupModelConfigRoutes,
@@ -129,6 +132,9 @@ import { setupThreadTranscriptRoute } from './server/routes/thread-transcript.js
 import { setupThreadConversationSearchRoute } from './server/routes/thread-conversation-search.js';
 import { setupThreadDirectoryRoute } from './server/routes/thread-directory.js';
 import { setupSidebarDiagnosticsRoutes } from './server/routes/sidebar-diagnostics.js';
+import { setupStartupReportRoutes } from './server/routes/startup-report.js';
+import { setupSystemDiagnosticsRoutes } from './server/routes/system-diagnostics.js';
+import { createSystemDiagnostics } from './server/shared/system-diagnostics.js';
 import { setupCapabilityRoutes } from './server/routes/capability.js';
 import { setupContainerImagesRoutes } from './server/routes/container-images.js';
 import { setupOAuthCodexRoutes } from './server/routes/oauth-codex.js';
@@ -165,6 +171,7 @@ import { setupAcpRoutes } from './server/routes/acp.js';
 import { countLiveRuntimesByAgentMap } from './server/routes/runtime-quota.js';
 import { deliverUserInput } from './server/thread-control/input-gateway.js';
 import { createThreadRotationService } from './server/thread-control/thread-rotation.js';
+import { createSuccessionOrchestrator } from './server/thread-control/succession-orchestrator.js';
 import { buildRotationStrategyResolver } from './server/context-continuity/rotation-strategy-resolver.js';
 import {
   createThreadSuccessionService,
@@ -199,12 +206,17 @@ import {
   setupPhProjectRoutes,
   resolvePhProjectDirectory,
 } from './server/routes/ph-projects.js';
+import { setupWorkshopEngines } from './server/creative-workshop/engines.js';
+import { setupWorkshopRuns } from './server/creative-workshop/runs.js';
+import { createWorkshopLedger } from './server/creative-workshop/ledger.js';
+import { setupWorkshopWorks } from './server/creative-workshop/works.js';
+import { setupCreativeWorkshopProjectRoutes, resolveCreativeWorkshopSessionRoot } from './server/routes/creative-workshop-projects.js';
 import { setupGuideRoutes } from './server/routes/guide.js';
 import { setupSpeechStreamProxy } from './server/routes/speech-stream.js';
 import { setupWorkspaceCreatorRoutes } from './server/routes/workspace-creators.js';
 import { createAgentDiscoveryModule } from './server/routes/agent-discovery.js';
 import { createAgentLifecycleModule } from './server/routes/agent-lifecycle.js';
-import { startEmbeddedRemoteClawConnector } from './server/remote-claw/embedded-connector.js';
+import { mountRetiredRemoteClawRoutes } from './server/remote-claw/retired-routes.js';
 import { createTunnelManager } from './server/remote-connections/tunnel-manager.js';
 import { createConnectionStore, ConnectionConfigError } from './server/remote-connections/connection-store.js';
 import { createConnectionHealth } from './server/remote-connections/connection-health.js';
@@ -216,7 +228,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const serviceLifecycle = createServiceLifecycle();
+// 应用监听器。默认是 http.Server；启用同端口 HTTPS 后是外层 net.Server（按 TLS
+// 首字节把连接分给两个内部 http/https Server），由 httpListenerControls 提供同一组
+// 收尾动作（见 server/boot/https-listener.js）。
 let httpServer = null;
+let httpListenerControls = null;
 
 // OOM 崩溃取证（2026-10 连续 exit 134 事故）：周期采样本进程内存与常驻结构
 // 计数到 logs/memory-samples.jsonl（有界轮转）。崩溃后以 dump 头部 pid/uptime
@@ -281,9 +297,6 @@ const threadControl = getThreadControl({ commandJournal: manualStop.commandJourn
 const threadIntegration = getThreadIntegration();
 const clawMcp = new ClawMCPServer();
 const tunnelManager = createTunnelManager();
-let remoteClawConnector = null;
-let remoteClawContext = null;
-const REMOTE_CLAW_CONFIG_FILE = REMOTE_CLAW_CONFIG_PATH;
 // 停机时 httpServer.close 对在途请求的收尾窗口：SSE 与 runtime 已先行收口，
 // 超过此窗口的活跃连接由 closeAllConnections 强断，close() 的完成不依赖外部连接。
 const HTTP_CLOSE_GRACE_MS = 2000;
@@ -291,6 +304,10 @@ const HTTP_CLOSE_GRACE_MS = 2000;
 // Authentication routes are public only for status/login; every existing
 // API/control endpoint is protected by the middleware below. Internal runtime
 // calls use the process-scoped bearer token injected into child processes.
+// Claw 的 todo 协议适配器登记到框架进程内注册表（导出侧）：trim / summary / 分支
+// 在本进程导出 feature 状态时经它规范化；runtime 进程各自在入口登记导入侧。
+registerClawContinuityProtocols();
+
 app.use(authMiddleware);
 registerAuthRoutes(app, express);
 
@@ -380,8 +397,16 @@ app.post('/protoclaw/runtime/turn-control', express.json({ limit: '2mb' }), (req
 const getInflightDeleteSessionIds = (agentId) => threadDelete.listInflightDeleteMemberSessions(agentId);
 
 // ── Agent Lifecycle → server/routes/agent-lifecycle.js ──
+const diagnosticsVersion = rootRequire('./package.json').version;
+const systemDiagnostics = createSystemDiagnostics({
+  dataDir: USER_DATA_ROOT,
+  version: diagnosticsVersion,
+  getState: () => serviceLifecycle.getState(),
+  listRuntimes: function* () { yield* managedAgents.values(); yield* assemblyRuntimeProcesses.values(); },
+});
 const agentLifecycle = createAgentLifecycleModule({
   serviceLifecycle,
+  recordStartup: systemDiagnostics.recordStartup,
   manualStop,
   sessionApi,
   getAgents, getAgentsLight, enrichAgent, requireAgentLight,
@@ -470,8 +495,7 @@ const {
   buildLightPrebuiltSessionRecord,
   findSessionSummary, findSessionSummaryPath, extractToolCallLabel,
   buildSessionTrimPreview,
-  getSearchIndexPath, loadPersistentSearchIndex, savePersistentSearchIndex,
-  extractSessionSearchText, ensureSearchIndex, searchInText, searchSessionsContent,
+  searchSessionsContent,
   listPrebuiltSessions,
   createPrebuiltSession, activatePrebuiltSession, deletePrebuiltSession,
   archivePrebuiltSession, tagPrebuiltSessionTodo, requirePrebuiltSessionRecord,
@@ -503,6 +527,13 @@ const threadSuccession = createThreadSuccessionService({
   threadControl,
   threadIntegration,
   stopManagedAgent,
+});
+// ADR-0077：接续单点编排（手动账本 / compact_and_resume 两分支 / 自动接续共用）。
+const successionOrchestrator = createSuccessionOrchestrator({
+  sessionApi: sessionHelpers,
+  stopManagedAgent,
+  threadIntegration,
+  threadSuccession,
 });
 const threadRecovery = createThreadRecoveryService({
   threadControl,
@@ -549,6 +580,7 @@ const threadRotation = createThreadRotationService({
   threadIntegration,
   threadControl,
   threadSuccession,
+  successionOrchestrator,
   // 接续策略解析（coder 三选一，声明驱动，设计定案 2026-10-18）：判定链
   // 与回退语义见 rotation-strategy-resolver.js（用户覆盖 > 作者默认 > null
   // → 组合 trim+摘要，未声明权限项的线程宿主如 memo 不受 coder 试验影响）。
@@ -639,6 +671,9 @@ app.get('/protoclaw/runtime/envelopes_by_source', (req, res) => {
 // ── Agent Status & Lifecycle API → server/routes/agent-lifecycle.js ──
 agentLifecycle.setupRoutes(app, express);
 setupSidebarDiagnosticsRoutes(app, express);
+// 按页面记录本机首屏计时，包括桌面窗口连到已有服务的情形。
+setupStartupReportRoutes(app, express, { dataDir: resolveUserDataDir(), version: diagnosticsVersion });
+setupSystemDiagnosticsRoutes(app, systemDiagnostics);
 
 // ── Capability control plane (slash / feature command registry transport) ──
 setupCapabilityRoutes(app, express);
@@ -691,6 +726,7 @@ setupSessionRoutes(app, express, {
   threadLifecycle,
   threadSuccession,
   threadDelete,
+  successionOrchestrator,
 });
 
 // 线程关联查询（session-reference 关联注入的数据面，只读派生投影）
@@ -776,6 +812,16 @@ setupPhProjectRoutes(app, express, {
   // 解析 integration 实例，规避装配期初始化时序；方法为闭包实现，无 this 依赖。
   findThreadBySession: (agentId, sessionId) => getThreadIntegration().findThreadBySession(agentId, sessionId),
 });
+
+// 创意工坊项目（ADR-0070 Q20 / P1.2a）：独立存储的命名归属，只需创建 / 列表
+// / 按稳定 ID 查询。与上方 PH 项目表分属两套，不共用 agentId 守卫。
+setupCreativeWorkshopProjectRoutes(app, express);
+// 产出记录只有一本账、一个写方：工具记账和人在作品页的收录、选封面写的是同一个实例
+// （写锁和截图去重都在实例内，各建一个会互相覆盖）。
+const workshopLedger = createWorkshopLedger();
+setupWorkshopWorks(app, readWorkspaceState, express, { ledger: workshopLedger });
+const workshopRuns = setupWorkshopRuns(app, express);
+setupWorkshopEngines(app, express, { runs: workshopRuns, lookup: findPrebuiltSessionRecordShared, lifecycle: agentLifecycle, ledger: workshopLedger });
 
 setupProjectDocsetRoutes(app, express);
 
@@ -1007,6 +1053,11 @@ const coderJobHeadGate = {
   abandonHeadCommit: (commit) => coderJobExecutor.abandonHeadCommit(commit),
 };
 threadIntegration.setCoderJobHandoff(coderJobHeadGate, ownsDurableCoderExecution);
+
+// 投递后对账：框架在投递循环里作废 / 取消的指令，终态要落到宿主输入账本。
+// 账本按入箱顺序放行领取，一条记录已终态、账本仍待处理的指令会占住队头，
+// 其后所有输入都领取不到（界面表现为「已送达、运行时收不到」）。
+threadIntegration.setCommandReconciler(threadId => threadLifecycle.reconcileSettledCommands(threadId));
 
 setupThreadRoutes(app, express, {
   control: threadControl,
@@ -1361,7 +1412,14 @@ app.post('/protoclaw/prebuilt_project/delete', express.json(), async (req, res, 
 
 
 setupFsOperationsRoutes(app);
-setupWorkspaceFileRoutes(app, { requireAgentLight });
+// 文件面板显示哪个目录，按工作空间回答：工坊的目录是会话自己的执行目录（项目
+// 的目录、对话共用），编程小助手按会话的运行目录。两个空间之外的一律拒绝。
+setupWorkspaceFileRoutes(app, {
+  requireAgentLight,
+  resolveRoot: (agentId, sessionId) => agentId === 'creative-workshop'
+    ? resolveCreativeWorkshopSessionRoot(agentId, sessionId)
+    : resolveSessionRoot(agentId, sessionId, requireAgentLight),
+});
 
 setupGitRoutes(app, express);
 
@@ -1530,7 +1588,7 @@ app.get('/api/agents/:agentId/queued-inputs', (req, res, next) => {
 app.post('/api/agents/:agentId/manual-stop', (req, res, next) => {
   if (req.params.agentId.startsWith('remote:')) return proxyToViewer(req, res).catch(next);
   return next();
-}, express.json({ limit: '16kb' }), (req, res, next) => {
+}, express.json({ limit: '16kb' }), async (req, res, next) => {
   const { operationId, target, query = false, turnOnly = false } = req.body ?? {};
   if (typeof operationId !== 'string' || !operationId.trim() || operationId.length > 512
       || typeof target?.turnId !== 'string' || !target.turnId.trim() || target.turnId.length > 512) {
@@ -1541,6 +1599,12 @@ app.post('/api/agents/:agentId/manual-stop', (req, res, next) => {
     const receipt = query ? manualStop.read(viewerId, operationId, target)
       : manualStop.submit(viewerId, operationId, target, turnOnly === true ? 'turn-only' : 'manual');
     if (!receipt) return res.status(404).json({ ok: false, code: 'stop_target_or_receipt_not_found' });
+    if (receipt.admission === 'accepted' && Array.isArray(receipt.cancelledInputIds)
+        && receipt.cancelledInputIds.length > 0) {
+      // 账本已经裁决取消；在回执返回前把线程命令镜像收口，前端随后刷新
+      // 线程列表时暂存气泡同步消失（不改变账本裁决，失败也不阻断回执）。
+      await threadLifecycle.cancelCommandsForStop(target.scope, receipt.cancelledInputIds);
+    }
     return res.json({ ok: true, receipt });
   } catch (error) {
     if (error.code === 'stop_operation_conflict') return res.status(409).json({ ok: false, code: error.code });
@@ -1562,113 +1626,11 @@ app.delete('/api/agents/:agentId', (req, res, next) => {
 // uploads are forwarded to the remote host's own store (routes/images.js).
 setupImageRoutes(app, { imagesDir: path.join(USER_DATA_ROOT, 'images') });
 
-app.get('/protoclaw/remote_claw/config', async (_req, res) => {
-  const config = await readRemoteClawConfig();
-  res.json({
-    ok: true,
-    config: sanitizeRemoteClawConfig(config),
-    runtime: {
-      enabled: remoteClawConnector?.enabled === true,
-      appOrigin: APP_ORIGIN,
-      lanUrls: getLanRelayCandidates(config.relayUrl),
-    },
-  });
-});
-
-app.get('/protoclaw/remote_claw/devices', async (_req, res, next) => {
-  try {
-    const config = await readRemoteClawConfig();
-    if (!config?.relayUrl || !config?.connectorToken) return res.json({ ok: true, devices: [] });
-    const data = await relayGet(config.relayUrl, '/api/devices', config.connectorToken);
-    res.json({ ok: true, devices: data.devices || [] });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post('/protoclaw/remote_claw/connect', express.json(), async (req, res, next) => {
-  try {
-    const relayUrl = cleanRemoteUrl(req.body?.relayUrl);
-    if (!relayUrl) return res.status(400).json({ ok: false, error: 'relayUrl is required' });
-    const workspaceName = String(req.body?.workspaceName || 'AgentDevClaw').trim() || 'AgentDevClaw';
-    const currentConfig = await readRemoteClawConfig();
-    const installationId = String(currentConfig?.installationId || `claw_${randomUUID()}`);
-    if (currentConfig?.connectorToken && cleanRemoteUrl(currentConfig.relayUrl) === relayUrl) {
-      const config = { ...currentConfig, enabled: true, workspaceName, installationId };
-      await writeRemoteClawConfig(config);
-      restartRemoteClawConnector();
-      return res.json({ ok: true, config: sanitizeRemoteClawConfig(config), reusedDevice: true });
-    }
-    const registerResp = await relayPost(relayUrl, '/api/devices/register', null, {
-      schemaVersion: 1,
-      type: 'connector',
-      name: workspaceName,
-      installationId,
-    });
-    const connectorToken = registerResp?.deviceToken;
-    if (!connectorToken) return res.status(502).json({ ok: false, error: 'relay did not return connector token' });
-    const config = {
-      enabled: true,
-      relayUrl,
-      connectorToken,
-      installationId,
-      workspaceName,
-      heartbeatMs: positiveInt(req.body?.heartbeatMs, 15_000),
-      snapshotMs: positiveInt(req.body?.snapshotMs, 5_000),
-      commandMs: positiveInt(req.body?.commandMs, 2_000),
-    };
-    await writeRemoteClawConfig(config);
-    restartRemoteClawConnector();
-    res.json({ ok: true, config: sanitizeRemoteClawConfig(config), deviceId: registerResp.deviceId, userId: registerResp.userId });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post('/protoclaw/remote_claw/pairing', express.json(), async (req, res, next) => {
-  try {
-    const config = await readRemoteClawConfig();
-    if (!config?.enabled || !config?.relayUrl || !config?.connectorToken) {
-      return res.status(400).json({ ok: false, error: 'Remote Claw is not connected' });
-    }
-    const mobileRelayUrl = cleanRemoteUrl(req.body?.mobileRelayUrl) || pickMobileRelayUrl(config.relayUrl);
-    const data = await relayPost(config.relayUrl, '/api/pairings', config.connectorToken, {
-      schemaVersion: 1,
-      relayUrl: config.relayUrl,
-      mobileRelayUrl,
-      workspaceName: config.workspaceName || 'AgentDevClaw',
-      name: `Connect ${os.hostname()} phone`,
-    });
-    res.json({ ok: true, pairing: data, mobileRelayUrl });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post('/protoclaw/remote_claw/disconnect', express.json(), async (_req, res, next) => {
-  try {
-    const config = await readRemoteClawConfig();
-    await writeRemoteClawConfig({ ...config, enabled: false });
-    restartRemoteClawConnector();
-    res.json({ ok: true });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.delete('/protoclaw/remote_claw/registration', async (_req, res, next) => {
-  try {
-    const config = await readRemoteClawConfig();
-    if (config?.relayUrl && config?.connectorToken) {
-      await relayDelete(config.relayUrl, '/api/me', config.connectorToken);
-    }
-    await writeRemoteClawConfig({ enabled: false, installationId: config?.installationId || `claw_${randomUUID()}` });
-    restartRemoteClawConnector();
-    res.json({ ok: true, removed: true });
-  } catch (error) {
-    next(error);
-  }
-});
+// 手机扫码连接本机 Claw（旧 Remote Claw 中继 connector）已停用：产品宿主不再装配
+// 连接器，历史 enabled 配置与 REMOTE_CLAW_* 环境变量都不再启动连接或扫描会话。
+// 连接器核心 server/remote-claw/embedded-connector.js 与用户既有配置原处保留，
+// 这里只挂停用答复（零副作用，见该文件头注）。
+mountRetiredRemoteClawRoutes(app);
 
 // ── ADR-0008 远程连接：工作空间目录聚合（R1-05）──
 const connectionStore = createConnectionStore();
@@ -1811,30 +1773,58 @@ const staticCacheHeaders = {
 // /vendor 白名单：仅暴露前端实际引用的包目录（精确到子目录，避免整包
 // 的 README/bin/package.json 一并可读），防止整个 node_modules 未登录可读。
 // 例外：cdn-assets 与 github-markdown-css 本身是纯前端资产包（根目录即
-// css/js 资产），挂包根。前端新增 vendor 引用时在此同步登记。
-const vendorMounts = {
-  '/vendor/marked/lib': 'marked/lib',
-  '/vendor/hljs': '@highlightjs/cdn-assets',
-  '/vendor/github-markdown-css': 'github-markdown-css',
-  '/vendor/katex/dist': 'katex/dist',
-  '/vendor/diff2html/bundles': 'diff2html/bundles',
-};
+// css/js 资产），挂包根。前端新增 vendor 引用时在 frontend-bundle.js 的
+// FRONTEND_VENDOR_MOUNTS 同步登记（打包与挂载共用同一份映射）。
+const vendorMounts = FRONTEND_VENDOR_MOUNTS;
 for (const [urlPath, packagePath] of Object.entries(vendorMounts)) {
   app.use(urlPath, express.static(path.join(__dirname, 'node_modules', packagePath), staticCacheHeaders));
 }
+// 首屏前端资源打包（首屏请求瘦身）：把首屏的 ESM 图 / CSS / classic / vendor 合并为
+// 少量文件。桌面发布包用打包期预生成产物；源码版在首个 HTML 请求时内存构建并按
+// mtime 签名失效。CLAW_FRONTEND_BUNDLE=0 关闭，回落 modulepreload / 静态直出。
+const frontendBundle = createFrontendBundleService({
+  publicDir: path.join(__dirname, 'public'),
+  vendorMounts,
+  enabled: process.env.CLAW_FRONTEND_BUNDLE !== '0',
+  logger: { warn: (message) => log('server', message, 'warn') },
+});
+// 打包产物覆盖路由：须先于静态直出。esbuild 产物沿用 /src/... 同形 URL（插件 / 面板
+// 入口按原 URL 动态 import 即命中打包产物），其余合并产物在 /__claw_bundle/ 下。
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    next();
+    return;
+  }
+  const asset = frontendBundle.serve(req.path);
+  if (!asset) {
+    next();
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type(asset.contentType);
+  // res.send 负责 ETag 与条件请求（no-cache + ETag：未变返回 304）。
+  res.send(asset.body);
+});
 // 桌面发布包直接用预生成 HTML；源码版按实时 import 图生成 modulepreload。
-// 只在根路径与 /index.html 生效；禁用（CLAW_MODULEPRELOAD=0）
-// 或生成失败时静默回落 express.static 直出——preload 只是提示，落空不影响页面行为。
+// 只在根路径与 /index.html 生效；打包与 modulepreload 都不可用（禁用 CLAW_MODULEPRELOAD=0 / 生成失败）
+// 时静默回落 express.static 直出——preload 只是提示，落空不影响页面行为。
 const firstPaintIndex = createFirstPaintIndexRenderer({
   publicDir: path.join(__dirname, 'public'),
   enabled: process.env.CLAW_MODULEPRELOAD !== '0',
 });
-app.get(['/', '/index.html'], (req, res, next) => {
+app.get(['/', '/index.html'], async (req, res, next) => {
   let html = null;
   try {
-    html = firstPaintIndex.render();
+    html = await frontendBundle.render();
   } catch (error) {
-    log('modulepreload 注入失败，回落静态直出：', error?.message || error);
+    log('server', `首屏资源打包失败，回落 modulepreload：${error?.message || error}`, 'warn');
+  }
+  if (!html) {
+    try {
+      html = firstPaintIndex.render();
+    } catch (error) {
+      log('server', `modulepreload 注入失败，回落静态直出：${error?.message || error}`, 'warn');
+    }
   }
   if (!html) {
     next();
@@ -1852,118 +1842,15 @@ app.use((error, req, res, _next) => {
   res.status(status).json(buildLocalFailureResponse(error, readOperationMetadata(req)));
 });
 
-async function readRemoteClawConfig() {
-  try {
-    return await readJsonSafe(REMOTE_CLAW_CONFIG_FILE, {});
-  } catch {
-    return {};
-  }
-}
-
-async function writeRemoteClawConfig(config) {
-  await ensureDir(path.dirname(REMOTE_CLAW_CONFIG_FILE));
-  await fs.writeFile(REMOTE_CLAW_CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-}
-
-function sanitizeRemoteClawConfig(config = {}) {
-  return {
-    enabled: config.enabled === true,
-    relayUrl: config.relayUrl || '',
-    workspaceName: config.workspaceName || 'AgentDevClaw',
-    hasConnectorToken: Boolean(config.connectorToken),
-    heartbeatMs: config.heartbeatMs || 15_000,
-    snapshotMs: config.snapshotMs || 5_000,
-    commandMs: config.commandMs || 2_000,
-  };
-}
-
-function restartRemoteClawConnector() {
-  remoteClawConnector?.stop?.();
-  remoteClawConnector = remoteClawContext ? startEmbeddedRemoteClawConnector(remoteClawContext) : null;
-}
-
-async function relayPost(relayUrl, pathname, token, body) {
-  const response = await fetch(`${cleanRemoteUrl(relayUrl)}${pathname}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(body || {}),
-  });
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok || json.ok === false) {
-    const message = json?.error?.message || json?.error || `Relay HTTP ${response.status}`;
-    const error = new Error(message);
-    error.statusCode = response.ok ? 502 : response.status;
-    throw error;
-  }
-  return json.data || json;
-}
-
-async function relayGet(relayUrl, pathname, token) {
-  const response = await fetch(`${cleanRemoteUrl(relayUrl)}${pathname}`, {
-    headers: { 'Authorization': `Bearer ${token}`, 'X-Remote-Claw-Protocol': '1' },
-  });
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok || json.ok === false) throw new Error(json?.error?.message || json?.error || `Relay HTTP ${response.status}`);
-  return json.data || json;
-}
-
-async function relayDelete(relayUrl, pathname, token) {
-  const response = await fetch(`${cleanRemoteUrl(relayUrl)}${pathname}`, {
-    method: 'DELETE',
-    headers: {
-      'Authorization': `Bearer ${token}`,
-      'X-Remote-Claw-Protocol': '1',
-    },
-  });
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok || json.ok === false) throw new Error(json?.error?.message || json?.error || `Relay HTTP ${response.status}`);
-  return json.data || json;
-}
-
-function cleanRemoteUrl(value) {
-  return String(value || '').trim().replace(/\/+$/, '');
-}
-
-function positiveInt(value, fallback) {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function getLanRelayCandidates(relayUrl) {
-  const cleaned = cleanRemoteUrl(relayUrl);
-  const candidates = [];
-  if (cleaned && !/\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(cleaned)) candidates.push(cleaned);
-  let parsed = null;
-  try { parsed = cleaned ? new URL(cleaned) : null; } catch { parsed = null; }
-  const port = parsed?.port || (parsed?.protocol === 'https:' ? '443' : '8080');
-  const protocol = parsed?.protocol || 'http:';
-  for (const [interfaceName, iface] of Object.entries(os.networkInterfaces())) {
-    if (/docker|vethernet|wsl|vmware|virtualbox|loopback/i.test(interfaceName)) continue;
-    for (const addr of iface || []) {
-      if (addr.family !== 'IPv4' || addr.internal || /^169\.254\./.test(addr.address)) continue;
-      candidates.push(`${protocol}//${addr.address}${port ? `:${port}` : ''}`);
-    }
-  }
-  return [...new Set(candidates)];
-}
-
-function pickMobileRelayUrl(relayUrl) {
-  const candidates = getLanRelayCandidates(relayUrl);
-  return candidates.find((url) => !/\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(url)) || candidates[0] || relayUrl;
-}
-
 async function shutdown(exitCode = 0) {
   try {
     await serviceLifecycle.shutdown(async () => {
       // OOM 取证采样收尾：落最后一行（有序停机标记）并停表，排空写队列
       memorySampler.record();
       await memorySampler.stop();
-      remoteClawConnector?.stop?.();
       connectionHealth.stop();
       await Promise.all([
+        workshopRuns.shutdown().catch(error => console.error('[creative-workshop]', error)),
         tunnelManager.stopAll(),
         getGatewayManager().dispose(),
       ]);
@@ -1991,19 +1878,14 @@ async function shutdown(exitCode = 0) {
         if (isChildProcessRunning(child)) child.kill('SIGKILL');
       }));
 
-      if (httpServer?.listening) {
-        // SSE 已收口、runtime 已终结，剩余活跃连接只剩外部客户端的挂起请求与
-        // keep-alive：空闲者即刻收口，在途请求给短收尾窗口，超时强断——close()
-        // 的完成不再依赖任何外部连接的自觉。
-        httpServer.closeIdleConnections?.();
-        await new Promise((resolve) => {
-          const forceTimer = setTimeout(() => httpServer.closeAllConnections?.(), HTTP_CLOSE_GRACE_MS);
-          httpServer.close(() => {
-            clearTimeout(forceTimer);
-            resolve();
-          });
-        });
-      }
+      // SSE 已收口、runtime 已终结，剩余活跃连接只剩外部客户端的挂起请求与
+      // keep-alive：空闲者即刻收口，在途请求给短收尾窗口，超时强断——close()
+      // 的完成不再依赖任何外部连接的自觉。同端口 HTTPS 监听复用同一收尾动作，
+      // 由它自己的连接记账提供 closeIdleConnections / closeAllConnections。
+      await closeAppListener(httpServer, { graceMs: HTTP_CLOSE_GRACE_MS, controls: httpListenerControls });
+      // 同端口模式：应用端口关闭后，内部 server 的私有 IPC 监听一并收尾，
+      // 否则它们会继续占着命名管道 / socket 文件。
+      await httpListenerControls?.closePrivateListeners?.();
 
       await viewerWorker.stop();
       manualStop.close();
@@ -2050,15 +1932,28 @@ async function main() {
   const startup = createStartupTimer();
   let phaseStart = startup.now();
   console.log('[startup-entry]', JSON.stringify({ pid: process.pid, entryMs: Math.round(phaseStart * 10) / 10, entryAtUnixMs: Date.now() }));
-  // 结束当前阶段并开启下一段：名称需能对回下方代码位置。
-  const markPhase = (name) => {
-    startup.record(name, phaseStart);
+  // 结束当前阶段并开启下一段：名称需能对回下方代码位置。给出 startedAt 时记的是
+  // 「从该偏移到现在」的合并段——中间的分段标记已经推进过当前段起点。
+  const markPhase = (name, startedAt = phaseStart) => {
+    startup.record(name, startedAt);
     phaseStart = startup.now();
   };
+
+  // Windows 电源节流（EcoQoS）可能按系统策略把进程自动降速（实测同一份源码模块加载
+  // 230ms → 1200ms）。服务端是交互式服务：启动即请求高性能执行，避免 server 自身被节流。
+  requestHighPerformance(process.pid);
 
   // 启动前只检查端口。已有 listener 时明确报冲突并停止启动；当前实例
   // 无权判断对方归属，更不能请求对方关机或终止其进程树。
   await ensureAppPortAvailable({ port: APP_PORT });
+
+  // 同端口 HTTPS 的配置与证书在任何资源就位前解析：显式开启却配置有误（证书缺失 /
+  // 不匹配 / 已过期、开关取值不可识别）必须让启动明确失败，不能带着「以为加密了」
+  // 的状态对外提供明文。关闭状态下不读证书、不建目录，行为与改动前完全一致。
+  const httpsConfig = await resolveHttpsListenerConfig({
+    dataDir: USER_DATA_ROOT,
+    logger: { log: (message) => log('server', message), warn: (message) => log('server', message, 'warn') },
+  });
 
   // Establish the outbound proxy before any startup hook, Viewer initialization,
   // or runtime recovery can spawn a child. Children inherit the proxy from the
@@ -2252,7 +2147,9 @@ async function main() {
 
   // Finish interrupted archive decisions and repair cancelled Inbox mirrors
   // before any startup path can offer inputs to a replacement runtime.
+  const archiveAndLegacyInputStartedAt = phaseStart;
   await threadLifecycle.reconcileArchivesOnStartup();
+  markPhase('archive-reconciliation');
 
   // Before cleanup or runtime startup, take over only legacy inputs that have
   // both a durable conversation owner and evidence of remaining in the old queue.
@@ -2286,11 +2183,13 @@ async function main() {
     },
     warn: (file, reason) => console.warn('[manual-stop-migration]', file, reason),
   });
+  markPhase('legacy-input-import');
 
   // Cancel expired/orphaned dispatch inputs before any replacement can claim them.
   prepareScheduledInputsOnBoot();
-  // 启动期归档对账 + legacy 输入接管 + 到期调度输入取消合并为一段。
-  markPhase('startup-archive-and-legacy-input');
+  // 合并段 = 归档对账 + legacy 输入接管 + 到期调度输入取消，范围与细分之前一致；
+  // 前两步的分段标记推进过当前段起点，所以显式给段起点。
+  markPhase('startup-archive-and-legacy-input', archiveAndLegacyInputStartedAt);
 
   // 初始化 crash recovery 缓存：读取上次异常关闭时的 open-sessions → 内存，然后清空文件
   for (const agentId of WORKSPACE_SESSION_AGENT_IDS) {
@@ -2307,20 +2206,24 @@ async function main() {
   // 不依赖时间（TTL）；无残留时 no-op。启动收敛是崩溃残留的第一收敛点，
   // 瞬时 IO 失败（Windows 文件占用等）立即重试一次；仍失败不阻断启动——
   // 残留交下方运行期幽灵扫描兜底，收敛不依赖用户交互触发。
-  const runStartupConvergence = async () => {
+  // 监听前只跑 indexed 范围：按索引摘要只读「交接未终结」的线程记录，健康
+  // 线程零记录级开销（逐条读全部记录是启动初始化里最重的一段）。索引可能
+  // 旧于记录（先记录后索引，崩溃可致记录新于索引），全量收敛改到服务就绪
+  // 后在后台补跑一次。
+  const runStartupConvergence = async (options) => {
     try {
-      return await threadRecovery.convergeInterruptedSuccessions();
+      return await threadRecovery.convergeInterruptedSuccessions(options);
     } catch (err) {
       console.warn('[thread-recovery] startup convergence failed, retrying once:', err.message);
       try {
-        return await threadRecovery.convergeInterruptedSuccessions();
+        return await threadRecovery.convergeInterruptedSuccessions(options);
       } catch (retryErr) {
         console.warn('[thread-recovery] startup convergence retry failed:', retryErr.message);
         return null;
       }
     }
   };
-  const convergence = await runStartupConvergence();
+  const convergence = await runStartupConvergence({ scope: 'indexed' });
   await manualStop.reconcileStartupHeads(threadControl.core);
   if (convergence) {
     if (convergence.converged.length > 0) {
@@ -2354,21 +2257,42 @@ async function main() {
     }).catch((err) => console.warn('[thread-recovery] stalled requeue sweep failed:', err.message));
   }, 15_000).unref();
 
-  httpServer = app.listen(APP_PORT);
-  // 流式语音识别 WS 代理：接管 /protoclaw/speech_stream 的 HTTP upgrade
-  setupSpeechStreamProxy(httpServer);
-  await new Promise((resolve, reject) => {
-    const onError = (error) => {
-      httpServer.removeListener('listening', onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      httpServer.removeListener('error', onError);
-      resolve();
-    };
-    httpServer.once('error', onError);
-    httpServer.once('listening', onListening);
-  });
+  // 同端口 HTTP/HTTPS（默认关闭）：开启时由外层 net 监听器按 TLS 首字节分流，明文与
+  // TLS 连接共用同一个 Express 应用、同一份数据与同一组路由。两个内部 server 先绑定
+  // 私有 IPC 以激活 Node 内建的连接检查（headersTimeout / requestTimeout 等），
+  // 再从应用端口对外服务。关闭时仍走原来的 `app.listen`，监听器类型、健康契约与
+  // 桌面探测均与改动前一致。
+  if (httpsConfig.enabled) {
+    const listener = createHttpsListener({ app, tlsOptions: httpsConfig.tlsOptions });
+    await listener.bindPrivateListeners();
+    httpServer = listener.server;
+    httpListenerControls = listener;
+    httpServer.listen(APP_PORT);
+  } else {
+    httpServer = app.listen(APP_PORT);
+  }
+  // 流式语音识别 WS 代理：接管 /protoclaw/speech_stream 的 HTTP upgrade。
+  // 同端口模式下明文与加密入口在同一端口对远端可达，访问保护要同时覆盖两者。
+  setupSpeechStreamProxy(httpServer, { sharedPort: httpsConfig.enabled });
+  try {
+    await new Promise((resolve, reject) => {
+      const onError = (error) => {
+        httpServer.removeListener('listening', onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        httpServer.removeListener('error', onError);
+        resolve();
+      };
+      httpServer.once('error', onError);
+      httpServer.once('listening', onListening);
+    });
+  } catch (error) {
+    // 应用端口没能就位（例如被占用）：已经绑定的内部 IPC 必须收回，否则它们会
+    // 继续占着命名管道 / socket 文件，而进程随后就退出。
+    await httpListenerControls?.closePrivateListeners?.();
+    throw error;
+  }
   // 监听就绪：httpServer 已 resolve listening（含语音 WS 代理装配）。
   markPhase('http-listen-ready');
 
@@ -2376,7 +2300,39 @@ async function main() {
   reconcileScheduledInputs({ deferRearm: true });
   markPhase('scheduled-input-reconciliation');
   serviceLifecycle.markReady();
-  console.log('[startup-timing]', JSON.stringify({ pid: process.pid, readyAtUnixMs: Date.now(), ...startup.summary() }));
+  const timing = startup.summary();
+  console.log('[startup-timing]', JSON.stringify({ pid: process.pid, readyAtUnixMs: Date.now(), ...timing }));
+  systemDiagnostics.recordStartup({ kind: 'service', outcome: 'ready', phases: [
+    { name: 'entry', ms: timing.entryMs, offset: true },
+    ...timing.phases.map(({ name, durationMs }) => ({ name, ms: durationMs })),
+    { name: 'ready', ms: timing.readyMs, offset: true },
+  ] });
+
+  // 后台全量收敛：补上 indexed 范围看不到的残留（记录新于索引），随后重做
+  // head 对账。延迟几秒起跑，不与就绪后紧接着的工作台首屏加载抢 IO；不阻塞
+  // 就绪，失败只告警。[startup-phase] 行由桌面壳转存进启动日志。
+  const backgroundConvergenceDelay = setTimeout(() => {
+    const startedAt = Date.now();
+    runStartupConvergence().then(async (report) => {
+      await manualStop.reconcileStartupHeads(threadControl.core);
+      if (report?.converged.length > 0) {
+        console.log(`[thread-recovery] background convergence converged ${report.converged.length} interrupted succession(s):`, report.converged);
+      }
+      if (report?.skipped.length > 0) {
+        console.warn(`[thread-recovery] background convergence left ${report.skipped.length} thread(s) unconverged:`, report.skipped);
+      }
+      console.log('[startup-phase]', JSON.stringify({
+        pid: process.pid,
+        name: 'background-succession-convergence',
+        durationMs: Date.now() - startedAt,
+        examined: report?.examined ?? null,
+        converged: report?.converged.length ?? null,
+        skipped: report?.skipped.length ?? null,
+      }));
+    }).catch((err) => console.warn('[thread-recovery] background convergence failed:', err.message));
+  }, 5_000);
+  // 不阻止进程退出。
+  backgroundConvergenceDelay.unref();
   scheduleConversationSearchWarmup();
   if (coderJobExecutor) {
     let scanning = false;
@@ -2397,17 +2353,6 @@ async function main() {
   }
   log('server', `product ui: http://127.0.0.1:${APP_PORT}`);
   log('server', `viewer worker: ${VIEWER_ORIGIN}`);
-  remoteClawContext = {
-    submitManualStop: manualStop.submit,
-    getAgentsLight,
-    getConnectedAgents,
-    listPrebuiltSessions,
-    requireAgentLight,
-    activatePrebuiltSession,
-    startManagedAgent,
-    waitForManagedRuntimeReady,
-  };
-  restartRemoteClawConnector();
   setInterval(() => {
     if (serviceLifecycle.getState() !== 'ready') return;
     try { reconcileScheduledInputs(); }
@@ -2419,6 +2364,9 @@ async function main() {
   // 步骤共享事件循环拖慢就绪（真实数据上全量首建分钟级）。请求侧超时降级，
   // 预热完成后自然命中；失败只在函数内记日志，不影响启动。
   warmRelationsProjection();
+  // 首屏资源打包预热：构建需要数百毫秒，放在就绪之后执行，把成本从首个页面
+  // 请求里挪走（发布树直接读预生成产物，此处即刻返回）。失败自行回落，不影响启动。
+  void frontendBundle.warm();
   // memo boot 自启（工单 039）：定时器住 runtime，是提醒刚性的前提。
   // 内部自捕获失败（尽力而为，不阻断服务就绪）。
   memoAppController.bootMemoAppOnServerReady();

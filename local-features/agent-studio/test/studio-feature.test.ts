@@ -10,7 +10,7 @@
  * 6. Directory manifest (schema 5) + global feature registry round trips
  * 7. Legacy schema ≤ 4 lazy migration: features go to the registry, manifest upgrades in place
  * 8. Session binding backoff: skipped without session identity, error surfaced on unreachable server
- * 9. injectProjectState skips empty-input pre-inject
+ * 9. injectProjectState injects once per CallStart (no empty-input pre-inject special case)
  * 10. captureState/restoreState preserves active directory
  * 11. studio_run_test without a running runtime throws
  */
@@ -710,15 +710,16 @@ describe('AgentStudioFeature', () => {
       assert.deepEqual(feature.captureState(), { activeProjectDir: studioDir });
     });
 
-    it('injectProjectState skips empty-input pre-inject to avoid double injection', async () => {
+    it('injectProjectState injects once per CallStart (empty input is a real turn)', async () => {
       const feature = new AgentStudioFeature({ workspaceDir: studioDir, statePath });
       const added: Array<{ role: string; content: string }> = [];
       const fakeContext = { add: (entry: { role: string; content: string }) => { added.push(entry); } };
       await feature.injectProjectState({ input: '', context: fakeContext } as never);
-      assert.equal(added.length, 0);
-      await feature.injectProjectState({ input: '创建工单', context: fakeContext } as never);
       assert.equal(added.length, 1);
       assert.ok(added[0].content.includes('当前目录与 Feature 状态'));
+      await feature.injectProjectState({ input: '创建工单', context: fakeContext } as never);
+      assert.equal(added.length, 2);
+      assert.ok(added[1].content.includes('当前目录与 Feature 状态'));
     });
   });
 });

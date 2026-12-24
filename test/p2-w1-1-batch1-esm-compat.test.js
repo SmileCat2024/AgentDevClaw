@@ -52,10 +52,10 @@ before(async () => {
     },
   });
   await loadModuleOnce('public/src/modules/kernel-state.js', { installGlobals: false });
-  // classic 相注册、ESM 相 claim 的两个状态域键（本批 import 链的真实依赖）
+  // classic 相注册、ESM 相 claim 的状态域键（本批 import 链的真实依赖）。
+  // currentTheme 初值在 owner 模块声明里，不经桥注册。
   window.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
   window.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
-  window.KernelState.defineKey('i18n-environment', 'currentTheme', 'dark');
   proxyOverlayModule = (await loadModuleOnce(MODULES.proxyOverlay, { installGlobals: false })).module;
   identity = await import('../public/src/modules/identity.js');
 });
@@ -130,18 +130,10 @@ test('conversation-export-dialog：window 属性协议指向命名导出，缺�
 
 // ── proxy-overlay ──────────────────────────────────────────────────
 
-test('proxy-overlay：openProxySettings 走桥键（classic 裸调用可用）且状态收敛为模块私有', () => {
-  assert.equal(typeof window.openProxySettings, 'function');
-  assert.equal(window.openProxySettings, proxyOverlayModule.openProxySettings);
-  // classic 消费方 app-ui.js 的设置菜单按钮以裸标识符调用 → 桥键必须可写回
-  const replacement = function replacementProbe() {};
-  const original = window.openProxySettings;
-  try {
-    window.openProxySettings = replacement;
-    assert.equal(window.openProxySettings, replacement, 'claim 后 classic 写方必须经 impl.set 转发');
-  } finally {
-    window.openProxySettings = original;
-  }
+test('proxy-overlay：openProxySettings 只作命名导出（零桥键），状态收敛为模块私有', () => {
+  assert.equal(typeof proxyOverlayModule.openProxySettings, 'function');
+  // 唯一消费方 app-ui 的设置菜单按钮改为具名 import，窗口上不再有该键
+  assert.equal(typeof window.openProxySettings, 'undefined');
   // 私有 helper 与面板数据不造桥
   assert.equal('closeProxySettings' in window, false);
   assert.equal('renderProxyOverlay' in window, false);
@@ -153,11 +145,11 @@ test('proxy-overlay：openProxySettings 走桥键（classic 裸调用可用）�
 test('runtime-mode-menu：顶层委托监听在模块执行时注册（无全局暴露）', async () => {
   const { module, listenerTypes } = await load(MODULES.runtimeModeMenu);
   assert.deepEqual(Object.keys(module), [], '本模块无跨文件键，不应新增导出面');
-  for (const type of ['pointerover', 'pointerout', 'pointerdown']) {
+  for (const type of ['contextmenu', 'pointerover', 'pointerdown']) {
     assert.ok(listenerTypes.includes(type), `document 上必须注册 ${type} 委托`);
   }
   // 原文件本来就是 IIFE 私有实现（台账无该文件），迁移不改暴露面
-  assert.equal('OPEN_DELAY_MS' in window, false);
+  assert.equal('MENU_CLASS' in window, false);
 });
 
 // ── session-reference-picker ───────────────────────────────────────

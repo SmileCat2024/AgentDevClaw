@@ -24,7 +24,7 @@ import { prepareClassicSandbox } from './p2-classic-hosts.js';
 
 const BOOTSTRAP = 'public/src/modules/p2-w2-7-menu-session-bootstrap.js';
 
-const MENU_SPY_KEYS = ['runWorkspaceAction', 'phOpenSessionMoveDialog', 'closeCtxMenu', 'renderAgentList'];
+const MENU_SPY_KEYS = ['runWorkspaceAction', 'phOpenSessionMoveDialog', 'renderAgentList'];
 
 function makePhAgent(overrides = {}) {
   return {
@@ -103,6 +103,7 @@ async function loadBatch(c) {
     store: await c.load('public/src/modules/agent-store-state.js'),
     orch: await c.load('public/src/modules/orchestration-state.js'),
     phSession: await c.load('public/src/modules/p2-bootstrap-ph-session.js'),
+    view: await c.load('public/src/modules/ctx-menu-view.js'),
   };
 }
 
@@ -121,7 +122,6 @@ test('桥键与命名导出同源、私有 helper 不上桥；菜单条目、声
     //    直接 import，桥已注销 → 见下方第 2 组）
     for (const key of [
       'getCtxMenuItems', 'dispatchCtxAction',
-      'renderWorkspaceSessionList',
       'onPhSessionDragStart',
     ]) {
       const descriptor = Object.getOwnPropertyDescriptor(c.window, key);
@@ -134,7 +134,9 @@ test('桥键与命名导出同源、私有 helper 不上桥；菜单条目、声
     assert.equal(c.read('typeof sessionOpsAllowed'), 'undefined');
     assert.equal(c.read('typeof ctxTodoSession'), 'undefined');
     assert.equal(c.read('typeof renderPhSessionItemHtml'), 'undefined');
-    assert.equal(c.read('renderWorkspaceSessionList'), mod.list.renderWorkspaceSessionList);
+    // renderWorkspaceSessionList 只经 app-ui 的具名 import 消费，桥已注销
+    assert.equal(typeof mod.list.renderWorkspaceSessionList, 'function');
+    assert.equal(c.read('typeof renderWorkspaceSessionList'), 'undefined');
     // ctxArchiveSession 的桥已注销：唯一消费方 workspace-actions 已验收为 ESM 并
     // 直接 import，归档入口只经命名导出可达（不恢复同名 window 桥）
     assert.equal(typeof mod.items.ctxArchiveSession, 'function');
@@ -304,12 +306,17 @@ test('动作分发身份参数（agentId · sessionId）与声明能力过期拒
     ]);
     const requestsBefore = boot.fetchStub.calls.length;
     const callsBefore = calls.length;
+    // 菜单先经真实呈现入口打开：策略消失后的收尾必须清空这份状态
+    mod.view.showCtxMenu(10, 20, [{ label: 'x', action: 'x' }],
+      { role: 'workspace', ns: 'programming-helper', id: 'programming-helper' });
+    assert.notEqual(mod.view.getCtxMenuTarget(), null);
     mod.items.dispatchCtxAction('toggle-sidebar-sessions', { ns: 'programming-helper', id: 'programming-helper' });
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(boot.fetchStub.calls.length, requestsBefore, '策略消失后不应发出切换请求');
     // 只允许关闭菜单这一次 UI 收尾；不得触发工作空间动作 / 移动 / 侧栏重渲
     const newCalls = calls.slice(callsBefore).map((call) => call.fn);
-    assert.deepEqual(newCalls, ['closeCtxMenu']);
+    assert.deepEqual(newCalls, []);
+    assert.equal(mod.view.getCtxMenuTarget(), null, '菜单已收尾');
   });
 });
 
@@ -373,8 +380,8 @@ test('会话列表：TODO 置顶与排序模式、线程分区、转义与条目
     // TODO 置顶，其余按 updatedAt 倒序；历史代成员不进入任何分区
     assert.deepEqual(idsIn(mainPanel), ['sess-todo', 'sess-active', 'sess-remote']);
     assert.deepEqual(idsIn(archivedPanel), ['sess-archived']);
-    // 线程 head 行渲染「历史 · 1」入口（archiveCount = sessionIds - 1）
-    assert.match(mainPanel, /历史 · 1/);
+    // 线程 head 行渲染历史入口（图标 + 存档数，archiveCount = sessionIds - 1）
+    assert.match(mainPanel, /data-action="sessions.threadHistory"[^>]*aria-label="查看 1 份精简前的历史记录"/);
     // 远程会话条目：操作身份用宿主命名空间 id，且不可拖拽（引用寻址不到远程数据）
     const remoteTag = mainPanel.match(/<div class="feature-project-session-item[^>]*data-ctx-id="sess-remote"[^>]*>/)?.[0] || '';
     assert.match(remoteTag, /data-ctx-ns="remote:lab-b:programming-helper"/);
@@ -399,9 +406,8 @@ test('会话列表：TODO 置顶与排序模式、线程分区、转义与条目
       ? { threadId: 'wt-1', headSessionId: 'sess-active', lifeState: 'active', sessionIds: ['sess-active'] }
       : null);
     assert.equal(mod.list.phConversationArchived('programming-helper', { id: 'sess-active', archived: true }), false);
-    c.window.__phAgent = agent;
-    assert.match(c.read('renderWorkspaceSessionList(__phAgent, { title: "记录" })'), /ph-session-tabs/);
+    // 渲染入口按 app-ui 的具名 import 形态调用；拖拽入口是内联事件桥键
+    assert.match(mod.list.renderWorkspaceSessionList(agent, { title: '记录' }), /ph-session-tabs/);
     assert.equal(typeof c.read('onPhSessionDragStart'), 'function');
-    delete c.window.__phAgent;
   });
 });

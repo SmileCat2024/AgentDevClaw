@@ -159,10 +159,8 @@ function _fsT(zh, en) {
 function _fsInstallErrorText(err) {
   const code = err && err.code;
   const mapped = {
-    network: _fsT('网络不可用：首次安装需要联网拉取依赖', 'Network unavailable: first-time install needs internet to fetch dependencies'),
     package_missing: _fsT('包或版本不在仓库', 'Package or version not found in repository'),
     install_busy: _fsT('另一安装正在进行中，请稍候', 'Another install is in progress, please wait'),
-    npm_unavailable: _fsT('npm 不可用：安装环境异常', 'npm unavailable: broken install environment'),
     nothing_to_rebuild: _fsT('没有需要恢复的环境', 'Nothing to rebuild'),
   };
   return mapped[code] || String((err && err.message) || err);

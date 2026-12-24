@@ -18,7 +18,8 @@
  *   - 渲染槽位 / 单元模式偏好 → render-entry-state（具名 import + setter）
  *   - 身份、选中、只读、展开项目 → agent-store-state；运行时身份 →
  *     orchestration-state；消息列表 → session-view-storage
- *   - 面板宽度 → panel-layout-state
+ *   - 面板宽度、宽度上下限与「放不放得下」→ panel-layout-state
+ *     （本文件只量 DOM 事实，规则不在这里复写）
  *   - classic 仍持有的三处（workspaceSurfaceModePreferences /
  *     workspaceSurfaceScrollCache）经 app-core 的
  *     createP2BootstrapAppUiStateHost() 最小 host seam 取用
@@ -31,19 +32,15 @@
  */
 import { t } from './i18n.js';
 import { getHostSelectedSessionId, getRuntimeBoundSessionId } from './modules/identity.js';
-import { readConversationVisit } from './modules/conversation-visit.js';
 import { escapeHtml } from './modules/markdown-utils.js';
 import { getCurrentLanguage } from './modules/i18n-environment-state.js';
 import { allAgents, expandedProjectIds, focusedAgentId, readOnlyMode,
   setFocusedAgentId, setReadOnlyMode } from './modules/agent-store-state.js';
 import { currentRuntimeAgentId, setCurrentRuntimeAgentId } from './modules/orchestration-state.js';
-import { currentMessages } from './modules/session-view-storage.js';
 import {
-  activeFeaturePanel,
   currentWorkspaceTab,
   lastRenderedWorkspaceHtml,
   lastRenderedWorkspaceScrollKey,
-  setActiveFeaturePanel,
   setCurrentProjectDocsetOpen,
   setCurrentProjectDocsetPage,
   setCurrentProjectRequirementEdit,
@@ -59,7 +56,17 @@ import {
   unitModePreferences,
   workspaceSurfaceScrollSaveRaf,
 } from './modules/render-entry-state.js';
-import { getFeaturePanelWidth, setFeaturePanelWidth } from './modules/panel-layout-state.js';
+import {
+  getFeaturePanelWidth,
+  setFeaturePanelWidth,
+  persistFeaturePanelWidth,
+  syncPanelToView,
+  setPanelForCurrentPage,
+  setSpaceBlocked,
+  planPanelFit,
+  panelMinWidthForWindow,
+  PANEL_WIDTH_MAX,
+} from './modules/panel-layout-state.js';
 import { applySessionViewPatch, readCurrentSessionViewState } from './modules/session-view-state.js';
 import { beginChatLoadingSession, clearChatLoadingSession } from './modules/chat-loading-host.js';
 import { notifyInputSurfaceChanged } from './modules/input-render.js';
@@ -75,9 +82,8 @@ import {
   scheduleFollowLatestSettlePass,
   prepareChatViewportForNewBaseline,
   setFollowLatest,
-  setPendingChatViewportAnchor,
-  getRememberedChatViewportAnchorForContext,
-  rememberChatViewportAnchorForContext,
+  commitChatReadingPosition,
+  openChatReadingPosition,
   suppressChatViewportObservers,
   ensureChatViewportObservers,
   cancelChatScrollSettlement,
@@ -130,10 +136,20 @@ import {
 } from './modules/assembly-data.js';
 import { getSavedAssemblyConfigs } from './modules/assembly-actions.js';
 import { getWorkspaceSessions } from './modules/session-ui.js';
-import { canEnterWorkspaceChat, getAgentWorkspaceState } from './modules/project-data.js';
+import { getAgentWorkspaceState } from './modules/project-data.js';
+import {
+  canEnterWorkspaceChat,
+  ensureUnitMode,
+  getDefaultUnitMode,
+  getPassiveWorkspaceSurfaceMode,
+  getUnitPreferenceKey,
+  getUnitTabs,
+  isChatSurfaceActive,
+  shouldRenderWorkspaceSurface,
+} from './modules/workspace-surface-mode.js';
 import { renderWorkspaceSessionList } from './modules/session-list-render.js';
 import { adoptPhHomeRenderRecord, takePhHomeProjectionRecord } from './modules/ph-home-projection-record.js';
-import { tryPhHomeVolatileUpdate } from './modules/ph-home-live-update.js';
+import { tryPhHomeListRefresh, tryPhHomeVolatileUpdate } from './modules/ph-home-live-update.js';
 import { renderProjectDocsetBlock, renderWorkspaceArtifactsBlock } from './modules/p2-w2-10-workspace-docset.js';
 import {
   isPhTopicDetailOpenFor,
@@ -163,11 +179,9 @@ import { loadLogs, renderLogsPanel } from './modules/debug-logs.js';
 import { loadMcpInfo, renderMcpPanel } from './modules/debug-mcp.js';
 import { renderPreflightPanel } from './modules/debug-preflight.js';
 import { renderFeaturePanel, syncRailButtons } from './modules/debug-panel-host.js';
-import { filesSceneCapability } from './modules/files-scenes.js';
 import { createSceneContextSource } from './react-panels/workspace-files/scene-context.js';
 import { openSettings, renderSettingsOverlay } from './modules/model-settings.js';
-import { openProxySettings } from './modules/proxy-overlay.js';
-import { openRemoteClawSettings } from './modules/remote-claw-settings.js';
+import { closeGeneralSettings, openGeneralSettings } from './modules/general-settings.js';
 import { openRemoteConnectionsManager } from './modules/remote-connections.js';
 import { openUsageInfo } from './modules/usage-info-overlay.js';
 import { openMcpGateway } from './modules/mcp-gateway-ui.js';
@@ -197,9 +211,12 @@ export function createWorkspaceSurfaceHost() {
     saveCache: (id, key) => saveCurrentRuntimeToCache(id, key),
     bindWorkspace: (agentId, tab, previousAgentId, previousRuntimeId) => {
       setFocusedAgentId(agentId || null);
-      applySessionViewPatch({ identity: { agentId: agentId || '', sessionId: '' } });
       if (previousRuntimeId) callActivity._recentlyFinishedRuntimes.delete(previousRuntimeId);
+      // runtime 绑定先于视图身份清空：session-view-changed 的订阅方（线程指向
+      // 对账）必须同时看见「无会话身份 + 无 runtime」，否则会把旧 runtime 的
+      // 绑定会话当作仍在展示的对话，残留的 activeConversation 清不干净。
       setCurrentRuntimeAgentId(null);
+      applySessionViewPatch({ identity: { agentId: agentId || '', sessionId: '' } });
       setReadOnlyMode(false);
       setCurrentWorkspaceArtifactDetail(null);
       setCurrentWorkspaceDocsetDetail(null);
@@ -237,25 +254,16 @@ export function upsertConnectedAgent(agent) {
   return nextAgent;
 }
 
-export function getUnitPreferenceKey(agent = window.getCurrentAgentRecord()) {
-  if (!agent) return null;
-  return agent.source === 'prebuilt' ? agent.id : (agent.id || null);
-}
-
-function getPreferredUnitMode(agent = window.getCurrentAgentRecord()) {
-  const key = getUnitPreferenceKey(agent);
-  return key ? (unitModePreferences[key] || null) : null;
-}
-
 export function setPreferredUnitMode(mode, agent = window.getCurrentAgentRecord()) {
+  // Same conversation, different tab: the reading position is committed on the
+  // way out and restored on the way back — the same two actions navigation uses.
   if (mode !== 'chat' && currentWorkspaceTab === 'chat'
-      && typeof rememberChatViewportAnchorForContext === 'function') {
-    rememberChatViewportAnchorForContext();
+      && typeof commitChatReadingPosition === 'function') {
+    commitChatReadingPosition();
   }
   if (mode === 'chat' && currentWorkspaceTab !== 'chat'
-      && typeof setPendingChatViewportAnchor === 'function'
-      && typeof getRememberedChatViewportAnchorForContext === 'function') {
-    setPendingChatViewportAnchor(getRememberedChatViewportAnchorForContext());
+      && typeof openChatReadingPosition === 'function') {
+    openChatReadingPosition();
   }
   const key = getUnitPreferenceKey(agent);
   if (!key) {
@@ -284,85 +292,6 @@ export function refreshVisibleWorkspacePanelData(agent = window.getCurrentAgentR
     if (!shouldRenderBlock(block)) continue;
     window.ClawHost.blocks.refresh(block?.type);
   }
-}
-
-export function getPassiveWorkspaceSurfaceMode(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  const tabs = getUnitTabs(agent);
-  const nonChatTabs = tabs.filter((tab) => tab.id !== 'chat');
-  if (ui?.entry && ui.entry !== 'chat' && nonChatTabs.some((tab) => tab.id === ui.entry)) {
-    return ui.entry;
-  }
-  return nonChatTabs[0]?.id || 'home';
-}
-
-export function getDefaultUnitMode(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) return 'chat';
-  if (window.isTablessHostSurface(agent)) {
-    if (readOnlyMode || currentRuntimeAgentId) {
-      return 'chat';
-    }
-    return getPassiveWorkspaceSurfaceMode(agent);
-  }
-  const canEnterChat = canEnterWorkspaceChat(agent);
-  const tabs = getUnitTabs(agent);
-  const fallbackTab = tabs[0]?.id || 'home';
-  const preferred = getPreferredUnitMode(agent);
-  if (preferred) {
-    if (preferred === 'chat') {
-      if (canEnterChat) {
-        return 'chat';
-      }
-      return fallbackTab === 'chat' && !canEnterChat ? 'home' : fallbackTab;
-    }
-    if (tabs.some((tab) => tab.id === preferred)) {
-      return preferred;
-    }
-  }
-  if (currentMessages.length > 0 && ui.entry !== 'home' && canEnterChat) {
-    return 'chat';
-  }
-  if (ui.entry === 'chat' && canEnterChat) {
-    return 'chat';
-  }
-  if (tabs.some((tab) => tab.id === ui.entry)) {
-    return ui.entry;
-  }
-  return fallbackTab;
-}
-
-export function ensureUnitMode(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) {
-    setCurrentWorkspaceTab(null);
-    return null;
-  }
-
-  if (window.isTablessHostSurface(agent)) {
-    setCurrentWorkspaceTab(isChatSurfaceActive(agent)
-      ? 'chat'
-      : getPassiveWorkspaceSurfaceMode(agent));
-    return currentWorkspaceTab;
-  }
-
-  if (!currentWorkspaceTab) {
-    setCurrentWorkspaceTab(getDefaultUnitMode(agent));
-  }
-
-  if (currentWorkspaceTab === 'chat' && !canEnterWorkspaceChat(agent)) {
-    setCurrentWorkspaceTab(getPassiveWorkspaceSurfaceMode(agent));
-  }
-
-  return currentWorkspaceTab;
-}
-
-export function getUnitTabs(agent = window.getCurrentAgentRecord()) {
-  const ui = window.getCurrentUnitUi(agent);
-  const tabs = Array.isArray(ui?.tabs) ? ui.tabs : [];
-  return tabs
-    .map((tab) => typeof tab === 'string' ? { id: tab, label: tab } : tab)
-    .filter((tab) => tab && tab.id);
 }
 
 function getUnitTabLabel(tab) {
@@ -520,36 +449,6 @@ export function getRuntimeAwareAgentName() {
 // ── QQBot Config Data -> modules/im-ui.js ──
 
 // ── IM Workspace Data -> modules/im-ui.js ──
-
-export function shouldRenderWorkspaceSurface(agent = window.getCurrentAgentRecord()) {
-  if (ownsConversationSurface(agent)) return false;
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) {
-    return false;
-  }
-
-  if (window.isTablessHostSurface(agent)) {
-    return !isChatSurfaceActive(agent);
-  }
-
-  const mode = ensureUnitMode(agent);
-  return mode && mode !== 'chat';
-}
-
-function ownsConversationSurface(agent) {
-  const visit = readConversationVisit();
-  return !!visit && (!agent || agent.id === visit.agentId);
-}
-
-export function isChatSurfaceActive(agent = window.getCurrentAgentRecord()) {
-  if (ownsConversationSurface(agent)) return true;
-  const ui = window.getCurrentUnitUi(agent);
-  if (!ui) return true;
-  if (window.isTablessHostSurface(agent)) {
-    return !!(readOnlyMode || currentRuntimeAgentId || window.hasPendingSessionNavigation(agent));
-  }
-  return ensureUnitMode(agent) === 'chat';
-}
 
 // ── Workspace Block Rendering → modules/workspace-blocks.js ──
 
@@ -1346,11 +1245,6 @@ window.ClawHost.blocks.registerPrimitive('config-editor', (agent, block) => (
 window.ClawHost.blocks.registerPrimitive('flow-editor', (agent, block) => renderFlowEditorBlock(agent, block));
 
 export function renderWorkspaceSurface(agent = window.getCurrentAgentRecord()) {
-  // Home agent — render the new Dashboard instead of legacy blocks
-  if (agent?.id === 'home' && typeof window.renderHomeDashboard === 'function') {
-    return window.renderHomeDashboard();
-  }
-
   // 工作空间二级页（主题详情）：打开时替换整个首页——横幅、项目栏、会话分页都
   // 不渲染。它不需要首页的 blocks，所以排在懒装载与插件逻辑之前。
   const subPageHtml = renderOpenPhTopicDetailPage();
@@ -1507,31 +1401,31 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState(),
   if (typeof window.applyRailConfig === 'function') window.applyRailConfig();
   // ── 根据表面类型控制 rail button 可见性 ──
   const inChat = isChatSurfaceActive(agent);
+  // 顶栏标题与主视图同频：主视图渲染是工作空间身份变化的单点时机（进会话 /
+  // 切空间 / 回首页都经过这里），不能只靠侧栏重渲（renderAgentList）带动。
+  if (typeof window.updateCurrentAgentChrome === 'function') window.updateCurrentAgentChrome();
   window.updateThreadHeaderIndicator?.();
   const availablePanelIds = new Set(window.ClawPanels.getAvailable({
     agentId: agent?.id || null,
     surface: inChat ? 'chat' : 'workspace',
   }).map((panel) => panel.id));
-  let activePanelBecameUnavailable = false;
   document.querySelectorAll('.rail-button[data-panel]').forEach(btn => {
     const panelId = btn.dataset.panel;
     if (!panelId) return; // 工具按钮（语言/主题/设置）始终显示
-    const available = availablePanelIds.has(panelId);
-    btn.style.display = available ? '' : 'none';
-    if (!available && activeFeaturePanel === panelId) {
-      setActiveFeaturePanel(null);
-      activePanelBecameUnavailable = true;
-    }
+    btn.style.display = availablePanelIds.has(panelId) ? '' : 'none';
   });
-  if (activePanelBecameUnavailable && typeof renderFeaturePanel === 'function') {
-    renderFeaturePanel();
-  }
-  // ── 布局恢复触发（ADR-0060 决策 4/6）：主视图渲染是面板可用性重算的单点
-  // 时机（进会话/切空间/回首页都经过这里）。恢复编排（含提前装载懒面板）在
-  // panel-layout-store；布局晚于面板声明、声明晚于布局两个方向的时序都在
-  // store 内消化，这里只把身份与可用面板集合交给它。
+  // ── 右栏对账（ADR-0067）：页面身份变化后的第一次渲染就带上目标页面的右栏
+  // 状态。同步计算，不依赖网络；投影只由这一处写（panel-layout-state）。
+  syncPanelToView({
+    agentId: agent?.id || null,
+    surface: inChat ? 'chat' : 'workspace',
+    availablePanelIds,
+  });
+  // ── 布局加载与浮动实例恢复（ADR-0060 决策 4/6）：主视图渲染是重算的单点
+  // 时机（进会话/切空间/回首页都经过这里）。右栏打开状态不在这里恢复——它
+  // 已由上面的对账决定；这里只管实例登记与浮动坐标的恢复编排。
   if (typeof window.ClawFW?.panelLayoutRecheck === 'function') {
-    window.ClawFW.panelLayoutRecheck({ agentId: agent?.id || null, availablePanelIds });
+    window.ClawFW.panelLayoutRecheck({ agentId: agent?.id || null });
   }
   ensureChatViewportObservers();
   renderWorkspaceTabs(agent);
@@ -1562,8 +1456,12 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState(),
       // 后台对话落盘、加载更多、语言切换……）都经过这里。仅易变字段变化时
       // 只替换对应会话卡的易变节点并把渲染缓存推进到新 HTML，容器不整页
       // 重建；搜索态单独变化时零写入采纳（容器已由 DOM 局部更新链同步，
-      // 工单 003）；结构变化（R3）或裁决不成立回退下方整页重建路径。
-      if (!(containerIsWorkspace && tryPhHomeVolatileUpdate(agent, newHtml, domRefs.container))) {
+      // 工单 003）；整页骨架没变、只有会话列表区变了（排序换位 / 新增 /
+      // 归档 / 页签计数）时只刷新列表区与计数徽标、保留 banner 里的目录 /
+      // 项目下拉（tryPhHomeListRefresh）；其余结构变化或裁决不成立回退
+      // 下方整页重建路径。
+      if (!(containerIsWorkspace && (tryPhHomeVolatileUpdate(agent, newHtml, domRefs.container)
+        || tryPhHomeListRefresh(agent, newHtml, domRefs.container)))) {
         domRefs.container.querySelectorAll('details.feature-project-disclosure[open]').forEach((el) => {
           const card = el.closest('.feature-project-card');
           if (card?.dataset?.prebuiltProjectId) {
@@ -1613,8 +1511,10 @@ export function renderCurrentMainView(viewState = readCurrentSessionViewState(),
   }
 
   // The accepted body replaces the old baseline, even if there are no rows
-  // to render. Reset the viewport before either chat branch consumes it.
-  if (followNewBaseline) prepareChatViewportForNewBaseline();
+  // to render. Reset the viewport before either chat branch consumes it; the
+  // new body's session becomes the shown generation, so a later reading
+  // position recorded after scrolling is filed against this generation.
+  if (followNewBaseline) prepareChatViewportForNewBaseline(viewState.identity?.sessionId);
   // Keep lastRenderedWorkspaceHtml intact so returning from chat to workspace
   // can skip re-render if workspace data hasn't changed.
   if (viewState.messages.length === 0) {
@@ -1739,10 +1639,9 @@ export function registerFeaturePanel(panelId, panel) {
 let _filesPanelMountId = 0;
 const _filesPanelMounts = new WeakMap();
 registerFeaturePanel('files', {
-  when: { agentIds: ['programming-helper'], surfaces: ['chat'] },
-  // ADR-0059：对话级、可固定——被固定的对话各留一个实例（接续不重挂），
-  // 当前对话跟随（面板内部页签见 files-scenes.js）
-  binding: { level: 'conversation', pin: true },
+  when: { agentIds: ['programming-helper', 'creative-workshop'], surfaces: ['chat'] },
+  // ADR-0059：对话级跟随——实例身份按当前对话线程算，接续不重挂
+  binding: { level: 'conversation' },
   opens: ['file'],
   onNavigate(host, request) { _filesPanelMounts.get(host)?.navigate(request); },
   title: () => '文件',
@@ -1750,7 +1649,6 @@ registerFeaturePanel('files', {
   description: { zh: '浏览当前会话工作目录', en: 'Browse the current session directory' },
   icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>',
   order: 5,
-  scenes: filesSceneCapability,
   mountBody(host, context = {}) {
     let active = true;
     let sceneContext = context;
@@ -1892,8 +1790,12 @@ domRefs.sidebarToggle.addEventListener('click', () => {
     _updateSidebarBackdrop();
   }
   // 展开左栏可能挤压中央区：与 resize 链路同一级联，代价由右栏承担
-  // （keepSidebarOpen 避免刚展开的左栏被级联第 1 步立即收回）
-  if (!domRefs.sidebar.classList.contains('collapsed')) {
+  // （keepSidebarOpen 避免刚展开的左栏被级联第 1 步立即收回）。
+  // 收起左栏腾出了宽度：同样走一次适配——右栏关着时它是「空间不足」的
+  // 重新评估入口，放得下就让当前页面按记录恢复。
+  if (domRefs.sidebar.classList.contains('collapsed')) {
+    ensureCentralMinWidth();
+  } else {
     ensureCentralMinWidth({ keepSidebarOpen: true });
   }
 });
@@ -1931,11 +1833,13 @@ window.addEventListener('resize', () => {
    布局：sidebar(--sidebar-width) + resizer(4) + main-content(flex:1)
         + feature-panel(--feature-panel-width) + rail(56)。
    三栏全程 flex 平铺（panel ≤1100px 浮层断点已移除，避免中央区被面板
-   盖住）；≤860px 时 sidebar 转抽屉不占布局宽度。空间不足时级联顺序：
+   盖住）；≤860px 时 sidebar 转抽屉不占布局宽度。「放不放得下」由
+   panel-layout-state 的纯规则 planPanelFit 一条算出，级联只执行它的计划：
    1) 优先收起左栏（复用 sidebar.collapsed 链路）
    2) 仍不足 → 右栏自动收窄（复用 --feature-panel-width 链路，下限与
       手动拖动一致），并同步 featurePanelWidth 全局变量
-   3) 仍不足 → 收起右栏（复用 activeFeaturePanel=null + renderFeaturePanel）
+   3) 仍不足 → 记「空间不足」，右栏暂不显示（不写页面记录，ADR-0067
+      不变量 3）；窗口变宽或左栏收起后重新评估，解除后当前页面按记录恢复
    面板/侧栏宽度均无 transition，动作为同步突变；触发处负责滚动锚定。 */
 export const CENTRAL_MIN_WIDTH = 480;
 const SIDEBAR_MIN_WIDTH = 200;
@@ -1953,8 +1857,30 @@ export function _getPanelOccupiedWidth() {
   return getFeaturePanelWidth();
 }
 
+/** 右栏图标条的固定宽度（rail）。 */
+const RAIL_WIDTH = 56;
+
 function _centralAvailableWidth() {
-  return window.innerWidth - _getSidebarOccupiedWidth() - _getPanelOccupiedWidth() - 56;
+  return window.innerWidth - _getSidebarOccupiedWidth() - _getPanelOccupiedWidth() - RAIL_WIDTH;
+}
+
+/**
+ * 「放得下」评估的统一入口：量好本文件的布局事实，交给 panel-layout-state 的
+ * 纯规则 planPanelFit 计算（不读 DOM）。级联动作用实际占宽（右栏关闭即 0——
+ * 关着的面板不承担空间代价），解除评估用「若打开会占的宽度」。
+ * keepSidebarOpen：左栏刚被用户主动展开时置真——收起它等于展开无效，
+ * 计划跳过第 1 步，空间代价由右栏承担。
+ */
+function _planPanelFitForWindow(panelWidth, keepSidebarOpen = false) {
+  return planPanelFit({
+    innerWidth: window.innerWidth,
+    sidebarOccupied: _getSidebarOccupiedWidth(),
+    sidebarCollapsible: !keepSidebarOpen,
+    panelWidth,
+    panelMinWidth: panelMinWidthForWindow(window.innerWidth),
+    centralMinWidth: CENTRAL_MIN_WIDTH,
+    chromeWidth: RAIL_WIDTH,
+  });
 }
 
 /** 中央区保底 CENTRAL_MIN_WIDTH 前提下的分割条拖动上限：手动加宽任一侧栏
@@ -1971,40 +1897,28 @@ export function _panelDragCeiling() {
 }
 
 /** 纯适配动作（不做滚动锚定），供 resize 包装与 panel 打开链路共用。
+ *  先算计划再执行：planPanelFit 给出「放得下」需要哪些动作（收左栏 → 收窄
+ *  右栏，顺序与成本同用户手动拖动），本函数只负责把计划落到 DOM 与状态上。
  *  keepSidebarOpen：左栏刚被用户主动展开时置真——此时收起左栏等于展开
- *  无效，级联跳过第 1 步，空间代价由右栏承担（收窄到下限、再收起）。
- *  @returns {boolean} 是否实际发生了级联动作（收侧栏/收窄面板/收面板） */
+ *  无效，计划跳过第 1 步，空间代价由右栏承担。
+ *  @returns {boolean} 是否实际发生了动作（收侧栏 / 收窄面板 / 记空间不足） */
 export function _cascadeCentralWidth({ keepSidebarOpen = false } = {}) {
-  let changed = false;
-  let central = _centralAvailableWidth();
-  if (central >= CENTRAL_MIN_WIDTH) return changed;
+  const occupied = _getPanelOccupiedWidth();
+  const plan = _planPanelFitForWindow(occupied, keepSidebarOpen);
+  // 3) 收到下限仍不足 → 记「空间不足」，右栏暂不显示（不写页面记录）。解除由
+  // 窗口变宽或左栏收起后的重新评估负责，解除后当前页面按记录恢复。
+  if (!plan) return setSpaceBlocked(true).changed;
 
-  // 1) 收起左栏
-  if (central < CENTRAL_MIN_WIDTH
-      && !keepSidebarOpen
-      && !domRefs.sidebar.classList.contains('collapsed') && !_isNarrowScreen()) {
+  let changed = false;
+  if (plan.collapseSidebar) {
     domRefs.sidebar.classList.add('collapsed');
     _updateSidebarBackdrop();
     changed = true;
-    central = _centralAvailableWidth();
   }
-
-  // 2) 右栏自动收窄（下限与手动拖动一致）
-  if (central < CENTRAL_MIN_WIDTH && _getPanelOccupiedWidth() > 0) {
-    const minWidth = window.innerWidth <= 1100 ? 300 : 400;
-    const nextWidth = Math.max(minWidth, getFeaturePanelWidth() - (CENTRAL_MIN_WIDTH - central));
-    if (nextWidth !== getFeaturePanelWidth()) {
-      setFeaturePanelWidth(nextWidth);
-      domRefs.featurePanel.style.setProperty('--feature-panel-width', nextWidth + 'px');
-      changed = true;
-    }
-    central = _centralAvailableWidth();
-  }
-
-  // 3) 收起右栏（极窄窗口 + 右栏已到下限时可达）
-  if (central < CENTRAL_MIN_WIDTH && domRefs.featurePanel.classList.contains('open')) {
-    setActiveFeaturePanel(null);
-    renderFeaturePanel();
+  // 右栏没占宽时计划里的宽度不可当作设定值（本函数只服务打开中的面板）
+  if (occupied > 0 && plan.panelWidth !== getFeaturePanelWidth()) {
+    setFeaturePanelWidth(plan.panelWidth);
+    domRefs.featurePanel.style.setProperty('--feature-panel-width', plan.panelWidth + 'px');
     changed = true;
   }
   return changed;
@@ -2019,7 +1933,15 @@ export function _cascadeCentralWidth({ keepSidebarOpen = false } = {}) {
  * 视口顶部内容钉住。
  */
 function ensureCentralMinWidth(opts) {
-  if (_centralAvailableWidth() >= CENTRAL_MIN_WIDTH) return;
+  const panelOccupied = _getPanelOccupiedWidth() > 0;
+  if (panelOccupied) {
+    if (_centralAvailableWidth() >= CENTRAL_MIN_WIDTH) return;
+  } else if (!_planPanelFitForWindow(getFeaturePanelWidth(), opts?.keepSidebarOpen === true)) {
+    // 右栏关着时不占空间：这里只做「空间不足」的解除评估——按「若打开会占的
+    // 宽度」问 planPanelFit 放不放得下。仍放不下就保持现状；绝不执行计划的
+    // 动作（不能为了关着的面板去收左栏或改宽度）。
+    return;
+  }
 
   // 宽度突变前捕获滚动位置；配合 applyChatViewportAnchor 保持阅读位置
   const anchor = (typeof captureChatViewportAnchor === 'function')
@@ -2030,9 +1952,12 @@ function ensureCentralMinWidth(opts) {
     suppressApplied = true;
   }
 
-  const cascadeChanged = _cascadeCentralWidth(opts);
+  // 右栏关着时不能走 _cascadeCentralWidth（它会执行计划动作）：只解除标记
+  const changed = panelOccupied
+    ? _cascadeCentralWidth(opts)
+    : setSpaceBlocked(false).changed;
 
-  if (!cascadeChanged) {
+  if (!changed) {
     if (suppressApplied && typeof resumeChatViewportObservers === 'function') {
       resumeChatViewportObservers();
     }
@@ -2123,6 +2048,8 @@ function ensureCentralMinWidth(opts) {
       try { localStorage.setItem(STORAGE_KEY, lastStableWidth + 'px'); } catch (_) { /* ignore */ }
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      // 拖进收回区收起后：腾出的宽度让右栏重新评估「空间不足」
+      if (shouldCollapse) ensureCentralMinWidth();
     };
 
     window.addEventListener('mousemove', handleMouseMove);
@@ -2170,8 +2097,15 @@ domRefs.settingsToggle.addEventListener('click', (e) => {
   settingsFlyout.classList.toggle('open');
 });
 
+document.getElementById('settings-flyout-general').addEventListener('click', () => {
+  settingsFlyout.classList.remove('open');
+  if (typeof window.closeSettings === 'function' && window.ClawFW?.settingsOpen) window.closeSettings();
+  openGeneralSettings();
+});
+
 document.getElementById('settings-flyout-config').addEventListener('click', () => {
   settingsFlyout.classList.remove('open');
+  closeGeneralSettings();
   // 桥接期：定义于 auth-client（访问保护设置面）。不具名 import——该模块求值期
   // 要求 action 分发器与桥存储就位，静态边会把装载期副作用铺进主视图域整张图。
   if (typeof window.closeAuthSettings === 'function') window.closeAuthSettings();
@@ -2183,40 +2117,10 @@ document.getElementById('settings-flyout-config').addEventListener('click', () =
   }
 });
 
-document.getElementById('settings-flyout-auth')?.addEventListener('click', () => {
-  settingsFlyout.classList.remove('open');
-  if (typeof window.closeSettings === 'function' && window.ClawFW?.settingsOpen) window.closeSettings();
-  if (typeof window.openAuthSettings === 'function') {
-    window.openAuthSettings();
-  }
-});
-
 document.getElementById('settings-flyout-plugins')?.addEventListener('click', () => {
   settingsFlyout.classList.remove('open');
   if (typeof window.clawOpenPluginManager === 'function') {
     window.clawOpenPluginManager();
-  }
-});
-
-document.getElementById('settings-flyout-workspace')?.addEventListener('click', () => {
-  settingsFlyout.classList.remove('open');
-  if (typeof window.closeSettings === 'function' && window.ClawFW?.settingsOpen) window.closeSettings();
-  if (typeof window.openWorkspaceSettings === 'function') {
-    window.openWorkspaceSettings();
-  }
-});
-
-document.getElementById('settings-flyout-proxy')?.addEventListener('click', () => {
-  settingsFlyout.classList.remove('open');
-  if (typeof openProxySettings === 'function') {
-    openProxySettings();
-  }
-});
-
-document.getElementById('settings-flyout-remote')?.addEventListener('click', () => {
-  settingsFlyout.classList.remove('open');
-  if (typeof openRemoteClawSettings === 'function') {
-    openRemoteClawSettings();
   }
 });
 
@@ -2232,6 +2136,12 @@ document.getElementById('settings-flyout-usage').addEventListener('click', () =>
   if (typeof openUsageInfo === 'function') {
     openUsageInfo();
   }
+});
+
+document.getElementById('settings-flyout-system-diagnostics')?.addEventListener('click', async () => {
+  settingsFlyout.classList.remove('open');
+  const { openSystemDiagnostics } = await import('./modules/system-diagnostics.js');
+  openSystemDiagnostics();
 });
 
 document.getElementById('settings-flyout-mcp-gateway')?.addEventListener('click', () => {
@@ -2291,8 +2201,8 @@ domRefs.featurePanelResizer.addEventListener('mousedown', (event) => {
     _pendingClientX = null;
 
     // 1) 宽度 + collapse 判定（写样式，标记 layout dirty）
-    const nextWidth = window.innerWidth - clientX - 56;
-    const minWidth = window.innerWidth <= 1100 ? 300 : 400;
+    const nextWidth = window.innerWidth - clientX - RAIL_WIDTH;
+    const minWidth = panelMinWidthForWindow(window.innerWidth);
     const enterThreshold = minWidth - 60;
     const exitThreshold = minWidth - 10;
 
@@ -2311,10 +2221,10 @@ domRefs.featurePanelResizer.addEventListener('mousedown', (event) => {
     } else {
       shouldCollapse = false;
       domRefs.featurePanel.classList.remove('drag-collapsing');
-      // 上限同时受 750 与中央区最小宽度约束：右栏加宽不可把中央区挤到
-      // 480px 以下（与 resize 级联同一约束，见 CENTRAL_MIN_WIDTH）
-      const ceiling = window.innerWidth - _getSidebarOccupiedWidth() - 56 - CENTRAL_MIN_WIDTH;
-      setFeaturePanelWidth(Math.max(minWidth, Math.min(750, nextWidth, ceiling)));
+      // 上限同时受全局宽度上限与中央区最小宽度约束：右栏加宽不可把中央区
+      // 挤到 CENTRAL_MIN_WIDTH 以下（与 resize 级联同一约束）
+      const ceiling = _panelDragCeiling();
+      setFeaturePanelWidth(Math.max(minWidth, Math.min(PANEL_WIDTH_MAX, nextWidth, ceiling)));
       domRefs.featurePanel.style.setProperty('--feature-panel-width', getFeaturePanelWidth() + 'px');
     }
 
@@ -2335,8 +2245,11 @@ domRefs.featurePanelResizer.addEventListener('mousedown', (event) => {
     if (_dragRaf) { cancelAnimationFrame(_dragRaf); _dragRaf = 0; }
     domRefs.featurePanel.classList.remove('drag-collapsing');
     if (shouldCollapse) {
-      setActiveFeaturePanel(null);
-      renderFeaturePanel();
+      // 拖进收回区 = 用户明确收起：写当前页面的记录（ADR-0067 不变量 3）
+      setPanelForCurrentPage(null);
+    } else {
+      // 宽度是全局几何：用户松手时才落盘（ADR-0067 不变量 4）
+      persistFeaturePanelWidth();
     }
 
     // 收尾统一在下一帧：宽度突变（含收回面板）先在本帧落定，下一帧一次
@@ -2364,8 +2277,9 @@ domRefs.featurePanelResizer.addEventListener('mousedown', (event) => {
 
 /* ── 面板宽度变化时切换 .narrow class，驱动 feature-grid 列数 ──
    判定量用 body 的 border-box 宽度：body 的 min-width 即
-   --feature-panel-width，gBCR 宽度等于面板宽度，与拖拽下限（400 /
-   窄屏 300）、默认 460、上限 750 同量纲可比。不能用 contentRect——
+   --feature-panel-width，gBCR 宽度等于面板宽度，与拖拽下限（panel-layout-state
+   的 panelMinWidthForWindow：400 / 窄屏 300）、默认 460、上限
+   PANEL_WIDTH_MAX 同量纲可比。不能用 contentRect——
    它会被滚动条出现/消失挤压 ~17px，同一面板宽度下列数随内容多少
    翻转。阈值 450：默认 460 保持两列，面板收到 450 以下（覆盖整个
    拖拽下限区间）切单列。原阈值 380 在 contentRect 量纲下低于桌面
@@ -2376,72 +2290,7 @@ const _fpNarrowObserver = new ResizeObserver(() => {
 });
 _fpNarrowObserver.observe(domRefs.featurePanelBody);
 
-/* ══════════════════════════════════════
-   Generic ctx-menu system
-   ══════════════════════════════════════ */
-
-let _ctxTarget = null;
-
-function escapeHtmlCtx(s) {
-  const d = document.createElement('div');
-  d.textContent = String(s);
-  return d.innerHTML;
-}
-
-function renderCtxItems(items) {
-  return items.map((item, i) => {
-    if (item.type === 'separator') return '<div class="ctx-menu-sep"></div>';
-    if (item.submenu) {
-      const actionAttrs = item.action
-        ? ' data-ctx-action="' + escapeHtmlCtx(item.action) + '" role="menuitem" tabindex="0"'
-          + ' aria-haspopup="true" aria-expanded="false"'
-        : '';
-      return '<div class="ctx-menu-item has-submenu"' + actionAttrs + '>'
-        + escapeHtmlCtx(item.label)
-        + '<span class="ctx-menu-arrow">›</span>'
-        + '<div class="ctx-sub">' + renderCtxItems(item.submenu) + '</div>'
-        + '</div>';
-    }
-    const cls = ['ctx-menu-item'];
-    if (item.danger) cls.push('danger');
-    if (item.disabled) cls.push('disabled');
-    return '<button class="' + cls.join(' ') + '" type="button" data-ctx-action="' + escapeHtmlCtx(item.action) + '">'
-      + escapeHtmlCtx(item.label)
-      + '</button>';
-  }).join('');
-}
-
-export function showCtxMenu(x, y, items, target) {
-  _ctxTarget = target;
-  window._ctxTarget = target;
-  domRefs.ctxMenu.innerHTML = renderCtxItems(items);
-  domRefs.ctxMenu.classList.add('open');
-  domRefs.ctxMenu.style.left = '0px';
-  domRefs.ctxMenu.style.top = '0px';
-  const rect = domRefs.ctxMenu.getBoundingClientRect();
-  const margin = 8;
-  const maxLeft = window.innerWidth - rect.width - margin;
-  const maxTop = window.innerHeight - rect.height - margin;
-  domRefs.ctxMenu.style.left = Math.max(margin, Math.min(x, maxLeft)) + 'px';
-  domRefs.ctxMenu.style.top = Math.max(margin, Math.min(y, maxTop)) + 'px';
-
-  // Flip submenus to the left when there's not enough space on the right
-  const submenuWidth = 160;
-  const placedRect = domRefs.ctxMenu.getBoundingClientRect();
-  if (placedRect.right + submenuWidth > window.innerWidth - margin) {
-    domRefs.ctxMenu.classList.add('flip-submenu');
-  } else {
-    domRefs.ctxMenu.classList.remove('flip-submenu');
-  }
-}
-
-export function closeCtxMenu() {
-  domRefs.ctxMenu.classList.remove('open');
-  domRefs.ctxMenu.classList.remove('flip-submenu');
-  domRefs.ctxMenu.innerHTML = '';
-  _ctxTarget = null;
-  window._ctxTarget = null;
-}
+// 通用右键菜单（#ctx-menu）的呈现面与动作目标已迁 modules/ctx-menu-view.js。
 
 
 // ── 内联事件收编（Phase C）：app-ui 模板的动作注册 ──────────────────────────
@@ -2510,7 +2359,7 @@ window.ClawFW.actions.registerMany({
 
 // ── 桥接期兼容面（domain `app-ui`）─────────────────────────────────────
 // 本文件迁 ESM 后，classic 消费方（app-main / app-core / claw-host / 悬置域
-// wg-* · im-* · dispatch-* · home-dashboard · resources-viewer）与被仍 classic 的
+// wg-* · im-* · dispatch-* · resources-viewer）与被仍 classic 的
 // 文件晚绑定的 ESM 消费方（63 个文件的 renderCurrentMainView 等）都经这些桥键
 // 取用；workspace-surface-host（导航宿主装配）在首调时经
 // createWorkspaceSurfaceHost 键取用（静态环，见该文件头注）。
@@ -2518,22 +2367,18 @@ window.ClawFW.actions.registerMany({
 // 逐键消费面（grep public/ 核过）：
 //   renderCurrentMainView              ← app-main / app-core / claw-host / 63 文件（classic + window）
 //   resetRuntimeBackedSurfaceState     ← app-core / app-main（classic）+ agent-data-loader / workspace-actions
-//   shouldRenderWorkspaceSurface       ← app-main（classic）+ chat-* / input-helpers / workspace-docset
-//   isChatSurfaceActive                ← app-main（classic）+ chat-renderer / chat-viewport / 输入面
+//   （shouldRenderWorkspaceSurface / isChatSurfaceActive / ensureUnitMode 已随
+//     workspace-surface-mode 下沉注销：消费方全部改具名 import，public/ 内
+//     window 回取与内联调用归零）
 //   setPreferredUnitMode               ← app-main / claw-host（classic）+ 会话切换 / 装配动作
 //   saveCurrentWorkspaceSurfaceScroll  ← app-main（classic）+ workspace-actions / session-readonly-view
 //   getRuntimeAwareAgentRecord / Name  ← input-model-switcher 裸调、chat-context-bar / debug-overview（window）
 //   upsertConnectedAgent               ← session-dialogs / session-mutation / trim-page / workspace-actions
-//   refreshVisibleWorkspacePanelData   ← workspace-blocks + memo 插件
-//   ensureUnitMode                     ← workspace-docset
 //   renderWorkspaceSurface             ← ph-project-actions
-//   syncAppChatInputSlot               ← app-chat-input / workspace-blocks
 //   renderAssemblyWorkbenchStageFlow   ← workspace-blocks
-//   renderFWList / renderFWDetail / renderFWFeatures ← fw-config-panel / model-preset-cache
+//   renderFWList / renderFWDetail      ← fw-config-panel / model-preset-cache
 //   renderWorkspaceBlock               ← 测试唯一消费（不上桥，命名导出）
-//   registerFeaturePanel               ← debug-* 面板 + p2 面板批次入口 + resources-viewer（classic）
 //   updateLogFilter                    ← app-core（classic）+ debug-logs
-//   showCtxMenu / closeCtxMenu         ← ctx-menu-handlers / ph-session-list / sidebar-render / chat-scroll
 //   _cascadeCentralWidth               ← debug-panel-host
 //   createWorkspaceSurfaceHost         ← workspace-surface-host（首调惰性；静态环见该文件头注）
 //
@@ -2543,25 +2388,16 @@ const bridgeApi = {
   createWorkspaceSurfaceHost,
   renderCurrentMainView,
   resetRuntimeBackedSurfaceState,
-  shouldRenderWorkspaceSurface,
-  isChatSurfaceActive,
   setPreferredUnitMode,
   saveCurrentWorkspaceSurfaceScroll,
   getRuntimeAwareAgentRecord,
   getRuntimeAwareAgentName,
   upsertConnectedAgent,
-  refreshVisibleWorkspacePanelData,
-  ensureUnitMode,
   renderWorkspaceSurface,
-  syncAppChatInputSlot,
   renderAssemblyWorkbenchStageFlow,
   renderFWList,
   renderFWDetail,
-  renderFWFeatures,
-  registerFeaturePanel,
   updateLogFilter,
-  showCtxMenu,
-  closeCtxMenu,
   _cascadeCentralWidth,
 };
 for (const [key, value] of Object.entries(bridgeApi)) {

@@ -66,7 +66,7 @@
  *   消费方按形态分两类（「仍 classic」不等于「未迁 ESM」——桥键对两者同样生效）：
  *   仍 classic（真 window 调用）：app-main（capture 点击委托与
  *     runWorkspaceActionFromEvent）、app-ui、desktop-open、claw-host（插件宿主
- *     API）、thread-store、home-dashboard（悬置域）；
+ *     API）、thread-store；
  *   已 ESM 但经 window 晚绑定（可改 import 后撤桥）：session-list-render、
  *     workspace-blocks、p2-w2-10-workspace-docset、ctx-menu-handlers /
  *     ctx-menu-items、session-ui、app-chat-input、assembly-actions、
@@ -118,6 +118,7 @@ import {
   beginSidebarOperation,
   finishSidebarOperation,
   getSidebarOperation,
+  isConversationExitPending,
   markPendingRuntimeStop,
   releasePendingRuntimeStop,
   updateSidebarOperation,
@@ -138,6 +139,7 @@ import { applyWorkspaceBundle, launchAssemblyInstance } from './assembly-actions
 import { maybeWarnAssemblySessionDrift } from './fw-config-panel.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { requestSwitch, switchAgent } from './runtime-switch-host.js';
+import { beginConversationCreation } from './conversation-creation.js';
 import { beginChatLoadingSession, clearChatLoadingSession } from './chat-loading-host.js';
 import { clearAgentRuntimeCache, saveCurrentRuntimeToCache } from './runtime-view-cache-host.js';
 import { handlePrebuiltAgentClick, openPrebuiltWorkspaceSession } from './workspace-entry-host.js';
@@ -148,6 +150,7 @@ import { openFeatureUploadDialog, openSummaryPopup } from './debug-summary-uploa
 import { phSearchLocateAfterOpen, phSearchLocatePrepare } from './ph-search-locate.js';
 import { phConversationArchived } from './session-list-render.js';
 import { ctxArchiveSession } from './ctx-menu-items.js';
+import { exitDisplayedConversation } from './conversation-exit.js';
 import { ClawToast } from './toast-notify.js';
 import { newIdempotencyKey } from './input-actions.js';
 import {
@@ -502,6 +505,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       sourceSessionId: action.sessionId,
       sourceRuntimeId: currentRuntimeAgentId || '',
       projectId: sourceSession?.projectId || '',
+      workshopProjectId: sourceSession?.workshopProjectId || '',
       projectDir: sourceSession?.openDirectory || '',
       projectName: getPathLeaf(sourceSession?.openDirectory || ''),
       title: sourceSession?.title || '',
@@ -512,8 +516,11 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       status: 'loading',
     });
     try {
+      // 「轻量继续」是旧的独立会话创建动作（本身已有专属 toast），不消费
+      // 统一手动接续反馈（ADR-0078）。
       const result = await createCompactedResumeSession(activeAgent.id, action.sessionId, 'summarized-nine-section', null, null, null, {
         operationId: compactOperation.operationId,
+        feedback: false,
       });
       applySidebarMutationDeltaWithDiagnostics(compactOperation.operationId, activeAgent.id, result);
       const targetSessionId = String(result?.session?.id || '').trim();
@@ -633,8 +640,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
     window.markSessionLoading(_csAgent.id, action.sessionId);
     const _csNavGuard = _navigationGuardEpoch;
     const _csOldRuntimeId = currentRuntimeAgentId;
-    const _csIsZh = getCurrentLanguage() === 'zh';
-    const _csToastId = 'compact-summary-' + action.sessionId;
     let _csArchiveRollback = null;
     let _csSessionCommitted = false;
     if (action.archiveOriginal) {
@@ -651,17 +656,12 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           sourceSessionId: action.sessionId,
           sourceRuntimeId: _csOldRuntimeId || '',
           projectId: _csSourceSession?.projectId || '',
+          workshopProjectId: _csSourceSession?.workshopProjectId || '',
           projectDir: _csSourceSession?.openDirectory || '',
           projectName: getPathLeaf(_csSourceSession?.openDirectory || ''),
           title: _csSourceSession?.title || '',
         });
-    ClawToast.show({
-      id: _csToastId,
-      title: _csIsZh ? (isTrimAll ? '正在精简会话...' : '正在总结会话历史...') : (isTrimAll ? 'Trimming session...' : 'Summarizing session history...'),
-      status: 'loading',
-    });
-    const _csDoneTitle = _csIsZh ? (isTrimAll ? '精简完成' : '会话总结完成') : (isTrimAll ? 'Trim completed' : 'Session summary completed');
-    const _csFailTitle = _csIsZh ? (isTrimAll ? '精简失败' : '总结失败') : (isTrimAll ? 'Trim failed' : 'Summary failed');
+    // toast（加载/成功/失败）由统一的接续反馈给出（ADR-0078），入口不再自写。
     try {
       const _csOptions = {
         archiveOriginal: action.archiveOriginal,
@@ -689,10 +689,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         // inside createCompactedResumeSession — skip normal agent/runtime logic
         loadAgents().catch(e => console.warn(e));
         window.clearSessionLoading(_csAgent.id);
-        ClawToast.update(_csToastId, {
-          status: 'success',
-          title: _csDoneTitle,
-        });
         _csArchiveRollback = null;
         return;
       }
@@ -708,17 +704,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       if (result?.threadSuccession?.applied === true) {
         finishSidebarOperation(_csOperation?.operationId, 'settled');
         window.clearSessionLoading(_csAgent.id);
-        ClawToast.update(_csToastId, {
-          status: 'success',
-          title: _csDoneTitle,
-        });
-        if (action.archiveOriginal && !archiveSucceeded) {
-          ClawToast.update(_csToastId, {
-            status: 'error',
-            title: _csIsZh ? '精简完成，但原会话归档失败' : 'Trim completed, but archiving the original failed',
-            description: result?.archive?.error || '',
-          });
-        }
         await window.refreshThreads(true).catch(() => {});
         loadAgents().catch(e => console.warn(e));
         _csArchiveRollback = null;
@@ -746,10 +731,6 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         finishSidebarOperation(_csOperation?.operationId, 'settled');
       }
       if (_csNavGuard !== _navigationGuardEpoch) {
-        ClawToast.update(_csToastId, {
-          status: 'success',
-          title: _csDoneTitle,
-        });
         if (!action.archiveOriginal && nextRuntimeId) finishSidebarOperation(_csOperation?.operationId, 'settled');
         _csArchiveRollback = null;
         return;
@@ -774,18 +755,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         setLastRenderedWorkspaceHtml('');
         window.renderCurrentMainView();
       }
-      ClawToast.update(_csToastId, {
-        status: 'success',
-        title: _csDoneTitle,
-      });
       loadAgents().catch(e => console.warn(e));
-      if (action.archiveOriginal && !archiveSucceeded) {
-        ClawToast.update(_csToastId, {
-          status: 'error',
-          title: _csIsZh ? '新会话已创建，但原会话归档失败' : 'New session created, but archive failed',
-          description: result?.archive?.error || '',
-        });
-      }
       _csArchiveRollback = null;
     } catch (error) {
       console.error('Failed to compact session:', error);
@@ -796,19 +766,9 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
         } else if (_csOperation?.operationId) {
           finishSidebarOperation(_csOperation.operationId, 'failed', { errorCode: 'summary_failed' });
         }
-        ClawToast.update(_csToastId, {
-          status: 'error',
-          title: error?.code === 'handoff_check_paused'
-            ? (_csIsZh ? '接续结果尚未确认' : 'Handoff outcome not confirmed') : _csFailTitle,
-          description: (error?.message || String(error)),
-        });
       } else {
         finishSidebarOperation(_csOperation?.operationId, 'settled');
         _csArchiveRollback = null;
-        ClawToast.update(_csToastId, {
-          status: 'success',
-          title: _csDoneTitle,
-        });
       }
       window.clearSessionLoading(_csAgent.id);
       clearChatLoadingSession();
@@ -922,6 +882,18 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       ...targetAgent?.workspace_sessions, sessions: remainingSessions,
     }, nextActiveId));
 
+    // 删除与左栏摘除同一时点退场：正在查看被删对话就立刻回工作空间首页，
+    // 不等删除事务（停 runtime、清快照）回执。否则主视图停在已删除对话上，
+    // 其 runtime 404 只会反复触发 fast poll。
+    const deletedThreadId = (typeof window.getThreadForSession === 'function'
+      ? window.getThreadForSession(activeAgent.id, action.sessionId)?.threadId : '') || '';
+    const exitEpoch = exitDisplayedConversation({
+      agentId: activeAgent.id,
+      sessionId: action.sessionId,
+      threadId: deletedThreadId,
+      runtimeId: affectedRuntimeId || '',
+    }, activeAgent.id);
+
     // ADR-0042：IM 工作空间不再有「门户会话列表」——接线员是一个线程，
     // 门户消息进入该线程的 head 会话，会话级删除只可能从通用入口（侧栏 /
     // 线程视图）发生，因此这里不再有 IM 专属的 DOM 精修分支。
@@ -979,7 +951,8 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
       if (affectedRuntimeId) clearAgentRuntimeCache(affectedRuntimeId);
       const targetSessionId = String(result?.targetSessionId || '').trim();
       if (targetSessionId) {
-        await navigateToSessionMutationTarget(activeAgent.id, result, affectedRuntimeId);
+        await navigateToSessionMutationTarget(activeAgent.id, result, affectedRuntimeId,
+          exitEpoch !== null ? { exitedAtEpoch: exitEpoch } : undefined);
       }
       // IM 工作空间删除会话后仍需刷新 IM 草稿（归一化后的形状），其余走
       // Agent 列表刷新。判定按「当前是否正在编辑 IM 配置」，不再依赖已退役
@@ -1061,6 +1034,19 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
     );
 
   if (needsManagedSession) {
+    // 正在归档 / 删除的对话不再接受打开：主视图与列表已按退场意图摘除该
+    // 对话（sidebar-operations.isConversationExitPending），迟到的点击不得
+    // 重新拉起正在退役的 runtime。
+    if (action.type === 'open_session' && action.sessionId) {
+      const exitingThreadId = (typeof window.getThreadForSession === 'function'
+        ? window.getThreadForSession(activeAgent.id, action.sessionId)?.threadId : '') || '';
+      if (isConversationExitPending(activeAgent.id, {
+        sessionId: action.sessionId,
+        threadId: exitingThreadId,
+      })) {
+        return;
+      }
+    }
     const selectionEpoch = _navigationGuardEpoch;
     action = await window.ClawFW.workspaceAgents.selectForNewSession(activeAgent, action);
     if (!action || selectionEpoch !== _navigationGuardEpoch) return;
@@ -1104,7 +1090,8 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
             openDirectory: action.openDirectory,
             // 项目目标的新对话显式携带稳定 projectId（045）；目录目标为空
             projectId: String(action.projectId || '').trim() || undefined,
-            // 入口选择的运行模式（长按菜单）：standard / container；缺省不携带
+            workshopProjectId: String(action.workshopProjectId || '').trim() || undefined,
+            // 入口选择的运行模式（右键菜单）：standard / container；缺省不携带
             runtimeMode: action.runtimeMode,
             targetDir: action.targetDir,
       };
@@ -1117,7 +1104,18 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           ? getWorkspaceSessionById(activeAgent, sessionAction.sessionId)
           : null;
         const sourceSession = sourceSessionId ? getWorkspaceSessionById(activeAgent, sourceSessionId) : null;
-        sidebarOperation = beginSidebarOperation({
+        // Assembly launch opens a workbench, not a chat (ADR-0014).
+        const assembly = activeAgent.id === 'agent-creator' && action.type === 'create_session' && action.formId === 'assembly-form';
+        const creating = sessionAction.type !== 'open_session' && !assembly;
+        const origin = creating && sessionAction.sessionId ? getWorkspaceSessionById(activeAgent, sessionAction.sessionId) : null;
+        const creation = creating ? beginConversationCreation({
+          agentId: activeAgent.id, kind: 'create', sourceSessionId: sessionAction.sessionId || '',
+          projectId: origin?.projectId || sessionAction.projectId || '',
+          workshopProjectId: origin?.workshopProjectId || sessionAction.workshopProjectId || '',
+          openDirectory: origin?.openDirectory || sessionAction.openDirectory || '',
+          title: action.agentName || action.featureName || '',
+        }) : null;
+        sidebarOperation = creation || beginSidebarOperation({
           type: sessionAction.type === 'open_session' ? 'activate' : 'create',
           kind: sessionAction.type === 'open_session' ? 'open' : 'create',
           phase: 'committing',
@@ -1128,6 +1126,8 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           // 项目新对话的乐观身份来自动作携带的显式 projectId（045）；
           // 打开/接续类从已知会话记录取归属（045/044）。
           projectId: knownTargetSession?.projectId || sourceSession?.projectId || String(action.projectId || '').trim(),
+          workshopProjectId: knownTargetSession?.workshopProjectId || sourceSession?.workshopProjectId
+            || sessionAction.workshopProjectId || '',
           projectDir: knownTargetSession?.openDirectory || action.openDirectory || sourceSession?.openDirectory || '',
           projectName: getPathLeaf(knownTargetSession?.openDirectory || action.openDirectory || sourceSession?.openDirectory || ''),
           title: knownTargetSession?.title || action.agentName || action.featureName || '',
@@ -1144,6 +1144,23 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           saveCurrentRuntimeToCache(departingRuntimeId, getRuntimeContextKey(departingRuntimeId, activeAgent));
         }
         const result = await openPrebuiltWorkspaceSession(activeAgent.id, sessionAction);
+        if (creation) {
+          // The editor may open on the receipt, independently of sidebar handover.
+          void creation.commit(result, ({ sessionId, threadId }) => {
+            registerSessionActivateTarget(result);
+            window.refreshThreads?.(true).catch(() => {});
+            if (result.session) window.applyOptimisticWorkspaceSession(activeAgent.id, result.session);
+            window.updatePendingSessionNavigation(sessionId, 'starting-runtime');
+            if (!currentRuntimeAgentId) {
+              if (selectEditableConversation({ agentId: activeAgent.id, sessionId, threadId })) {
+                window.applySessionViewPatch({ identity: { agentId: activeAgent.id, sessionId }, connected: false });
+              }
+              setLastRenderedWorkspaceHtml('');
+              window.renderCurrentMainView();
+            }
+          });
+          return;
+        }
         applySessionMutationDelta(activeAgent.id, result);
         if (_navGuard !== _navigationGuardEpoch) {
           finishSidebarOperation(sidebarOperation.operationId, 'settled');
@@ -1193,10 +1210,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           setLastRenderedWorkspaceHtml('');
           window.renderCurrentMainView();
         }
-        const isAssemblyLaunch =
-          activeAgent?.id === 'agent-creator'
-          && action.type === 'create_session'
-          && String(action.formId || '') === 'assembly-form';
+        const isAssemblyLaunch = assembly;
         const nextAgent = result?.agent ? (window.upsertConnectedAgent(result.agent) || result.agent) : null;
         // 用户主动打开/创建会话：立即冻结 viewer 绑定。同 runtime 的会话
         // 切换不经过 switchAgent；若不在此绑定，乐观更新与服务器确认之间
@@ -1211,6 +1225,10 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
             const ownerAgentId = String(nextAgent?.parent_id || activeAgent?.id || '').trim();
             if (ownerAgentId && (ownerAgentId !== 'programming-helper' || bindRuntimeId === currentRuntimeAgentId)) {
               window.applySessionViewPatch({ identity: { agentId: ownerAgentId, sessionId: targetSessionId } });
+              // 身份切换会清空 sessionMeta，而同 runtime 内切会话不经过 switchAgent /
+              // loadAgentData：按已缓存的 detail 同步回来（同步生效，先于下方渲染），
+              // Markdown 相对路径图片按其中的 openDirectory 解析。
+              window.loadAgentDetail?.(activeAgent.id);
             }
           }
         }
@@ -1284,7 +1302,7 @@ export async function runWorkspaceAction(rawAction, triggerButton = undefined) {
           void navigateToSessionMutationTarget(activeAgent.id, {
             targetSessionId,
             operationId: sidebarOperation.operationId,
-          }, navigationSourceRuntimeId).then((navigated) => {
+          }, navigationSourceRuntimeId, { threadId, continueVisit: true }).then((navigated) => {
             // Settle unconditionally: the operation is a data-mutation state,
             // not a view state. Leaving it pending after a failed startup (or
             // after the user navigated away) would pin a stale placeholder.
@@ -1590,8 +1608,8 @@ async function _waitForRemoteRuntimeForSession(namespacedSessionId, attempts = 5
 // claw-host 插件宿主 API、thread-store、im-actions、ctx-menu-handlers /
 // ctx-menu-items、session-list-render、workspace-blocks、
 // p2-w2-10-workspace-docset、session-ui、app-chat-input、assembly-actions、
-// runtime-mode-menu、ph-thread-history、slash-commands 与悬置域
-// home-dashboard）。注销条件：上列消费方全部改 import
+// runtime-mode-menu、ph-thread-history、slash-commands 与悬置域）。
+// 注销条件：上列消费方全部改 import
 // 后删除对应 defineKey 并下调桥债基线。
 // 注册相位：模块求值相——R1/R2/R4 审计已证 classic 相无触达点（静态
 // data-workspace-action 元素为 0，元素全部由 boot 之后的渲染产出；桌面壳

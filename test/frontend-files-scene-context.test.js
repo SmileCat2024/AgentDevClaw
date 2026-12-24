@@ -3,7 +3,7 @@
  *
  * 钉什么：现场上下文的监听必须绑在宿主交给面板的容器上。宿主（app-ui.js 的 files
  * 面板）在 mountBody 的容器上分发 claw:files-scene-context 且不开冒泡；历史缺陷是
- * React 面板把监听挂在 window 上，固定对话后 pinned 与身份更新到不了面板内部。
+ * React 面板把监听挂在 window 上，身份更新到不了面板内部。
  * 同时钉住补投语义：监听先于 React 订阅注册，订阅前到达的上下文要在订阅时补投。
  *
  * 装载路线：直接引入面板装配层使用的轻量事件源；容器替身使用 Node EventTarget。
@@ -25,21 +25,21 @@ test('容器上分发的现场上下文送达已订阅的监听', () => {
   const received = [];
   source.subscribe(next => received.push(next));
 
-  dispatchSceneContext(host, { identity: { agentId: 'programming-helper', sessionId: 's1' }, pinned: true });
+  dispatchSceneContext(host, { identity: { agentId: 'programming-helper', sessionId: 's1' }, instanceKey: 'files@thread:programming-helper:t1' });
 
-  assert.deepEqual(received, [{ identity: { agentId: 'programming-helper', sessionId: 's1' }, pinned: true }]);
+  assert.deepEqual(received, [{ identity: { agentId: 'programming-helper', sessionId: 's1' }, instanceKey: 'files@thread:programming-helper:t1' }]);
 });
 
 test('订阅前到达的上下文在订阅时补投，且只补最新一份', () => {
   const host = new EventTarget();
   const source = createSceneContextSource(host);
-  dispatchSceneContext(host, { instanceKey: 'scene-a', pinned: false });
-  dispatchSceneContext(host, { instanceKey: 'scene-a', pinned: true });
+  dispatchSceneContext(host, { instanceKey: 'scene-a', identity: { agentId: 'programming-helper', sessionId: 's1' } });
+  dispatchSceneContext(host, { instanceKey: 'scene-b', identity: { agentId: 'programming-helper', sessionId: 's2' } });
 
   const received = [];
   source.subscribe(next => received.push(next));
 
-  assert.deepEqual(received, [{ instanceKey: 'scene-a', pinned: true }]);
+  assert.deepEqual(received, [{ instanceKey: 'scene-b', identity: { agentId: 'programming-helper', sessionId: 's2' } }]);
 });
 
 test('别的面板实例与 window 上的现场上下文不串到本实例', () => {
@@ -50,8 +50,8 @@ test('别的面板实例与 window 上的现场上下文不串到本实例', () 
   const received = [];
   source.subscribe(next => received.push(next));
 
-  dispatchSceneContext(anotherInstanceHost, { identity: { agentId: 'programming-helper', sessionId: 's2' }, pinned: false });
-  dispatchSceneContext(windowStandIn, { identity: { agentId: 'programming-helper', sessionId: 's3' }, pinned: false });
+  dispatchSceneContext(anotherInstanceHost, { identity: { agentId: 'programming-helper', sessionId: 's2' } });
+  dispatchSceneContext(windowStandIn, { identity: { agentId: 'programming-helper', sessionId: 's3' } });
 
   assert.deepEqual(received, []);
 });
@@ -63,7 +63,7 @@ test('取消订阅后不再送达', () => {
   const unsubscribe = source.subscribe(next => received.push(next));
 
   unsubscribe();
-  dispatchSceneContext(host, { pinned: false });
+  dispatchSceneContext(host, { identity: { agentId: 'programming-helper', sessionId: 's1' } });
 
   assert.deepEqual(received, []);
 });

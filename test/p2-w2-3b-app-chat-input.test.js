@@ -267,7 +267,8 @@ function jsonResponse(payload, ok = true, status = 200) {
  */
 function businessCalls(state) {
   return state.calls.filter((call) => call.url !== '/api/agents'
-    && !call.url.startsWith('/protoclaw/ph_project/projects'));
+    && !call.url.startsWith('/protoclaw/ph_project/projects')
+    && !call.url.startsWith('/protoclaw/creative_workshop/projects'));
 }
 
 /** 设定本轮网络桩（调用点由 classic 相安装的代理统一记账）。 */

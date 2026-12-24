@@ -92,7 +92,7 @@ describe('right panel registry', () => {
     );
     assert.match(registrations, /when: \{ surfaces: \['chat'\] \}/);  });
 
-  it('filters the rail from registered panel availability and closes an unavailable active panel', () => {
+  it('filters the rail from registered panel availability and reconciles the panel state', () => {
     const rendering = sourceBetween(
       appUiSource,
       'function renderCurrentMainView(',
@@ -100,7 +100,9 @@ describe('right panel registry', () => {
     );
     assert.match(rendering, /window\.ClawPanels\.getAvailable/);
     assert.match(rendering, /availablePanelIds\.has\(panelId\)/);
-    assert.match(rendering, /activePanelBecameUnavailable/);
-    assert.match(rendering, /renderFeaturePanel\(\)/);
+    // ADR-0067 不变量 2/5：主视图公共路径把页面身份与可用集合交给唯一的对账
+    // 入口，投影由它同步算出——不再有「先清空不可用面板再重渲染」的两段式。
+    assert.match(rendering, /syncPanelToView\(\{/);
+    assert.doesNotMatch(rendering, /activePanelBecameUnavailable/);
   });
 });

@@ -186,8 +186,6 @@ const CLASSIC_HOSTS = `
   requestFollowLatest = () => { window.__calls.push('requestFollowLatest'); };
   toggleErrorGroup = () => {};
   toggleMessage = () => {};
-  closeCtxMenu = () => { window.__calls.push('closeCtxMenu'); };
-  showCtxMenu = (x, y, items) => { window.__calls.push('showCtxMenu:' + items.length); };
   getRemoteHistoryProjectBuckets = () => [];
   // workspace-surface 的宿主 seam（生产由 app-ui 的 createWorkspaceSurfaceHost 提供）：
   createWorkspaceSurfaceHost = () => ({
@@ -315,7 +313,7 @@ test('时序证据与兼容桥面：classic 相零触达，模块执行后逐键
     // 桥键与命名导出同源、不可枚举（与顶层 let 语义一致）
     const bridged = [
       [data, 'getPathLeaf'], [data, 'getAgentWorkspaceState'], [data, 'updateAgentRecord'],
-      [data, 'canEnterWorkspaceChat'], [data, 'resolveSidebarChildProjectGroup'],
+      [data, 'resolveSidebarChildProjectGroup'],
       [actions, 'phSwitchProject'],
       [actions, 'phLoadProjectSessions'], [actions, 'phSetupLoadMoreAutoScroll'],
     ];
@@ -352,6 +350,13 @@ test('时序证据与兼容桥面：classic 相零触达，模块执行后逐键
       assert.equal(typeof mod[key], 'function', `${key} 仍是命名导出`);
       assert.equal(c.read(`typeof window.${key}`), 'undefined', `${key} 的桥已注销`);
     }
+
+    // canEnterWorkspaceChat 随表面判定下沉到 workspace-surface-mode（唯一实现）：
+    // project-data 不再保留第二份，撤桥口径按新归属断言。
+    const surfaceMode = await c.load('public/src/modules/workspace-surface-mode.js');
+    assert.equal(typeof surfaceMode.canEnterWorkspaceChat, 'function', '门控实现在新模块');
+    assert.equal(typeof data.canEnterWorkspaceChat, 'undefined', 'project-data 不再重复实现聊天门控');
+    assert.equal(c.read('typeof window.canEnterWorkspaceChat'), 'undefined');
 
     // 非导出 / 模块私有：零生产消费的入口收敛为模块作用域
     for (const key of ['setPhBrowsingTarget', 'clearPhBrowsingTarget', 'getProjectLocalHostAgentId',
@@ -537,11 +542,11 @@ test('ph-session-list：搜索状态机、stale 拒绝与真实 context-menu 关
       dataset: { searchAgentId: 'programming-helper', searchDirectory: '/w/alpha' },
     }));
 
-    // classic 写方（app-core 词法状态）与模块读方同源
-    c.read("phSearchQuery = 'seeded'");
+    // 写方（app-core 的 phSession 宿主面）与模块读方同源
+    c.window.createP2BootstrapPhSessionHost().phSearchQuery = 'seeded';
     assert.equal(phSession.phSessionUi.phSearchQuery, 'seeded');
 
-    // 输入经 phSessionUi 转发 + 防抖句柄落在 classic 状态上
+    // 输入经 phSessionUi 转发 + 防抖句柄落在 app-core 的状态上
     list.phOnSearchInput('needle');
     assert.equal(phSession.phSessionUi.phSearchQuery, 'needle');
     assert.ok(phSession.phSessionUi._phSearchTimer, '防抖句柄交给 app-core owner');
@@ -564,9 +569,9 @@ test('ph-session-list：搜索状态机、stale 拒绝与真实 context-menu 关
     assert.equal(list._phSearch.expanded.has('s2'), true);
 
     // stale 负例：两次请求，先发的旧响应回来后不得覆盖新结果
-    c.read("phSearchQuery = 'alpha'");
+    c.window.createP2BootstrapPhSessionHost().phSearchQuery = 'alpha';
     list.phSearchRetry();
-    c.read("phSearchQuery = 'beta'");
+    c.window.createP2BootstrapPhSessionHost().phSearchQuery = 'beta';
     list.phSearchRetry();
     assert.equal(searchCalls.length, 2, '两次真实检索请求');
     assert.match(searchCalls[1].url, /q=beta/);
@@ -581,18 +586,27 @@ test('ph-session-list：搜索状态机、stale 拒绝与真实 context-menu 关
     // DOM 引用已迁 dom-refs（P4 T1）：菜单元素取该域的同一批引用（context-menu
     // 模块内的 import 与这里同一个模块实例）。
     const dom = await c.load('public/src/modules/dom-refs.js');
-    c.read("contextMenuAgentId = 'programming-helper'; contextMenuCompactAction = 'archive'; contextMenuProjectAgentId = 'programming-helper';");
+    Object.assign(c.window.createP2BootstrapContextMenuHost(), {
+      contextMenuAgentId: 'programming-helper',
+      contextMenuCompactAction: 'archive',
+      contextMenuProjectAgentId: 'programming-helper',
+    });
     dom.domRefs.agentContextMenu.classList.add('open');
     dom.domRefs.compactContextMenu.classList.add('open');
     dom.domRefs.projectContextMenu.classList.add('open');
     list.phShowSessionCtxMenu({ stopPropagation() {} }, makeElement('more'), 'programming-helper', 's-dir-1', 'main');
-    assert.equal(c.read('contextMenuAgentId'), null);
-    assert.equal(c.read('contextMenuCompactAction'), null);
-    assert.equal(c.read('contextMenuProjectAgentId'), null);
+    const contextMenu = c.window.createP2BootstrapContextMenuHost();
+    assert.equal(contextMenu.contextMenuAgentId, null);
+    assert.equal(contextMenu.contextMenuCompactAction, null);
+    assert.equal(contextMenu.contextMenuProjectAgentId, null);
     assert.equal(dom.domRefs.agentContextMenu.classList.contains('open'), false);
     assert.equal(dom.domRefs.compactContextMenu.classList.contains('open'), false);
     assert.equal(dom.domRefs.projectContextMenu.classList.contains('open'), false);
-    assert.ok(callsOf(c).some((call) => call.startsWith('showCtxMenu:')), '菜单经 app-ui 几何入口打开');
+    // 通用菜单经真实 ctx-menu-view 打开：open 类、目标身份与条目都在可观察终态里
+    const view = await c.load('public/src/modules/ctx-menu-view.js');
+    assert.equal(dom.domRefs.ctxMenu.classList.contains('open'), true, '菜单经真实呈现入口打开');
+    assert.ok(dom.domRefs.ctxMenu.innerHTML.includes('data-ctx-action='), '条目已渲染');
+    assert.equal(view.getCtxMenuTarget()?.sessionId, 's-dir-1', '打开时写入被点击的会话身份');
   });
 });
 
@@ -603,8 +617,9 @@ test('ph-search-locate：prepare 捕获后 back 走真实 workspace-surface 宿�
     const locate = await c.load(MODULES.locate);
     const list = await c.load(MODULES.list);
 
-    // prepare：搜索列表滚动位置写进共享的 _phSearch
-    c.read('container.scrollTop = 42');
+    // prepare：搜索列表滚动位置写进共享的 _phSearch（容器取自 dom-refs 的同一节点）
+    const domRefs = await c.load('public/src/modules/dom-refs.js');
+    domRefs.domRefs.container.scrollTop = 42;
     locate.phSearchLocatePrepare({ sessionId: 's1', messageIndex: 3 });
     assert.equal(list._phSearch.homeScrollTop, 42);
 

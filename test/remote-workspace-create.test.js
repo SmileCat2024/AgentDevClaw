@@ -219,10 +219,10 @@ function createBootstrapHosts(sandbox) {
     }),
     createRuntimeViewCacheHost: () => ({
       cache: new Map(), capacity: 20, contextKey: () => '', readView: () => ({}), signatures: () => ({}),
-      todoSignature: (plan) => JSON.stringify(plan || {}), emptyTodo: () => ({}), followLatest: () => false,
-      captureAnchor: () => null, scrollTop: () => 0, activeCollapseContext: () => '',
+      todoSignature: (plan) => JSON.stringify(plan || {}), emptyTodo: () => ({}),
+      activeCollapseContext: () => '',
       forgetContext() {}, activateCollapse() {}, normalizeIdentity: (identity) => identity, patch() {},
-      setRestoredScrollTop() {}, restoreAnchor() {}, updatePlanBadge() {},
+      updatePlanBadge() {},
     }),
     createAgentCallStatesHost: () => ({
       calling: new Map(), suspended: new Set(), interrupting: new Map(), finished: new Set(),
@@ -340,23 +340,12 @@ async function createSandbox({
   };
   return withP2EsmCase({
     classic: (sandbox) => {
-      // 内核桥键的 classic 侧（生产由 app-core 的 defineKey 注册初值、ESM 装载时
-      // claim 吸收）：列表与焦点是 workspace-agents 读取的状态 owner；切换代次与
-      // 在飞目标（pendingSwitchSerial 等）是 runtime-switch 的真实状态槽位，
-      // 缺初值会让 ++serial 变成 NaN、切换被判 superseded。
-      sandbox.KernelState.defineKey('agent-store', 'allAgents', []);
-      sandbox.KernelState.defineKey('agent-store', 'focusedAgentId', null);
-      sandbox.KernelState.defineKey('agent-store', 'readOnlyMode', false);
-      sandbox.KernelState.defineKey('orchestration', 'currentRuntimeAgentId', null);
-      sandbox.KernelState.defineKey('orchestration', 'pendingSwitchTarget', null);
-      sandbox.KernelState.defineKey('orchestration', 'pendingSwitchSerial', 0);
-      sandbox.KernelState.defineKey('orchestration', '_switchEpoch', 0);
-      sandbox.KernelState.defineKey('orchestration', '_navigationGuardEpoch', 0);
-      sandbox.KernelState.defineKey('orchestration', '_restoredScrollTop', null);
-      sandbox.KernelState.defineKey('render-entry', 'lastRenderedWorkspaceHtml', '');
-      // 语言初值与生产同源（app-core 在 classic 相 defineKey，ESM i18n owner
-      // 认领时吸收）：本文件断言中文动作文案。
-      sandbox.KernelState.defineKey('i18n-environment', 'currentLanguage', 'zh');
+      // 本文件的依赖图（workspace-actions → session-readonly-view →
+      // workspace-surface-mode）静态到达 app-core，桥键由 app-core 自己注册
+      // （桥键唯一注册制）：这里不再手工 defineKey，初始值在用例体整图装载后
+      // 经各 owner 的 setter 写入（生产时序：注册 → 认领 → 运行期写值）。
+      // pendingSwitchTarget / pendingSwitchSerial / _navigationGuardEpoch
+      // 初值在 orchestration-state 的声明里——同样不在这里复刻注册。
       sandbox.fetch = fetchStub;
       sandbox.document = {
         ...sandbox.document,
@@ -421,6 +410,17 @@ async function createSandbox({
   }, async (c) => {
     // 刷新引擎（P4 T3 起是真实 ESM）：交互域在装载期取它的窄宿主，必须先入图。
     await c.load('public/src/modules/thread-store.js');
+    // 桥键初始值：必须在 app-core 求值之后写（它注册时会把初值推进已认领域）。
+    // 本文件断言中文动作文案，语言固定 zh，与生产默认同源。
+    const i18nEnvironment = await c.load('public/src/modules/i18n-environment-state.js');
+    const agentStore = await c.load('public/src/modules/agent-store-state.js');
+    const orchestrationState = await c.load('public/src/modules/orchestration-state.js');
+    i18nEnvironment.setCurrentLanguage('zh');
+    agentStore.setAllAgents([]);
+    agentStore.setFocusedAgentId(null);
+    agentStore.setReadOnlyMode(false);
+    orchestrationState.setCurrentRuntimeAgentId(null);
+    orchestrationState.setSwitchEpoch(0);
     // 远程目录（已迁 ESM）：先求值，后面的 capabilityFor 集成期 stub 与各消费方
     // 的 window.RemoteConnections 取用才有着落。
     await c.load(REMOTE_CONNECTIONS);
@@ -521,7 +521,7 @@ describe('remoteOnly new-chat render gating (R2-03)', () => {
       assert.ok(
         capabilityCalls.some((c) => c.identity === 'programming-helper' && c.action === 'workspaceCreate'),
       );
-      assert.ok(html.includes('ph-model-switch'), 'local model switch keeps rendering');
+      assert.ok(html.includes('ph-model-selector'), 'local model switch keeps rendering');
     });
   });
 

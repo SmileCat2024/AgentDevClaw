@@ -39,7 +39,11 @@
  *   - renderFeaturePanel, escapeHtml, GitGraph
  *   - getRuntimeWorkspaceSessionId, getActiveWorkspaceSessionId, getCurrentAgentRecord,
  *     getCurrentRuntimeRecord
+ *
+ * 「在文件面板中打开」经 debug-panel-host 的 openPanelRequest 发起（面板打开的
+ * 唯一寻址入口：场景选择 / 惰性装载 / 帧后投递都由它统一处理）。
  */
+import { openPanelRequest } from '../modules/debug-panel-host.js';
 
   const state = {
     dir: '',            // 当前会话绑定目录（面板视图身份）
@@ -56,6 +60,7 @@
     reposError: '',
     discoverFailedAt: 0, // discover 失败时刻（失败冷却计时基准）
     activeRepoRoot: '',
+    repoRoot: '',       // status 响应的仓库根（复制绝对路径的基址）
     // 本轮会话身份内被 status 双确认否决过的仓库根（discover 认、status
     // 不认的半损坏形态）：自动选中时跳过，防止"选中→否决→重扫→再选中"
     // 的无限振荡；用户主动选择会清除否决（给一次重试机会，真坏会再加回）
@@ -306,6 +311,7 @@
           state.repoMiss = 0;
           state.isRepo = true;
         }
+        if (typeof status.root === 'string' && status.root) state.repoRoot = status.root;
         state.status = status.status || state.status;
       }
       // 端点本次失败（null）时保留上次成功值，避免刷新一次失败就把记录图/状态清空
@@ -346,6 +352,7 @@
     state.repoMiss = (state.repoMiss || 0) + 1;
     if (state.repoMiss < 2) return;
     state.isRepo = false;
+    state.repoRoot = '';
     if (state.activeRepoRoot) {
       // 记忆否决：重扫结果若仍含该仓库（discover 只看 .git 存在，status
       // 的 rev-parse 不认半损坏形态），自动选中必须跳过它，否则振荡
@@ -435,6 +442,7 @@
   function selectRepo(root, options) {
     if (!root || root === state.activeRepoRoot) return;
     state.activeRepoRoot = root;
+    state.repoRoot = '';
     // 用户显式选择：清除否决记忆（半损坏可能是暂态，给一次重试机会）
     if (options && options.persist) state.rejectedRoots.delete(root);
     state.loadTried = false;
@@ -502,6 +510,7 @@
         state.isRepo = true;
       }
       ensureDiscover();
+      if (typeof status.root === 'string' && status.root) state.repoRoot = status.root;
       state.status = status.status || state.status;
       // 错误自愈：status 恢复成功即清除顶部错误与 status 分区错误，
       // 瞬时故障的提示最多挂一个轮询周期（~5s），无需手动刷新
@@ -624,6 +633,7 @@
     state.reposLoading = false;
     state.reposError = '';
     state.activeRepoRoot = '';
+    state.repoRoot = '';
     state.rejectedRoots = new Set();
     state.expandedCommit = '';
     state.commitFiles = {};
@@ -681,6 +691,7 @@
 
   function renderFileRow(file, group) {
     const badge = badgeFor(file, group);
+    const menuActive = activeFileMenuPath && String(file?.path || '') === activeFileMenuPath;
     const path = displayPath(file);
     const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
     const name = slash >= 0 ? path.slice(slash + 1) : path;
@@ -696,7 +707,7 @@
       '<button class="git-file-action is-danger" data-gp-action="discard" data-gp-file="' + esc(file.path) + '"' + (writable ? '' : ' disabled') + ' title="' + esc(zh('丢弃改动（不可恢复）', 'Discard changes (cannot be undone)')) + '">&#8634;</button>',
     ].join('');
     return [
-      '<div class="git-file" title="' + esc(path) + '">',
+      '<div class="git-file' + (menuActive ? ' is-menu-active' : '') + '" data-gp-path="' + esc(file.path) + '"' + (file.from ? ' data-gp-from="' + esc(file.from) + '"' : '') + ' title="' + esc(path) + '">',
       '<span class="git-file-icon">' + esc(icon.label) + '</span>',
       '<span class="git-file-name">' + esc(name) + '</span>',
       (dir ? '<span class="git-file-dir">' + esc(dir) + '</span>' : ''),
@@ -1335,8 +1346,8 @@
     return [
       '<div class="git-commit-files"' + rowStyle + '>',
       cached.map((f) => [
-        '<div class="git-commit-file" title="' + esc(f.path) + '">',
-        '<span class="git-commit-file-path">' + esc(f.path) + '</span>',
+        '<div class="git-commit-file" role="button" tabindex="0" data-gp-commit-file="' + esc(f.path) + '" data-gp-commit-hash="' + esc(hash) + '"' + (f.from ? ' data-gp-commit-from="' + esc(f.from) + '"' : '') + ' title="' + esc(f.from ? f.from + ' → ' + f.path : f.path) + '">',
+        '<span class="git-commit-file-path">' + esc(f.from ? f.from + ' → ' + f.path : f.path) + '</span>',
         (f.added ? '<span class="git-num is-add">+' + f.added + '</span>' : ''),
         (f.removed ? '<span class="git-num is-del">-' + f.removed + '</span>' : ''),
         '</div>',
@@ -1468,6 +1479,228 @@
     document.addEventListener('mousedown', onRepoMenuOutside, true);
   }
 
+  // ── 文件条目右键菜单（在文件面板中打开 / 复制路径）────────────────
+
+  // 菜单弹出期间保持对应文件行的高亮选中（指针移到菜单上后行 :hover 消失，
+  // 高亮仍指出菜单作用于哪个文件）；重绘时由 renderFileRow 按此路径复原。
+  let activeFileMenuPath = '';
+  let activeFileMenuRow = null;
+
+  function clearFileMenuHighlight() {
+    activeFileMenuPath = '';
+    activeFileMenuRow?.classList?.remove?.('is-menu-active');
+    activeFileMenuRow = null;
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('.git-file.is-menu-active').forEach((el) => el.classList?.remove?.('is-menu-active'));
+    }
+  }
+
+  function repoRootForPaths() {
+    return state.repoRoot || activeDir();
+  }
+
+  function toPosixPath(value) {
+    return String(value || '').replace(/\\/g, '/');
+  }
+
+  function joinAbsolutePath(root, relPath) {
+    const rawBase = String(root || '');
+    const base = rawBase.replace(/[\\/]+$/, '') || (rawBase.startsWith('/') ? '/' : '');
+    const rel = toPosixPath(relPath).replace(/^\/+/, '');
+    if (!base) return rel;
+    if (base === '/') return '/' + rel;
+    const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
+    return base + sep + rel.replace(/\//g, sep);
+  }
+
+  /** 绝对路径位于 dir 之下时返回相对路径（斜杠归一），否则返回空串。 */
+  function relativeToDir(dir, absolutePath) {
+    let base = toPosixPath(dir).replace(/\/+$/, '');
+    if (!base && toPosixPath(dir).startsWith('/')) base = '/';
+    const target = toPosixPath(absolutePath);
+    if (!base || !target) return '';
+    if (base === '/') {
+      return target.startsWith('/') ? target.replace(/^\/+/, '') : '';
+    }
+    const caseInsensitive = /^[A-Za-z]:\//.test(base);
+    const b = caseInsensitive ? base.toLowerCase() : base;
+    const t = caseInsensitive ? target.toLowerCase() : target;
+    if (!t.startsWith(b + '/')) return '';
+    return target.slice(base.length + 1);
+  }
+
+  function absoluteFilePath(relPath) {
+    return joinAbsolutePath(repoRootForPaths(), relPath);
+  }
+
+  function renderFileMenu() {
+    return [
+      '<div class="git-fm-item" data-gp-file-action="view-diff">' + esc(zh('查看变更', 'View changes')) + '</div>',
+      '<div class="git-fm-item" data-gp-file-action="open">' + esc(zh('在文件面板中打开', 'Open in Files panel')) + '</div>',
+      '<div class="git-fm-item" data-gp-file-action="copy-path">' + esc(zh('复制文件路径', 'Copy file path')) + '</div>',
+      '<div class="git-fm-item" data-gp-file-action="copy-relative-path">' + esc(zh('复制文件相对路径', 'Copy relative path')) + '</div>',
+    ].join('');
+  }
+
+  function closeFileMenu() {
+    const menu = document.getElementById('git-file-menu');
+    if (menu) menu.remove();
+    document.removeEventListener('mousedown', onFileMenuOutside, true);
+    clearFileMenuHighlight();
+  }
+
+  function onFileMenuOutside(e) {
+    const menu = document.getElementById('git-file-menu');
+    if (menu && !menu.contains(e.target)) closeFileMenu();
+  }
+
+  function openFileMenu(e, path, row, from) {
+    closeBranchMenu();
+    closeRepoMenu();
+    closeFileMenu();
+    activeFileMenuPath = path;
+    activeFileMenuRow = row || null;
+    activeFileMenuRow?.classList?.add?.('is-menu-active');
+    const menu = document.createElement('div');
+    menu.id = 'git-file-menu';
+    menu.className = 'git-repo-menu git-file-menu';
+    menu.dataset.gpPath = path;
+    if (from) menu.dataset.gpFrom = from;
+    menu.innerHTML = renderFileMenu();
+    document.body.appendChild(menu);
+    const viewportW = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
+    const viewportH = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
+    const menuW = menu.offsetWidth || 220;
+    const menuH = menu.offsetHeight || 120;
+    const x = viewportW > 0 ? Math.max(8, Math.min(e.clientX || 0, viewportW - menuW - 8)) : Math.max(8, e.clientX || 0);
+    const y = viewportH > 0 ? Math.max(8, Math.min(e.clientY || 0, viewportH - menuH - 8)) : Math.max(8, e.clientY || 0);
+    menu.style.left = x + 'px';
+    menu.style.top = y + 'px';
+    document.addEventListener('mousedown', onFileMenuOutside, true);
+  }
+
+  async function copyTextWithToast(text, okTitle) {
+    let ok = false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try { await navigator.clipboard.writeText(text); ok = true; } catch { ok = false; }
+    }
+    if (!ok && typeof document !== 'undefined' && document.body) {
+      // 非安全上下文（局域网 http 访问）无 navigator.clipboard 时的降级路径
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        if (typeof ta.select === 'function') ta.select();
+        ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+        if (typeof ta.remove === 'function') ta.remove();
+      } catch { ok = false; }
+    }
+    window.ClawToast?.show?.({
+      id: 'git-file-path-copy',
+      status: ok ? 'success' : 'error',
+      autoDismiss: 3000,
+      title: ok ? okTitle : zh('复制失败', 'Copy failed'),
+      description: ok ? text : undefined,
+    });
+  }
+
+  async function openFileInPanel(relPath) {
+    const view = typeof window !== 'undefined' && typeof window.getCurrentSessionViewIdentity === 'function'
+      ? window.getCurrentSessionViewIdentity() : null;
+    const agentId = String(view?.agentId || '').trim();
+    const sessionId = String(view?.sessionId || '').trim();
+    if (!agentId || !sessionId) {
+      window.ClawToast?.show?.({
+        id: 'git-file-open', status: 'error', autoDismiss: 3000,
+        title: zh('无法在文件面板中打开文件', 'Cannot open file in Files panel'),
+      });
+      return;
+    }
+    const absPath = absoluteFilePath(relPath);
+    // 文件面板以会话目录为根：能算出会话内相对路径时用它（与文件树页签同一身份），
+    // 仓库根不在会话目录内（会话目录是仓库子目录）时退回绝对路径（read 端点支持）。
+    const targetPath = relativeToDir(state.dir, absPath) || absPath;
+    try {
+      const result = await openPanelRequest({
+        type: 'file',
+        identity: { agentId, sessionId },
+        target: { path: targetPath },
+      });
+      if (result?.ok === false) console.warn('[GitPanel] open file failed: ' + String(result.reason || ''));
+    } catch (e) {
+      console.warn('[GitPanel] open file failed: ' + (e?.message || e));
+    }
+  }
+
+  /**
+   * 在文件面板打开 diff 页签。diff 描述交给文件面板/服务端独立取数：
+   * dir 是仓库根（仓库内相对路径的基准），commit 缺省 = 工作区对 HEAD，
+   * 提供 = 该提交相对父提交；from 是改名前的旧路径（git 识别改名的依据）。
+   */
+  async function openDiffInPanel(relPath, options = {}) {
+    const view = typeof window !== 'undefined' && typeof window.getCurrentSessionViewIdentity === 'function'
+      ? window.getCurrentSessionViewIdentity() : null;
+    const agentId = String(view?.agentId || '').trim();
+    const sessionId = String(view?.sessionId || '').trim();
+    if (!agentId || !sessionId) {
+      window.ClawToast?.show?.({
+        id: 'git-file-diff', status: 'error', autoDismiss: 3000,
+        title: zh('无法在文件面板中查看变更', 'Cannot view changes in Files panel'),
+      });
+      return;
+    }
+    const normalizedPath = toPosixPath(relPath);
+    const diff = { dir: repoRootForPaths(), path: normalizedPath };
+    const from = toPosixPath(options.from || '');
+    if (from) diff.from = from;
+    const commit = String(options.commit || '').trim();
+    if (commit) diff.commit = commit;
+    try {
+      const result = await openPanelRequest({
+        type: 'file',
+        identity: { agentId, sessionId },
+        target: { path: normalizedPath },
+        params: { diff },
+      });
+      if (result?.ok === false) console.warn('[GitPanel] open diff failed: ' + String(result.reason || ''));
+    } catch (e) {
+      console.warn('[GitPanel] open diff failed: ' + (e?.message || e));
+    }
+  }
+
+  function onPanelBodyContextMenu(e) {
+    const row = e.target.closest && e.target.closest('.git-file');
+    if (!row) return;
+    const path = row.dataset?.gpPath || '';
+    if (!path) return;
+    e.preventDefault();
+    openFileMenu(e, path, row, row.dataset?.gpFrom || '');
+  }
+
+  // 文件菜单项点击（菜单挂在 body 上，面板委托覆盖不到，独立监听）
+  function onFileMenuClick(e) {
+    const item = e.target.closest && e.target.closest('#git-file-menu [data-gp-file-action]');
+    if (!item) return;
+    e.preventDefault();
+    const menu = item.closest && item.closest('#git-file-menu');
+    const path = menu?.dataset?.gpPath || '';
+    const action = item.dataset?.gpFileAction || '';
+    closeFileMenu();
+    if (!path) return;
+    if (action === 'view-diff') {
+      void openDiffInPanel(path, { from: menu?.dataset?.gpFrom || '' });
+    } else if (action === 'open') {
+      void openFileInPanel(path);
+    } else if (action === 'copy-path') {
+      void copyTextWithToast(absoluteFilePath(path), zh('已复制文件路径', 'File path copied'));
+    } else if (action === 'copy-relative-path') {
+      void copyTextWithToast(path, zh('已复制文件相对路径', 'Relative path copied'));
+    }
+  }
+
   // ── 渲染：双区骨架 ────────────────────────────────────────────────
 
   // ── 渲染缓存（三层：全量 → 分区）─────────────────────────────────
@@ -1498,7 +1731,7 @@
     const key = [
       objToken(state.status), state.error,
       state.subFold.staged, state.subFold.changes,
-      canWriteGit(), currentLanguage,
+      canWriteGit(), currentLanguage, activeFileMenuPath,
     ].join('\u0001');
     if (changesMemo.key === key) return changesMemo.html;
     const status = state.status || { files: [] };
@@ -1703,7 +1936,7 @@
       objToken(state.status), objToken(state.graph), objToken(state.aheadHashes),
       objToken(state.branches), objToken(state.repos), objToken(expandedFiles || null),
       state.reposLoading, state.reposError, state.rejectedRoots.size,
-      currentLanguage, canWriteGit(),
+      currentLanguage, canWriteGit(), activeFileMenuPath,
     ].join('\u0001');
     if (htmlMemo.key === key) return htmlMemo.html;
     const html = buildHtml();
@@ -1869,6 +2102,15 @@
 
   function onCommitRowKeydown(e) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    const commitFile = e.target.closest?.('.git-commit-file');
+    if (commitFile) {
+      e.preventDefault();
+      void openDiffInPanel(commitFile.dataset.gpCommitFile || '', {
+        commit: commitFile.dataset.gpCommitHash || '',
+        from: commitFile.dataset.gpCommitFrom || '',
+      });
+      return;
+    }
     const row = e.target.closest?.('[data-gp-commit]');
     if (!row || e.target.closest?.('[data-gp-copy-hash]')) return;
     e.preventDefault();
@@ -1901,6 +2143,16 @@
 
     const btn = e.target.closest('[data-gp-action]');
     if (!btn) {
+      // 提交文件清单行：点击直接查看该提交中此文件的差异（不触发提交行折叠）
+      const commitFile = e.target.closest('.git-commit-file');
+      if (commitFile) {
+        e.preventDefault();
+        void openDiffInPanel(commitFile.dataset.gpCommitFile || '', {
+          commit: commitFile.dataset.gpCommitHash || '',
+          from: commitFile.dataset.gpCommitFrom || '',
+        });
+        return;
+      }
       const commitRow = e.target.closest('[data-gp-commit]');
       if (commitRow && !e.target.closest('.git-commit-files')) {
         e.preventDefault();
@@ -1975,8 +2227,10 @@
     featurePanelBody.addEventListener('pointerout', onCommitHoverOut);
     featurePanelBody.addEventListener('focusin', onCommitHoverIn);
     featurePanelBody.addEventListener('focusout', onCommitHoverOut);
+    featurePanelBody.addEventListener('contextmenu', onPanelBodyContextMenu);
     document.body.addEventListener('click', onBranchMenuClick);
     document.body.addEventListener('click', onRepoMenuClick);
+    document.body.addEventListener('click', onFileMenuClick);
     host.effect(() => {
       featurePanelBody.removeEventListener('mousedown', onSplitterDown);
       featurePanelBody.removeEventListener('scroll', onGraphScroll, true);
@@ -1987,11 +2241,14 @@
       featurePanelBody.removeEventListener('pointerout', onCommitHoverOut);
       featurePanelBody.removeEventListener('focusin', onCommitHoverIn);
       featurePanelBody.removeEventListener('focusout', onCommitHoverOut);
+      featurePanelBody.removeEventListener('contextmenu', onPanelBodyContextMenu);
       closeCommitHover();
       endCommitHoverMute();
       commitHoverAnchor = null;
+      closeFileMenu();
       document.body.removeEventListener('click', onBranchMenuClick);
       document.body.removeEventListener('click', onRepoMenuClick);
+      document.body.removeEventListener('click', onFileMenuClick);
     });
   }
 

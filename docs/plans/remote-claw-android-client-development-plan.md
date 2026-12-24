@@ -1,6 +1,9 @@
 # Remote Claw Android 客户端与自建中继服务开发文档
 
-> 状态：设计草案  
+> 状态：设计草案（**2026-12-09 起功能停用**：手机扫码中继已从产品宿主解除装配，
+> 历史配置与 `REMOTE_CLAW_*` 环境变量都不再启动它；本篇仅作保留代码与未来复用的
+> 设计依据，见 [embedded connector 状态说明](remote-claw-embedded-connector.md)）
+>
 > 日期：2026-07-10  
 > 目标：为 AgentDevClaw 增加一个独立于现有 IM 渠道的远程客户端能力，使 Android 客户端可以通过自建公网中继服务稳定访问本地 Claw/Agent runtime。
 

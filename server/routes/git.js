@@ -6,6 +6,7 @@
  * POST /protoclaw/git/unstage  body: { dir, files? }    → 取消暂存（缺省 = 全部取消）
  * POST /protoclaw/git/commit   body: { dir, message }   → 提交暂存区
  * POST /protoclaw/git/discard  body: { dir, files: [] } → 丢弃工作区/暂存区改动（不可逆）
+ * POST /protoclaw/git/diff     body: { dir, path, from?, commit?, full? } → 单文件差异（文件面板 diff 页签数据源；仅本地）
  * POST /protoclaw/git/discover      body: { dir, agentId? } → 子目录仓库发现（含持久化默认仓库）
  * POST /protoclaw/git/default_repo  body: { dir, agentId, repoRoot? } → 记住/清除目录的默认仓库
  *
@@ -18,6 +19,7 @@
  * （400 idempotency_key_required）；读端点（status/graph/branches/
  * commit_files）不强制。本地身份（无 agentId 或非命名空间）走既有本地
  * git 执行路径，字节级不动。
+ * 例外：/protoclaw/git/diff 仅服务本地会话，不做远程命名空间转发。
  *
  * ── 实现来源声明 ──────────────────────────────────────────────
  * status porcelain 解析器（FileStatusSummary / StatusSummary /
@@ -960,36 +962,146 @@ export function setupGitRoutes(app, express) {
         res.status(400).json({ error: 'hash is required' });
         return;
       }
-      // --stat=300：放宽默认 80 列宽度，长路径/改名路径（old => new 展开
-      // 后很长）不再被 "..." 截断；面板行有 title tooltip，完整路径才有意义
-      const [text, numstatText] = await Promise.all([
-        runGit(['show', '--stat=300', '--pretty=format:', '--no-color', ref], root),
-        runGit(['diff-tree', '--root', '--no-commit-id', '--numstat', '-r', '-M', ref], root),
-      ]);
-      // --stat 用于路径清单；--numstat 提供准确增删数，二进制文件返回 -/-。
-      const numstatByPath = new Map();
-      for (const line of numstatText.split('\n')) {
-        const match = line.match(/^(\d+|-)\t(\d+|-)\t(.+)$/);
-        if (!match) continue;
-        numstatByPath.set(match[3], {
-          added: match[1] === '-' ? 0 : Number(match[1]),
-          removed: match[2] === '-' ? 0 : Number(match[2]),
-        });
-      }
-      const files = [];
-      for (const line of text.split('\n')) {
-        const m = line.match(/^(.+?)\s*\|\s*(?:(\d+)\s*([+-]*)|Bin(?:\s+\d+\s*->\s*\d+\s*bytes)?)\s*$/);
-        if (!m) continue;
-        const name = m[1].trim();
-        if (!name || name.startsWith('/')) continue;
-        // 二进制行无 +/- 图符：以 0/0 计入（前端对 0 值不渲染数字，仅列名）
-        const counts = numstatByPath.get(name);
-        const isBinary = m[2] === undefined;
-        const added = counts ? counts.added : isBinary ? 0 : (m[3].match(/\+/g) || []).length;
-        const removed = counts ? counts.removed : isBinary ? 0 : (m[3].match(/-/g) || []).length;
-        files.push({ path: name, added, removed });
-      }
+      // --numstat -z 同时给出准确增删数（二进制 -/-）、逐文件清单与改名后的
+      // 新旧路径（-z 下改名为 "added\tremoved\t\0old\0new\0"），一次调用替代
+      // 原先 --stat 文本解析（--stat 的改名行是 old => new / dir/{a => b} 压缩
+      // 形式，还要靠文本正则回退计数，空文件与二进制行容易漏配）。
+      const numstatText = await runGit(
+        ['diff-tree', '--root', '--no-commit-id', '--numstat', '-r', '-M', '-z', ref],
+        root,
+      );
+      const files = parseNumstatZ(numstatText).map((entry) => ({
+        path: entry.path,
+        from: entry.from || null,
+        added: entry.added,
+        removed: entry.removed,
+      }));
       res.json({ ok: true, hash: ref, files });
+    } catch (error) {
+      routeError(res, error);
+    }
+  });
+
+  // ── 单文件差异（文件面板 diff 页签数据源）────────────────────────
+  // body: { dir, path, from?, commit?, full? }
+  //   - path：仓库内相对路径（正斜杠）；from：重命名前旧路径（可选，两个
+  //     pathspec 一起给 git 才能识别为改名而非新增+删除）
+  //   - commit：缺省 = 工作区对 HEAD（合并暂存与未暂存改动）；提供 = 该提交
+  //     相对父提交（根提交对空树）
+  //   - full：用户显式要求查看大 diff 时放宽行数上限
+  // 返回 { ok, path, from, status, added, removed, binary, truncated, patch,
+  //        hunks, totalLines }，供文件面板直接渲染
+  app.post('/protoclaw/git/diff', express.json(), async (req, res) => {
+    try {
+      const dir = await validateDir(req.body?.dir);
+      const root = await resolveGitRoot(dir);
+      if (!root) {
+        res.status(400).json({ error: 'not a git repository' });
+        return;
+      }
+      const relPath = normalizeRepoRelPath(req.body?.path, 'path');
+      const fromPath = req.body?.from == null || req.body.from === ''
+        ? null
+        : normalizeRepoRelPath(req.body.from, 'from');
+      const rawCommit = String(req.body?.commit || '').trim();
+      const full = req.body?.full === true;
+      const limit = full ? DIFF_STAT_LIMIT_FULL : DIFF_STAT_LIMIT;
+      const pathspecs = [...new Set([fromPath, relPath].filter(Boolean))];
+
+      let rev = null;
+      if (rawCommit) {
+        if (!/^[0-9a-fA-F]{4,64}$/.test(rawCommit)) throw badRequest('commit must be a hex revision');
+        try {
+          rev = (await runGit(['rev-parse', '--verify', `${rawCommit}^{commit}`], root)).trim();
+        } catch {
+          rev = '';
+        }
+        if (!rev) throw badRequest('unknown commit');
+      }
+
+      let numstatText = '';
+      let patchText = '';
+      let nameStatusText = '';
+      if (rev) {
+        [numstatText, patchText, nameStatusText] = await Promise.all([
+          runGit(['--literal-pathspecs', 'diff-tree', '--root', '--no-commit-id', '--numstat', '-r', '-M', '-z', rev, '--', ...pathspecs], root),
+          runGit(['--literal-pathspecs', 'diff-tree', '-p', '--root', '--no-commit-id', '-r', '-M', '--no-color', '--no-ext-diff', `-U${DIFF_HUNK_CONTEXT_LINES}`, rev, '--', ...pathspecs], root),
+          runGit(['--literal-pathspecs', 'diff-tree', '--root', '--no-commit-id', '-r', '-M', '--name-status', '-z', rev, '--', ...pathspecs], root),
+        ]);
+      } else {
+        // 空仓库尚无 HEAD：工作区对固定空树比较（git 认得这个哈希，无需对象存在）
+        let baseRev = 'HEAD';
+        try {
+          await runGit(['rev-parse', '--verify', 'HEAD'], root);
+        } catch {
+          baseRev = EMPTY_TREE_HASH;
+        }
+        [numstatText, patchText, nameStatusText] = await Promise.all([
+          runGit(['--literal-pathspecs', 'diff', '--numstat', '-z', '-M', baseRev, '--', ...pathspecs], root),
+          runGit(['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '-M', `-U${DIFF_HUNK_CONTEXT_LINES}`, baseRev, '--', ...pathspecs], root),
+          runGit(['--literal-pathspecs', 'diff', '--name-status', '-z', '-M', baseRev, '--', ...pathspecs], root),
+        ]);
+      }
+
+      const numstatEntries = parseNumstatZ(numstatText);
+      const statusEntries = parseNameStatusZ(nameStatusText);
+      const numEntry = pickEntryForPath(numstatEntries, relPath);
+      const statusEntry = pickEntryForPath(statusEntries, relPath);
+
+      // 未跟踪文件不进入 git diff：按「新增文件」自行合成补丁
+      if (!rev && numstatEntries.length === 0) {
+        const statusText = await runGit(['--literal-pathspecs', 'status', '--porcelain', '-u', '--', relPath], root);
+        const isUntracked = statusText.split('\n').some((line) => line.startsWith('?? '));
+        if (isUntracked) {
+          const untracked = await buildUntrackedDiff(root, relPath, limit);
+          if (untracked) {
+            res.json({ ok: true, ...untracked });
+            return;
+          }
+        }
+      }
+
+      const added = numEntry ? numEntry.added : 0;
+      const removed = numEntry ? numEntry.removed : 0;
+      const binary = numEntry ? numEntry.binary : false;
+      let status = statusEntry ? statusEntry.status : 'unchanged';
+      if (status === 'unchanged' && patchText) status = 'modified';
+      const truncated = !binary && (added + removed) > limit;
+      const patch = truncated || binary ? '' : patchText;
+      const hunks = truncated || binary ? [] : parseDiffHunks(patchText);
+
+      let totalLines = 0;
+      if (status !== 'unchanged') {
+        if (status === 'deleted') {
+          if (rev) {
+            let parent = '';
+            try {
+              parent = (await runGit(['rev-parse', '--verify', `${rev}^`], root)).trim();
+            } catch { /* 根提交删除不出现在 diff 中 */ }
+            if (parent) totalLines = await countBlobLines(root, parent, fromPath || relPath);
+          } else {
+            totalLines = await countBlobLines(root, 'HEAD', fromPath || relPath);
+          }
+        } else if (rev) {
+          totalLines = await countBlobLines(root, rev, relPath);
+        } else {
+          totalLines = await countWorktreeLines(root, relPath);
+        }
+      }
+
+      res.json({
+        ok: true,
+        path: relPath,
+        from: fromPath || (numEntry?.from || null),
+        status,
+        added,
+        removed,
+        binary,
+        truncated,
+        patch,
+        hunks,
+        totalLines,
+      });
     } catch (error) {
       routeError(res, error);
     }
@@ -1106,6 +1218,207 @@ export function setupGitRoutes(app, express) {
       routeError(res, error);
     }
   });
+}
+
+// ═══════════════════════════════════════════════════════════════
+// 单文件差异辅助（/protoclaw/git/diff）
+// ═══════════════════════════════════════════════════════════════
+
+const DIFF_HUNK_CONTEXT_LINES = 3;
+const DIFF_STAT_LIMIT = 4000;        // 默认展开上限（增删行数合计）
+const DIFF_STAT_LIMIT_FULL = 20000;  // full=true 的放宽上限
+const DIFF_TEXT_PROBE_BYTES = 2 * 1024 * 1024; // 读正文/计行数的文件大小上限
+// git 固定空树哈希：空仓库无 HEAD 时作工作区比较基线
+const EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+function badRequest(message) {
+  const error = new Error(message);
+  error.statusCode = 400;
+  return error;
+}
+
+/** 校验仓库内相对路径：拒绝绝对路径与 . / .. / 空段（git 参数统一走 -- 分隔） */
+function normalizeRepoRelPath(input, field) {
+  const raw = String(input || '').trim().replace(/\\/g, '/');
+  if (!raw || raw.includes('\0') || raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) {
+    throw badRequest(`${field} must be a repository-relative path`);
+  }
+  if (raw.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')) {
+    throw badRequest(`${field} contains invalid path segments`);
+  }
+  return raw;
+}
+
+/**
+ * 解析 `git diff --numstat -z` 输出。
+ * 普通条目：`added\tremoved\tpath\0`；改名条目：`added\tremoved\t\0old\0new\0`
+ * （-z 下改名的新旧路径各占一个 NUL 段）；二进制增删为 `-`。
+ */
+function parseNumstatZ(text) {
+  const tokens = String(text || '').split(NULL);
+  const entries = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token) continue;
+    const match = token.match(/^(\d+|-)\t(\d+|-)\t([\s\S]*)$/);
+    if (!match) continue;
+    const binary = match[1] === '-' || match[2] === '-';
+    const added = match[1] === '-' ? 0 : Number(match[1]);
+    const removed = match[2] === '-' ? 0 : Number(match[2]);
+    let entryPath = match[3];
+    let from = null;
+    if (!entryPath) {
+      const oldPath = tokens[++i] || '';
+      const newPath = tokens[++i] || '';
+      if (!oldPath || !newPath) continue;
+      from = oldPath;
+      entryPath = newPath;
+    }
+    entries.push({ path: entryPath, from, added, removed, binary });
+  }
+  return entries;
+}
+
+/** 解析 `git diff --name-status -z`：`M\0path\0`、`R100\0old\0new\0` */
+function parseNameStatusZ(text) {
+  const tokens = String(text || '').split(NULL);
+  const entries = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) continue;
+    if (code.startsWith('R') || code.startsWith('C')) {
+      const from = tokens[++i] || '';
+      const to = tokens[++i] || '';
+      if (!from || !to) continue;
+      entries.push({ status: code.startsWith('R') ? 'renamed' : 'added', path: to, from });
+    } else {
+      const entryPath = tokens[++i] || '';
+      if (!entryPath) continue;
+      const status = code.startsWith('A') ? 'added' : code.startsWith('D') ? 'deleted' : 'modified';
+      entries.push({ status, path: entryPath, from: null });
+    }
+  }
+  return entries;
+}
+
+function pickEntryForPath(entries, relPath) {
+  return entries.find((entry) => entry.path === relPath) || null;
+}
+
+/** 从统一 diff 文本提取 hunk 位置与增删计数（分布条与跳转用） */
+function parseDiffHunks(patch) {
+  const hunks = [];
+  let current = null;
+  for (const line of String(patch || '').split('\n')) {
+    const header = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (header) {
+      current = {
+        oldStart: Number(header[1]),
+        oldLines: header[2] === undefined ? 1 : Number(header[2]),
+        newStart: Number(header[3]),
+        newLines: header[4] === undefined ? 1 : Number(header[4]),
+        added: 0,
+        removed: 0,
+      };
+      hunks.push(current);
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith('diff --git ')) {
+      current = null;
+      continue;
+    }
+    if (line.startsWith('+') && !line.startsWith('+++')) current.added += 1;
+    else if (line.startsWith('-') && !line.startsWith('---')) current.removed += 1;
+  }
+  return hunks;
+}
+
+function looksBinaryBuffer(buffer) {
+  return buffer.subarray(0, 8000).includes(0);
+}
+
+function countTextLines(text) {
+  if (!text) return 0;
+  const parts = text.split('\n');
+  if (parts[parts.length - 1] === '') parts.pop();
+  return parts.length;
+}
+
+async function countBlobLines(root, rev, relPath) {
+  try {
+    const ref = `${rev}:${relPath}`;
+    const size = Number((await runGit(['cat-file', '-s', ref], root)).trim());
+    if (!Number.isFinite(size) || size > DIFF_TEXT_PROBE_BYTES) return 0;
+    const text = await runGit(['cat-file', 'blob', ref], root);
+    if (text.includes('\0')) return 0;
+    return countTextLines(text);
+  } catch {
+    return 0;
+  }
+}
+
+async function countWorktreeLines(root, relPath) {
+  const absPath = path.join(root, ...relPath.split('/'));
+  const stat = await fs.stat(absPath).catch(() => null);
+  if (!stat || !stat.isFile() || stat.size > DIFF_TEXT_PROBE_BYTES) return 0;
+  const buffer = await fs.readFile(absPath);
+  if (looksBinaryBuffer(buffer)) return 0;
+  return countTextLines(buffer.toString('utf8'));
+}
+
+/** 未跟踪文件合成「新增文件」统一 diff（layout 与 git diff 输出一致，diff2html 可解析） */
+async function buildUntrackedDiff(root, relPath, limit) {
+  const absPath = path.join(root, ...relPath.split('/'));
+  const stat = await fs.stat(absPath).catch(() => null);
+  if (!stat || !stat.isFile()) return null;
+  const base = {
+    path: relPath,
+    from: null,
+    added: 0,
+    removed: 0,
+    binary: false,
+    truncated: false,
+    patch: '',
+    hunks: [],
+    totalLines: 0,
+  };
+  if (stat.size > DIFF_TEXT_PROBE_BYTES) {
+    return { ...base, status: 'added', truncated: true };
+  }
+  const buffer = await fs.readFile(absPath);
+  if (looksBinaryBuffer(buffer)) {
+    return { ...base, status: 'added', binary: true };
+  }
+  const text = buffer.toString('utf8');
+  const trailingNewline = text.endsWith('\n');
+  const lines = text === ''
+    ? []
+    : (trailingNewline ? text.slice(0, -1) : text).split('\n').map((line) => line.replace(/\r$/, ''));
+  const totalLines = lines.length;
+  if (totalLines > limit) {
+    return { ...base, status: 'added', added: totalLines, totalLines, truncated: true };
+  }
+  const out = [
+    `diff --git a/${relPath} b/${relPath}`,
+    'new file mode 100644',
+    '--- /dev/null',
+    `+++ b/${relPath}`,
+  ];
+  if (totalLines > 0) {
+    out.push(`@@ -0,0 +1,${totalLines} @@`);
+    for (const line of lines) out.push('+' + line);
+    if (!trailingNewline) out.push('\\ No newline at end of file');
+  }
+  const patch = out.join('\n') + '\n';
+  return {
+    ...base,
+    status: 'added',
+    added: totalLines,
+    patch,
+    hunks: totalLines > 0 ? [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: totalLines, added: totalLines, removed: 0 }] : [],
+    totalLines,
+  };
 }
 
 /** 解析 `git for-each-ref --format=...` 输出行（\x1f 分隔：name/hash/relTime/subject/HEAD标记） */

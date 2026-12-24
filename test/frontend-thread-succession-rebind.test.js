@@ -76,7 +76,6 @@ function makeFixture({
       saveCurrentRuntimeToCache() {},
       _storeVisibleSessionInputDraft() {},
       resetRuntimeStatusForSwitch() {},
-      setPendingChatScrollRestore() {},
       renderAgentList: () => { counters.renderAgentListCalls += 1; },
       renderCurrentMainView() {},
       _lastRenderedChatSig: '',

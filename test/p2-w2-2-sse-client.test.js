@@ -167,6 +167,7 @@ const authReady = new Promise((resolve) => { authReadyResolve = resolve; });
 let cleanupGlobals;
 let orchestration;
 let agentStore;
+let i18nState;
 let sessionStorage;
 let sessionIdentity;
 let sse;
@@ -301,7 +302,7 @@ before(async () => {
   // 这五组桥键由后面装载的真实 app-core 注册（唯一注册制，不能重复 defineKey）；
   // 装载后按本文件的场景把值显式写回（rt-focus / zh / dark）。
 
-  await import('../public/src/modules/i18n-environment-state.js');
+  i18nState = await import('../public/src/modules/i18n-environment-state.js');
   orchestration = await import('../public/src/modules/orchestration-state.js');
   agentStore = await import('../public/src/modules/agent-store-state.js');
   sessionStorage = await import('../public/src/modules/session-view-storage.js');
@@ -409,9 +410,10 @@ before(async () => {
   win._syncPersistentActionButton = () => { calls.syncActionButton += 1; };
   win.__clawAuthReady = authReadyForSse;
   // 场景值写回（app-core 注册桥键时用的是默认初值）。
+  // currentTheme 的真源是 owner 模块，只能经它的 setter 写入。
   win.currentRuntimeAgentId = 'rt-focus';
   win.currentLanguage = 'zh';
-  win.currentTheme = 'dark';
+  i18nState.setCurrentTheme('dark');
   assert.equal(typeof win.ClawFW.CallStates.refreshAgentCallStates, 'function',
     '同一 window 上必须存在真实 classic 同步引擎');
   assert.equal(win.refreshAgentCallStates, win.ClawFW.CallStates.refreshAgentCallStates,

@@ -1,25 +1,24 @@
 import { fileURLToPath } from 'url';
 import type {
   AgentFeature,
+  ContextConstructContext,
   FeatureInitContext,
+  HookDeclarations,
 } from '@agentdevjs/core';
 import { CoreLifecycle } from '@agentdevjs/core';
-import type { HookDeclarations } from '@agentdevjs/core';
-import type { CallStartContext } from '@agentdevjs/core';
 
 const __filename = fileURLToPath(import.meta.url);
 
 export class ContextCompactionMirrorFeature implements AgentFeature {
 
   static hooks: HookDeclarations = {
-    disableAllToolsOnFirstCall: { lifecycle: CoreLifecycle.CallStart, kind: 'observe' as const },
+    disableAllToolsOnConstruct: { lifecycle: CoreLifecycle.ContextConstruct, kind: 'observe' as const },
   };
   readonly name = 'context-compaction-mirror';
   readonly dependencies: string[] = [];
   readonly source = __filename.replace(/\\/g, '/');
-  readonly description = 'Disables all LLM-visible tools on the first call of a mirror compaction runtime while preserving tool visibility for cache-friendly prompt shape.';
+  readonly description = 'Disables all LLM-visible tools when a mirror compaction context is constructed while preserving tool visibility for cache-friendly prompt shape.';
 
-  private armed = true;
   private logger?: FeatureInitContext['logger'];
 
   async onInitiate(ctx: FeatureInitContext): Promise<void> {
@@ -27,11 +26,11 @@ export class ContextCompactionMirrorFeature implements AgentFeature {
     this.logger?.info('Context compaction mirror feature initiated');
   }
 
-  async disableAllToolsOnFirstCall(ctx: CallStartContext): Promise<void> {
-    if (!this.armed || !ctx.isFirstCall) {
-      return;
-    }
-
+  /**
+   * 基座阶段（每个 context 一次）：工具对 LLM 不可见但保留在注册表里，
+   * 提示词形状与正常会话一致（缓存友好）。注册表的 disable 本身幂等。
+   */
+  async disableAllToolsOnConstruct(ctx: ContextConstructContext): Promise<void> {
     const toolRegistry = typeof (ctx.agent as any)?.getTools === 'function'
       ? (ctx.agent as any).getTools()
       : null;
@@ -46,11 +45,9 @@ export class ContextCompactionMirrorFeature implements AgentFeature {
       }
     }
 
-    this.armed = false;
     this.logger?.info('Disabled all tools for mirror compaction runtime', {
       disabledCount,
       toolCount: entries.length,
     });
   }
 }
-

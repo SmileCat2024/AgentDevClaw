@@ -45,10 +45,27 @@ export function resolveInstanceUdsPath(env = process.env) {
 }
 
 export const USER_DATA_ROOT = resolveUserDataDir();
+// 框架数据目录约定：AGENTDEV_DATA_DIR 是框架约定的数据目录入口（全局技能目录等
+// 路径按它解析），Claw 作为宿主遵从该约定——未显式设置时把解析出的数据根写入
+// 进程环境，使运行在 Claw 进程内的 feature 与它派生的子进程继承同一数据根。
+if (typeof process.env.AGENTDEV_DATA_DIR !== 'string' || process.env.AGENTDEV_DATA_DIR.trim() === '') {
+  process.env.AGENTDEV_DATA_DIR = USER_DATA_ROOT;
+}
 export const REMOTE_CONNECTIONS_CONFIG_PATH = path.join(USER_DATA_ROOT, 'remote-connections.json');
 // Application-owned writable settings share the existing Claw user data root.
 export const APP_CONFIG_ROOT = USER_DATA_ROOT;
 export const NO_SESSION_TOKEN = '__protoclaw-no-session__';
+/**
+ * 登录会话 Cookie 名（HTTPS / HTTP 两个入口各用一个，Cookie 不按端口隔离）：
+ * - HTTP 入口（浏览器到站点这一跳是明文）：沿用历史名字 `claw_session`。
+ * - HTTPS 入口（直连内置 TLS，或经反向代理终止 TLS 的部署）：`__Host-` 前缀 +
+ *   Secure，避免同主机同名 Cookie 在浏览器里互相覆盖（同源判定按 scheme + host +
+ *   port，Cookie 却只按 host 作用域；浏览器不允许明文来源用同名 Cookie 覆盖已存在
+ *   的 Secure Cookie，共用名字会让 HTTP 入口的登录 Cookie 被丢弃、反复 401）。
+ * 名字在这里集中定义，供 auth.js 与远程连接器（remote-auth.js）共用。
+ */
+export const SESSION_COOKIE_NAME = 'claw_session';
+export const SECURE_SESSION_COOKIE_NAME = '__Host-claw_session';
 export const PREBUILT_SESSIONS_ROOT = path.join(USER_DATA_ROOT, 'prebuilt-sessions');
 export const PREBUILT_WORKSPACES_ROOT = path.join(USER_DATA_ROOT, 'workspaces');
 export const AGENT_CONFIGS_ROOT = path.join(APP_CONFIG_ROOT, 'agent-configs');
@@ -75,7 +92,12 @@ export const AGENT_RUNTIME_ENVS_ROOT = path.join(USER_DATA_ROOT, 'runtime-envs')
 export const USER_AGENT_REGISTRY_PATH = path.join(USER_DATA_ROOT, 'agent-registry.json');
 export const FEATURE_MANIFEST_NAME = 'agentdev-feature.json';
 export const THREADS_ROOT = path.join(USER_DATA_ROOT, 'threads');
-export const WORKSPACE_SESSION_AGENT_IDS = new Set(['feature-creator', 'agent-creator', 'agent-studio', 'programming-helper', 'flow-workspace', 'coder']);
+// 会话以「工作空间目录」为运行位置的 APP 集合：决定 spawn cwd、会话 openDirectory
+// 解析与 workspace state 读取（isWorkspaceSessionAgent）。创意工坊（ADR-0070）
+// 属于这一类——会话必须在自己的创作目录里读文件、跑 Shell，而不是落到宿主桌面
+// 或仓库根。注意这不等于 PH 风格：PH_STYLE_WORKSPACE_AGENT_IDS 才决定「项目绑定
+// 目录」的语义，两集合不得合并。
+export const WORKSPACE_SESSION_AGENT_IDS = new Set(['feature-creator', 'agent-creator', 'agent-studio', 'programming-helper', 'flow-workspace', 'coder', 'creative-workshop']);
 // PH 风格工作区（项目列表 / 会话列表首页 / 空表单会话）：programming-helper 与 coder（线程版编程助手）
 export const PH_STYLE_WORKSPACE_AGENT_IDS = new Set(['programming-helper']);
 // Hidden workspaces remain discoverable by their stable ID for historical sessions and explicit routes.
@@ -142,4 +164,3 @@ export const USAGE_MAX_INDEX_IDS = 20000;
 
 // ── Session search ───────────────────────────────────────────────
 export const SESSION_SEARCH_MAX_RESULTS = 50;
-export const SESSION_INDEX_BATCH_SIZE   = 10;

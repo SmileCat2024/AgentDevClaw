@@ -145,8 +145,12 @@ export function buildDataMounts(agentId, specEnv, dataRoot = USER_DATA_ROOT) {
   if (existsSync(agentConfig)) {
     binds.push(toBind(agentConfig, `${CONTAINER_DATA_ROOT}/agent-configs/${agentId}.json`, 'ro'));
   }
+  // 图片库先建再挂（与 sessions / 远程模型目录同一做法）：runtime 的 read_image
+  // 与工具产图按内容哈希写进这个目录，全新数据根下它还不存在；此时不挂载，
+  // 容器内写入的图片宿主的 /protoclaw/images/ 路由就取不到，界面一直 404。
   const imageDir = join(dataRoot, 'images');
-  if (existsSync(imageDir)) binds.push(toBind(imageDir, `${CONTAINER_DATA_ROOT}/images`));
+  mkdirSync(imageDir, { recursive: true });
+  binds.push(toBind(imageDir, `${CONTAINER_DATA_ROOT}/images`));
   const oauthDir = join(dataRoot, 'oauth-tokens');
   if (existsSync(oauthDir)) binds.push(toBind(oauthDir, `${CONTAINER_DATA_ROOT}/oauth-tokens`));
 

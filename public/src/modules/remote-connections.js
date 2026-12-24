@@ -35,12 +35,12 @@
  *  - S strict 化：原文件无 'use strict'（sloppy），但无隐式全局赋值、无 with、
  *    无顶层 `this`（顶层只有声明与一处事件注册），strict 化零差异。
  *
- * 桥键（domain `remote-connections`，共 10 键，纵向消费面见交付报告）：
+ * 桥键（domain `remote-connections`，共 9 键，纵向消费面见交付报告）：
  *   RemoteConnections（命名空间对象，17 个 ESM 消费方经 window 取用）、
  *   isRemoteNamespaceAgentId、splitRemoteNamespaceId、getRemoteSidebarProjection、
  *   getVisibleRemoteEntries、getRemoteSidebarProjectionVersion、
- *   getRemoteHistoryProjectBuckets、openRemoteConnectionsManager、
- *   maybeRefreshRemoteCatalog、maybeRefreshRemoteHistory。
+ *   getRemoteHistoryProjectBuckets、maybeRefreshRemoteCatalog、
+ *   maybeRefreshRemoteHistory。
  *   注销条件：sidebar-render / app-main / app-ui（classic 裸标识符消费方）与
  *   上述 ESM 消费方全部转为 `import` 后按配方步 5 逐键归零。
  *
@@ -1140,10 +1140,11 @@ const remoteConnectionsApi = {
 };
 
 // ── 桥键注册 + 认领（domain `remote-connections`）──────────────────────────
-// 只有跨文件消费的键上桥：命名空间对象 + 其余 9 个被 classic 裸标识符
+// 只有跨文件消费的键上桥：命名空间对象 + 其余 8 个被 classic 裸标识符
 // （sidebar-render / app-main / app-ui）或 window 直取（project-data、
 // workspace-actions、workspace-agents）取用的函数。管理面板内部实现、
 // 目录摄入 helper 与全部 _rc* 状态都留在模块作用域。
+// openRemoteConnectionsManager 的位置只经 app-ui 的具名 import 消费，不上桥。
 const bridgeKeys = {
   RemoteConnections: remoteConnectionsApi,
   isRemoteNamespaceAgentId,
@@ -1152,7 +1153,6 @@ const bridgeKeys = {
   getVisibleRemoteEntries,
   getRemoteSidebarProjectionVersion,
   getRemoteHistoryProjectBuckets,
-  openRemoteConnectionsManager,
   maybeRefreshRemoteCatalog,
   maybeRefreshRemoteHistory,
 };
@@ -1163,7 +1163,6 @@ window.KernelState.defineKey('remote-connections', 'getRemoteSidebarProjection',
 window.KernelState.defineKey('remote-connections', 'getVisibleRemoteEntries', bridgeKeys.getVisibleRemoteEntries);
 window.KernelState.defineKey('remote-connections', 'getRemoteSidebarProjectionVersion', bridgeKeys.getRemoteSidebarProjectionVersion);
 window.KernelState.defineKey('remote-connections', 'getRemoteHistoryProjectBuckets', bridgeKeys.getRemoteHistoryProjectBuckets);
-window.KernelState.defineKey('remote-connections', 'openRemoteConnectionsManager', bridgeKeys.openRemoteConnectionsManager);
 window.KernelState.defineKey('remote-connections', 'maybeRefreshRemoteCatalog', bridgeKeys.maybeRefreshRemoteCatalog);
 window.KernelState.defineKey('remote-connections', 'maybeRefreshRemoteHistory', bridgeKeys.maybeRefreshRemoteHistory);
 window.KernelState.claim('remote-connections', {

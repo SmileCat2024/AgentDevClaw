@@ -29,7 +29,7 @@ describe('HTML escaping', () => {
   }
 });
 
-describe('display math extraction', () => {
+describe('math extraction', () => {
   const cases = [
     ['single', '$$x^2$$', ['x^2']],
     ['multiple', '$$a$$ and $$b$$', ['a', 'b']],
@@ -39,25 +39,45 @@ describe('display math extraction', () => {
     ['tilde fence', '~~~\n$$notmath$$\n~~~', []],
     ['unclosed', '$$ unclosed math', []], ['escaped opening', '\\$$x$$', []],
     ['mixed code and math', '```js\nconst x = 1;\n```\n\n$$y = mx + b$$\n\ntext', ['y = mx + b']],
+    ['bracket display', '\\[E = mc^2\\]', ['E = mc^2']],
+    ['paren inline', '\\(a + b\\)', ['a + b']],
+    ['dollar inline', 'a $x^2$ b', ['x^2']],
+    ['dollar inline keeps markdown-sensitive latex', '$a*b*c$ and $a\\\\b$', ['a*b*c', 'a\\\\b']],
+    ['mixed delimiters', '$$a$$ \\[b\\] \\(c\\) $d$', ['a', 'b', 'c', 'd']],
+    ['unclosed paren', '\\( unclosed', []], ['unclosed bracket', '\\[ unclosed', []],
+    ['currency is not math', 'cost $5 and $10 total', []],
+    ['spaced dollars are not math', '$ x $ stays', []],
+    ['dollar not across blank line', '$a\n\nb$ stays', []],
+    ['paren not across blank line', '\\(a\n\nb\\) stays', []],
+    ['inline code is skipped', '`$x$` and `$$y$$` and `\\(z\\)` stay', []],
+    ['unclosed opener does not block later math', '$$ unclosed then $x^2$', ['x^2']],
   ];
   for (const [name, input, expected] of cases) {
-    it(name, async () => withMarkdown(({ extractDisplayMathBlocks }) => {
-      const result = extractDisplayMathBlocks(input);
+    it(name, async () => withMarkdown(({ extractMathBlocks }) => {
+      const result = extractMathBlocks(input);
       assert.deepEqual(result.blocks.map((block) => block.latex), expected);
       assert.equal(new Set(result.blocks.map((block) => block.token)).size, expected.length);
       if (!expected.length) assert.equal(result.markdown, String(input ?? ''));
       for (const block of result.blocks) {
-        assert.match(block.token, /^claw-display-math-\d+$/);
+        assert.match(block.token, /^claw-(display|inline)-math-\d+$/);
         assert.ok(result.markdown.includes(`data-token="${block.token}"`));
       }
       if (name === 'mixed code and math') assert.ok(result.markdown.includes('const x = 1;'));
     }));
   }
-  it('preserves surrounding text and replaces only the math delimiter region', async () => withMarkdown(({ extractDisplayMathBlocks }) => {
-    const result = extractDisplayMathBlocks('before $$x$$ after');
+  it('preserves surrounding text and replaces only the math delimiter region', async () => withMarkdown(({ extractMathBlocks }) => {
+    const result = extractMathBlocks('before $$x$$ after');
     assert.ok(result.markdown.startsWith('before '));
     assert.ok(result.markdown.endsWith(' after'));
     assert.ok(!result.markdown.includes('$$x$$'));
+  }));
+  it('marks display for $$ and \\[ and inline for $ and \\(', async () => withMarkdown(({ extractMathBlocks }) => {
+    const { blocks, markdown } = extractMathBlocks('$$a$$ \\[b\\] \\(c\\) $d$');
+    assert.deepEqual(blocks.map((block) => block.display), [true, true, false, false]);
+    for (const block of blocks) {
+      const tag = block.display ? 'claw-display-math' : 'claw-inline-math';
+      assert.ok(markdown.includes(`<${tag} data-token="${block.token}"></${tag}>`));
+    }
   }));
 });
 
@@ -83,12 +103,15 @@ describe('Markdown rendering', () => {
     assert.match(renderMarkdown('[windows](D:/repo/main.js:9)', { fileLinks: true }), /data-file-path="D:\/repo\/main\.js" data-file-line="9"/);
   }));
   it('replaces math placeholders with safe fallback markup without KaTeX', async () => withMarkdown(({ renderMarkdown }) => {
-    const html = renderMarkdown('$$<unsafe>$$ mid $$b$$');
+    const html = renderMarkdown('$$<unsafe>$$ mid $$b$$ and $<inline>$');
     assert.ok(html.includes('math-render-fallback'));
     assert.ok(html.includes('&lt;unsafe&gt;'));
+    assert.ok(html.includes('&lt;inline&gt;'));
     assert.ok(html.includes('>b<'));
     assert.ok(!html.includes('<unsafe>'));
+    assert.ok(!html.includes('<inline>'));
     assert.ok(!html.includes('<claw-display-math'));
+    assert.ok(!html.includes('<claw-inline-math'));
   }));
   for (const value of ['', null, undefined]) {
     it(`empty input ${String(value)}`, async () => withMarkdown(({ renderMarkdown }) => assert.equal(renderMarkdown(value), '')));
@@ -102,12 +125,84 @@ describe('Markdown rendering', () => {
     window.katex.renderToString = () => { throw new Error('bad formula'); };
     assert.ok(renderMarkdown('$$<unsafe>$$').includes('&lt;unsafe&gt;'));
   }));
+  it('hands inline math to KaTeX intact instead of letting marked mangle it', async () => withMarkdown(({ renderMarkdown }) => {
+    const calls = [];
+    window.katex = { renderToString(latex, options) { calls.push({ latex, options }); return `<span class="katex" data-latex="${latex}"></span>`; } };
+    const html = renderMarkdown('a $x*y*z$ and $a\\\\b$ and \\(c_1 + d_2\\) end');
+    assert.deepEqual(calls.map((call) => call.latex), ['x*y*z', 'a\\\\b', 'c_1 + d_2']);
+    assert.ok(calls.every((call) => call.options.displayMode === false));
+    assert.ok(!html.includes('<em>'));
+    assert.ok(!html.includes('<claw-inline-math'));
+    assert.match(html, /^<p>a <span class="katex" data-latex="x\*y\*z"><\/span> and /);
+    assert.ok(html.endsWith('</span> end</p>\n'));
+  }));
+  it('leaves currency amounts as plain text', async () => withMarkdown(({ renderMarkdown }) => {
+    window.katex = { renderToString: () => { throw new Error('must not be called'); } };
+    assert.equal(renderMarkdown('cost $5 and $10 total'), '<p>cost $5 and $10 total</p>\n');
+  }));
   it('uses safe renderer hooks for code, HTML and table actions', async () => withMarkdown(({ renderMarkdown }) => {
     const html = renderMarkdown('`<tag>`\n\n```js\nconst x = "<";\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>');
     for (const fragment of ['inline-code-accent', 'md-code-block', 'md-table-block', 'markdown.copyCode', 'markdown.copyTable']) assert.ok(html.includes(fragment));
     assert.ok(!html.includes('<tag>'));
     assert.ok(!html.includes('<script>'));
     assert.ok(html.includes('const x = &quot;&lt;&quot;;'));
+  }));
+});
+
+describe('local image rewriting', () => {
+  const baseDir = 'D:\\repo';
+  it('rewrites windows absolute paths that marked would otherwise mangle', async () => withMarkdown(({ renderMarkdown }) => {
+    const html = renderMarkdown('![图](D:\\work\\out.png)', { fileLinks: true, localImageBaseDir: baseDir });
+    assert.ok(html.includes(`<img src="/protoclaw/local-image?path=${encodeURIComponent('D:\\work\\out.png')}" alt="图"`));
+  }));
+  it('rewrites windows paths with spaces and keeps the title', async () => withMarkdown(({ renderMarkdown }) => {
+    const html = renderMarkdown('![图](C:\\Users\\me\\my file.png "标题")', { fileLinks: true });
+    assert.ok(html.includes(`<img src="/protoclaw/local-image?path=${encodeURIComponent('C:\\Users\\me\\my file.png')}" alt="图" title="标题"`));
+  }));
+  it('rewrites posix absolute paths and file urls', async () => withMarkdown(({ renderMarkdown }) => {
+    const posix = renderMarkdown('![p](/home/me/a.png)');
+    assert.ok(posix.includes(`path=${encodeURIComponent('/home/me/a.png')}"`));
+    const fileUrl = renderMarkdown('![f](file:///D:/x/f.png)');
+    assert.ok(fileUrl.includes(`path=${encodeURIComponent('D:/x/f.png')}"`));
+  }));
+  it('resolves relative paths against the session directory and leaves them alone without one', async () => withMarkdown(({ renderMarkdown }) => {
+    const withBase = renderMarkdown('![r](./out.png)', { fileLinks: true, localImageBaseDir: baseDir });
+    // src 是 HTML 属性值：& 转义成 &amp;，浏览器解码后才是路由地址
+    assert.ok(withBase.includes(`<img src="/protoclaw/local-image?path=${encodeURIComponent('./out.png')}&amp;base=${encodeURIComponent(baseDir)}" alt="r"`));
+    const withoutBase = renderMarkdown('![r](./out.png)', { fileLinks: true });
+    assert.ok(withoutBase.includes('<img src="./out.png" alt="r"'));
+  }));
+  it('leaves external urls and app routes untouched', async () => withMarkdown(({ renderMarkdown }) => {
+    const html = renderMarkdown('![w](https://example.com/a.png) ![l](/protoclaw/images/abc.png) ![r](/r/conn/protoclaw/images/abc.png) ![d](data:image/png;base64,AAAA)', { localImageBaseDir: baseDir });
+    assert.ok(html.includes('<img src="https://example.com/a.png" alt="w"'));
+    assert.ok(html.includes('<img src="/protoclaw/images/abc.png" alt="l"'));
+    assert.ok(html.includes('<img src="/r/conn/protoclaw/images/abc.png" alt="r"'));
+    assert.ok(html.includes('<img src="data:image/png;base64,AAAA" alt="d"'));
+    assert.ok(!html.includes('local-image'));
+  }));
+  // 契约：Markdown 图片点开的大图与消息附带图片是同一个 overlay（同一份 openImageZoom），
+  // 地址经 data-zoom-src 传入；alt 与 title 原样保留，HTML 属性全部转义。
+  it('wires every markdown image to the shared zoom action with an escaped src', async () => withMarkdown(({ renderMarkdown, escapeHtml }) => {
+    const html = renderMarkdown('![a&b](https://example.com/a.png?x=1&y=2 "t\\"q") ![<i>x</i>](./out.png)', { fileLinks: true, localImageBaseDir: baseDir });
+    assert.ok(html.includes('data-action="markdown.openImageZoom"'));
+    // src 与 data-zoom-src 都是 HTML 属性值：& 转义成 &amp;，浏览器解码后才是原地址
+    assert.ok(html.includes(`data-zoom-src="${escapeHtml('https://example.com/a.png?x=1&y=2')}"`));
+    assert.ok(html.includes('alt="a&amp;b" title="t&quot;q"'));
+    assert.ok(html.includes('alt="&lt;i&gt;x&lt;/i&gt;"'));
+    assert.ok(!html.includes('<i>'));
+  }));
+  it('skips inline code, fenced code and escaped image markers', async () => withMarkdown(({ renderMarkdown, rewriteLocalImages }) => {
+    const source = '`![a](D:\\x\\a.png)`\n\n```\n![b](D:\\x\\b.png)\n```\n\n\\![c](D:\\x\\c.png)';
+    assert.equal(rewriteLocalImages(source, {}), source);
+    const html = renderMarkdown(source, { localImageBaseDir: baseDir });
+    assert.ok(!html.includes('local-image'));
+  }));
+  it('recognizes only local targets', async () => withMarkdown(({ resolveLocalImageTarget }) => {
+    assert.deepEqual(resolveLocalImageTarget('./a.png', baseDir), { path: './a.png', baseDir });
+    assert.equal(resolveLocalImageTarget('./a.png'), null);
+    assert.equal(resolveLocalImageTarget('https://example.com/a.png', baseDir), null);
+    assert.equal(resolveLocalImageTarget('/protoclaw/images/a.png', baseDir), null);
+    assert.deepEqual(resolveLocalImageTarget('/home/me/a.png', baseDir), { path: '/home/me/a.png' });
   }));
 });
 

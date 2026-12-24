@@ -86,22 +86,20 @@ export {
 };
 
 // —— 桥接期兼容面（kernel-state 访问器桥）——
-// 三个函数键仍有 window 消费方（均在渲染 / 事件回调内调用，classic 相无触达点）：
-//   getClawModelPresets   app-ui（classic，renderFWDetail 等）；memo 插件经 window.*
+// 两个函数键仍有经 window 取用的消费方（均在渲染 / 事件回调内调用，classic 相
+// 无触达点）：
+//   getClawModelPresets   memo 插件经 window.*
 //   setClawModelPresets   memo 插件经 window.*
-//   ensureClawModelPresets  app-ui（classic，renderFWDetail）
-// 另两个函数键（clawModelPresetsMatchSession / ensureClawModelPresetsForSession）
-// 的消费方只有 input-model-switcher 的 import，属纯 ESM 消费，不挂桥——只保留
-// 命名导出。收敛条件：上述 window 消费方迁移后改 import 并逐键注销。缓存数据
-// 本身已是模块私有，桥只暴露函数，不再有 ClawFW 袋上的状态键。
+// 另三个函数键（ensureClawModelPresets / clawModelPresetsMatchSession /
+// ensureClawModelPresetsForSession）的消费方只有 app-ui 与 input-model-switcher
+// 的 import，属纯 ESM 消费，不挂桥——只保留命名导出。缓存数据本身已是模块私有，
+// 桥只暴露函数，不再有 ClawFW 袋上的状态键。
 const bridgeApi = {
   getClawModelPresets,
   setClawModelPresets,
-  ensureClawModelPresets,
 };
 window.KernelState.defineKey('model-preset-cache', 'getClawModelPresets', getClawModelPresets);
 window.KernelState.defineKey('model-preset-cache', 'setClawModelPresets', setClawModelPresets);
-window.KernelState.defineKey('model-preset-cache', 'ensureClawModelPresets', ensureClawModelPresets);
 window.KernelState.claim('model-preset-cache', {
   get: (key) => bridgeApi[key],
   set: (key, value) => { bridgeApi[key] = value; },

@@ -26,11 +26,14 @@ import { escapeHtml } from './markdown-utils.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { enhanceAll } from './claw-select.js';
 
+
 // 面板开合状态：本模块唯一 owner（原 window.ClawFW.workspaceSettingsOpen 的散装位）
 let workspaceSettingsOpen = false;
 
 function ensureWorkspaceSettingsHost() {
-  let host = document.getElementById('workspace-settings-overlay-host');
+  let host = document.getElementById('general-workspace-container');
+  if (host) return host;
+  host = document.getElementById('workspace-settings-overlay-host');
   if (!host) {
     host = document.createElement('div');
     host.id = 'workspace-settings-overlay-host';
@@ -49,6 +52,7 @@ function closeWorkspaceSettings() {
   workspaceSettingsOpen = false;
   const host = document.getElementById('workspace-settings-overlay-host');
   if (host) host.innerHTML = '';
+  if (document.getElementById('general-workspace-container')) window.ClawFW.actions.invoke('generalSettings.close');
 }
 
 function renderWorkspaceSettingsOverlay() {
@@ -58,6 +62,10 @@ function renderWorkspaceSettingsOverlay() {
     return;
   }
   const isZh = getCurrentLanguage() === 'zh';
+  if (host.id === 'general-workspace-container') {
+    host.innerHTML = '<div id="workspace-settings-container" class="settings-tab-content"></div>';
+    return;
+  }
   host.innerHTML = [
     '<div class="feature-detail-overlay">',
     '<div class="feature-detail-window" style="width:min(100%,520px);max-height:min(100%,80vh);">',
@@ -122,7 +130,7 @@ async function loadWorkspaceSettingsPanel() {
       '<div style="font-size:12px;color:var(--text-secondary);">' + escapeHtml(agent.description || agent.id) + '</div>',
       '</div>',
       '<select class="settings-input" data-claw-select style="min-width:140px;" data-action="wsSettings.visibilityChange" data-event="change" data-agent-id="' + escapeHtml(agent.id) + '">',
-      '<option value="auto"' + (policy === 'auto' ? ' selected' : '') + '>' + (isZh ? '自动（有会话运行时显示）' : 'Auto (visible while running)') + '</option>',
+      '<option value="auto"' + (policy === 'auto' ? ' selected' : '') + '>' + (isZh ? '仅运行时显示' : 'While running') + '</option>',
       '<option value="always"' + (policy === 'always' ? ' selected' : '') + '>' + (isZh ? '始终显示' : 'Always visible') + '</option>',
       '</select>',
       '</div>',

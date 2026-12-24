@@ -8,6 +8,7 @@
  * 依赖（ESM，装载顺序由 import 图确定）:
  *   - session-list-render：renderPhSessionItemHtml（正常列表与搜索共用骨架）
  *   - ctx-menu-items：getCtxMenuItems；time-format-host：formatWorkspaceDate
+ *   - ctx-menu-view：closeCtxMenu / showCtxMenu（统一 ctx 菜单几何入口）
  *   - context-menu：closeAgentContextMenu / closeCompactMenu / closeProjectContextMenu
  *   - ph-topic-detail：openPhTopicDetail（卡片点开的主题详情页，工作空间二级页）
  *   - i18n-environment-state：实时语言；markdown-utils：escapeHtml / splitMarkdownFrontmatter
@@ -15,8 +16,7 @@
  *     savedPhTabState（owner 仍是 app-core 的词法状态，经 classic 工厂适配）
  *
  * 仍 classic（调用时点显式 window 晚绑定，各域收敛时改 import）:
- *   - app-main：getCurrentAgentRecord；app-ui：renderCurrentMainView 与
- *     closeCtxMenu / showCtxMenu（app-ui 定义的统一 ctx 菜单几何入口）
+ *   - app-main：getCurrentAgentRecord；app-ui：renderCurrentMainView
  *   - vendor：window.marked
  *
  * 模块状态：话题分组缓存与搜索状态从 `window.ClawFW` 收回模块作用域
@@ -30,11 +30,12 @@
 import { escapeHtml, splitMarkdownFrontmatter } from './markdown-utils.js';
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { formatWorkspaceDate } from './time-format-host.js';
-import { getCtxMenuItems } from './ctx-menu-items.js';
+import { getCtxMenuItems, dispatchCtxAction } from './ctx-menu-items.js';
 import { renderPhSessionItemHtml } from './session-list-render.js';
 import { phSessionUi } from './p2-bootstrap-ph-session.js';
 import { closeAgentContextMenu, closeCompactMenu, closeProjectContextMenu } from './context-menu.js';
 import { openPhTopicDetail, renderTopicConversationStatHtml } from './ph-topic-detail.js';
+import { closeCtxMenu, showCtxMenu } from './ctx-menu-view.js';
 
 const phTopicGroups = new Map();
 
@@ -93,7 +94,8 @@ function _phTopicHtmlByKey(key) {
     columns[index % 2].push(group);
   });
   return '<div class="ph-topic-list">' + columns.map((groups) => '<div class="ph-topic-column">' + groups.map((group) => {
-    // 卡片只呈现主题、简介与对话数；完整资料收进工作空间内的详情页。
+    // 卡片层次与对话卡一致：标题 / 简介 / 元信息行（日期 · 对话数）；完整资料
+    // 收进工作空间内的详情页。卡片整体可点开详情，不再额外写「查看详情」提示。
     const title = group.title || (isZh ? '未命名主题' : 'Untitled topic');
     const summary = group.summary || '';
     const threads = Array.isArray(group.threads) ? group.threads : [];
@@ -105,11 +107,12 @@ function _phTopicHtmlByKey(key) {
       : threads.length;
     return '<article class="ph-topic-card" draggable="true" data-topic-id="' + escapeHtml(group.id) + '"'
       + ' tabindex="0" data-action="phSessions.openTopic" data-event="click keydown" data-key-activate>'
-      + '<div class="ph-topic-card-head"><div class="ph-topic-card-title">' + escapeHtml(title) + '</div>'
-      + renderTopicConversationStatHtml('ph-topic-card-count', conversationCount, isZh) + '</div>'
+      + '<div class="ph-topic-card-title">' + escapeHtml(title) + '</div>'
       + '<p class="ph-topic-summary' + (summary ? '' : ' ph-topic-summary-empty') + '">' + escapeHtml(summary || (isZh ? '暂无简介' : 'No summary yet')) + '</p>'
-      + '<div class="ph-topic-card-footer"><span>' + escapeHtml(formatWorkspaceDate(group.updatedAt)) + '</span>'
-      + '<span class="ph-topic-card-open">' + escapeHtml(isZh ? '查看主题详情' : 'View topic') + '</span></div>'
+      + '<div class="ph-topic-card-footer">'
+      + '<span class="ph-topic-card-date">' + escapeHtml(formatWorkspaceDate(group.updatedAt)) + '</span>'
+      + renderTopicConversationStatHtml('ph-topic-card-count', conversationCount, isZh)
+      + '</div>'
       + '</article>';
   }).join('') + '</div>').join('') + '</div>';
 }
@@ -406,6 +409,7 @@ function _phResultRowHtml(result, identity, agent) {
       ...(Number.isInteger(primaryIndex) ? { messageIndex: primaryIndex } : {}),
     },
     extraClasses: 'ph-search-result-item',
+    dragFromMeta: true,
     disableDrag: identity.remoteOnly,
   });
 }
@@ -677,11 +681,27 @@ export const phShowSessionCtxMenu = (event, button, agentId, sessionId, variant)
   const items = getCtxMenuItems('session', agentId, variant, sessionId);
   if (items.length === 0) return;
   const rect = button.getBoundingClientRect();
-  window.closeCtxMenu();
+  closeCtxMenu();
   closeAgentContextMenu();
   closeCompactMenu();
   closeProjectContextMenu();
-  window.showCtxMenu(rect.right, rect.bottom, items, { role: 'session', ns: agentId, id: sessionId, variant, sessionId });
+  showCtxMenu(rect.right, rect.bottom, items, { role: 'session', ns: agentId, id: sessionId, variant, sessionId });
+};
+
+/**
+ * 对话卡标题行的归档盒（data-action="sessions.toggleArchive"）：与右键菜单的
+ * 「归档 / 取消归档」走同一个分发函数，不另写一套归档逻辑。方向与菜单项同口径：
+ * 有线程时按线程状态走线程端点（归档 / 取消归档），无线程时交给会话归档入口
+ * （它自己按会话状态定方向）。
+ */
+export const phToggleSessionArchive = (agentId, sessionId, variant) => {
+  if (!agentId || !sessionId) return;
+  const thread = (typeof window.getThreadForSession === 'function')
+    ? window.getThreadForSession(agentId, sessionId) : null;
+  const action = thread
+    ? (thread.lifeState === 'archived' ? 'thread-unarchive' : 'thread-archive')
+    : 'archive-session';
+  dispatchCtxAction(action, { role: 'session', ns: agentId, id: sessionId, sessionId, variant: variant || 'main' });
 };
 
 // ── 话题看板动作（data-action="phSessions.openTopic"）──────────

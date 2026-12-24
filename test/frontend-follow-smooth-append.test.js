@@ -124,8 +124,6 @@ async function withFollowHarness(fn) {
     globals: {
       document,
       escapeHtml: (value) => String(value),
-      isChatSurfaceActive: () => true,
-      shouldRenderWorkspaceSurface: () => false,
       MutationObserver: class { observe() {} unobserve() {} disconnect() {} },
       ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     },

@@ -61,6 +61,7 @@ export function createWorkspaceSessionRequest(host) {
       featureName: action.featureName || '', agentName: action.agentName || '', projectName: action.projectName || '',
       openDirectory: action.openDirectory || '',
       ...(String(action.projectId || '').trim() ? { projectId: String(action.projectId).trim() } : {}),
+      ...(String(action.workshopProjectId || '').trim() ? { workshopProjectId: String(action.workshopProjectId).trim() } : {}),
       ...(String(action.runtimeMode || '').trim() ? { runtimeMode: String(action.runtimeMode).trim() } : {}),
       studioFeatureIds: Array.isArray(action.studioFeatureIds) ? action.studioFeatureIds : [],
       targetDir: action.targetDir || '', operationId: action.operationId || '', responseMode: 'delta',

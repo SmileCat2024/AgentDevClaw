@@ -1,7 +1,7 @@
 # ADR 0040: 编程小助手上下文守卫三态化与过界自动接续
 
 日期：2026-11-03
-状态：已接受（2026-11-04 修订：缺省档翻转为自动接续，见决策 1 末条；2026-12-04 修订：配置声明静态化、用户配置改经框架按名绑定送达、配置面取自声明，见决策 8；2026-12-05 修订：manifest 新增 `attachSummary` 配置初值，见决策 9）
+状态：已接受（2026-11-04 修订：缺省档翻转为自动接续，见决策 1 末条；2026-12-04 修订：配置声明静态化、用户配置改经框架按名绑定送达、配置面取自声明，见决策 8；2026-12-05 修订：manifest 新增 `attachSummary` 配置初值，见决策 9；2026-12-12 修订：过界瞬间只清队列，撤销继续权移到 StepFinish，见决策 10）
 
 ## 背景与问题
 
@@ -70,10 +70,20 @@ thread-rotation 的策略解析变为：**事件载荷中的会话级策略（�
 - **`attachRecentUserInput` 不加配置项**：它仍是纯会话级开关，只经控制面与快照流转（本轮不做，见工单「不在范围内」）。
 - **配置编辑器的 `showWhen` 改为传递求值**：依赖控件所在行隐藏时，依赖它的字段一并隐藏（`attachSummary` 依赖 `strategy`，`strategy` 又依赖 `mode`）；此前只按依赖值单级判定，`mode` 改离「自动接续」后 `strategy` 行隐藏而 `attachSummary` 行仍显示。可见性判定抽成同模块导出纯函数 `resolveShowWhenVisibility`。
 
+### 10. 过界瞬间不撤销继续权（2026-12-12 修订）
+
+决策 2 的「工具结果落地后打断」在 2026-12-04 到 2026-12-12 之间失效。守卫与仲裁器的调用约定如下。
+
+- **起因**：`26e41c1b`（ADR-0066）让 `CallArbiter.interruptActive` 立刻撤销本轮继续权，在途执行段随之中止。守卫按 2026-10-10 的设计在过界瞬间调用它，本意只是退回排队消息。结果是过界那一步已发出的工具调用全部不执行，结果写成 `Interrupted by user`。按 `context-handoffs` 接续包及其源会话快照统计，2026-12-04 至 2026-12-12 的 185 次带工具调用的自动接续里有 182 次如此。
+- **过界瞬间只清队列**：守卫调用 `clearQueued(reason, { cause })`。当时排队的消息立即退回，rotate 态给它们带上 `context_rotation`。
+- **StepFinish 才撤销继续权**：本步的工具调用执行完、结果写入上下文后，守卫调用 `interruptActive(reason, { cause })`。这次调用撤销本轮继续权、退回过界之后才排进来的消息，并发出 `interrupted` 通知。订阅这个通知的宿主因此晚一个工具阶段得知接续，仍早于轮次收尾。没有仲裁器的装配（plain agent）沿用 `agent.interrupt(cause)`。
+- **回归测试**：`test/context-guard-trip-lets-tools-finish.test.js` 用真实 Agent、真实 `CallArbiter` 和真实守卫 feature，断言过界那一步的工具调用执行完、本轮以接续原因取消、过界后到达的消息不再开新轮次。
+
 ## 影响
 
 - ADR-0032 决策 2 末条预留正式关闭；该 ADR 其余决策不变。
 - 手动接续入口（`/trim` `/summary` 与精简页）不受影响：策略选择器只驱动自动接续，不兼作手动接续参数。
 - 远程旧版 runtime 的 `{armed}` 布尔状态回报由前端映射为两态基线（rotate 能力未知按无处理）。
 - 2026-11-23 修订新增两个会话级增强开关（决策 7）：涉及 `local-features/context-guard/src/index.ts`、`server/routes/agent-lifecycle.js`、`server/routes/session.js`、`server/thread-control/thread-rotation.js`、`server/thread-control/thread-routes.js`、`server/routes/session-handoff-helpers.js`、`server/context-continuity/summarized-handoff.js`、`server/shared/handoff-payload.js`、`scripts/run-prebuilt-agent.js`、`public/src/modules/context-guard-toggle.js`、`public/src/panel-plugins/session-controls.js`。
+- 2026-12-12 修订（决策 10）：涉及 `local-features/context-guard/src/index.ts`、`local-features/context-guard/test/smoke.test.ts`、`test/context-guard-trip-lets-tools-finish.test.js`、`test/coder-job-rotation-resume.test.js`（头注释）。
 - 涉及：`local-features/context-guard/src/index.ts`、`server/thread-control/thread-rotation.js`、`server/routes/session.js`（事件策略载荷）、`server/routes/agent-lifecycle.js`（控制载荷）、`public/src/modules/context-guard-toggle.js` / `runtime-status.js` / `session-controls-panel.js` / `chat-context-bar.js`、`prebuilt-agents/official/programming-helper/agent.js`、`prebuilt-agents/official/agent-studio/agent.js`、`server/routes/system-feature-config.js`。

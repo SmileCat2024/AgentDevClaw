@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Agent, FileSessionStore, HandoffSeedFeature, WorkThreadRuntimeBridge,
+import { Agent, CONTINUITY_PACKAGE_SCHEMA_VERSION, FileSessionStore, HandoffSeedFeature, WorkThreadRuntimeBridge,
   TrimTranscriptTransformation, SummaryTransformation, TrimTranscriptWithSummaryTransformation } from '@agentdevjs/core';
 import { ViewerWorker } from '@agentdevjs/viewer';
 import { createThreadControl, bridgeParamsToSubmitTurnArgs } from '../../server/thread-control/thread-controller.js';
 import { createThreadIntegration } from '../../server/thread-control/thread-integration.js';
-import { applyContinuityToolPolicy } from '../../server/context-continuity/feature-continuity.js';
 
 // All persistence is temporary; queue probes cannot reach the live service.
 process.env.AGENTDEV_VIEWER_ORIGIN = 'http://127.0.0.1:1';
@@ -46,8 +45,12 @@ async function runAgent(w, sessionId, seed, inputs) {
     requests.push(structuredClone(messages)); return { content: 'No recovery decision has been made.' };
   } }, maxTurns: 1 });
   agent.withContext(agent.getContext());
-  if (seed) agent.use(new HandoffSeedFeature({ handoff: { packageId: `seed-${sessionId}`,
-    sourceSessionId: 'middle', seedMessages: seed.seedMessages } }));
+  if (seed) agent.use(new HandoffSeedFeature({ package: {
+    schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+    content: { seedMessages: seed.content.seedMessages },
+    states: [],
+    identity: { packageId: `seed-${sessionId}`, sourceSessionId: 'middle' },
+  } }));
   for (const input of inputs) {
     await agent.onCallDetailed(input.text, [], [], undefined, {
       ...(input.kind ? { kind: input.kind } : {}), source: input.source || 'test', sourceRef: input.sourceRef,
@@ -73,7 +76,7 @@ for (const mode of ['trim', 'summary', 'trim-summary', 'preserved-system-control
       // A deterministic omission probes whether discovery relies only on LLM summary fidelity.
       return { content: 'The conversation is continuing. The current task remains in progress.' };
     } } };
-    const policy = applyContinuityToolPolicy(mode === 'preserved-system-control' ? { includeSystemMessages: true } : {});
+    const policy = mode === 'preserved-system-control' ? { includeSystemMessages: true } : {};
     const transform = mode === 'summary' ? new SummaryTransformation()
       : mode === 'trim-summary' ? new TrimTranscriptWithSummaryTransformation({ trimPolicy: policy })
         : new TrimTranscriptTransformation();
@@ -85,7 +88,7 @@ for (const mode of ['trim', 'summary', 'trim-summary', 'preserved-system-control
       'a carried item must retain its actual origin rather than attributing it to the most recent session');
     const last = await runAgent(w, 'last', seed, nextInputs.length ? nextInputs : [{ text: 'Continue the current work.' }]);
     const visible = last.requests.some(r => includes(r, w.unresolvedId));
-    assert.equal(includes(seed.seedMessages, w.unresolvedId), mode === 'preserved-system-control');
+    assert.equal(includes(seed.content.seedMessages, w.unresolvedId), mode === 'preserved-system-control');
     assert.equal(nextInputs.filter(p => p.text.includes(w.unresolvedId)).length, 1,
       'automatic succession must deliver the current open item independently of historical seed content');
     assert.equal(visible, true, 'the actual successor model request must contain the unresolved item');
@@ -93,7 +96,7 @@ for (const mode of ['trim', 'summary', 'trim-summary', 'preserved-system-control
     const reloaded = createThreadControl({ rootDir: path.join(w.root, 'threads'), bridge: new WorkThreadRuntimeBridge({}) });
     assert.equal((await reloaded.core.listUnresolved(w.threadId))[0].unresolvedId, w.unresolvedId);
     console.log('OBSERVATION discovery:', JSON.stringify({ mode, openOnDisk: true,
-      noticeInSuccessorSeed: includes(seed.seedMessages, w.unresolvedId), noticeInSuccessorRequest: visible }));
+      noticeInPackage: includes(seed.content.seedMessages, w.unresolvedId), noticeInSuccessorRequest: visible }));
   });
 }
 

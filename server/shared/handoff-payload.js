@@ -1,131 +1,72 @@
 /**
- * Handoff 内容解析 — runtime 侧消费端唯一实现。
+ * Handoff 接续包解析 — runtime 侧消费端唯一入口。
  *
- * run-prebuilt-agent.js 与 run-one-shot-agent.js 原各自内联一份
- * parseHandoffContent，语义已经漂移（seed 消息归一化差异 + 字段读取
- * 各写一份）；本模块收敛为单一实现。字段读取覆盖三种包形态：
- *   - summarized-nine-section（compact 链）：compactOutput.* 优先
- *   - trim-transcript-with-summary（trim / thread 接力）：appendedSummary.*
- *   - 纯文本：整体作为 sourceSummary
+ * 接续包是框架的 ContinuityPackage（schemaVersion 2，ADR-0074 D7）：单一
+ * schema，只装 content / states / identity 与宿主 bookkeeping。消费端读取
+ * 规范结构，不存在字段名回退链，纯文本兜底已退役。
  *
- * appendedSummary 回退修复了 trim-with-summary 包在 runtime 消费端的
- * 字段断链（此前只有 compactOutput.* 被读取，接力的 successor 拿不到
- * 摘要正文与 importantFiles）。
+ * 存量 v1 handoff JSON 只在 `normalizeHandoffPackage` 的版本分支经框架
+ * `parseLegacyContinuityPackage` 这一个显式入口兼容读取。
  */
 
-function cleanValue(value) {
-  return typeof value === 'string' ? value.trim() : '';
-}
+import {
+  LEGACY_CONTINUITY_SCHEMA_VERSION,
+  parseContinuityPackage,
+  parseLegacyContinuityPackage,
+} from '@agentdevjs/core';
 
-function pickStringList(value) {
-  return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : null;
-}
-
-function pickObject(value) {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+/**
+ * 把已解析的 handoff JSON 归一化为规范接续包。
+ *
+ * schemaVersion=1 走单一终止兼容入口；升级前写出的分支注入文件没有
+ * schemaVersion、只带 v1 独有的 featureContinuity 容器，按形态识别后同样
+ * 走该入口。其余交框架严格校验（版本不符 / 未知字段 / 缺字段直接抛错）。
+ */
+export function normalizeHandoffPackage(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('continuity package must be a JSON object');
+  }
+  if (value.schemaVersion === LEGACY_CONTINUITY_SCHEMA_VERSION) {
+    return parseLegacyContinuityPackage(value);
+  }
+  if (value.schemaVersion === undefined && value.featureContinuity !== undefined) {
+    return parseLegacyContinuityPackage({ ...value, schemaVersion: LEGACY_CONTINUITY_SCHEMA_VERSION });
+  }
+  return parseContinuityPackage(value);
 }
 
 /**
- * @param {string} raw - handoff 包 JSON / 摘要纯文本
+ * 读取接续包的宿主簿记段（规范包里可选的对象段；缺失按空对象处理）。
+ * 消费端只应从这里取 bookkeeping，不在各处重复防御性取值。
+ */
+export function readHandoffBookkeeping(pkg) {
+  const bookkeeping = pkg?.bookkeeping;
+  return bookkeeping && typeof bookkeeping === 'object' && !Array.isArray(bookkeeping) ? bookkeeping : {};
+}
+
+/**
+ * 读取 JSON 文本形态的 handoff 接续包。
+ *
+ * @param {string} raw - handoff 包 JSON 文本
  * @param {string} sourceLabel - 错误信息定位标签（env 名或文件路径）
- * @param {{ rawTextFallback?: boolean }} [options]
- *   payload env 直传摘要文本时 true：解析失败按原文收敛为 sourceSummary，
- *   不抛错（PROTOCLAW_HANDOFF_PAYLOAD 语义）；文件路径形态保持抛错。
+ * @returns {import('@agentdevjs/core').ContinuityPackage | null}
  */
-export function parseHandoffContent(raw, sourceLabel, { rawTextFallback = false } = {}) {
+export function parseHandoffContent(raw, sourceLabel) {
   const text = typeof raw === 'string' ? raw.trim() : '';
-  if (!text) {
-    return null;
-  }
-
+  if (!text) return null;
   try {
-    const parsed = JSON.parse(text);
-    if (typeof parsed === 'string') {
-      return { sourceSummary: parsed, seedMessages: [] };
-    }
-    if (parsed && typeof parsed === 'object') {
-      const seedMessages = Array.isArray(parsed.seedMessages)
-        ? parsed.seedMessages
-            .filter((message) => {
-              if (!message || typeof message !== 'object') return false;
-              const role = typeof message.role === 'string' ? message.role.trim() : '';
-              if (!role) return false;
-              const hasContent = message.content != null && message.content !== '';
-              const hasToolCalls = Array.isArray(message.toolCalls) && message.toolCalls.length > 0;
-              const hasToolCallId = typeof message.toolCallId === 'string' && message.toolCallId !== '';
-              return hasContent || hasToolCalls || hasToolCallId;
-            })
-            .map((message) => ({
-              ...message,
-              role: message.role.trim(),
-              turn: Number.isFinite(message.turn) ? Number(message.turn) : null,
-            }))
-        : [];
-      // 摘要正文优先 appendedSummary（trim-with-summary 包的真实摘要；
-      // 顶层 sourceSummary 在该形态下只是 Task/Goal 概览头）
-      const sourceSummary = cleanValue(
-        parsed.appendedSummary?.summaryText
-        || parsed.sourceSummary
-        || parsed.summaryText
-        || parsed.summary
-        || parsed.handoffSummary
-        || parsed.text,
-      );
-      const featureContinuity = parsed.featureContinuity && typeof parsed.featureContinuity === 'object'
-        ? parsed.featureContinuity
-        : null;
-      // appendix：摘要包可附带的用户最近输入提醒块（不改 seed 骨架，由 runtime
-      // 经 HandoffSeedFeature 的 appendix 通道以 system reminder 注入）。
-      const appendixContent = cleanValue(parsed.appendix?.content);
-      const appendix = appendixContent
-        ? { kind: cleanValue(parsed.appendix?.kind) || 'recent-user-input', content: appendixContent }
-        : null;
-      // branch 注入包（ADR-0034 §4.1）：只有 mode/sourceSessionId/featureContinuity，
-      // 无摘要与种子消息——有 continuity 载荷即视为合法包。
-      if (seedMessages.length === 0 && !sourceSummary && !featureContinuity) {
-        throw new Error('missing seedMessages/sourceSummary');
-      }
-      return {
-        packageId: cleanValue(parsed.packageId || parsed.handoffId),
-        sourceSessionId: cleanValue(parsed.sourceSessionId),
-        sourceSummary,
-        seedMessages,
-        mode: cleanValue(parsed.mode),
-        policy: parsed.policy && typeof parsed.policy === 'object' ? parsed.policy : {},
-        importantFiles: pickStringList(parsed.compactOutput?.importantFiles)
-          ?? pickStringList(parsed.appendedSummary?.importantFiles)
-          ?? [],
-        importantSkills: pickStringList(parsed.compactOutput?.importantSkills)
-          ?? pickStringList(parsed.appendedSummary?.importantSkills)
-          ?? [],
-        fileRanges: pickObject(parsed.compactOutput?.fileRanges)
-          ?? pickObject(parsed.appendedSummary?.fileRanges)
-          ?? {},
-        featureContinuity,
-        appendix,
-      };
-    }
+    return normalizeHandoffPackage(JSON.parse(text));
   } catch (error) {
-    if (rawTextFallback) {
-      return { sourceSummary: text, seedMessages: [] };
-    }
-    if (text.startsWith('{') || text.startsWith('[')) {
-      throw new Error(`解析 handoff 内容失败 (${sourceLabel}): ${error instanceof Error ? error.message : String(error)}`);
-    }
+    throw new Error(`解析 handoff 内容失败 (${sourceLabel}): ${error instanceof Error ? error.message : String(error)}`);
   }
-
-  return { sourceSummary: text, seedMessages: [] };
 }
 
 /**
- * handoff 包的 seed 装配参数（runtime 侧唯一构造点）。
+ * 接续包 seed 装配参数（runtime 侧唯一构造点）。
  *
- * appendix（当前用于纯摘要档的「最近用户输入」）以框架既有通道注入，
- * 与 seed 同事务、排在 seed 与文件/技能重载块之后，不计入 seed 账目。
+ * 框架 HandoffSeedFeature 经此接收规范接续包；appendix 已随包 content 携带，
+ * 由框架构造步骤在种子之后注入。
  */
-export function buildHandoffSeedConfig(handoff) {
-  return {
-    handoff,
-    ...(handoff?.appendix?.content ? { appendix: { content: handoff.appendix.content } } : {}),
-  };
+export function buildHandoffSeedConfig(pkg) {
+  return { package: pkg };
 }

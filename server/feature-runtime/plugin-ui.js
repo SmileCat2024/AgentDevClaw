@@ -32,11 +32,10 @@ import { versionAssetDir, ensureFacetExtracted, clientAssetUrlPath } from './fea
 
 const SCOPE_VALUES = new Set(['global', 'assembly']);
 
-// 归属级别（ADR-0059）：binding = { level, pin }，回答「实例属于谁」——
+// 归属级别（ADR-0059）：binding = { level }，回答「实例属于谁」——
 // 与 ui.panels[].scope（装配建议，回答「哪里能用」）是两个维度，字段名因此不能沿用 scope。
 //   - { level: 'workspace' }                 工作空间级：每个工作空间一个实例，与对话无关
-//   - { level: 'conversation' }              对话级、跟随：只留当前对话的实例（pin 缺省 false）
-//   - { level: 'conversation', pin: true }   对话级、可固定：被固定的对话各留一个实例
+//   - { level: 'conversation' }              对话级、跟随：只留当前对话的实例
 // 不写即未声明，按「对话级、跟随」对待；global 是预留档（ADR-0059 §8），暂不开放声明。
 const BINDING_LEVELS = new Set(['workspace', 'conversation']);
 
@@ -44,7 +43,7 @@ const BINDING_LEVELS = new Set(['workspace', 'conversation']);
 function normalizePanelBinding(raw, packageName, version, panelId) {
   if (raw == null) return { binding: null };
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    return { error: `${packageName}@${version} 面板 ${panelId} binding 非法（须为对象，声明 { level, pin }）` };
+    return { error: `${packageName}@${version} 面板 ${panelId} binding 非法（须为对象，声明 { level }）` };
   }
   const level = typeof raw.level === 'string' ? raw.level.trim() : '';
   if (level === 'global') {
@@ -53,11 +52,7 @@ function normalizePanelBinding(raw, packageName, version, panelId) {
   if (!BINDING_LEVELS.has(level)) {
     return { error: `${packageName}@${version} 面板 ${panelId} binding level 非法（${level || '缺 level'}，允许 workspace/conversation）` };
   }
-  // pin 只在对话级有意义（可固定是对话级的形态）；工作空间级没有固定概念，写了也忽略
-  if (raw.pin !== undefined && typeof raw.pin !== 'boolean') {
-    return { error: `${packageName}@${version} 面板 ${panelId} binding pin 非法（须为布尔值）` };
-  }
-  return { binding: { level, pin: level === 'conversation' ? raw.pin === true : false } };
+  return { binding: { level } };
 }
 
 /** 宽容提取 manifest 面板声明；非法项返回 { error }（调用方收集 warning）。 */

@@ -157,27 +157,6 @@ describe('planStreamDraftCancel', () => {
   });
 });
 
-describe('stream-draft bridge (kernel-state compatibility)', () => {
-  // 契约：classic 消费方 voice-input.js 裸调用这两个函数（沿全局词法环境
-  // 解析到 window 访问器），ESM 化后行为不变。
-  it('exposes both functions via window accessors and calls are equivalent', async (t) => {
-    const logic = await loadLogic(t);
-    assert.equal(window.planStreamDraftMutation, logic.planStreamDraftMutation);
-    assert.equal(window.planStreamDraftCancel, logic.planStreamDraftCancel);
-    const plan = window.planStreamDraftMutation('前文你', 3, 3, '你好', '你好世界');
-    assert.equal(plan.kind, 'insert');
-    assert.equal(window.planStreamDraftCancel('前文', '', ''), null);
-  });
-
-  it('forwards classic writes through the claimed accessor', async (t) => {
-    await loadLogic(t);
-    const sentinel = () => ({ kind: 'sentinel' });
-    window.planStreamDraftMutation = sentinel;
-    assert.equal(window.planStreamDraftMutation, sentinel);
-    assert.deepEqual(window.planStreamDraftMutation(), { kind: 'sentinel' });
-  });
-});
-
 describe('_applyStreamTextToDraft wiring (voice-input.js)', () => {
   /**
    * voice-input 已迁 ESM（P4 L3）：合成规则（stream-draft-logic）与接线在同一张

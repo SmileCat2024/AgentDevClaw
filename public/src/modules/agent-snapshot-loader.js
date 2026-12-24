@@ -1,4 +1,5 @@
 import { readConversationVisit } from './conversation-visit.js';
+import { markWorkbenchStartup } from './startup-report.js';
 
 // One authoritative connected snapshot plus Viewer liveness. Empty or rejected
 // reads must not erase previously confirmed workspace identities.
@@ -53,6 +54,10 @@ export function createAgentSnapshotLoader(host) {
           host.warn('[sidebar] retaining snapshot after failed authoritative read', connected.__sidebarDiagnostic);
           return { unavailable: true };
         }
+        markWorkbenchStartup('snapshotReadyMs');
+        // 权威快照刚落定：记下刷新时刻，轮询的 agent 节流据此跳过首屏后
+        // 紧接着的一次重复拉取（get_connected_agents + /api/agents）。
+        host.markAgentRefresh?.();
         const runtimes = data.agents || [];
         const runtimeById = new Map(runtimes.map((agent) => [agent.id, agent]));
         const previousById = new Map(state.agents.map((agent) => [agent.id, agent]));

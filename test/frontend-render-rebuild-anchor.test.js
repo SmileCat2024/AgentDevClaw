@@ -11,8 +11,8 @@
  *      outgoing DOM must land the SAME row under the viewport top after the
  *      rebuild, even when content above it changed height.
  *   3. Cross-context DOM: an outgoing DOM from another session captures no
- *      anchor; a pixel handoff travels through the pendingChatScrollRestore
- *      channel and flows to settlement unchanged.
+ *      anchor, so the rebuild registers no preserve target at all — the pixel
+ *      channel is gone (ADR-0064: 阅读位置只有视口模块的一份记录).
  *
  * Bug: switchAgent renders the session optimistically from the runtime
  * cache, the user starts scrolling, and 1-2s later loadAgentData's fresh
@@ -35,6 +35,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createStyleDeclaration } from './helpers/dom-style.js';
 
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { APP_UI_DOMAIN, prepareClassicSandbox, prepareEsmModules } from './p2-classic-hosts.js';
@@ -64,7 +65,11 @@ function makeClassList() {
   };
 }
 
-/** 行对象：布局由夹具注入的 eager top/height 提供（等价于已布局的真实行）。 */
+/**
+ * 行对象：布局由夹具注入的 eager top/height 提供（等价于已布局的真实行）。
+ * `getBoundingClientRect` 这里是占位，`setRows` 挂载时会换成随容器滚动的版本
+ * ——锚点按视觉位置选行，行的 rect 必须反映当前 scrollTop。
+ */
 function makeLayoutRow(top, height) {
   return {
     offsetTop: top,
@@ -117,6 +122,15 @@ function createLayoutContainer() {
       let top = 0;
       container._rows = heights.map((height) => {
         const row = makeLayoutRow(top, height);
+        // 行的视觉位置随容器滚动：锚点选行按 getBoundingClientRect 判断
+        // 「是否真的露在视口里」，恒定 rect 会让每一行都看起来贴着视口顶。
+        row.getBoundingClientRect = () => {
+          const rowTop = row.offsetTop - container.scrollTop;
+          return {
+            top: rowTop, bottom: rowTop + row.offsetHeight,
+            left: 0, right: 0, width: 0, height: row.offsetHeight,
+          };
+        };
         top += height;
         return row;
       });
@@ -167,7 +181,7 @@ function makeFollowLatestButton() {
 
 function makeDocument(container, followLatestButton) {
   const generic = () => ({
-    style: {}, dataset: {}, children: [], innerHTML: '', textContent: '', id: '',
+    style: createStyleDeclaration(), dataset: {}, children: [], innerHTML: '', textContent: '', id: '',
     classList: makeClassList(),
     addEventListener() {}, removeEventListener() {}, appendChild() {},
     querySelector() { return null; }, querySelectorAll() { return []; },
@@ -189,7 +203,7 @@ function makeDocument(container, followLatestButton) {
     // applyChatViewportAnchor 检查旧行是否仍挂载：重建后的行都是新对象，
     // 「已脱离」正是真实重建走的 walk-forward-from-rowIdx 路径。
     body: { contains: () => false, appendChild() {}, classList: makeClassList() },
-    head: generic(), documentElement: generic(),
+    head: generic(), documentElement: { ...generic(), style: createStyleDeclaration() },
   };
 }
 
@@ -222,8 +236,8 @@ async function withRenderHarness({ domContextKey = null } = {}, fn) {
   return withP2EsmCase({
     classic: (sandbox) => {
       prepareClassicSandbox(sandbox);
-      // app-ui（P4 T2 末件）已迁 ESM：被渲染链调用的 shouldRenderWorkspaceSurface /
-      // isChatSurfaceActive 等桥键由它在模块相注册，classic 链不再提供。
+      // app-ui（P4 T2 末件）已迁 ESM：渲染链其余宿主键由它在模块相注册，
+      // classic 链不再提供（表面判定另由 workspace-surface-mode 具名 import）。
       prepareEsmModules(sandbox, APP_UI_DOMAIN);
     },
     globals: {
@@ -331,14 +345,12 @@ test('same-context rebuild: row anchor keeps the reading row under the viewport 
   });
 });
 
-test('cross-context DOM: no anchor is captured, the pixel path stays', async () => {
+test('cross-context DOM: no anchor is captured and nothing registers a pixel to keep', async () => {
   await withRenderHarness({ domContextKey: 'runtime:previous-session' }, (h) => {
     h.container.setRows(Array.from({ length: 30 }, () => 100));
     h.container.scrollTop = 1500;
     h.container._writes.length = 0;
 
-    // e.g. pendingChatScrollRestore handoff value from switchAgent
-    h.viewport.setPendingChatScrollRestore(777);
     h.container._onInnerHtml = () => h.container.setRows(Array.from({ length: 30 }, () => 100));
     h.renderer.render(MESSAGES);
 
@@ -347,7 +359,9 @@ test('cross-context DOM: no anchor is captured, the pixel path stays', async () 
       'the rebuild must stamp the incoming context for the next same-context render');
 
     h.drain();
-    assert.equal(h.container.scrollTop, 777, 'the pixel restore value must flow to the settlement unchanged');
+    // 没有锚点就没有第二条通道：结算不得写入任何位置。
+    assert.deepEqual(h.container._writes, [], 'no pixel value is registered for a foreign DOM');
+    assert.equal(h.container.scrollTop, 1500, 'the container keeps its own position');
   });
 });
 

@@ -51,7 +51,7 @@ studio_stop_runtime         停止（会话持久化，重启后恢复）
 - 严禁直接修改 `dist/`、`node_modules/` 等任何构建产物：手工补丁不会影响已运行的 Runtime（模块缓存），且下次构建即被覆盖。修复一律落在 `src/` 后重建。
 - 类实例的 `name` 必须与脚手架生成的 kebab-case 名称一致；包名是跨开发态与快照态的稳定身份。
 - `studio_create_feature` 必须写入 Claw Manifest v3：`package.json.agentdev` 中包含稳定 id、中文/英文展示名、单值 type、多值 capabilities、真实 provides / depends / requirements、rollback 兼容性；顶层 package description、keywords 与 `engines.agentdev` 也要完整。插件三面声明（`featureExport` / `uiPanels` / `serverFace`）只在有对应实现（多命名导出入口 / `client/` 面板产物 / `server/` 数据面产物）时填写。字段语义与判定规则见 `agent-studio-workflow` 技能中的 Feature 包元数据契约。
-- 运行时依赖写在 `dependencies`，工具链写在 `devDependencies`（tsup 只 externalize 声明的运行时依赖）。
+- 运行时依赖只有宿主提供的 `@agentdevjs/*` 包可以不打包直接声明（写在 `dependencies` / `peerDependencies`）；第三方运行时库必须打进 tgz（构建期 bundle，例如 tsup 用 `noExternal`——tsup 会外置 `dependencies` 里声明的包）。运行期环境只解包 tgz 并链接宿主 `@agentdevjs/*`，不执行包管理器安装，未打进 tgz 的第三方依赖在快照与安装时会被拒绝。工具链写在 `devDependencies`。
 - 生命周期钩子用 `static hooks = { 方法名: { lifecycle, kind, role? } }` 声明（对象映射，键为方法名，非数组）；`static inject` 为依赖 Feature 名的字符串数组。完整模板与合法值见技能 `agent-studio-workflow`。
 - 注册顺序任意：运行时按 `static inject` 依赖自动拓扑装配，环依赖或缺失依赖在启动/同步时报错并给出完整依赖图。
 

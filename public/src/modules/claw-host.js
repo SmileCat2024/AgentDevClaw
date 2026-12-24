@@ -6,10 +6,11 @@
  *   - APP 组件（plugin）：插件在自己的装载时机注册，随卸载移除。
  * 两者寿命不同，注册表分开存，卸载只清 plugin 层。
  *
- * 三个命名空间：
+ * 四个命名空间：
  *   blocks   block 渲染器（type → renderer），替代 renderWorkspaceBlock 的 if 链
  *   panels   右栏面板（收编 right-panel-registry，注册行为不变）
  *   slots    底部槽位挂载（app-chat-input 模式泛化，按签名比对避免重建 DOM）
+ *   widgets  首页桌面小组件注册表（两层：Claw 系统组件 / 工作空间组件，见该节头注）
  *
  * 装载与卸载见 loadPlugin / unloadPlugin：插件模块约定导出
  *   { id, blocks?, refreshers?, actions?, panels?, mount?(host), unmount?() }
@@ -156,6 +157,209 @@
     return dispatcher.unregisterOwner(scope);
   }
 
+  // ── widgets ───────────────────────────────────────────────────────
+  // 首页桌面小组件注册表（ADR-0043）。与 blocks 同构的两层注册表：primitive 是
+  // Claw 自己的系统组件（宿主内置，不可覆盖、不可卸载）；plugin 是工作空间提供
+  // 的组件，按提供方成组注册、成组摘除。注册表只管「有哪些组件、归谁、长什么样」；
+  // 摆放（顺序 / 尺寸 / 显隐）是桌面壳（home-desktop.js）的事，不在这里。
+  //
+  // 提供方模块契约（public/src/widgets/<providerId>.js 的 default export）：
+  //   { id: '<agentId | claw>', label: { zh, en }, icon?: '<图标名>', widgets: [widget, ...] }
+  // widget 描述符：
+  //   id            '<providerId>.<name>'，小写字母 / 数字 / 连字符
+  //   title         { zh, en }；description 可选
+  //   sizes         非空尺寸档数组（词表归桌面：sm / md / lg / wide），defaultSize 在其中
+  //   refreshMs     可选；缺省按桌面默认 TTL 刷新，0 = 每次渲染重新取数
+  //   load(ctx)     取数，可返回 Promise 或直接返回数据（廉价投影）
+  //   render(data, ctx) → HTML 字符串；ctx 由桌面注入宿主能力
+  //   actions       可选 { name: handler(el, event, ctx, ...dataArgs) }，经
+  //                 ClawFW.actions 以 `<widgetId>.<name>` 注册，模板里用 data-action
+  //                 声明；ctx 是桌面壳按 widget id 现取的宿主能力（与 render 的
+  //                 ctx 同形），dataArgs 是元素 data-args 声明的参数
+  //   open(ctx)     可选：卡片右上角「打开提供方」的动作；缺省时工作空间组件
+  //                 导航到提供方，系统组件不显示该按钮
+  //   onReorder(fromId, toId, ctx)  可选：组件内部条目拖动排序的落点（整理模式下
+  //                 模板用 ctx.draggable(itemId) 标出可拖条目，桌面负责识别拖放）
+  // 提供方的 widgets 动作单独挂在 `widget:<owner>` 这个寿命边界下：同一工作空间
+  // 既是界面插件又是组件提供方时，摘组件不得误伤它的界面插件动作。
+  const WIDGET_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+  const WIDGET_ID_RE = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$/;
+  const widgetPrimitives = new Map(); // id -> entry（Claw 系统组件）
+  const widgetPlugins = new Map();    // id -> entry（工作空间组件，随提供方摘除）
+  // entry = { def, providerId, providerLabel, owner, scope, primitive, index }
+  // index 是描述符在提供方模块里的位置：桌面据此给未排过序的组件一个稳定默认序
+  // （模块 import 完成的先后不确定，不能拿注册先后当默认序）。
+  let widgetPreloader = null;
+  // widgetId → ctx：桌面壳登记的解析器，让组件动作处理器拿到与 render 同形的宿主能力。
+  let widgetActionContext = null;
+
+  function isLocalizedLabel(value) {
+    return Boolean(value) && typeof value === 'object'
+      && typeof value.zh === 'string' && typeof value.en === 'string';
+  }
+
+  /** 校验并归一化一个 widget 描述符；不合法抛 TypeError（整组注册回滚由调用方保证）。 */
+  function normalizeWidget(raw, providerId) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new TypeError('widget 描述符必须是对象');
+    }
+    const id = String(raw.id || '').trim();
+    if (!WIDGET_ID_RE.test(id)) {
+      throw new TypeError(`widget id 必须形如 <provider>.<name>（小写字母、数字、连字符）：${id || '(空)'}`);
+    }
+    if (!id.startsWith(`${providerId}.`)) {
+      throw new TypeError(`widget "${id}" 的前缀必须是提供方 "${providerId}"`);
+    }
+    if (!isLocalizedLabel(raw.title)) throw new TypeError(`widget "${id}" 需要 title: { zh, en }`);
+    if (raw.description !== undefined && !isLocalizedLabel(raw.description)) {
+      throw new TypeError(`widget "${id}" 的 description 必须是 { zh, en }`);
+    }
+    const sizes = Array.isArray(raw.sizes)
+      ? raw.sizes.map((size) => String(size || '').trim()).filter(Boolean)
+      : [];
+    if (sizes.length === 0) throw new TypeError(`widget "${id}" 至少声明一档尺寸`);
+    if (!sizes.includes(raw.defaultSize)) {
+      throw new TypeError(`widget "${id}" 的 defaultSize 必须在 sizes 之内`);
+    }
+    if (typeof raw.load !== 'function') throw new TypeError(`widget "${id}" 需要 load(ctx) 函数`);
+    if (typeof raw.render !== 'function') throw new TypeError(`widget "${id}" 需要 render(data, ctx) 函数`);
+    if (raw.refreshMs !== undefined && !(Number.isFinite(raw.refreshMs) && raw.refreshMs >= 0)) {
+      throw new TypeError(`widget "${id}" 的 refreshMs 必须是非负有限数`);
+    }
+    if (raw.open !== undefined && typeof raw.open !== 'function') {
+      throw new TypeError(`widget "${id}" 的 open 必须是函数`);
+    }
+    if (raw.onReorder !== undefined && typeof raw.onReorder !== 'function') {
+      throw new TypeError(`widget "${id}" 的 onReorder 必须是函数`);
+    }
+    if (raw.actions !== undefined && (!raw.actions || typeof raw.actions !== 'object' || Array.isArray(raw.actions))) {
+      throw new TypeError(`widget "${id}" 的 actions 必须是 { name: handler } 对象`);
+    }
+    for (const [name, handler] of Object.entries(raw.actions || {})) {
+      if (!/^[a-z0-9][a-z0-9-]*$/i.test(name) || typeof handler !== 'function') {
+        throw new TypeError(`widget "${id}" 的动作 "${name}" 名字不合法或不是函数`);
+      }
+    }
+    return { ...raw, id, sizes };
+  }
+
+  /** 校验提供方模块整体，产出全部归一化描述符；任一不合法整组抛错。 */
+  function normalizeWidgetProvider(mod) {
+    if (!mod || typeof mod !== 'object' || Array.isArray(mod)) {
+      throw new TypeError('widget 提供方模块必须导出 { id, label: { zh, en }, widgets }');
+    }
+    const providerId = String(mod.id || '').trim();
+    if (!WIDGET_PROVIDER_ID_RE.test(providerId)) {
+      throw new TypeError(`widget 提供方 id 不合法（小写字母、数字、连字符）：${providerId || '(空)'}`);
+    }
+    if (!isLocalizedLabel(mod.label)) {
+      throw new TypeError(`widget 提供方 "${providerId}" 需要 label: { zh, en }`);
+    }
+    if (!Array.isArray(mod.widgets) || mod.widgets.length === 0) {
+      throw new TypeError(`widget 提供方 "${providerId}" 的 widgets 必须是非空数组`);
+    }
+    return {
+      providerId,
+      defs: mod.widgets.map((raw, index) => ({ ...normalizeWidget(raw, providerId), index })),
+    };
+  }
+
+  /**
+   * 注册一组 widget。同 id 重复注册只允许「同一提供方重注册」（幂等替换，热重载
+   * 与测试复用模块实例时不出错）；不同提供方抢同一 id 直接抛错。先把整组校验
+   * 完再写入，任一描述符不合法时注册表不留半组。
+   */
+  function registerWidgetProvider(mod, owner, instance, primitive) {
+    const { providerId, defs } = normalizeWidgetProvider(mod);
+    const providerOwner = String(owner || '').trim() || providerId;
+    const scope = scopeOf(owner, instance) || providerOwner;
+    for (const def of defs) {
+      const taken = widgetPrimitives.get(def.id) || widgetPlugins.get(def.id);
+      if (taken && (primitive ? !taken.primitive : taken.primitive || taken.scope !== scope)) {
+        throw new Error(`widget "${def.id}" 已被提供方 "${taken.providerId}" 注册`);
+      }
+    }
+    // 同一提供方重注册：动作按寿命边界整组挂在同一个 owner 下，必须先整组摘旧
+    // 再逐条登记——分发器拒绝同名覆盖，若在循环里逐条摘，摘第二条时会把第一条
+    // 刚登记的新动作一并摘掉。
+    const staleScope = [...widgetPlugins.values()].some((entry) => entry.scope === scope && entry.providerId === providerId) ? scope : null;
+    if (staleScope !== null) {
+      const dispatcher = window.ClawFW?.actions;
+      if (dispatcher && typeof dispatcher.unregisterOwner === 'function') {
+        dispatcher.unregisterOwner(widgetActionOwner(staleScope));
+      }
+    }
+    for (const def of defs) {
+      const entry = {
+        def, providerId, providerLabel: mod.label,
+        providerIcon: typeof mod.icon === 'string' && mod.icon ? mod.icon : 'system',
+        owner: providerOwner, scope, primitive: Boolean(primitive), index: def.index,
+      };
+      (primitive ? widgetPrimitives : widgetPlugins).set(def.id, entry);
+      registerWidgetActions(entry);
+    }
+    return defs.length;
+  }
+
+  function registerPrimitiveWidgets(mod) {
+    // owner / scope 都取提供方 id（系统组件没有装载它的插件，寿命就是宿主本身）
+    return registerWidgetProvider(mod, null, null, true);
+  }
+
+  function registerWidgets(mod, owner, instance) {
+    return registerWidgetProvider(mod, owner, instance, false);
+  }
+
+  function widgetActionOwner(scope) {
+    return `widget:${scope}`;
+  }
+
+  function registerWidgetActions(entry) {
+    const dispatcher = window.ClawFW?.actions;
+    if (!dispatcher || typeof dispatcher.register !== 'function') return 0;
+    let count = 0;
+    for (const [name, handler] of Object.entries(entry.def.actions || {})) {
+      // 分发器给 (el, event, ...data-args)；组件动作要的宿主能力（ctx）由桌面壳经
+      // setActionContextResolver 提供，这里按 widget id 现取后作第三参传入，
+      // data-args 原样跟在其后：处理器签名 (el, event, ctx, ...args)。
+      dispatcher.register(`${entry.def.id}.${name}`, (el, event, ...args) => (
+        handler(el, event, widgetActionContext ? widgetActionContext(entry.def.id) : null, ...args)
+      ), widgetActionOwner(entry.scope));
+      count += 1;
+    }
+    return count;
+  }
+
+  /** 按寿命边界摘除该提供方的全部 widget（只摘 plugin 层；系统组件不可卸载）。 */
+  function unregisterWidgetsOf(scope) {
+    let removed = 0;
+    for (const [id, entry] of widgetPlugins) {
+      if (entry.scope === scope) {
+        widgetPlugins.delete(id);
+        removed += 1;
+      }
+    }
+    if (removed > 0) {
+      const dispatcher = window.ClawFW?.actions;
+      if (dispatcher && typeof dispatcher.unregisterOwner === 'function') {
+        dispatcher.unregisterOwner(widgetActionOwner(scope));
+      }
+    }
+    return removed;
+  }
+
+  function getWidget(id) {
+    return widgetPrimitives.get(String(id || '')) || widgetPlugins.get(String(id || '')) || null;
+  }
+
+  function listWidgets() {
+    return [...widgetPrimitives.values(), ...widgetPlugins.values()];
+  }
+
+  function isPrimitiveWidget(id) {
+    return widgetPrimitives.has(String(id || ''));
+  }
+
   // ── panels ────────────────────────────────────────────────────────
   // 收编 right-panel-registry 的既有语义（when 过滤、注册校验、Meta 元数据），
   // 不改变注册方行为；旧入口 window.ClawPanels 继续可用。
@@ -283,14 +487,13 @@
   }
 
   // ── 归属级别声明（ADR-0059）─────────────────────────────────────
-  // binding = { level, pin }，回答「面板实例属于谁」；与 manifest ui.panels[]
+  // binding = { level }，回答「面板实例属于谁」；与 manifest ui.panels[]
   // 的 scope（装配建议，回答「哪里能用」）是两个维度，字段名因此不能沿用 scope。
   //   - { level: 'workspace' }                 工作空间级：每个工作空间一个实例，与对话无关
-  //   - { level: 'conversation' }              对话级、跟随：只留当前对话的实例（pin 缺省 false）
-  //   - { level: 'conversation', pin: true }   对话级、可固定：被固定的对话各留一个实例
+  //   - { level: 'conversation' }              对话级、跟随：只留当前对话的实例
   // 不写即未声明，按「对话级、跟随」对待；global 是预留档（ADR-0059 §8），暂不开放声明。
   // 返回三态：undefined = 未声明（沿用缺省语义，注册表不落 binding 键）；
-  // null = 非法声明；对象 = 归一化结果（workspace 恒 pin:false，pin 只在对话级有意义）。
+  // null = 非法声明；对象 = 归一化结果。
   // 调用方按入参来源区分处理：register（模块作者自己的声明）非法即抛 TypeError；
   // declarePanel（服务端已校验的下发数据）非法丢弃并告警，不让一条坏声明拖垮整批懒声明。
   function normalizeBinding(raw) {
@@ -298,8 +501,7 @@
     if (typeof raw !== 'object' || Array.isArray(raw)) return null;
     const level = typeof raw.level === 'string' ? raw.level.trim() : '';
     if (level !== 'workspace' && level !== 'conversation') return null;
-    if (raw.pin !== undefined && typeof raw.pin !== 'boolean') return null;
-    return { level, pin: level === 'conversation' ? raw.pin === true : false };
+    return { level };
   }
 
   function matches(values, actual) {
@@ -415,7 +617,7 @@
     // modules 声明非法直接抛错：这是模块作者自己的声明，静默丢弃会掩盖笔误。
     const moduleBinding = normalizeBinding(panel.binding);
     if (moduleBinding === null) {
-      throw new TypeError(`Panel "${panelId}" has an invalid binding (expected { level: 'workspace' | 'conversation', pin?: boolean })`);
+      throw new TypeError(`Panel "${panelId}" has an invalid binding (expected { level: 'workspace' | 'conversation' })`);
     }
     // 装载路径把模块登记过的面板定义记下来：运行期新登记的占位要采纳它
     // （见 adoptLoadedImplementation）。校验已全部通过，坏定义不会进入这张表。
@@ -1712,6 +1914,36 @@
       has: (id) => Boolean(resolvePanelKey(id)),
     },
     slots: { mount: mountSlot, clear: clearSlot },
+    // 小组件注册表（ADR-0043）：registerPrimitive 登记 Claw 系统组件，register 登记
+    // 工作空间组件（随提供方卸载 unregisterOwner 摘除）。preload 是启动链路的
+    // 预载入口：桌面壳把「先装载提供方模块、再取一轮数据」登记进来，首屏
+    // agent 快照加载时顺带触发，首页首开不必等渲染后才取数。
+    widgets: {
+      registerPrimitive: registerPrimitiveWidgets,
+      register: registerWidgets,
+      unregisterOwner: unregisterWidgetsOf,
+      get: getWidget,
+      list: listWidgets,
+      isPrimitive: isPrimitiveWidget,
+      setPreloader(fn) {
+        if (fn !== null && typeof fn !== 'function') throw new TypeError('widgets 预载器必须是函数或 null');
+        widgetPreloader = fn;
+      },
+      setActionContextResolver(fn) {
+        if (fn !== null && typeof fn !== 'function') throw new TypeError('widgets 动作上下文解析器必须是函数或 null');
+        widgetActionContext = fn;
+      },
+      preload() {
+        if (typeof widgetPreloader !== 'function') return undefined;
+        try {
+          const result = widgetPreloader();
+          return result && typeof result.catch === 'function' ? result.catch((err) => { console.error('[claw-host] widgets 预载失败：', err); }) : result;
+        } catch (err) {
+          console.error('[claw-host] widgets 预载失败：', err);
+          return undefined;
+        }
+      },
+    },
     floats: {
       register: registerFloating,
       tearOff: tearOffFloating,

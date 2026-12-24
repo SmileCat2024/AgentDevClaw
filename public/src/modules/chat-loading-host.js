@@ -11,7 +11,6 @@ const loading = createChatLoading({
   render: () => { if (typeof window.renderCurrentMainView === 'function') window.renderCurrentMainView(); },
 });
 export const { beginChatLoadingSession, clearChatLoadingSession } = loading;
-window.KernelState.defineKey('chat-loading', 'beginChatLoadingSession', beginChatLoadingSession);
 window.KernelState.defineKey('chat-loading', 'clearChatLoadingSession', clearChatLoadingSession);
 window.KernelState.claim('chat-loading', {
   get: key => loading[key],

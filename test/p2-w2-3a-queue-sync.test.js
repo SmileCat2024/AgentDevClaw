@@ -25,6 +25,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createStyleDeclaration } from './helpers/dom-style.js';
 import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { prepareThreadClassicSandbox } from './p2-thread-case.js';
 
@@ -37,7 +38,7 @@ function createDocumentStub(onQuery = () => {}) {
   // children 记录真实子节点：队列气泡（含线程暂存气泡）的结构由用例直接断言，
   // 不是"函数被调用过"的替身。
   const element = () => ({
-    style: {},
+    style: createStyleDeclaration(),
     dataset: {},
     children: [],
     className: '',
@@ -156,7 +157,14 @@ function syncCaseOptions() {
       document: createDocumentStub((selector) => calls.domQueries.push(selector)),
       ClawFW: { actions: { registerMany() {} } },
       EventSource: EventSourceMock,
-      fetch: (url, init) => { calls.fetch.push(String(url)); return fetchImpl(url, init); },
+      fetch: (url, init) => {
+        if (String(url) === '/protoclaw/auth/status') {
+          calls.fetch.push(String(url));
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ enabled: false, configured: false, authenticated: true }) });
+        }
+        calls.fetch.push(String(url));
+        return fetchImpl(url, init);
+      },
     },
   };
 
@@ -265,7 +273,7 @@ test('缓存缺席：回退一次 HTTP，按响应体落地文本、计数与 re
 });
 
 test('JSON 解析后视图 token 过期：整笔丢弃，不写投影也不消费 reconcile', async () => {
-  const { options, sse, setFetch } = syncCaseOptions();
+  const { options, setFetch } = syncCaseOptions();
   await withP2EsmCase(options, async (c) => {
     const { orchestration, queueState, projection, sseClient } = await loadGraph(c);
     let resolveJson;
@@ -311,7 +319,7 @@ test('请求期间 SSE 带来更新快照：HTTP 快照失去写入权', async (
 });
 
 test('并发守卫：在飞期间不开新请求，成功后与失败后都释放锁', async () => {
-  const { options, sse, setFetch } = syncCaseOptions();
+  const { options, setFetch } = syncCaseOptions();
   await withP2EsmCase(options, async (c) => {
     const { queueState, projection, sseClient } = await loadGraph(c);
     let fetchCount = 0;

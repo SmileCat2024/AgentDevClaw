@@ -9,9 +9,14 @@
 // 动态 import('...') 与 export-from 也算边（运行期执行依赖）。
 //
 // 扫描域：server/、scripts/、prebuilt-agents/、local-features/（ts，排除 dist）、
-// bin/。public/src 不在列——它是 <script> 顺序加载 + 全局共享模式，没有静态
-// import 图，无从检测（其治理由 ESLint ClawFW 下划线键规则与
-// check-frontend-globals.mjs 全局暴露门禁承担）。
+// bin/、public/src。public/src 在前端第一阶段 ESM 迁移后已是原生模块图，其中
+// 预构建产物目录 react-panels-dist 忽略，样式等非 JS 模块的 import 不计边。
+//
+// 基线里的前端环是迁移存量（迁移时已存在，逐条登记豁免）；新增环一律拦下。
+// 确有必要的例外逐条登记：①确认环的两侧都只在函数体内引用对方、模块加载阶段不
+// 引用；②配一个从生产入口求值整图的测试（样板 test/p2-thread-store-graph.test.js）；
+// ③运行 --update-baseline 写进基线（该命令用当前环整体替换基线，登记前先裸跑一次，
+// 确认「新增」里只有要登记的那个）；④提交说明写明涉及的模块、原因和测试文件。
 //
 // 用法：
 //   node scripts/check-import-cycles.mjs                 检查（新增环 → exit 1）
@@ -24,11 +29,20 @@ import { pathToFileURL } from 'url';
 export const projectRoot = resolve(import.meta.dirname, '..');
 const BASELINE_PATH = join(projectRoot, '.import-cycles-baseline.json');
 
-const SCAN_ROOTS = ['server', 'scripts', 'prebuilt-agents', 'local-features', 'bin'];
+const SCAN_ROOTS = ['server', 'scripts', 'prebuilt-agents', 'local-features', 'bin', 'public/src'];
 const SCAN_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
-const SCAN_IGNORE_DIRS = new Set(['node_modules', 'dist', '.agentdev', 'skills', '.git']);
+const SCAN_IGNORE_DIRS = new Set([
+  'node_modules', 'dist', '.agentdev', 'skills', '.git',
+  // 前端 React 面板的预构建产物，源码在 public/src/react-panels/
+  'react-panels-dist',
+]);
 
 // ── 纯函数（test/check-import-cycles.test.js 直接复用） ─────────────────
+
+/** 打包器专用导入（样式、图片、字体）不是 JS 模块：既不成边，也不计入未解析告警。 */
+export function isNonModuleSpecifier(specifier) {
+  return /\.(css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot)$/i.test(specifier);
+}
 
 /** 剥离行注释行，避免注释里的 import 语句污染图。块注释罕见于 import 区，接受漏网。 */
 function stripCommentLines(source) {
@@ -205,6 +219,7 @@ async function buildGraph() {
     for (const { specifier, kind } of parseImportEdges(source)) {
       if (kind !== 'value') continue;
       if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue; // 裸包名不进图
+      if (isNonModuleSpecifier(specifier)) continue; // 样式/图片导入由打包器处理
       const target = resolveRelativeSpecifier(file, specifier);
       if (target && graph.has(target)) {
         graph.get(file).add(target);
@@ -274,9 +289,11 @@ async function main() {
     process.exit(0);
   }
 
+  const cycleFileCount = new Set(sccs.flat()).size;
   console.log(
     `[import-cycles] 扫描 ${fileCount} 个源文件，` +
-      `值级循环 ${current.length} 个（基线豁免 ${current.length - added.length}，新增 ${added.length}）。` +
+      `值级循环 ${current.length} 个、涉及 ${cycleFileCount} 个文件` +
+      `（基线豁免 ${current.length - added.length}，新增 ${added.length}）。` +
       `${unresolved ? `\n[import-cycles] 警告：${unresolved} 个相对导入无法解析或指向扫描域外，请检查扫描根配置。` : ''}`,
   );
 

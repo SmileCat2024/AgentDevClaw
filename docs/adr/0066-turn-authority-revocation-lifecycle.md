@@ -113,6 +113,7 @@ Feature 通过两个位置得知撤销。两者都是通知类（observe），�
 
 - 框架（AgentDev 仓库 `9c1faec`、`1955f6a`）：`Agent` 的 `revokeExecutionTurn`、`isExecutionTurnRevoked`、`finishExecutionTurn` 承载继续权；生命周期新增 `TurnInterrupted` 与 `TurnSettled`（通知类，声明为 guard 会被校验拒绝）；后台工作缺省归属本轮、可显式归属会话，归属轮撤销后不再申报唤醒、已排队的通知被丢弃，事件携带 `ownerTurnIds`；Shell 新增配置 `bindBackgroundTasksToTurn`。
 - 宿主（AgentDevClaw 仓库 `26e41c1b`、`8a30d219`）：`CallArbiter.interruptActive` 经撤销原语接手；`stopTurn` 不再直接调用 `agent.interrupt`；归属已撤销轮的提醒在准入前被拒绝，结局为取消、原因 `owner_revoked`；提醒的 `ownerTurnIds` 经运行时邮箱、宿主账本与仲裁器安全网路径转发；Coder 装配开启 `bindBackgroundTasksToTurn`；宿主账本在轮以 `owner_revoked` 取消时，把该轮租着、尚未消费的输入结清为已取消，使其不再被认领。
+- 上下文过界不在过界瞬间撤销继续权：`context-guard` 在过界瞬间只清队列，到 StepFinish（本步的工具调用执行完）才调用 `interruptActive`。`26e41c1b` 之后守卫沿用过界瞬间的调用，已发出的工具调用被跳过，2026-12-12 修正，见 [ADR-0040 决策 10](0040-context-guard-tri-state-auto-rotation.md)。
 - 与决策的差距：工具的优雅收尾仍绑定在 `timeout` 声明上（决策 5）；钩子仍无预算（决策 6）；归属只有本轮与会话两档，线程归属未提供（决策 4）；`interruptActive` 保留原名与不带轮身份的调用形态，未收为内部原语；撤销记忆只在运行时进程内，进程重启后旧进程留下的在途提醒按原有方式处理。
 
 实施细则见 [实施计划](../plans/2026-12-03-turn-revocation-implementation.md)。

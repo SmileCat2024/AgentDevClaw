@@ -82,8 +82,9 @@ async function withThreadCase({ sessionThread = null, language = 'zh', threadLoo
     await c.load('public/src/modules/remote-connections.js');
     const i18n = await c.load('public/src/modules/i18n-environment-state.js');
     const list = await c.load('public/src/modules/session-list-render.js');
+    const ops = await c.load('public/src/modules/sidebar-operations.js');
     i18n.setCurrentLanguage(language);
-    return fn({ list, i18n, sandbox: c.sandbox });
+    return fn({ list, ops, i18n, sandbox: c.sandbox });
   });
 }
 
@@ -94,10 +95,11 @@ const HEAD_THREAD = {
   sessionIds: ['sess-old', 'sess-head'],
 };
 
-test('head 行（1 份存档）：渲染「历史 · 1」入口，点击指向 phOpenThreadHistory', async () => {
+test('head 行（1 份存档）：渲染历史入口（图标 + 存档数），点击指向 phOpenThreadHistory', async () => {
   await withThreadCase({ sessionThread: HEAD_THREAD }, ({ list }) => {
     const html = list.renderSessionThreadBadge('programming-helper', { id: 'sess-head' });
-    assert.ok(html.includes('历史 · 1'), `徽标文案含存档数：${html}`);
+    // 可见形态是图标 + 存档数（设计可变）；存档数与用途写进可访问性名称（稳定契约）
+    assert.ok(html.includes('查看 1 份精简前的历史记录'), `可访问性名称含存档数：${html}`);
     assert.ok(html.includes('data-action="sessions.threadHistory" data-agent-id="programming-helper" data-thread-id="wt-1"'), '点击经线程身份打开历史面板');
   });
 });
@@ -106,7 +108,7 @@ test('多代线程：存档数跟随链成员数（不含 head）', async () => 
   const thread = { ...HEAD_THREAD, sessionIds: ['s1', 's2', 's3', 'sess-head'] };
   await withThreadCase({ sessionThread: thread }, ({ list }) => {
     const html = list.renderSessionThreadBadge('programming-helper', { id: 'sess-head' });
-    assert.ok(html.includes('历史 · 3'), `三份存档：${html}`);
+    assert.ok(html.includes('查看 3 份精简前的历史记录'), `三份存档：${html}`);
   });
 });
 
@@ -134,7 +136,7 @@ test('单代线程 / 无线程会话 / 数据未加载：无徽标（混合期�
 test('英文语言：徽标文案切换', async () => {
   await withThreadCase({ sessionThread: HEAD_THREAD, language: 'en' }, ({ list }) => {
     const html = list.renderSessionThreadBadge('programming-helper', { id: 'sess-head' });
-    assert.ok(html.includes('History · 1'), `English label: ${html}`);
+    assert.ok(html.includes('View 1 pre-trim archives'), `English label: ${html}`);
   });
 });
 
@@ -218,5 +220,50 @@ test('列表分区：五类会话形态各归其位，历史代成员不进入�
     assert.deepEqual(ids(result.archived), ['s-arch-head', 's-legacy-arch'], '已归档：归档线程 head 与无线程归档会话');
     const shown = [...ids(result.main), ...ids(result.archived)];
     assert.ok(!shown.includes('s-active-old'), '历史代成员（含遗留 archived=true）不进入任何分区');
+  });
+});
+
+test('归档 / 删除在途：待退场的会话从首页两个分区同时隐藏，操作结束回到权威分区', async () => {
+  await withThreadCase({ sessionThread: HEAD_THREAD }, async ({ list, ops }) => {
+    const ids = (entries) => Array.from(entries).map((s) => s.id);
+    const input = [
+      { id: 'sess-head', archived: false },  // 线程 head：退场意图按 threadId 命中
+      { id: 'sess-plain', archived: false }, // 其它对话不受影响
+      { id: 'sess-arch', archived: true },
+    ];
+    const op = ops.beginSidebarOperation({
+      type: 'thread-archive', kind: 'archive', phase: 'committing',
+      agentId: 'programming-helper', threadId: 'wt-1', sourceSessionId: 'sess-head',
+    });
+    const pending = list.phPartitionSessions('programming-helper', input);
+    assert.deepEqual(ids(pending.main), ['sess-plain'], '在途归档的对话不再出现在「我的对话」');
+    assert.deepEqual(ids(pending.archived), ['sess-arch'], '也不提前出现在「已归档」');
+
+    ops.finishSidebarOperation(op.operationId, 'failed', { errorCode: 'archive_failed' });
+    const restored = list.phPartitionSessions('programming-helper', input);
+    assert.deepEqual(ids(restored.main), ['sess-head', 'sess-plain'], '操作失败（意图撤销）后按权威数据恢复');
+  });
+});
+
+test('删除在途：独立会话行按 sessionId 隐藏，命名空间远程行按宿主命名空间隐藏', async () => {
+  await withThreadCase({ threadLookup: () => null }, async ({ list, ops }) => {
+    const ids = (entries) => Array.from(entries).map((s) => s.id);
+    const input = [
+      { id: 's-local', archived: false },
+      { id: 'remote:c:s-remote', remoteHostNsId: 'remote:c', archived: false },
+      { id: 's-keep', archived: false },
+    ];
+    const op = ops.beginSidebarOperation({
+      type: 'delete', kind: 'delete', phase: 'committing',
+      agentId: 'programming-helper', sourceSessionId: 's-local',
+    });
+    ops.beginSidebarOperation({
+      type: 'delete', kind: 'delete', phase: 'committing',
+      agentId: 'remote:c', sourceSessionId: 'remote:c:s-remote',
+    });
+    const pending = list.phPartitionSessions('programming-helper', input);
+    assert.deepEqual(ids(pending.main), ['s-keep']);
+    assert.deepEqual(ids(pending.archived), []);
+    ops.finishSidebarOperation(op.operationId, 'settled');
   });
 });

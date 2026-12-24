@@ -28,11 +28,37 @@
   /* ── selection / dropdown active state（薰衣草紫系，取自正文标注视觉方案）── */
   --accent-bg: rgba(166, 166, 231, 0.15);
   --accent-text: #a6a8e7;
+  --file-ref-text: #f2bb74;
+  --thread-handoff-color: #ffa347;
   --dropdown-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  /* ── 浮层菜单（右键菜单 / 下拉 / 弹出面板的唯一表面，配方见 design-system.md §2.2）──
+     菜单挂 body 也能继承这里的 token，不需要在各表面重复声明色阶。 */
+  --menu-bg: #191a1e;
+  --menu-border: rgba(255, 255, 255, 0.095);
+  --menu-item-hover: rgba(255, 255, 255, 0.06);
+  --menu-item-active: rgba(99, 145, 255, 0.14);
+  --menu-item-active-text: #91b4ff;
+  --menu-sep: rgba(255, 255, 255, 0.095);
+  /* 危险项文字红：沿用右键菜单原始的 #dc3545（色相 353° / HSV 饱和度约 75%），
+     只把明度抬一档——菜单底 #191a1e 比旧底 #111114 亮一档，红同步抬一档才保持
+     原来的对比（约 4.2:1）。不要换成 #ff9095 / #f87171 这类高明度的粉红：
+     HSV 饱和度只有 43%～54%，在深色菜单上会读成淡粉或禁用态。 */
+  --menu-danger: #e6394d;
+  --menu-radius: 12px;
+  --menu-item-radius: 8px;
+  --menu-pad: 6px;
+  --menu-flyout-gap: 4px;
   /* ── glass variables ── */
   --glass-bg: rgba(20, 20, 23, 0.72);
   --glass-blur: 20px;
   --glass-border: rgba(255, 255, 255, 0.06);
+  /* 弹窗窗口光晕（统一壳 feature-detail-window 与同款底板的独立弹窗壳共用，
+     配方见 design-system.md §2.2）：冷灰蓝、低饱和低透明，靠明度差给玻璃底
+     一层可见的层次，不走品牌蓝。深浅成对，引用方只写 var(--window-glow)。 */
+  --window-glow: radial-gradient(ellipse 480px 300px at 9% 0%,
+    rgba(124, 156, 214, 0.13) 0%,
+    rgba(100, 132, 185, 0.06) 40%,
+    transparent 72%);
   /* diff 行号栏（sticky 遮罩用）：玻璃卡面的不透明近似值，
      横向滑动的内容必须被它盖住，半透明底遮不住 */
   --diff-gutter-bg: #14151a;
@@ -43,6 +69,13 @@
   --ambient-glow-3: rgba(60, 180, 200, 0.05);
   --ambient-base: radial-gradient(ellipse 90% 75% at 55% 42%, #0b0e15 0%, #060709 55%, #050505 100%);
   --ambient-vignette: radial-gradient(ellipse 120% 105% at 50% 46%, transparent 55%, rgba(0, 0, 0, 0.32) 100%);
+  /* 聊天外观默认色（通用设置「外观」四项颜色的系统默认，深浅共用）。
+     用户自定义时 general-settings.js 在 html 根写内联变量覆盖；重置后回落
+     到这里。general-settings.js 的 DEFAULT_COLORS 与这组值保持一致。 */
+  --inline-code-accent: #c2dcff;
+  --chat-link-color: #8fbfff;
+  --chat-link-hover-color: #1a85ff;
+  --annotation-underline-color: #ffd761;
 }
 
 body[data-theme="light"] {
@@ -72,6 +105,10 @@ body[data-theme="light"] {
   --glass-bg: rgba(240, 240, 242, 0.72);
   --glass-blur: 20px;
   --glass-border: rgba(0, 0, 0, 0.06);
+  --window-glow: radial-gradient(ellipse 480px 300px at 9% 0%,
+    rgba(108, 138, 192, 0.09) 0%,
+    rgba(92, 122, 168, 0.04) 40%,
+    transparent 72%);
   --diff-gutter-bg: #f1f1f3;
   /* ── ambient backdrop (light) ── */
   --ambient-glow-1: rgba(90, 125, 245, 0.05);
@@ -82,7 +119,16 @@ body[data-theme="light"] {
   /* ── selection / dropdown active state (light) ── */
   --accent-bg: rgba(105, 100, 141, 0.10);
   --accent-text: #69648d;
+  --file-ref-text: #784400;
+  --thread-handoff-color: #9b4a00;
   --dropdown-shadow: 0 12px 36px rgba(0, 0, 0, 0.15);
+  --menu-bg: #ffffff;
+  --menu-border: rgba(18, 22, 41, 0.12);
+  --menu-item-hover: rgba(16, 24, 41, 0.05);
+  --menu-item-active: rgba(99, 145, 255, 0.114);
+  --menu-item-active-text: #2856bc;
+  --menu-sep: rgba(18, 22, 41, 0.12);
+  --menu-danger: #c62f3a;
 }
 
 body[data-theme="light"] .workspace-hero {
@@ -264,6 +310,64 @@ body[data-theme="light"] .workspace-repo-warning {
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
+
+/* 只禁选操作文案。不要从 body、[data-action] 或整张可点击卡片推断：
+   面板、会话和文档里的正文默认可选。:where 保持组件自身的选择规则优先。 */
+:where(
+  .ui-text, button, select, label, legend, nav,
+  input:is([type="button"], [type="submit"], [type="reset"]),
+  [role="button"]:not(article, .git-history-row, .oauth-account-row),
+  [role="navigation"], [role="toolbar"], [role="tablist"], [role="tab"],
+  [role="menu"], [role="menuitem"], [role="switch"], [role="tooltip"],
+  /* 壳层、导航、菜单 */
+  .sidebar, .main-content > header, .workspace-tabs-bar, .workspace-tab, .right-rail,
+  .feature-panel-header, .feature-panel-section-title, .feature-panel-collapse-hint,
+  .context-menu, .ctx-menu, .settings-flyout-menu, .slash-menu, .attach-menu-item,
+  .claw-select-trigger, .claw-select-item, .guide-toc-dir, .guide-toc-doc, .guide-pager-cell,
+  /* 工作空间与搜索：只覆盖工具条、空态和标签，不覆盖列表正文 */
+  .workspace-kicker, .workspace-title, .workspace-section-title, .workspace-launch-title,
+  .workspace-actions, .workspace-card-label, .ph-banner, .ph-project-bar,
+  .ph-session-tab-bar, .ph-session-toolbar, .ph-session-select-controls,
+  .ph-sessions-empty-card, .ph-session-empty, .ph-search-toolbar, .ph-search-status,
+  .ph-search-match-role, .ph-search-snippet-title-only, .session-time-indicator,
+  .ph-topic-status, .ph-search-result-item .workspace-history-meta,
+  .coder-threads-tabs, .coder-panel-kicker, .dispatch-trigger-tabs, .dispatch-list-tabs,
+  /* 对话操作与状态，不覆盖工具参数、结果、错误详情 */
+  .empty-welcome-title, .empty-welcome-hint, .message-meta, .tool-header,
+  .md-code-actions, .md-table-actions, .persistent-input-toolbar, .input-meta-bar,
+  .user-choice-hint, .user-choice-running-hint, .user-choice-context-label,
+  .trim-title, .trim-hint, .trim-page-config-label, .trim-page-actions,
+  .status-badge, .feature-badge, .feature-cap-badge, .preflight-badge, .oauth-badge,
+  .remote-status-badge, .remote-tunnel-badge, .workspace-config-badge, .ph-session-type-badge,
+  .coder-thread-status, .dispatch-sched-badge, .settings-active-badge, .preset-tag,
+  /* 设置与表单 */
+  .settings-tab-bar, .settings-tab, .ph-settings-sidebar, .ph-settings-feature-tabs,
+  :is(.general-settings-window, .ph-settings-window) .feature-detail-head,
+  .fs-editor-nav, .fs-settings-tabs, .fs-category-tabs, .settings-overview-nav,
+  .settings-section-title, .settings-subsection-label, .settings-section-hint,
+  .settings-active-label, .settings-connection-description, .settings-catalog-toolbar,
+  .fs-settings-row-label, .fs-settings-hint, .workspace-config-label, .workspace-form-label,
+  .workspace-form-field .workspace-form-note:not([data-workspace-output-note]),
+  .slash-form-label, .slash-form-hint, .toast-modal-field-label,
+  .dispatch-label, .dispatch-detail-label, .proxy-hint, .rail-cust-hint
+) {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+}
+
+/* 混合区域只在实际的编辑面、正文或可复制值上恢复选择。 */
+:where(
+  input:not([type="button"], [type="submit"], [type="reset"], [type="checkbox"],
+            [type="radio"], [type="range"], [type="color"], [type="file"], [type="image"]),
+  textarea, [contenteditable=""], [contenteditable="true" i], [contenteditable="plaintext-only" i],
+  pre, code, .markdown-body, .message-content, .tool-content, .selectable-text,
+  .brand-card-value, .ph-selector-path, .ph-project-dropdown-path, .notification-summary
+) {
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  user-select: text;
+}
 
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }

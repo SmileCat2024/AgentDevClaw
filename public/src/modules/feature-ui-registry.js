@@ -225,6 +225,16 @@ export async function refresh() {
   return inflight;
 }
 
+/**
+ * 启动声明拉取与轮询（首屏可用之后由启动链调用；幂等）。
+ * 声明只影响动态插件面板的右栏占位，不参与首屏渲染，不在模块求值期发请求。
+ */
+export function start() {
+  if (pollTimer) return;
+  refresh();
+  pollTimer = window.setInterval(refresh, POLL_INTERVAL_MS);
+}
+
 export function stop() {
   if (pollTimer) {
     window.clearInterval(pollTimer);
@@ -234,8 +244,6 @@ export function stop() {
 
 // 既有公开命名空间协议：与命名导出同一批函数引用
 window.ClawFW = window.ClawFW || {};
-window.ClawFW.featureUi = { refresh, stop };
+window.ClawFW.featureUi = { refresh, stop, start };
 
-// 装载即拉取一次并开始轮询（原 classic 加载期语义；无 classic 相前置消费方）
-refresh();
-pollTimer = window.setInterval(refresh, POLL_INTERVAL_MS);
+// 装载只声明协议，不发请求：拉取与轮询由启动链在首屏可用后经 start() 启动。

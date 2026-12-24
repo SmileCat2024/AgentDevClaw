@@ -293,7 +293,10 @@ export function openManualStopLedger(directory, { now = Date.now } = {}) {
     listPendingThreadCommandScopes() {
       return all("SELECT DISTINCT scope FROM stop_inputs WHERE state = 'pending' AND requires_offer = 1").map(row => row.scope);
     },
-    reconcileCancelledThreadCommands(scope, commands) {
+    // 线程记录已裁决为终态（取消 / 作废）的指令同步到账本：账本行仍 pending
+    // 则取消，返回账本已有消费证据的指令。账本按入箱顺序放行领取，一条
+    // 记录已终态、账本仍 pending 的行会占住队头，其后所有输入都不可领取。
+    reconcileSettledThreadCommands(scope, commands) {
       if (!commands.length) return [];
       return tx(() => {
         const consumed = [];

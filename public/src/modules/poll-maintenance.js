@@ -104,6 +104,10 @@ export function createPollMaintenance(host) {
         if (JSON.stringify(previous || {}) === JSON.stringify(merged)) return true;
         record.workspace_sessions = merged;
       }
+      // 权威会话事实落地即对账当前展示的独立会话（归档 / 取消归档），
+      // 与左栏、首页列表同一事实点，不把对话区留在已改变状态的旧内容上。
+      // 由浏览器装配层注入（本模块可在 Node 里脱离浏览器状态 owner 求值）。
+      host.reconcileDisplayedConversation?.(record);
       host.renderWorkspace(record);
     } catch { /* Preserve the previous best-effort workspace refresh semantics. */ }
     return true;

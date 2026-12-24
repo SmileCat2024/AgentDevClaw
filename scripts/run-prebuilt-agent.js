@@ -15,7 +15,6 @@ import os from 'os';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import { DebugHub, FileSessionStore, HandoffSeedFeature } from '@agentdevjs/core';
 import { setTimeout as sleep } from 'timers/promises';
-import { importFeatureContinuity } from '../server/context-continuity/feature-continuity.js';
 import { mountUserConfiguredFeatures } from '../server/feature-runtime/user-mount.js';
 import { resolveStartupModelLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
 import { buildCallUsageEvents, reportUsageEvent } from './usage-report.js';
@@ -37,12 +36,14 @@ import { WORKSPACE_SESSION_AGENT_IDS, resolveUserDataDir, DEFAULT_COMPRESS_RATIO
 import { declareSessionBundleAgent, resolveSessionStoreDir } from '../server/shared/session-storage.js';
 import { resolveDesktopWorkspace } from '../server/shared/desktop-workspace.js';
 import { buildHandoffSeedConfig, parseHandoffContent } from '../server/shared/handoff-payload.js';
+import { registerClawContinuityProtocols } from '../server/context-continuity/feature-continuity.js';
 import { internalAuthHeaders } from '../server/shared/internal-auth.js';
 import { resolveWorkspaceAgent, resolveWorkspaceAgentClass, workspaceAgentDisplayName } from '../server/shared/workspace-agents.js';
 import { resolveSessionRuntimeDirectory } from '../server/shared/session-project.js';
-import { readSessionIndexSync } from '../server/shared/session-access.js';
+import { readRuntimeSessionRecord } from '../server/shared/session-access.js';
 import { extractLastMessagePreview } from '../server/routes/session-helpers-pure.js';
 import { applyProxy, initializeProxy, PROXY_CONFIG_APPLIED, PROXY_CONFIG_CHANGED } from '../server/shared/proxy-manager.js';
+import { createProcessResourceSampler, RESOURCE_REQUEST, RESOURCE_RESULT } from '../server/shared/process-resource-sample.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -74,7 +75,7 @@ function loadRuntimeHandoff() {
   if (payloadText) {
     return {
       source: HANDOFF_PAYLOAD_ENV,
-      handoff: parseHandoffContent(payloadText, HANDOFF_PAYLOAD_ENV, { rawTextFallback: true }),
+      handoff: parseHandoffContent(payloadText, HANDOFF_PAYLOAD_ENV),
     };
   }
 
@@ -126,9 +127,7 @@ async function fetchSessionRecordRemote(agentId, sessionId) {
 
 async function lookupSessionRecord(agentId, sessionId) {
   if (SESSION_INDEX_REMOTE) return fetchSessionRecordRemote(agentId, sessionId);
-  const parsed = readSessionIndexSync(agentId);
-  const sessions = Array.isArray(parsed?.sessions) ? parsed.sessions : [];
-  return sessions.find((session) => sanitizeSessionFragment(session?.id) === sanitizeSessionFragment(sessionId)) || null;
+  return readRuntimeSessionRecord(agentId, sessionId);
 }
 
 async function resolveSessionWorkspaceCwd(agentId, sessionId) {
@@ -303,12 +302,15 @@ const NEXT_TURN_ACTIONS = [
 const sessions = new Map();
 
 // ── Shared postJson utility ────────────────────────────────────
-async function postJson(pathname, payload, signal) {
+// extraHeaders：调用方附加的请求头（目前只有 thread_events 的轻量回执协商），
+// 与内部认证头合并；路径、认证与错误语义共用同一实现，不另开 HTTP 通道。
+async function postJson(pathname, payload, signal, extraHeaders) {
   const response = await fetch(`${SERVER_ORIGIN}${pathname}`, {
     method: 'POST',
     signal,
     headers: internalAuthHeaders({
       'content-type': 'application/json',
+      ...(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {}),
     }),
     body: JSON.stringify(payload),
   });
@@ -468,14 +470,21 @@ class SessionLifecycle {
   async reportThreadEvent(event) {
     if (!this.sessionId || !event || typeof event !== 'object') return;
     try {
+      // 轻量回执：postJson 解析回包，但本上报不使用其中任何字段（旧版回包
+      // 带整份看板状态，逐条上报时纯属浪费带宽与解析）。显式协商
+      // Prefer: return=minimal，服务端识别时才裁剪；旧版本服务端忽略该头，
+      // 照旧回完整响应，两个方向都兼容。事件 payload、顺序与 best-effort
+      // 语义不变：本节内任何异常（网络失败、非 2xx 服务端错误响应）都只
+      // 静默丢弃本次上报，不影响 call 结果。
       await postJson('/protoclaw/thread_events', {
         agentId,
         sessionId: this.sessionId,
         runtimeInstanceId,
         event,
-      });
+      }, undefined, { Prefer: 'return=minimal' });
     } catch {
-      // Lifecycle reporting is observability only and must not change the call result.
+      // 上报是观测链：网络失败或服务端错误响应（postJson 对非 2xx 抛错）都
+      // 只放弃这一次上报，不改变 call 结果，也不重试。
     }
   }
 
@@ -926,7 +935,9 @@ SessionLifecycle.prototype.start = async function () {
     throw new Error('Agent Studio 需要先选择项目目录。');
   }
 
+  const moduleStarted = performance.now();
   const agentModule = await import(pathToFileURL(agentJsPath).href);
+  const assemblyStarted = performance.now();
   const metadata = JSON.parse(readFileSync(join(agentPath, 'metadata.json'), 'utf8'));
   let boundAgentId;
   let sessionProjectId = '';
@@ -1008,7 +1019,7 @@ SessionLifecycle.prototype.start = async function () {
     }
   }
 
-  if (this.runtimeHandoff?.handoff && (this.runtimeHandoff.handoff.sourceSummary || this.runtimeHandoff.handoff.seedMessages?.length)) {
+  if (this.runtimeHandoff?.handoff && (this.runtimeHandoff.handoff.content?.sourceSummary || this.runtimeHandoff.handoff.content?.seedMessages?.length)) {
     // 框架标准 handoff seed feature（原 Claw context-handoff-seed 已下沉，见 docs/tickets/008）。
     // 包的 appendix（如纯摘要档附带的用户最近输入）走框架既有 appendix 通道：
     // 以 system reminder 注入在 seed 之后，不计入 seed 账目、不占 turn 编号空间。
@@ -1064,6 +1075,7 @@ SessionLifecycle.prototype.start = async function () {
   if (typeof this.agent.prepareRuntime === 'function') {
     await this.agent.prepareRuntime();
   }
+  const assemblyFinished = performance.now();
 
   if (workspaceCwd) {
     console.log(`[ProtoClaw Runtime] Workspace-bound agent environment => ${workspaceCwd}`);
@@ -1133,21 +1145,11 @@ SessionLifecycle.prototype.start = async function () {
       console.log('[ProtoClaw Runtime] ✓ 已恢复会话: ' + this.sessionId);
     } catch (error) {
       // ADR-0034 决策 5：快照存在但损坏时禁止静默转新会话——原路径的
-      // preInjectCallStart + saveSession 会覆盖原快照（不可逆丢失）。
+      // constructContext + saveSession 会覆盖原快照（不可逆丢失）。
       // 仅"快照不存在"（ENOENT）走新会话路径。
       const snapshotMissing = error?.code === 'ENOENT' || /ENOENT/i.test(String(error?.message || ''));
       if (snapshotMissing) {
         console.log('[ProtoClaw Runtime] 创建新会话: ' + this.sessionId);
-
-        if (typeof this.agent['preInjectCallStart'] === 'function') {
-          try {
-            await this.agent['preInjectCallStart']();
-            await this.agent.saveSession(this.sessionId, sessionStore);
-            console.log('[ProtoClaw Runtime] ✓ preInjectCallStart 内容已落盘');
-          } catch (error) {
-            console.warn('[ProtoClaw Runtime] preInjectCallStart 失败:', error instanceof Error ? error.message : String(error));
-          }
-        }
       } else {
         // 记入生命周期终态：此后拒绝 READY，continuity 导入保存 / step
         // 自动保存 / comms 去抖保存 / remove 与 main catch 最终保存全部
@@ -1164,42 +1166,87 @@ SessionLifecycle.prototype.start = async function () {
     // loadSession 成功后仍导入（continuity 覆盖历史值）。接续 handoff 保持
     // 原条件（仅未 loadSession 时导入，避免覆盖已恢复快照中的会话自有状态）。
     // restoreFailed 时不导入：导入成功后的显式 saveSession 同样会覆盖原快照。
-    const handoffMode = this.runtimeHandoff?.handoff?.mode;
+    const handoff = this.runtimeHandoff?.handoff;
+    const handoffIdentity = handoff?.identity && typeof handoff.identity === 'object' ? handoff.identity : {};
+    const handoffStates = Array.isArray(handoff?.states) ? handoff.states : [];
+    const handoffMode = handoffIdentity.mode;
     const shouldImportContinuity = !this.restoreFailed
-      && this.runtimeHandoff?.handoff?.featureContinuity
+      && handoffStates.length > 0
       && (!sessionLoaded || handoffMode === 'branch');
-    if (shouldImportContinuity) {
+    // branch 注入文件一次性消费（正确性要求，非清理美化）：不删除的话，分支会话
+    // 重启会再次按 branch-import 导入，把分支自己的当前选择覆盖回创建时刻的源值。
+    // 接续 handoff 文件保持既有生命周期，不在此删。
+    const consumeBranchInjectionFile = () => {
+      if (handoffMode !== 'branch' || !this.runtimeHandoff.source) return;
       try {
-        const sourceSessionId = this.runtimeHandoff.handoff.sourceSessionId;
-        const origin = {
-          kind: handoffMode === 'branch' ? 'branch-import' : 'continuity-import',
-          ...(sourceSessionId ? { sourceSessionId } : {}),
-          // handoff 形态透传：feature 的 restoreState 按 turn 编号空间是否
-          // 连续区分恢复语义（trim 系/branch live；summary 系降级前身标注，
-          // 见 conversation-annotations）。框架 RestoreOrigin 未声明该字段，
-          // 由消费方按结构防御性读取。
-          ...(handoffMode ? { mode: handoffMode } : {}),
-        };
-        const imported = await importFeatureContinuity(this.agent, this.runtimeHandoff.handoff.featureContinuity, {
-          sourceSessionId,
-          origin,
-        });
-        if (imported.length > 0) {
-          await this.agent.saveSession(this.sessionId, sessionStore);
-          console.log(`[ProtoClaw Runtime] ✓ 已导入 continuity feature state (${origin.kind}): ${imported.join(', ')}`);
-          // branch 注入文件一次性消费（正确性要求，非清理美化）：不删除的话，
-          // 分支会话重启会再次按 branch-import 导入，把分支自己的当前选择
-          // 覆盖回创建时刻的源值。接续 handoff 文件保持既有生命周期，不在此删。
-          if (handoffMode === 'branch' && this.runtimeHandoff.source) {
-            try {
-              rmSync(this.runtimeHandoff.source, { force: true });
-            } catch (error) {
-              console.warn('[ProtoClaw Runtime] branch 注入文件删除失败:', error instanceof Error ? error.message : String(error));
-            }
+        rmSync(this.runtimeHandoff.source, { force: true });
+      } catch (error) {
+        console.warn('[ProtoClaw Runtime] branch 注入文件删除失败:', error instanceof Error ? error.message : String(error));
+      }
+    };
+
+    // 新会话（含接续）：框架持有构造顺序（系统提示词 → 状态导入 → 基座 → 种子），
+    // 构造完成后落盘一次。接续的状态导入与基座在同一构造事务内，保证导入先于基座。
+    if (!this.restoreFailed && !sessionLoaded) {
+      const sourceSessionId = handoffIdentity.sourceSessionId;
+      const continuity = shouldImportContinuity
+        ? {
+            states: handoffStates,
+            ...(sourceSessionId ? { sourceSessionId } : {}),
+            ...(handoffMode ? { mode: handoffMode } : {}),
+          }
+        : undefined;
+      let constructed = false;
+      try {
+        await this.agent.constructContext(continuity ? { continuity } : undefined);
+        constructed = true;
+      } catch (error) {
+        console.warn('[ProtoClaw Runtime] constructContext 失败:', error instanceof Error ? error.message : String(error));
+        // 与既有两段式行为一致（先构造基座/种子，再 best-effort 导入状态）：
+        // 状态导入失败不阻断基座构造，去掉 continuity 再构造后照常落盘。
+        if (continuity) {
+          try {
+            await this.agent.constructContext();
+            constructed = true;
+          } catch (retryError) {
+            console.warn('[ProtoClaw Runtime] constructContext 重试失败:', retryError instanceof Error ? retryError.message : String(retryError));
           }
         }
-      } catch (error) {
-        console.warn('[ProtoClaw Runtime] continuity feature state 导入失败:', error instanceof Error ? error.message : String(error));
+      }
+      if (constructed) {
+        try {
+          await this.agent.saveSession(this.sessionId, sessionStore);
+          console.log('[ProtoClaw Runtime] ✓ 新会话 context 已构造并落盘');
+          consumeBranchInjectionFile();
+        } catch (error) {
+          console.warn('[ProtoClaw Runtime] 新会话 context 落盘失败:', error instanceof Error ? error.message : String(error));
+        }
+      }
+    }
+
+    if (shouldImportContinuity) {
+      // 新会话接续已在 constructContext 内导入；这里只处理分支快照恢复后的补导入：
+      // 分支是快照恢复 + 状态导入（branch-import），不重建基座。
+      if (sessionLoaded) {
+        try {
+          const sourceSessionId = handoffIdentity.sourceSessionId;
+          await this.agent.constructContext({
+            continuity: {
+              kind: 'branch-import',
+              states: handoffStates,
+              ...(sourceSessionId ? { sourceSessionId } : {}),
+              // handoff 形态透传：feature 的 restoreState 按 turn 编号空间是否
+              // 连续区分恢复语义（trim 系/branch live；summary 系降级前身标注，
+              // 见 conversation-annotations）。
+              ...(handoffMode ? { mode: handoffMode } : {}),
+            },
+          });
+          await this.agent.saveSession(this.sessionId, sessionStore);
+          console.log('[ProtoClaw Runtime] ✓ 分支状态导入（branch-import）已执行并落盘');
+          consumeBranchInjectionFile();
+        } catch (error) {
+          console.warn('[ProtoClaw Runtime] continuity feature state 导入失败:', error instanceof Error ? error.message : String(error));
+        }
       }
     }
     // restoreFailed 时不启用：step 自动保存会把残缺恢复现场写回原快照。
@@ -1244,8 +1291,16 @@ SessionLifecycle.prototype.start = async function () {
     throw new Error('No model available: 启动模型解析失败且会话恢复未绑定任何模型');
   }
 
+  if (process.env.CLAW_SYSTEM_DIAGNOSTICS !== '0') {
+    this.startupTimings = {
+      moduleMs: assemblyStarted - moduleStarted,
+      assemblyMs: assemblyFinished - assemblyStarted,
+      readinessMs: performance.now() - assemblyFinished,
+    };
+  }
   if (this.announceOnStdout) {
-    console.log('[ProtoClaw Runtime] READY session=' + (this.sessionId || 'none'));
+    const timing = this.startupTimings ? ` timing=${JSON.stringify(this.startupTimings)}` : '';
+    console.log('[ProtoClaw Runtime] READY session=' + (this.sessionId || 'none') + timing);
   }
 
   // ── CallArbiter ──
@@ -1695,8 +1750,17 @@ if (process.connected && !REGISTER_MODE) {
 }
 
 // ── Central IPC dispatcher ────────────────────────────────────
+const sampleProcessResources = createProcessResourceSampler();
 process.on('message', async (msg) => {
   if (processDisposing || !msg || typeof msg !== 'object') return;
+
+  if (msg.type === RESOURCE_REQUEST) {
+    if (!process.connected) return;
+    try {
+      process.send({ type: RESOURCE_RESULT, requestId: msg.requestId, ok: true, meta: sampleProcessResources() }, () => {});
+    } catch { /* Diagnostics never affect the runtime. */ }
+    return;
+  }
 
   if (msg.type === PROXY_CONFIG_CHANGED) {
     const reply = { type: PROXY_CONFIG_APPLIED, requestId: msg.requestId };
@@ -1744,7 +1808,7 @@ process.on('message', async (msg) => {
     sessions.set(newSessionId, newSession);
     try {
       await newSession.start();
-      process.send({ type: 'session-ready', sessionId: newSessionId, viewerAgentId: newSession.agent?.agentId ?? null });
+      process.send({ type: 'session-ready', sessionId: newSessionId, viewerAgentId: newSession.agent?.agentId ?? null, startupTimings: newSession.startupTimings });
     } catch (err) {
       console.error(`[ProtoClaw Runtime] add-session 失败 (session=${newSessionId}):`, err);
       await newSession.remove();
@@ -1826,6 +1890,8 @@ function loadRuntimeHandoffFromPath(handoffPath) {
 
 // ── Main: process host ────────────────────────────────────────
 async function main() {
+  // Claw 的 todo 协议适配器登记到框架进程内注册表（导入侧）：未登记则状态导入走透传。
+  registerClawContinuityProtocols();
   if (REGISTER_MODE) {
     // ADR-0037 M6：容器形态的优雅停止通道——平台经 Viewer 连接下发
     // stop-agent，宿主侧对齐本地 SIGTERM 语义。收尾必须经

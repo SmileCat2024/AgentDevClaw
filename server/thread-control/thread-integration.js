@@ -28,6 +28,7 @@ import { createDeliveryConsumer } from './delivery-consumer.js';
 import { abortPendingSuccession } from './thread-succession.js';
 import { getRotationRegistry } from './rotation-registry.js';
 import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
+import { publishHandoffFailed } from './handoff-failed-event.js';
 
 // 判定的唯一定义在 ./host-agents.js（无副作用轻量模块，供 agent 子进程同源
 // 引用）；此处 re-export 维持 server 侧既有消费方（input-gateway 等）不变。
@@ -269,6 +270,10 @@ export function createThreadIntegration({
   // 存储 IO，单例创建顺序不影响装配；未装配 / 返回 null / 抛错都不影响
   // 换头（augmentEvidenceWithRetiredSnapshot 内收敛）。
   let retiredSessionSnapshotLoader = null;
+  // 投递后对账（组合根装配 lifecycle.reconcileSettledCommands）：框架投递
+  // 循环作废 / 取消的指令要把终态同步到宿主输入账本。与上面两个 setter
+  // 同模式晚绑定——lifecycle 晚于本单例创建，本模块不依赖它。
+  let commandReconciler = null;
   let jobHandoff = coderJobHandoff;
   let ownsDurableExecution = () => false;
 
@@ -327,7 +332,9 @@ export function createThreadIntegration({
 
   // R6：投递统一经 delivery-consumer（退避 / 滞留水位告警 / FIFO 顺序），
   // 三个触发点（apply 后 / runtime ready / gateway append 后）共享同一消费面
-  const deliveryConsumer = createDeliveryConsumer(core);
+  const deliveryConsumer = createDeliveryConsumer(core, {
+    afterDeliver: threadId => commandReconciler?.(threadId),
+  });
 
   // ADR-0047 阶段 2b：退役棒指令消费判定与 head 推进合并为框架原子事务
   // commitSessionSuccession（分类语义同源、单文件原子写 + unresolved 一等
@@ -357,6 +364,15 @@ export function createThreadIntegration({
      */
     setRetiredSessionSnapshotLoader(fn) {
       retiredSessionSnapshotLoader = typeof fn === 'function' ? fn : null;
+    },
+
+    /**
+     * 装配投递后对账（组合根 server.js）：签名 (threadId) => Promise。
+     * 每次 consumer 投递之后调用，把线程记录里已裁决终态的指令同步到
+     * 宿主输入账本；未装配时投递行为不变。
+     */
+    setCommandReconciler(fn) {
+      commandReconciler = typeof fn === 'function' ? fn : null;
     },
 
     setCoderJobHandoff(adapter, ownsExecution) {
@@ -624,6 +640,14 @@ export function createThreadIntegration({
             console.error('[thread-integration] failed to converge handoff barrier:', failure?.message || failure);
           });
           await abandonCoderFence(thread.threadId, 'handoff_failed');
+          // 失败事实帧（与 handoff-started / head-advanced 同纪律）：前端据此
+          // 立即刷新线程事实并给出失败反馈，不等 20s 轮询（ADR-0078）。
+          publishHandoffFailed(publishThreadEvent, thread.threadId, {
+            agentId: normalizedAgentId,
+            reason: 'handoff_failed',
+            stage,
+            error: error?.message || String(error),
+          });
         }
         return { applied: false, reason: 'handoff_failed', stage, error: error?.message || String(error), thread: failed };
       }
@@ -654,6 +678,13 @@ export function createThreadIntegration({
         const failed = await core.failSessionHandoff(thread.threadId, { reason, stage, error });
         await abortPendingSuccession(core, thread.threadId, { stage, reason, error });
         await abandonCoderFence(thread.threadId, reason);
+        // 失败事实帧：驱动前端即时对账（旋转→失败的状态转换由此被发现并提示）。
+        publishHandoffFailed(publishThreadEvent, thread.threadId, {
+          agentId: normalizedAgentId,
+          reason,
+          stage,
+          error,
+        });
 
         return { applied: true, thread: failed, threadId: thread.threadId };
       } catch (failure) {

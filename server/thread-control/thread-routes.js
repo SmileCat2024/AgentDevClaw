@@ -24,6 +24,7 @@ import { synthesizeThreadLifeState } from './thread-life-state.js';
 import { deliverThreadInput } from './input-gateway.js';
 import { commitThreadHead } from './thread-integration.js';
 import { abortPendingSuccession } from './thread-succession.js';
+import { publishHandoffFailed } from './handoff-failed-event.js';
 import { publishThreadEvent as publishThreadEventDefault } from '../routes/sse-events.js';
 
 /**
@@ -38,6 +39,21 @@ function _canSendSerializedJson(res) {
   const app = res.app;
   if (!app || typeof app.get !== 'function') return false;
   return !app.get('json spaces') && !app.get('json replacer') && !app.get('json escape');
+}
+
+/**
+ * 调用方是否显式请求轻量回执。
+ *
+ * 刻意不做通用 Prefer 解析：唯一支持的形态是整头恰好等于裸 `return=minimal`
+ * （大小写不敏感，允许首尾空白）。带参数（`;`）、多偏好（`,`）、任何引号、
+ * 等号两侧空白，都一律视为未请求——完整回执。理由是本产品唯一的新调用方
+ * （runtime 的 thread_events 上报）发送的就是这一个独立头，而放宽成子集
+ * 匹配会把别的偏好值里出现的同样文字（例如 `foo="x, return=minimal"`）
+ * 误认成显式协商，与「未识别请求保持完整旧响应」的兼容承诺冲突。
+ */
+function _prefersMinimalReceipt(req) {
+  const raw = req?.headers?.prefer;
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'return=minimal';
 }
 
 /** 轮次终态事件 type → 事实状态（ADR-0042 决策 4；仅终态，item.* 与 turn.started 不发布）。 */
@@ -341,14 +357,22 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
       // 是列表端点秒级延迟的主要组成。
       const headFields = await _resolveHeadFieldsBulk(threads);
       // 批量预取（逐线程成本 → 每请求一次）：
-      //  - 看板读态：没有看板文件的线程占多数（惰性创建），逐线程 getState 会
-      //    各自发起一次 stat；经 board.getStates 先读一次目录跳过它们。
+      //  - 看板读态：本端点只用看板的 status / updatedAt 合成生命状态。优先经
+      //    board.getSummaries 读标量摘要——完整看板状态带着每个线程最近一批
+      //    运行时事件（含消息与工具输出全文），经 getStates 读取会让看板把全部
+      //    线程的完整状态留在它的读缓存里，首屏加载时还有同量级的瞬时分配。
+      //    没有看板文件的线程占多数（惰性创建），逐线程 getState 会各自发起
+      //    一次 stat；两条批量路径都先读一次目录跳过它们。旧版框架没有
+      //    getSummaries 时回退 getStates，两者都没有则逐线程 getState。
       //  - 运行时查找：每线程要问两次，经请求级索引把每次全表扫描降为两次
       //    Map 查找（逐线程全表扫描是本端点最大的单项开销）。
       // 两者都在缺少对应能力时回退逐线程路径，语义不变。
-      const boardStates = typeof board.getStates === 'function'
-        ? await board.getStates(threads.map((thread) => thread.threadId)).catch(() => null)
-        : null;
+      const boardThreadIds = threads.map((thread) => thread.threadId);
+      const boardStates = typeof board.getSummaries === 'function'
+        ? await board.getSummaries(boardThreadIds).catch(() => null)
+        : typeof board.getStates === 'function'
+          ? await board.getStates(boardThreadIds).catch(() => null)
+          : null;
       const runtimeLookup = typeof control.createRuntimeLookup === 'function'
         ? control.createRuntimeLookup()
         : null;
@@ -513,7 +537,21 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
         runtimeInstanceId,
         event,
       });
-      res.json({ ok: true, ...result });
+      // 轻量回执（Prefer: return=minimal）：runtime 逐条上报，postJson 解析回包
+      // 但不使用其中任何字段，而 result.state 是整份看板（含全部执行事件正文）。
+      // 这里的裁剪只发生在响应正文——result 原样交给下游终态发布，发布依赖
+      // result.state.workThreadId（ADR-0042 决策 4），绝不能拿裁剪后的对象顶替。
+      // 落板、事件顺序与游标、异常形态、报错语义全部不变；未协商的调用方仍拿到
+      // 完整响应。判定刻意只认整头裸偏好，多偏好 / 带参数 / 含引号一律按未协商
+      // 处理，避免把同一头里其它偏好值中的同名文字误读成协商。
+      if (_prefersMinimalReceipt(req)) {
+        res.set('Preference-Applied', 'return=minimal');
+        res.json(result.applied === true
+          ? { ok: true, applied: true }
+          : { ok: true, applied: false, ...(result.reason ? { reason: result.reason } : {}) });
+      } else {
+        res.json({ ok: true, ...result });
+      }
       // 轮次终态事实发布在响应之后：观测扇出（SSE 帧 + 订阅钩子）不得
       // 阻塞上报响应，也不得上报失败的反向路径。
       _publishTurnTerminalFact({ agentId, sessionId, runtimeInstanceId, event }, result);
@@ -834,16 +872,17 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
         // begin 已成功但 commit 未成功时，显式留下失败事实并收敛挡板。
         // 不能把 READY / 证据读取 / CAS 失败遗留成永久 rotating。
         if (handoffStarted && !committed) {
-          await core.failSessionHandoff(threadId, {
+          const failure = {
             reason: err?.code || 'manual_head_commit_failed',
             stage: err?.code || 'manual_head_commit',
             error: err?.message || String(err),
-          }).catch(() => {});
-          await abortPendingSuccession(core, threadId, {
-            reason: err?.code || 'manual_head_commit_failed',
-            stage: err?.code || 'manual_head_commit',
-            error: err?.message || String(err),
-          }).catch(() => {});
+          };
+          const failed = await core.failSessionHandoff(threadId, failure).catch(() => null);
+          await abortPendingSuccession(core, threadId, failure).catch(() => {});
+          // 失败事实帧（与自动接续同一发布入口，ADR-0078）：前端据此立即提示。
+          if (failed?.status === 'rotation_failed') {
+            publishHandoffFailed(publishThreadEvent, threadId, { agentId: current.agentId, ...failure });
+          }
         }
         throw err;
       }
@@ -897,7 +936,17 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
       await _assertNotClosed(req.params.threadId);
       const coderDelivery = await deliverCoderCommands?.(req.params.threadId);
       if (coderDelivery) return res.json({ ok: true, ...coderDelivery });
-      let result = await core.deliverPendingCommands(req.params.threadId);
+      // 显式投递绕过 delivery-consumer，投递后对账在这里补上（同一职责）：
+      // 作废 / 取消的指令要落到宿主输入账本，否则会占住按序领取的队头。
+      // 对账失败不改变投递结果，由下一次投递或启动对账重试。
+      const deliver = async () => {
+        const outcome = await core.deliverPendingCommands(req.params.threadId);
+        await lifecycleService.reconcileSettledCommands?.(req.params.threadId).catch(error => {
+          console.error(`[thread-routes] ledger reconcile failed on thread ${req.params.threadId}:`, error?.message || error);
+        });
+        return outcome;
+      };
+      let result = await deliver();
       // 与 send 同源的恢复闸：裸投递撞上 runtime_not_accepting（head runtime
       // 不在）时先唤起再重投一次，deliver 从"只会重复报错的手动动作"变成
       // 与 send 一致的恢复路径。唤起失败时保留首次结果并附 runtimeWake 事实。
@@ -912,7 +961,7 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
             message: String(error?.message || error),
           }));
           if (wake?.ok) {
-            result = await core.deliverPendingCommands(req.params.threadId);
+            result = await deliver();
           } else {
             runtimeWake = { ok: false, code: wake?.code || 'runtime_wake_failed', message: wake?.message || 'head runtime not available' };
           }
@@ -930,6 +979,14 @@ export function setupThreadRoutes(app, express, { control, lifecycle, threadDele
     try {
       const { reason, stage, error } = req.body || {};
       const thread = await core.failSessionHandoff(req.params.threadId, { reason, stage, error });
+      // CLI（claw threads handoff-failed）落失败事实后同样发布事实帧（ADR-0078）：
+      // 终端操作与网页同时打开时，网页立即看到失败态。K3 守卫拒绝（无挡板 /
+      // closed）时状态未变，不发布。
+      if (thread?.status === 'rotation_failed') {
+        publishHandoffFailed(publishThreadEvent, thread.threadId || req.params.threadId, {
+          agentId: thread.agentId, reason, stage, error,
+        });
+      }
       res.json({ ok: true, thread });
     } catch (err) {
       _errorResponse(res, err);

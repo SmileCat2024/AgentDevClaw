@@ -168,6 +168,7 @@ function parseDateBound(value, endOfDay = false) {
 }
 
 function buildRecordFilter({ scope, from, to, excludedThreadId, excludeSession }) {
+  if (scope === 'all' && !from?.trim() && !to?.trim() && !excludedThreadId && !excludeSession) return undefined;
   const fromTime = parseDateBound(from);
   const toTime = parseDateBound(to, true);
   if (typeof from === 'string' && from.trim() && fromTime === null) throw new TypeError('from must be a valid ISO date/time');

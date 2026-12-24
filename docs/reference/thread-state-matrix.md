@@ -18,18 +18,23 @@
 
 指令 kind 补充轴（`user_message` / `system_continuation` / …）：`system_continuation` 由接续编排播种（R3），对投递门禁无特赦——挡板期间同样 pending。
 
+挡板语义的三个谓词（ADR-0077 D6，不可合并）：框架 `isHandoffActive` 看 `pendingSuccession.startedAt` 是否在 5 分钟内（投递门禁与单飞保护，不看 status）；Claw `isHandoffBarrierActive` / 前端 `_handoffActive` 看 `status === 'rotating'`（接续工作流窗口，摘要调用可超 5 分钟，挂载入口在整个窗口内都必须拒绝 activate）。
+
+宿主输入账本行（补充轴，接入账本的线程）：`pending` / `consumed` / `cancelled`，权威载体 `server/manual-stop-ledger.js` 的 `stop_inputs`。它与 A4 是两本账：框架 `reconcileCommandJournal` 只做「账本 → 线程记录」（账本已取消则记录取消；已投递但需要重新提供则回到 pending），反方向「记录已终态 → 账本」由宿主对账完成（E4 投递后、E6 取消归档与启动，见 M4-VOID-LEDGER）。账本按入箱顺序放行领取：队首需要提供而未提供给当前代 runtime 时返回 `not-offered`，其后所有输入都领取不到。
+
 ## 2. 事件轴
 
 | 事件 | 入口 | 说明 |
 |---|---|---|
 | E1 begin | `core.beginSessionHandoff` | 接续开始：竖挡板 + status→rotating + R3 播种，同笔原子。`seedContinuation=false` 免播（Claw 手动接续路径：精简/摘要变换后新 head 停住，不自动续跑；自动接续 thread-rotation 缺省播种）；免播时 continuationPolicy 不参与 |
 | E2 fail | `core.failSessionHandoff` | 接续失败落账：→rotation_failed，**挡板保留**（供 resume 查 stage） |
+| E2b abort | `core.abortSessionHandoff` | 显式中止交接（失败收口 / 归档 seal / 启动收敛）：清挡板，rotating→open、rotation_failed 保持状态，落 `handoff_aborted` 事件（ADR-0077）；复合写入用同步助手 `abortSessionHandoffInRecord` |
 | E3 complete | `core.advanceHead` | 提交点：head CAS 推进 + 清挡板 + 回 open |
 | E4 deliver | `core.deliverPendingCommands` | 投递 pending 指令（K20 逐条重读） |
 | E5 append | `core.appendCommand` | 新指令入箱（幂等键去重） |
 | E6 archive / unarchive | Claw `thread-lifecycle.js` | 归档 seal 事务 / 恢复 |
 | E7 close | `core.closeThread` | 无守卫终态化（Claw 归档不走此路，走 hold 语义） |
-| E8 restart | Claw `convergeInterruptedSuccessions` | server 重启扫描收敛（状态判定） |
+| E8 restart | Claw `convergeInterruptedSuccessions` | server 重启收敛（状态判定）：监听前按索引摘要只读交接未终结的线程，就绪后后台全量补跑 |
 | E8b sweep | Claw `convergePhantomRotating` | 运行期幽灵挡板扫描（rotation-registry 事实判定，15s 周期）：rotating + 本进程无编排在办 → 立即收敛（reason=phantom_rotation_sweep） |
 
 ## 3. 核心矩阵
@@ -61,6 +66,15 @@
 | M2-*-∅ | 无挡板 | no-op（已成功推进/从未开始，迟到失败者无资格） | 框架 880/893 |
 | M2-C-* | closed | no-op 零写入（K3/C8：迟到失败不得覆写终态） | 框架 869 |
 
+### 3.2b E2b abort（守卫：closed 终态拒绝；无挡板 = 无操作）
+
+| 格 | 前置 | 预期 | 覆盖 |
+|---|---|---|---|
+| M2b-R-F | rotating, 挡板存在 | ✓ 挡板清 + →open + `handoff_aborted` 事件（stage/reason/error） | 框架 workthread-core「abortSessionHandoff」；Claw succession「abortPendingSuccession」 |
+| M2b-RF-F | rotation_failed, 挡板存在 | ✓ 挡板清，**status 保持 rotation_failed**（与 M4-RF-S 同语义）；事件照落 | 框架 workthread-core；Claw thread-state-matrix G2/G3 |
+| M2b-*-∅ | 无挡板 | no-op（不改状态、不落事件） | 框架 workthread-core |
+| M2b-C-* | closed | 拒绝（终态保护），记录不变 | 框架 workthread-core |
+
 ### 3.3 E3 complete（守卫：closed → hold → active handoff → head CAS → already_head → duplicate_session）
 
 | 格 | 前置 | 预期 | 覆盖 |
@@ -87,6 +101,7 @@
 | M4-K20-head | 循环中 head 换代 | `head_changed` 停（剩余 pending 交下个触发点，不盲投旧棒） | 框架（K20 语义） |
 | M4-K20-cancel | 循环中指令被 cancel | 跳过该条，不覆写终态 | 框架 831；Claw lifecycle「cancels pending appended concurrently」 |
 | **M4-R3-VOID** | **R3 唤醒指令（幂等键 `succession:<tid>:<from>`）待投且 head 仍 == 播种 from** | 作废：`succession_precondition_violated`（FAILED 不可重试）——措辞前提「上下文已精简接续」在 head 未推进时为假，不得宣读给从未精简的旧 head（wt-58471cd9 事故链）；普通 pending 指令照常投。FAILED 不占幂等键，重试接续（同 from 再 begin）重新播种 | 框架 workthread-core「voids the seeded succession instruction」；Claw succession「after READY-gate failure」 |
+| **M4-VOID-LEDGER** | **指令已被裁决终态（作废 FAILED / 取消），账本行仍 pending** | 投递后对账按指令 ID 取消该账本行（记录原因与时间），队列里其余输入不动。不做这一步时该行占住队首，其后已提供给 runtime 的输入全部 `not-offered`，界面记为已送达而运行时收不到（2026-12-13 创意工坊卡死）。对账在 consumer 投递后、显式 deliver 端点、取消归档与服务启动时执行；账本已有消费证据的取消项以证据为准回写 `delivered` | Claw `thread-ledger-settled-reconcile`；`thread-archive-cancellation` M6-RECOVER |
 
 ### 3.5 E5 append
 
@@ -101,7 +116,7 @@
 
 归档在 WorkThread 写锁内先记下归档意图，入口开始拒收。对接入宿主输入账本的线程，SQLite 在同一笔事务中封存新输入和新轮次的准入，并取消尚未确认消费的 Inbox 指令。领取或投递不等于消费；确认和归档谁先提交，谁决定指令去留。已开始的轮次仍可收尾。归档不是手动停止：其他来源的邮箱输入不会被这次取消，未结清工单结果与待核对事项也不被清除。
 
-线程记录随后投影账本判定，同时置 `hold`、清交接挡板并记录归档事件。尚未入账的旧 `pending` 一并取消；旧 `delivered` 没有可靠消费证据时保留，不倒推是否执行。运行时停止按既有清理协议执行。宿主启动或取消归档前补完未完成的归档；取消归档先恢复线程与看板，再去掉归档标记、解除账本封存。启动时只按明确的旧取消记录修复已经取消归档的线程，不按时间猜测该取消哪些输入。
+线程记录随后投影账本判定，同时置 `hold`、清交接挡板并记录归档事件。尚未入账的旧 `pending` 一并取消；旧 `delivered` 没有可靠消费证据时保留，不倒推是否执行。运行时停止按既有清理协议执行。宿主启动或取消归档前补完未完成的归档；取消归档先恢复线程与看板，再去掉归档标记、解除账本封存。启动时只按线程记录里明确的终态（取消、作废）修复账本里仍待处理的指令，不按时间猜测该取消哪些输入。
 
 | 格 | 前置 | 预期 | 覆盖 |
 |---|---|---|---|
@@ -109,13 +124,15 @@
 | **M6-R-F** | **rotating, 挡板存在** | seal 内：挡板清 + status→open + `handoff_aborted` 事件（stage=archived）；pending 照常取消 | Claw lifecycle（converge in one write） |
 | **M6-RF-F** | **rotation_failed, 挡板存在** | 挡板清 + **status 保持 rotation_failed**（与 M4-RF-S 懒清理同语义）；事件照落 | Claw `thread-state-matrix` G3 |
 | M6-IF | 已投递或已领取的指令 | 已确认消费的不取消；已领取未确认的取消并拒绝迟到确认；其他来源的直接邮箱输入保留 | `thread-archive-cancellation` |
-| M6-RECOVER | 归档落盘中断，或旧线程记录与账本不一致 | 重启补完同一笔归档；已取消归档的线程只按指令 ID 对账，不影响后来受理的指令 | `thread-archive-cancellation` |
+| M6-RECOVER | 归档落盘中断，或旧线程记录与账本不一致 | 重启补完同一笔归档；账本里仍待处理、线程记录已终态（取消或作废）的指令按 ID 对账取消，不影响后来受理的指令 | `thread-archive-cancellation`；`thread-ledger-settled-reconcile` |
 | M6-C | closed | ✗ `thread_closed`（Claw 层拒绝归档终态） | lifecycle 75 |
 | M6-PARTIAL | runtime 停止失败 | cleanup `partial` + failures 落账（不回滚归档） | Claw lifecycle「partial cleanup」 |
 | M6-UNARCH | unarchive | setHold(false) 恢复可调度；cancelled 指令**不复活**；不自动拉 runtime | Claw lifecycle「unarchive restores」 |
 | M6-ARCHIVED | archived 线程收新指令 | ✗ 409 `thread_archived`（标记先于 seal 生效） | life-state routes；dispatch-recovery |
 
 ### 3.7 E8 restart（`convergeInterruptedSuccessions`：状态判定非时间判定——**挡板非空即 interrupted**）
+
+两种范围。`indexed` 用于监听前的启动收敛：只读线程索引摘要显示交接未终结的线程记录，健康线程不触记录文件。`all` 是缺省范围，逐条读记录，在服务就绪 5 秒后于后台补跑：线程记录与索引不是同一笔写入，崩溃可能让记录新于索引，这部分残留只能由全量范围看到。
 
 | 格 | 前置 | 预期 | 覆盖 |
 |---|---|---|---|
@@ -125,6 +142,10 @@
 | **M8-RF-F** | **rotation_failed, 挡板仍在（已失败已落账）** | **同样收敛**：再落一条 handoff_failed（reason=restart_convergence）+ 清挡板 + status 保持 RF。重启使 fresh 挡板失效——投递恢复 | G5 |
 | M8-∅ | 无挡板（含纯 open / RF-∅） | 不动 | succession「untouched」（仅 RF-∅ 外加 open 隐含） |
 | M8-C-* | closed | 跳过 | 实现锚 334 行 |
+| M8-IDX-∅ | indexed 范围，摘要无交接（open，无交接起点与阶段） | 预筛跳过，不读记录文件；全量范围仍读 | succession「indexed scope reads only」 |
+| M8-IDX-RF | indexed 范围，rotation_failed（挡板在或已清） | 一律读记录：靠记录里的挡板区分已收敛的失败态与失败后崩溃的残留，后者同样收敛 | succession「indexed scope reads only」 |
+| M8-IDX-STALE | 记录有挡板，索引摘要仍是健康态（记录新于索引） | indexed 不动；全量范围收敛 | succession「indexed scope trusts the index summary」 |
+| M8-ACTIVE-* | 本进程有在办登记（rotation-registry） | 两种范围都跳过：有编排在办就不是崩溃残留。后台全量在服务运行期执行，靠这一条不误清真实接续 | succession「registry-active rotation untouched」 |
 
 ### 3.7b E8b sweep（`convergePhantomRotating`：rotation-registry 事实判定——**rotating + 无在办登记即幽灵**）
 
@@ -255,6 +276,7 @@
 | Claw | `test/thread-dispatch-recovery.test.js` | M8D-RUNTIME-OUT 全套 |
 | Claw | `test/t007-thread-restart-recovery.test.js` | M8D-RESTART 读回链 |
 | Claw | `test/thread-archive-cancellation.test.js` | M6 与执行轮打断 |
+| Claw | `test/thread-ledger-settled-reconcile.test.js` | M4-VOID-LEDGER、M6-RECOVER 的账本行对账（作废 / 取消的指令不占队首） |
 | Claw | `test/coder-rotation-e2e.test.js` | 策略三档端到端（guard 入口→handoff→提交） |
 
 ### 性质测试：操作过程与恢复边界
@@ -319,3 +341,4 @@ node --test test/coder-monitor-matrix-contract.test.js test/coder-monitor-routes
 2. 发现行为与矩阵格不符：先判实现 bug 还是矩阵过时——F2 清单内的差异按实现 bug 处理（框架锁定），清单外先对齐语义再动代码。
 3. 严禁删除 F2 锁定格的测试；重构状态机（如再迁移 state-kernel）必须保持差分测试等价。
 4. 本文记录的行号是语义锚点（找代码用的路标），不是契约；契约是行为描述本身。
+5. 接续失败后的运行时处置（何时关闭旧 runtime、未提交的后继如何处置）有一组拟议改造，尚未实施、尚未裁决，见[2026-12-13 收敛记录](../investigations/2026-12-13-transactional-thread-succession.md)。其中任何一项落地前，按第 1 条先在本文建格。作废指令同步宿主输入账本不依赖这组改造，已按 M4-VOID-LEDGER 落地。

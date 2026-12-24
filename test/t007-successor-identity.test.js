@@ -23,7 +23,7 @@ import { promises as fs, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { HANDOFF_SCHEMA_VERSION } from '@agentdevjs/core';
+import { CONTINUITY_PACKAGE_SCHEMA_VERSION } from '@agentdevjs/core';
 
 import { createSessionHandoffHelpers } from '../server/routes/session-handoff-helpers.js';
 
@@ -31,13 +31,19 @@ import { createSessionHandoffHelpers } from '../server/routes/session-handoff-he
 
 function makeHandoffFile(root, { sessionType = 'coder', mode = 'trim-transcript' }) {
   const handoff = {
-    schemaVersion: HANDOFF_SCHEMA_VERSION,
-    handoffId: 'hh-t007-1',
-    sourceAgentId: 'programming-helper',
-    sourceSessionId: 'src-sess-1',
-    sourceRecord: { title: '修复登录', goal: 'G', sessionType },
-    mode,
-    createdAt: '2026-08-26T00:00:00.000Z',
+    schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+    content: { seedMessages: [] },
+    states: [],
+    identity: {
+      packageId: 'hh-t007-1',
+      sourceSessionId: 'src-sess-1',
+      mode,
+    },
+    bookkeeping: {
+      sourceAgentId: 'programming-helper',
+      sourceRecord: { title: '修复登录', goal: 'G', sessionType },
+      createdAt: '2026-08-26T00:00:00.000Z',
+    },
   };
   const handoffPath = path.join(root, 'handoff.json');
   writeFileSync(handoffPath, JSON.stringify(handoff), 'utf8');
@@ -110,13 +116,19 @@ describe('T007 S1/S2: successor Session 继承 coder 身份（会话侧）', () 
       // 身份未知时 createPrebuiltSession 收 undefined，由会话创建侧按
       // 来源 Session 回读决定——绝不在此处猜测成 coder 或 main。
       const handoff = {
-        schemaVersion: HANDOFF_SCHEMA_VERSION,
-        handoffId: 'hh-t007-legacy',
-        sourceAgentId: 'programming-helper',
-        sourceSessionId: 'src-sess-1',
-        sourceRecord: { title: '旧会话' },
-        mode: 'trim-transcript',
-        createdAt: '2026-01-01T00:00:00.000Z',
+        schemaVersion: CONTINUITY_PACKAGE_SCHEMA_VERSION,
+        content: { seedMessages: [] },
+        states: [],
+        identity: {
+          packageId: 'hh-t007-legacy',
+          sourceSessionId: 'src-sess-1',
+          mode: 'trim-transcript',
+        },
+        bookkeeping: {
+          sourceAgentId: 'programming-helper',
+          sourceRecord: { title: '旧会话' },
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
       };
       const handoffPath = path.join(root, 'handoff.json');
       writeFileSync(handoffPath, JSON.stringify(handoff), 'utf8');
@@ -168,19 +180,22 @@ describe('T007 S1/S2: 生产路由与共享入口的接线契约', () => {
     rotationSrc = await fs.readFile(new URL('../server/thread-control/thread-rotation.js', import.meta.url), 'utf8');
   });
 
-  it('compact_and_resume 两分支（detached + 同步）都经共享提交点与失败收敛', () => {
+  it('compact_and_resume 两分支（detached + 同步）都经统一编排服务提交与失败收敛', async () => {
     const start = sessionRoutes.indexOf("app.post('/protoclaw/context_handoffs/compact_and_resume'");
     const end = sessionRoutes.indexOf("app.post('/protoclaw/prebuilt_sessions/activate'", start);
     assert.ok(start >= 0 && end > start, 'compact_and_resume 路由存在');
     const route = sessionRoutes.slice(start, end);
-    assert.ok(route.split('commitSuccession({').length - 1 >= 2, 'detached 与同步分支都经 commitSuccession');
-    assert.match(route, /successorReady:\s*result\?\.agent\s*!=\s*null/);
-    assert.ok(route.split('beginSessionSuccession({').length - 1 >= 1, '接力开始写入交接挡板');
+    assert.ok(route.split('executeSuccession({').length - 1 >= 2, 'detached 与同步分支都经统一编排');
+    assert.equal(route.split('commitSuccession({').length - 1, 0, '路由不再自行调用提交点');
+    assert.equal(route.split('failSessionSuccession({').length - 1, 0, '路由不再直调 integration 的失败收敛');
+    assert.ok(route.split('beginSuccession({').length - 1 >= 1, '接力开始写入交接挡板（经编排服务的 begin）');
     // 手动接续免播恢复指令（seedContinuation=false）：变换完成、head 推进后
-    // 停在精简产物上，不自动启动新一轮；自动接续（thread-rotation）在
-    // begin 处缺省播种，两路径以显式参数区分（reason 两边同为 'trim'，
-    // 不能按 reason 区分）。
+    // 停在精简产物上，不自动启动新一轮；自动接续（thread-rotation）播种。
     assert.match(route, /seedContinuation:\s*false/, '手动接续显式免播恢复指令');
+    const orchestratorSrc = await fs.readFile(
+      new URL('../server/thread-control/succession-orchestrator.js', import.meta.url), 'utf8',
+    );
+    assert.match(orchestratorSrc, /successorReady:\s*result\?\.agent\s*!=\s*null/);
   });
 
   it('compact / summary / trim+summary 共享同一 successor 创建入口', () => {
@@ -193,10 +208,14 @@ describe('T007 S1/S2: 生产路由与共享入口的接线契约', () => {
     assert.match(handoffHelpers.slice(provided, tail), /return createCompactedResumeFromHandoff\(/);
   });
 
-  it('context guard rotation 也消费共享提交点（三条路径不各自实现继承逻辑）', () => {
-    assert.match(rotationSrc, /commitSuccession/);
-    assert.match(rotationSrc, /successorReady:\s*result\?\.agent\s*!=\s*null/);
-    // 自动接续保持播种（缺省，不传免播参数）：无人值守接力依赖恢复指令续跑
+  it('context guard rotation 也经统一编排服务提交（三条路径不各自实现继承逻辑）', async () => {
+    assert.match(rotationSrc, /executeSuccession\(\{/);
+    assert.match(rotationSrc, /seedContinuation:\s*true/, '自动接续保持播种：无人值守接力依赖恢复指令续跑');
     assert.doesNotMatch(rotationSrc, /seedContinuation:\s*false/, '自动接续不免播恢复指令');
+    const orchestratorSrc = await fs.readFile(
+      new URL('../server/thread-control/succession-orchestrator.js', import.meta.url), 'utf8',
+    );
+    assert.match(orchestratorSrc, /commitSuccession\(/);
+    assert.match(orchestratorSrc, /successorReady:\s*result\?\.agent\s*!=\s*null/);
   });
 });

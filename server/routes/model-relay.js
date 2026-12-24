@@ -8,6 +8,12 @@ import { readModelPresetData, resolveModelPresetConfig } from '../model-preset-r
 import { preflightRefreshTokens, readTokensSync } from '../oauth-codex.js';
 import { broadcastFeatureCommsRequest } from '../shared/ipc.js';
 import { MODEL_API_PATH, REMOTE_MODEL_PROVIDER, createModelRelayKey, isValidModelRelayKey, normalizeRemoteModelOrigin, normalizeSharing, readModelRelayConfig, readRemoteModelConnection, saveRemoteModelConnection, updateModelRelayConfig } from '../shared/model-relay-config.js';
+import {
+  MEDIA_CHUNK_SIZE, MEDIA_MAX_QUERY_HASHES, MEDIA_MAX_REQUEST_BYTES, MEDIA_PROTOCOL_VERSION,
+  MEDIA_VERSION_HEADER, isValidMediaHash,
+} from '../shared/model-relay-media.js';
+import { MediaStoreError, createMediaStore } from '../model-relay-media-store.js';
+import { MediaReferenceError, restoreHostedMedia } from '../model-relay-media-restore.js';
 
 const MANAGEMENT = '/protoclaw/model_relay';
 const paths = { chat: '/chat/completions', responses: '/responses', messages: '/messages' };
@@ -65,7 +71,7 @@ function toPublicModel(target) {
 
 function filterRemoteCatalog(data) {
   if (data?.object !== 'list' || !Array.isArray(data.data)) throw new Error('Invalid Claw model catalog');
-  return data.data.filter((m) => typeof m?.id === 'string' && MODEL_ID_PATTERN.test(m.id)
+  const models = data.data.filter((m) => typeof m?.id === 'string' && MODEL_ID_PATTERN.test(m.id)
     && (m.protocol === 'anthropic' || (m.protocol === 'openai' && ['chat', 'responses'].includes(m.apiSurface)))).map((m) => ({
     id: m.id, displayName: typeof m.displayName === 'string' ? m.displayName : m.id,
     modelName: typeof m.modelName === 'string' ? m.modelName : '',
@@ -74,13 +80,18 @@ function filterRemoteCatalog(data) {
     vision: m.vision === true, contextLength: m.contextLength, compressRatio: m.compressRatio,
     thinkingEffort: m.thinkingEffort, thinkingBudgetTokens: m.thinkingBudgetTokens, maxTokens: m.maxTokens,
   }));
+  // 共享端显式允许媒体托管时才会声明能力与版本；未声明即对端不支持。
+  const mediaHosting = data.mediaHosting && Number.isInteger(data.mediaHosting.version)
+    ? { version: data.mediaHosting.version } : null;
+  return { models, mediaHosting };
 }
 
 // 访问保护关闭时 Key 不回显（列表置空），与开关状态一起供页面回填。
 function publicSettings(config, authEnabled, remote = {}) {
-  const { enabled, keys } = normalizeSharing(config.sharing);
-  return { authEnabled, sharing: { enabled: authEnabled && enabled, keys: authEnabled ? keys : [] },
-  remote: { origin: remote.origin || '', apiKey: remote.apiKey || '', hasApiKey: !!remote.apiKey } };
+  const { enabled, keys, mediaHosting } = normalizeSharing(config.sharing);
+  return { authEnabled,
+    sharing: { enabled: authEnabled && enabled, mediaHosting, keys: authEnabled ? keys : [] },
+    remote: { origin: remote.origin || '', apiKey: remote.apiKey || '', hasApiKey: !!remote.apiKey } };
 }
 
 // The path selects a wire format, not an upstream URL. Only server-selected
@@ -142,6 +153,7 @@ async function pipeModel(req, res, target, surface, fetchImpl) {
 export function setupModelRelayRoutes(app, express, { readConfig = readModelRelayConfig,
   updateConfig = updateModelRelayConfig, readRemote = readRemoteModelConnection, saveRemote = saveRemoteModelConnection,
   readPresets = readModelPresetData, fetchImpl = globalThis.fetch,
+  mediaStore = createMediaStore(),
   refreshToken = preflightRefreshTokens, getTokens = readTokensSync,
   refreshClients = () => broadcastFeatureCommsRequest('model-selection', 'selection', 'refresh-credentials') } = {}) {
   const json = express.json({ limit: '16kb' });
@@ -164,15 +176,20 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
     next();
   };
   // 任一已登记的 Key 都可通过；存储侧与请求侧都先过格式校验，保证 timingSafeEqual 等长。
+  // 通过后把命中的 Key 条目与当前共享配置挂在请求上：媒体分区的归属只能来自
+  // 已鉴权的 Key，不信任客户端声明的 id 或路径。
   const sharedKey = (req, res, next) => {
-    const { enabled, keys } = normalizeSharing(readConfig().sharing);
+    const sharing = normalizeSharing(readConfig().sharing);
+    const { enabled, keys } = sharing;
     if (!isAuthEnabled() || !enabled || !keys.length) {
       return error(res, 403, 'sharing_disabled', 'Model sharing is disabled on this Claw');
     }
     const key = /^Bearer (.+)$/i.exec(req.get('authorization') || '')?.[1] || req.get('x-api-key');
-    if (!isValidModelRelayKey(key) || !keys.some(({ key: stored }) => timingSafeEqual(Buffer.from(key), Buffer.from(stored)))) {
-      return error(res, 401, 'invalid_api_key', 'Invalid Claw model API Key');
-    }
+    if (!isValidModelRelayKey(key)) return error(res, 401, 'invalid_api_key', 'Invalid Claw model API Key');
+    const entry = keys.find(({ key: stored }) => timingSafeEqual(Buffer.from(key), Buffer.from(stored)));
+    if (!entry) return error(res, 401, 'invalid_api_key', 'Invalid Claw model API Key');
+    req.modelRelayKey = entry;
+    req.modelRelaySharing = sharing;
     next();
   };
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
@@ -186,10 +203,18 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
   });
   const respond = (res, saved) => res.json(publicSettings(saved, isAuthEnabled(), isAuthEnabled() ? readRemote() : {}));
   // 总开关只决定已登记的 Key 是否生效，不再隐式生成 Key（Key 由 POST /keys 显式添加）。
+  // mediaHosting 是独立的显式开关（默认关闭）：允许托管后才开放媒体接口并还原引用。
   app.put(MANAGEMENT + '/sharing', noStore, session, json, run(async (req, res) => {
-    const { enabled } = req.body || {};
-    if (typeof enabled !== 'boolean') return error(res, 400, 'invalid_action', 'Specify whether to enable model sharing');
-    const saved = await updateConfig((config) => ({ ...config, sharing: { ...normalizeSharing(config.sharing), enabled } }));
+    const { enabled, mediaHosting } = req.body || {};
+    if (typeof enabled !== 'boolean' && typeof mediaHosting !== 'boolean') {
+      return error(res, 400, 'invalid_action', 'Specify whether to enable model sharing or media hosting');
+    }
+    const saved = await updateConfig((config) => {
+      const sharing = normalizeSharing(config.sharing);
+      return { ...config, sharing: { ...sharing,
+        ...(typeof enabled === 'boolean' ? { enabled } : {}),
+        ...(typeof mediaHosting === 'boolean' ? { mediaHosting } : {}) } };
+    });
     respond(res, saved);
   }));
   // Key 列表：添加 / 改名 / 删除。没有「重置」——泄露或换设备时删除旧 Key 再添加新 Key。
@@ -218,6 +243,8 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
     let found = false;
     const saved = await mutateKey(req, (keys) => { found = true; return keys.filter((entry) => entry.id !== req.params.id); });
     if (!found) return error(res, 404, 'key_not_found', 'This API key no longer exists');
+    // 撤销 Key 后回收它名下的媒体分区：新访问已被鉴权拒绝，旧数据不再保留。
+    await mediaStore.deletePartition(req.params.id);
     respond(res, saved);
   }));
 
@@ -229,7 +256,7 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
       await response.body?.cancel().catch(() => {});
       return { status: response.status };
     }
-    return { models: filterRemoteCatalog(await response.json()) };
+    return filterRemoteCatalog(await response.json());
   }
   async function connect(res, connection, commit) {
     let catalog;
@@ -245,7 +272,8 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
       await saveRemote(connection);
       refreshClients();
     }
-    res.json({ models: catalog.models, remote: { origin: connection.origin, apiKey: connection.apiKey, hasApiKey: true } });
+    res.json({ models: catalog.models, mediaHosting: catalog.mediaHosting ?? null,
+      remote: { origin: connection.origin, apiKey: connection.apiKey, hasApiKey: true } });
   }
   app.put(MANAGEMENT + '/remote', noStore, connectionSession, json, run(async (req, res) => {
     const origin = normalizeRemoteModelOrigin(req.body?.origin);
@@ -260,13 +288,62 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
     return connect(res, remote, false);
   }));
 
-  app.get(MODEL_API_PATH + '/models', noStore, sharedKey, (_req, res) => {
+  app.get(MODEL_API_PATH + '/models', noStore, sharedKey, (req, res) => {
     const presetData = readPresets();
     const data = [...new Set(sharedPresets(presetData).map((preset) => preset.name))]
       .map((name) => resolveShared(name, presetData, (provider) => getTokens(provider)?.access_token))
       .filter(Boolean).map(toPublicModel);
-    res.json({ object: 'list', data });
+    // 只有共享端显式允许媒体托管时才在目录里声明能力与版本；未声明即对端不支持。
+    res.json({ object: 'list', data,
+      ...(req.modelRelaySharing?.mediaHosting ? { mediaHosting: { version: MEDIA_PROTOCOL_VERSION } } : {}) });
   });
+
+  // ── 媒体托管（ADR-0076）：同一共享 Key 鉴权，分区由 Key 身份决定 ──
+  const mediaProtocol = (req, res, next) => {
+    if (req.modelRelaySharing?.mediaHosting !== true) {
+      return error(res, 403, 'media_hosting_disabled', 'Media hosting is disabled on this Claw');
+    }
+    if (String(req.get(MEDIA_VERSION_HEADER) || '') !== String(MEDIA_PROTOCOL_VERSION)) {
+      return error(res, 400, 'media_version_unsupported',
+        `This Claw supports media hosting protocol version ${MEDIA_PROTOCOL_VERSION}`);
+    }
+    next();
+  };
+  const mediaRun = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch((err) => {
+    if (err instanceof MediaStoreError) return error(res, err.status, err.code, err.message);
+    next(err);
+  });
+  const mediaJson = express.json({ limit: '64kb' });
+  const mediaChunk = express.raw({ type: () => true, limit: MEDIA_CHUNK_SIZE });
+  app.post(MODEL_API_PATH + '/media/query', noStore, sharedKey, mediaProtocol, mediaJson, mediaRun(async (req, res) => {
+    const hashes = Array.isArray(req.body?.hashes) ? req.body.hashes : null;
+    if (!hashes || hashes.length > MEDIA_MAX_QUERY_HASHES || hashes.some((hash) => !isValidMediaHash(hash))) {
+      return error(res, 400, 'invalid_media_hashes', `Provide up to ${MEDIA_MAX_QUERY_HASHES} valid media hashes`);
+    }
+    const present = await mediaStore.query(req.modelRelayKey.id, [...new Set(hashes)]);
+    res.json({ version: MEDIA_PROTOCOL_VERSION, present });
+  }));
+  app.post(MODEL_API_PATH + '/media/uploads', noStore, sharedKey, mediaProtocol, mediaJson, mediaRun(async (req, res) => {
+    const { hash, size, mediaType } = req.body || {};
+    const result = await mediaStore.beginUpload(req.modelRelayKey.id, { hash, size, mediaType });
+    res.json({ version: MEDIA_PROTOCOL_VERSION, ...result });
+  }));
+  app.put(MODEL_API_PATH + '/media/uploads/:uploadId/chunks/:index', noStore, sharedKey, mediaProtocol, mediaChunk,
+    mediaRun(async (req, res) => {
+      const result = await mediaStore.putChunk(req.modelRelayKey.id, req.params.uploadId, req.params.index, req.body);
+      res.json({ version: MEDIA_PROTOCOL_VERSION, ...result });
+    }));
+  app.post(MODEL_API_PATH + '/media/uploads/:uploadId/finish', noStore, sharedKey, mediaProtocol, mediaJson,
+    mediaRun(async (req, res) => {
+      const result = await mediaStore.finishUpload(req.modelRelayKey.id, req.params.uploadId, { hash: req.body?.hash });
+      res.json({ version: MEDIA_PROTOCOL_VERSION, ...result });
+    }));
+  app.delete(MODEL_API_PATH + '/media/uploads/:uploadId', noStore, sharedKey, mediaProtocol,
+    mediaRun(async (req, res) => {
+      const result = await mediaStore.abortUpload(req.modelRelayKey.id, req.params.uploadId);
+      res.json({ version: MEDIA_PROTOCOL_VERSION, ...result });
+    }));
+
   for (const [surface, path] of Object.entries(paths)) {
     app.post(MODEL_API_PATH + path, noStore, sharedKey, requestJson, run(async (req, res) => {
       const { headerId, bodyModel } = modelLookup(req);
@@ -287,6 +364,17 @@ export function setupModelRelayRoutes(app, express, { readConfig = readModelRela
         await refreshToken(target.oauth.providerName, target.oauth.clientId);
         target = resolveShared(preset.name, presetData, (provider) => getTokens(provider)?.access_token);
         if (!target) return error(res, 502, 'upstream_auth_required', 'Log in to Codex on the sharing host');
+      }
+      // 显式开启媒体托管时，转发前把所有托管引用还原为内联图片；缺失、越权
+      // 或超限在这里整体拒绝，不把不完整请求送到上游。
+      if (req.modelRelaySharing?.mediaHosting) {
+        try {
+          await restoreHostedMedia(req.body, surface,
+            { partition: req.modelRelayKey.id, store: mediaStore, maxTotalBytes: MEDIA_MAX_REQUEST_BYTES });
+        } catch (err) {
+          if (err instanceof MediaReferenceError) return error(res, err.status, err.code, err.message);
+          throw err;
+        }
       }
       if (res.destroyed) return;
       await pipeModel(req, res, target, surface, fetchImpl);

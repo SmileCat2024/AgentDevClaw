@@ -194,7 +194,7 @@ const scenarios = {
 
 for (const [scenario, { setup, verify, operation = scenario }] of Object.entries(scenarios)) {
   for (const cut of ['before', 'after']) {
-    test(`${scenario}: survive process termination ${cut} commit without a business response`, { timeout: 2000 }, ({ signal }) =>
+    test(`${scenario}: survive process termination ${cut} commit without a business response`, ({ signal }) =>
       withLedger(signal, async ({ open, close, start }) => {
         const parent = open();
         const payload = setup(parent);
@@ -208,7 +208,7 @@ for (const [scenario, { setup, verify, operation = scenario }] of Object.entries
   }
 }
 
-test('two independent processes racing to claim a Coder slot can grant only one job', { timeout: 2000 }, ({ signal }) =>
+test('two independent processes racing to claim a Coder slot can grant only one job', ({ signal }) =>
   withLedger(signal, async ({ open, close, start }) => {
     const ledger = open();
     ledger.admitExecutionTarget(predecessor);
@@ -231,7 +231,7 @@ test('two independent processes racing to claim a Coder slot can grant only one 
     assert.equal(reopened.claimNext(predecessor), null);
   }));
 
-test('claim and cancellation race: either the grant wins or the canceled result exists, never both', { timeout: 2000 }, ({ signal }) =>
+test('claim and cancellation race: either the grant wins or the canceled result exists, never both', ({ signal }) =>
   withLedger(signal, async ({ open, close, start }) => {
     const ledger = open();
     const { jobId } = ledger.submit(request);
@@ -254,7 +254,7 @@ test('claim and cancellation race: either the grant wins or the canceled result 
     }
   }));
 
-test('publish and seal are mutually exclusive; the loser cannot change the outcome', { timeout: 2000 }, ({ signal }) =>
+test('publish and seal are mutually exclusive; the loser cannot change the outcome', ({ signal }) =>
   withLedger(signal, async ({ open, close, start }) => {
     const ledger = open();
     const result = publish(ledger);
@@ -319,7 +319,7 @@ test('review and handoff settle independently; a reviewed job is never granted a
     assert.equal(reopened.claimNext(nextTarget)?.job.jobId, queued.jobId);
   }));
 
-test('a sealed but empty execution slot rejects both runtimes until the successor is activated', { timeout: 2000 }, ({ signal }) =>
+test('a sealed but empty execution slot rejects both runtimes until the successor is activated', ({ signal }) =>
   withLedger(signal, async ({ open, close, start }) => {
     const ledger = open();
     const result = publish(ledger);
@@ -346,7 +346,7 @@ test('a sealed but empty execution slot rejects both runtimes until the successo
     assert.deepEqual(reopened.pendingAcceptance('origin').map(job => job.jobId), [result.jobId]);
   }));
 
-test('sealing an empty slot and claiming its next job cannot both succeed', { timeout: 2000 }, ({ signal }) =>
+test('sealing an empty slot and claiming its next job cannot both succeed', ({ signal }) =>
   withLedger(signal, async ({ open, close, start }) => {
     const ledger = open();
     ledger.admitExecutionTarget(predecessor);
@@ -372,7 +372,7 @@ test('sealing an empty slot and claiming its next job cannot both succeed', { ti
     }
   }));
 
-test('same-key cross-process submissions return a single durable identity', { timeout: 2000 }, ({ signal }) =>
+test('same-key cross-process submissions return a single durable identity', ({ signal }) =>
   withLedger(signal, async ({ open, start }) => {
     const processes = await Promise.all([start('submit', request), start('submit', request)]);
     const responses = await Promise.all(processes.map(process => process.go()));

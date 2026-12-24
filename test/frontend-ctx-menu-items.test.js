@@ -34,6 +34,7 @@ import { APP_CORE_DOMAIN, installForegroundSyncOwner, prepareEsmModules, prepare
 const OPS = 'public/src/modules/sidebar-operations.js';
 const MUTATION = 'public/src/modules/session-mutation.js';
 const CTX_MENU = 'public/src/modules/ctx-menu-items.js';
+const CTX_MENU_VIEW = 'public/src/modules/ctx-menu-view.js';
 
 /**
  * Shared test agent data with sessions for programming-helper.
@@ -84,7 +85,16 @@ function makeElement(tag = 'div') {
     attributes: {},
     children: [],
     offsetHeight: 0,
-    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    classList: (() => {
+      const classes = new Set();
+      return {
+        classes,
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        toggle: (name) => { classes.has(name) ? classes.delete(name) : classes.add(name); },
+        contains: (name) => classes.has(name),
+      };
+    })(),
     addEventListener() {},
     removeEventListener() {},
     appendChild(child) { this.children.push(child); return child; },
@@ -205,7 +215,9 @@ function createRuntimeSwitchHost(sandbox, switchCalls, bindCalls) {
     activateCollapse: () => {},
     contextKey: () => '',
     restoreCache: () => null,
-    setPendingScroll: () => {},
+    // 阅读位置的两个导航动作（ADR-0064）：owner 是 chat-viewport，本链不装载视口。
+    commitReadingPosition: () => {},
+    openReadingPosition: () => {},
     render: () => {},
     renderPanel: () => {},
     patch: () => {},
@@ -360,7 +372,6 @@ function bootstrapClassic(sandbox, fixture) {
     renderFeaturePanel: () => {},
     updateAgentRecord: () => {},
     runWorkspaceAction: () => {},
-    closeCtxMenu: () => {},
     closeCompactMenu: () => {},
     closeProjectContextMenu: () => {},
     closeAgentContextMenu: () => {},
@@ -462,7 +473,8 @@ function it(name, fn, options = {}) {
       c.expose('SidebarOps', ops);
       await c.load(MUTATION);
       await c.load(CTX_MENU);
-      activeCase = { ctx: c.sandbox, ...fixture };
+      const view = await c.load(CTX_MENU_VIEW);
+      activeCase = { ctx: c.sandbox, view, ...fixture };
       try {
         const result = await fn();
         const unexpected = [...entries.error, ...entries.warn]
@@ -509,11 +521,10 @@ function loadCtxMenuItems(overrides = {}) {
     ctx[key] = value;
   }
   // Window 函数 stubs with call recording（仍是 classic 消费面的那些）
-  ctx.window.closeCtxMenu = () => { calls.push({ fn: 'closeCtxMenu' }); };
   ctx.window.runWorkspaceAction = (json) => { calls.push({ fn: 'runWorkspaceAction', args: [json] }); };
   ctx.window.confirm = () => false;
   ctx.window.alert = () => {};
-  return { ctx, calls, doc };
+  return { ctx, calls, doc, view: activeCase.view };
 }
 
 describe('ctx-menu-items: explicit restart identity', () => {
@@ -855,11 +866,11 @@ describe('ctx-menu-items: dispatchCtxAction (routing)', () => {
   });
 
   it('delete-session → runWorkspaceAction with delete type', () => {
-    const { ctx, calls } = loadCtxMenuItems();
+    const { ctx, calls, doc, view } = loadCtxMenuItems();
+    openMenuWith(doc, view);
     ctx.run(`dispatchCtxAction('delete-session', { ns: 'ph', id: 's1', sessionId: 's1' })`);
-    const closeCall = calls.find((c) => c.fn === 'closeCtxMenu');
+    assert.equal(doc.elements.get('ctx-menu').classList.contains('open'), false, '动作进 case 先关菜单');
     const wsCall = calls.find((c) => c.fn === 'runWorkspaceAction');
-    assert.ok(closeCall, 'should call closeCtxMenu');
     assert.ok(wsCall, 'should call runWorkspaceAction');
     const payload = JSON.parse(wsCall.args[0]);
     assert.equal(payload.type, 'delete_session');
@@ -867,31 +878,49 @@ describe('ctx-menu-items: dispatchCtxAction (routing)', () => {
   });
 });
 
-// ── dispatchCtxAction: ctx* routes call closeCtxMenu ────────
+// ── dispatchCtxAction: ctx* routes close the real menu ──────
+
+/**
+ * 把菜单打开成「真的开着」：经真实 ctx-menu-view 写入条目与动作目标，断言因此
+ * 钉在菜单的可观察终态（#ctx-menu 的 open 类与动作目标），而不是「调用过某个替身」。
+ */
+function openMenuWith(doc, view, target = { role: 'runtime', ns: 'ph', id: 'rt-1', sessionId: 's1' }) {
+  view.showCtxMenu(10, 20, [{ label: 'x', action: 'x' }], target);
+  const menu = doc.elements.get('ctx-menu');
+  assert.equal(menu.classList.contains('open'), true, '前置：菜单已打开');
+  return menu;
+}
 
 describe('ctx-menu-items: dispatchCtxAction (ctx* routes)', () => {
   // ctx* 路由在 async IIFE 里提交请求；用例等其收尾，避免续体跑进下一个 case。
   const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-  it('restart → calls closeCtxMenu', async () => {
-    const { ctx, calls } = loadCtxMenuItems();
+  it('restart → the real menu closes and its target is cleared', async () => {
+    const { ctx, doc, view } = loadCtxMenuItems();
+    const menu = openMenuWith(doc, view);
     ctx.run(`dispatchCtxAction('restart', { ns: 'ph', id: 'rt-1', sessionId: 's1' })`);
     await settle();
-    assert.ok(calls.find((c) => c.fn === 'closeCtxMenu'));
+    assert.equal(menu.classList.contains('open'), false);
+    assert.equal(menu.innerHTML, '', '条目内容清空');
+    assert.equal(view.getCtxMenuTarget(), null, '动作目标清空');
   });
 
-  it('stop → calls closeCtxMenu', async () => {
-    const { ctx, calls } = loadCtxMenuItems();
+  it('stop → the real menu closes and its target is cleared', async () => {
+    const { ctx, doc, view } = loadCtxMenuItems();
+    const menu = openMenuWith(doc, view);
     ctx.run(`dispatchCtxAction('stop', { ns: 'ph', id: 'rt-1', sessionId: 's1' })`);
     await settle();
-    assert.ok(calls.find((c) => c.fn === 'closeCtxMenu'));
+    assert.equal(menu.classList.contains('open'), false);
+    assert.equal(view.getCtxMenuTarget(), null);
   });
 
-  it('rename with ns+sessionId → calls closeCtxMenu', async () => {
-    const { ctx, calls } = loadCtxMenuItems();
+  it('rename with ns+sessionId → the real menu closes and its target is cleared', async () => {
+    const { ctx, doc, view } = loadCtxMenuItems();
+    const menu = openMenuWith(doc, view);
     ctx.run(`dispatchCtxAction('rename', { ns: 'ph', id: 'rt-1', sessionId: 's1' })`);
     await settle();
-    assert.ok(calls.find((c) => c.fn === 'closeCtxMenu'));
+    assert.equal(menu.classList.contains('open'), false);
+    assert.equal(view.getCtxMenuTarget(), null);
   });
 });
 
@@ -1104,21 +1133,22 @@ describe('ctx-menu-items: declared session menu items (ADR-0049)', () => {
 
   it('claw: prefixed action dispatches to the builtin handler after prefix stripping', () => {
     // move-session 处理器现在直接调用 ESM 的 phOpenSessionMoveDialog（不再经 window
-    // 替身），因此用该处理器的可观察前置动作钉住「恰一次命中内建 case」：
-    // 进入 case 先关菜单；无当前 agent 时对话框入口静默返回（不误弹）。
-    let closed = 0;
+    // 替身），因此用该处理器的可观察前置动作钉住「恰一次命中内建 case」：进入 case
+    // 先关菜单（真实 #ctx-menu 的 open 类与动作目标）；无当前 agent 时对话框入口
+    // 静默返回（不误弹）。
     const alerts = [];
-    const { ctx } = loadCtxMenuItems();
-    ctx.window.closeCtxMenu = () => { closed += 1; };
+    const { ctx, doc, view } = loadCtxMenuItems();
     ctx.window.alert = (message) => { alerts.push(String(message)); };
     ctx.window.getCurrentAgentRecord = () => null;
+    const menu = openMenuWith(doc, view, { role: 'session', ns: 'programming-helper', id: 'sess-active' });
     ctx.run(`dispatchCtxAction('claw:move-session', { ns: 'programming-helper', id: 'sess-active', variant: 'session' })`);
-    assert.equal(closed, 1, 'claw:move-session 恰好命中一次内建 move-session 处理器（剥前缀）');
+    assert.equal(menu.classList.contains('open'), false, 'claw:move-session 恰好命中一次内建 move-session 处理器（剥前缀）');
     assert.deepEqual(alerts, [], '缺少当前 agent 时对话框入口静默返回，不猜测也不提示');
 
-    // 未声明的 claw:* 动作不落到任何内建处理器
+    // 未声明的 claw:* 动作不落到任何内建处理器：菜单保持本次打开后的状态
+    openMenuWith(doc, view, { role: 'session', ns: 'programming-helper', id: 'sess-active' });
     ctx.run(`dispatchCtxAction('claw:unknown-action', { ns: 'programming-helper', id: 'sess-active', variant: 'session' })`);
-    assert.equal(closed, 1, '未知 claw 动作不得命中 move-session 处理器');
+    assert.equal(view.getCtxMenuTarget()?.id, 'sess-active', '未知 claw 动作不得命中 move-session 处理器（菜单未被收尾）');
   }, { expectConsole: [/Unknown ctx-menu action/] });
 });
 
@@ -1233,6 +1263,17 @@ describe('ctx-menu-items: workspace role menu composition', () => {
       { label: '隐藏对话条目', action: 'claw:toggle-sidebar-sessions' },
     ]);
   });
+
+  it('settings shortcuts family: creative-workshop offers its model shortcut, nothing PH-only', () => {
+    // 真实声明形态：metadata.json 声明 sidebarSessions: visible（未声明策略）。
+    // 模型设置走与编程小助手同一个 ph-tab 落点；插件 / Coder / 通知不登记。
+    const { ctx } = loadCtxMenuItems({ allAgents: [TEST_AGENT, { id: 'creative-workshop', sidebarSessions: 'visible' }] });
+    deepLoose(ctx.run(`getCtxMenuItems('workspace', 'creative-workshop', 'prebuilt', 'creative-workshop')`), [
+      { label: '模型设置', action: 'claw:open-settings:model' },
+      { type: 'separator' },
+      { label: '隐藏对话条目', action: 'claw:toggle-sidebar-sessions' },
+    ]);
+  });
 });
 
 describe('ctx-menu-items: dispatch open-settings (workspace settings shortcuts)', () => {
@@ -1275,6 +1316,62 @@ describe('ctx-menu-items: dispatch open-settings (workspace settings shortcuts)'
     assert.equal(activeCase.fetchCalls.filter((call) => String(call.url).includes('agent_model_presets')).length, 1);
   });
 
+  it('creative-workshop: model tab under its own identity, PH-only pages stay out, saves address its own presets file', async () => {
+    // 镜像两份 metadata.json 的声明形态：defaultAgentId 都是 main；编程小助手的
+    // displayName 是字符串，创意工坊是 zh/en 对象。
+    const PH_DECLARED = {
+      ...TEST_AGENT, name: '智能编码空间', defaultAgentId: 'main',
+      agents: [{ id: 'main', displayName: '编程小助手' }],
+    };
+    const WORKSHOP = {
+      id: 'creative-workshop', name: '创意工坊', source: 'prebuilt', kind: 'workspace',
+      defaultAgentId: 'main',
+      agents: [{ id: 'main', displayName: { zh: '创意工坊助手', en: 'Creative Workshop Assistant' } }],
+    };
+    const { ctx, doc } = loadCtxMenuItems({ allAgents: [PH_DECLARED, WORKSHOP] });
+    const openModelTab = async (ns) => {
+      ctx.run(`dispatchCtxAction('claw:open-settings:model', { role: 'workspace', ns: '${ns}', id: '${ns}', variant: 'prebuilt' })`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return String(doc.elements.get('ph-settings-host').innerHTML);
+    };
+    const activeTab = (html) => /ph-settings-tab active" data-action="phSettings\.switchTab" data-tab="([a-z-]+)"/.exec(html)?.[1] || null;
+    const tabKeys = (html) => [...html.matchAll(/data-tab="([a-z-]+)"/g)].map((match) => match[1]);
+
+    // 对照组：编程小助手的模型配置页——default 行名取自它声明的默认 Agent，
+    // 运行环境页属于它的域（行为不变）
+    ctx.focusedAgentId = 'programming-helper';
+    const phHtml = await openModelTab('programming-helper');
+    assert.equal(activeTab(phHtml), 'model');
+    assert.match(phHtml, /编程小助手/, 'default 行名 = 编程小助手声明的默认 Agent');
+    assert.ok(tabKeys(phHtml).includes('runtime'), '编程小助手域保留运行环境页');
+
+    const requestsBefore = activeCase.fetchCalls.length;
+    const workshopHtml = await openModelTab('creative-workshop');
+    assert.deepEqual(activeCase.switchCalls, ['creative-workshop'], '切换事务以被右键的工作空间为目标');
+    assert.equal(activeTab(workshopHtml), 'model', '落模型配置页');
+    assert.match(workshopHtml, /创意工坊助手/, 'default 行名 = 创意工坊声明的默认 Agent，不是编程小助手');
+    assert.deepEqual(tabKeys(workshopHtml), ['workshop-engine', 'model', 'workshop-runs'], '创意工坊只显示共享的创作引擎、模型配置和运行记录页签');
+    assert.doesNotMatch(workshopHtml, /编程小助手|不支持共享进程模式/);
+    // 面板身份是创意工坊：不替编程小助手拉 coder 预置
+    assert.deepEqual(
+      activeCase.fetchCalls.slice(requestsBefore).filter((call) => String(call.url).includes('agent_model_presets')),
+      []);
+
+    // 记忆值防御：其他域即便被切到运行环境页，也落回模型配置页
+    ctx.run(`window.ClawFW.actions.invoke('phSettings.switchTab', { dataset: { tab: 'runtime' } })`);
+    const afterSwitchHtml = String(doc.elements.get('ph-settings-host').innerHTML);
+    assert.equal(activeTab(afterSwitchHtml), 'model');
+    assert.deepEqual(tabKeys(afterSwitchHtml), ['workshop-engine', 'model', 'workshop-runs']);
+
+    // 保存按工作空间身份寻址：写的是 agent-configs/creative-workshop.json，
+    // 不碰编程小助手的预设文件
+    ctx.run(`window.ClawFW.actions.invoke('phSettings.autoSaveModel', {})`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const presetPuts = activeCase.fetchCalls.slice(requestsBefore).filter((call) => call.method === 'PUT'
+      && String(call.url).includes('/protoclaw/agent_model_presets'));
+    assert.deepEqual(presetPuts.map((call) => JSON.parse(call.body).agentId), ['creative-workshop']);
+  });
+
   it('app panel entry (memo): switch first, then dispatch the generic open_app_settings action', async () => {
     const actionCalls = [];
     const MEMO_WS = { id: 'memo', source: 'prebuilt', kind: 'workspace' };
@@ -1297,12 +1394,14 @@ describe('ctx-menu-items: dispatch open-settings (workspace settings shortcuts)'
   });
 
   it('no-op for an app with no record: no switch, no overlay', async () => {
-    const { ctx, calls, doc } = loadCtxMenuItems({ allAgents: [TEST_AGENT] });
+    const { ctx, calls, doc, view } = loadCtxMenuItems({ allAgents: [TEST_AGENT] });
+    openMenuWith(doc, view, { role: 'workspace', ns: 'missing-app', id: 'missing-app' });
     ctx.run(`dispatchCtxAction('claw:open-settings:model', { role: 'workspace', ns: 'missing-app', id: 'missing-app', variant: 'prebuilt' })`);
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.deepEqual(activeCase.switchCalls, [], '无记录目标不得触发切换事务');
     assert.equal(doc.elements.get('ph-settings-host'), undefined, '不弹设置');
-    assert.deepEqual(calls, [{ fn: 'closeCtxMenu' }], '仅菜单收尾，无其他动作');
+    assert.equal(calls.length, 0, '仅菜单收尾，无其他动作');
+    assert.equal(view.getCtxMenuTarget(), null, '菜单已收尾');
   });
 });
 

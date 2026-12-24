@@ -56,7 +56,8 @@ describe('exportHistoryOnlyHandoffPackage trim notice', () => {
       policy: {},
     });
 
-    const last = handoff.seedMessages[handoff.seedMessages.length - 1];
+    const seedMessages = handoff.content.seedMessages;
+    const last = seedMessages[seedMessages.length - 1];
     assert.equal(last.role, 'system');
     assert.ok(last.content.includes('上一段会话 id：session-abc123'));
     assert.ok(last.content.includes('精简发生时间：'));
@@ -74,11 +75,11 @@ describe('exportHistoryOnlyHandoffPackage trim notice', () => {
       policy: {},
     });
 
-    assert.ok(handoff.seedMessages.every((m) => m.role !== 'tool'));
+    assert.ok(handoff.content.seedMessages.every((m) => m.role !== 'tool'));
     // 注解消息不参与裁剪统计（折叠 note 有独立计数，不计入 keptSeedMessageCount）
     assert.equal(
-      handoff.stats.keptSeedMessageCount + handoff.stats.foldedToolNoteCount,
-      handoff.seedMessages.length - 1,
+      handoff.bookkeeping.stats.keptSeedMessageCount + handoff.bookkeeping.stats.foldedToolNoteCount,
+      handoff.content.seedMessages.length - 1,
     );
   });
 });

@@ -62,9 +62,11 @@ export function createSessionDataLoader(host) {
           names[tool.name] = DEFAULT_DISPLAY_NAMES[tool.name] || tool.name;
         }
         host.patch(token, { toolRenderConfigs: configs, toolNames: names }, ({ previous, current }) => {
+          // 先从工具配置启动模板预热，再按需重渲染：模板晚于首屏时，装载完成
+          // 会经模板代次让旧渲染（JSON 回退）的签名与 HTML 缓存失效并重建。
+          host.warmTemplates(host.templateNames(list), agentId);
           if (current.messages.some((message) => message.role === 'tool' || message.toolCalls?.length > 0)
             && JSON.stringify(previous.toolRenderConfigs) !== JSON.stringify(current.toolRenderConfigs)) host.render(current);
-          host.warmTemplates(host.templateNames(list), agentId);
         });
       });
       const hooks = loadPart('hooks', async () => {

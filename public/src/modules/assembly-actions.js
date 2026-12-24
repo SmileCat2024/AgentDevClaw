@@ -34,9 +34,9 @@
  * 加载、切换、表面导航与 project-data 数据面走 import；仍为 classic 的宿主
  * 函数（app-main / app-ui / app-core invoke）经 window 晚绑定并注明收敛批次。
  *
- * 本模块原 `window.*` 函数是本批兼容面：仍有 classic 消费方（app-ui 的
- * assembly.* 动作与内联 onclick、workspace-actions、ctx-menu-handlers），
- * 逐键清单与注销条件见文件末尾。
+ * 本模块仍经窗口访问器暴露的文件面：classic 动作注册表（app-ui 的 assembly.* /
+ * fw.* 处理器）、workspace-actions 的动作分派与 app-ui 的停止实例动作，
+ * 逐键清单与注销条件见文件末尾；其余入口由消费方直接 import 或仅作命名导出。
  */
 
 import { getCurrentLanguage } from './i18n-environment-state.js';
@@ -68,8 +68,8 @@ import {
 import { parseWorkspaceListField, serializeWorkspaceListField } from './workspace-blocks.js';
 import { normalizeFeatureConfigMap } from './feature-config.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
-import { getWorkspaceSessionById } from './session-ui.js';
 import { applySessionMutationDelta } from './sidebar-operations.js';
+import { getWorkspaceSessionById } from './session-ui.js';
 import { requestSwitch } from './runtime-switch-host.js';
 import { selectWorkspaceSurface } from './workspace-surface-host.js';
 import { maybeWarnAssemblySessionDrift } from './fw-config-panel.js';
@@ -89,7 +89,6 @@ function newIdempotencyKey() {
   }
   return `key-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
-
 
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1137,22 +1136,20 @@ async function resetWorkspaceForm(formId) {
 //   chooseWorkspaceDirectory / fwLaunchConfig / fwResumeRun —— app-ui 的
 //   assembly.* / fw.* 动作注册（window 转调）
 //   launchAssemblyInstance —— workspace-actions 的 workspace 动作分派
-//   resetAssemblyDraft / loadSavedAssemblyConfig / launchAssemblyConfig /
-//   deleteSavedAssemblyConfig / launchSavedAssemblyRun / deleteAssemblySessionRecord /
-//   loadAssemblySessionIntoDraft / stopAssemblySessionRuntime —— app-ui 的
-//   项目/实例卡片模板内联 onclick=window.* 与动作注册；deleteSavedAssemblyConfig
-//   另由 ctx-menu-handlers 的删除确认调用
-//   getSavedAssemblyConfigs —— app-ui 的 FW 列表/详情与 ctx-menu-handlers 的
-//   项目删除确认
-// 收敛条件：上列文件（app-ui / workspace-actions / ctx-menu-handlers）迁入 ESM
-// 并改为 import 本模块后逐键注销。
-// 不上桥（零跨批消费面，或唯一消费方已 ESM import）：
-//   - applyWorkspaceBundle —— 唯一消费方是 workspace-actions 的 apply_workspace_bundle
-//     动作分派，已 import（桥注销，仍作命名导出）；
-//   - saveWorkspaceForm / resetWorkspaceForm —— 唯一消费方是本批 workspace-blocks
-//     的动作注册，已 import；
-//   - saveCurrentAssemblyConfig —— 全仓（含 test/）零调用方，按配方收敛为模块私有
-//     （既不上桥也不导出）。
+//   stopAssemblySessionRuntime —— app-ui 的 assembly.stopRuntime 动作
+// 收敛条件：上列文件（app-ui / workspace-actions）迁入 ESM 并改为 import 本模块
+// 后逐键注销。
+// 不上桥（唯一消费方已 ESM import，或零消费面）：
+//   - applyWorkspaceBundle —— workspace-actions 的 apply_workspace_bundle 动作分派；
+//   - saveWorkspaceForm / resetWorkspaceForm —— workspace-blocks 的动作注册；
+//   - getSavedAssemblyConfigs / deleteSavedAssemblyConfig / loadSavedAssemblyConfig /
+//     resetAssemblyDraft / launchAssemblyConfig / launchSavedAssemblyRun ——
+//     app-ui 的装配区块渲染、ctx-menu-handlers 的项目删除确认、fw-config-panel 的
+//     配置加载，以及本模块 fwLaunchConfig / fwResumeRun 的内部调用；
+//   - deleteAssemblySessionRecord / loadAssemblySessionIntoDraft —— 无窗口消费方，
+//     仅作命名导出；
+//   - saveCurrentAssemblyConfig —— 全仓（含 test/）零调用方，模块私有（既不导出
+//     也不上桥）。
 // 已 ESM 的同批外部依赖改为 direct import：session-ui（S 系列动作）、
 // sidebar-operations（applySessionMutationDelta），不再经 window 晚绑定。
 const bridgeState = {
@@ -1160,21 +1157,13 @@ const bridgeState = {
   toggleWorkspaceSelection,
   createAssemblyEnvironment,
   launchAssemblyInstance,
-  resetAssemblyDraft,
   switchAssemblyEditingTarget,
   toggleAssemblyControlPanel,
   jumpAssemblyStage,
-  loadSavedAssemblyConfig,
-  launchAssemblyConfig,
-  deleteSavedAssemblyConfig,
-  launchSavedAssemblyRun,
   fwLaunchConfig,
   fwResumeRun,
-  deleteAssemblySessionRecord,
-  loadAssemblySessionIntoDraft,
   stopAssemblySessionRuntime,
   chooseWorkspaceDirectory,
-  getSavedAssemblyConfigs,
 };
 for (const [key, value] of Object.entries(bridgeState)) {
   window.KernelState.defineKey('assembly-actions', key, value);

@@ -253,7 +253,34 @@ describe('runtime-status: single sidebar entry across the succession window', ()
     });
   });
 
-  it('coder trim operation keeps coder behavior unchanged', async () => {
+  it('every thread host keeps a single thread row for a head trim/summary succession', async () => {
+    await withSidebarCase({}, (c, ops) => {
+      const thread = {
+        threadId: 'wt-workshop', agentId: 'creative-workshop',
+        headSessionTitle: '工坊对话', headSessionId: 'workshop-head', sessionIds: ['workshop-head'],
+        status: 'rotating', lifeState: 'executing', handoffStartedAt: Date.now(),
+      };
+      c.window.ClawThreads = {
+        threads: [thread],
+        sessionIndex: { 'creative-workshop::workshop-head': thread },
+      };
+      ops.beginSidebarOperation({
+        operationId: 'workshop-summary', type: 'create', kind: 'summary', phase: 'generating',
+        agentId: 'creative-workshop', sourceSessionId: 'workshop-head',
+        projectDir: 'D:/project', projectName: 'project',
+      });
+
+      const host = { id: 'creative-workshop', agentId: 'creative-workshop', source: 'prebuilt', workspace_sessions: { sessions: [] } };
+      const entries = runCollect(c, JSON.stringify([
+        { ...child('workshop-head', 'workshop-runtime', '工坊对话'), parent_id: 'creative-workshop', sidebar_entry_id: 'creative-workshop' },
+      ]), host);
+      assert.equal(entries.length, 1, '线程宿主接续期间只保留原线程条目，不另投影操作占位行');
+      assert.equal(entries[0].threadId, 'wt-workshop');
+      assert.notEqual(entries[0].source, 'operation-pending');
+    });
+  });
+
+  it('a coder thread-head trim operation also stays on the single thread row', async () => {
     await withSidebarCase({}, (c, ops) => {
       const thread = {
         threadId: 'wt-coder', agentId: 'coder',
@@ -270,8 +297,11 @@ describe('runtime-status: single sidebar entry across the succession window', ()
         projectDir: 'D:/project', projectName: 'project',
       });
 
-      const entries = runCollect(c, JSON.stringify([CHILD_OLD]));
-      assert.ok(entries.some((entry) => entry.source === 'operation-pending'));
+      const entries = runCollect(c, JSON.stringify([
+        { ...child('coder-head', 'coder-runtime', 'Coder 工作'), parent_id: 'coder', sidebar_entry_id: 'coder' },
+      ]));
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].threadId, 'wt-coder');
     });
   });
 

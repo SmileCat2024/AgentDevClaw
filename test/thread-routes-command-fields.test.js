@@ -273,10 +273,12 @@ describe('POST /protoclaw/threads/:threadId/head atomic succession', () => {
   it('refuses head advancement when successor readiness fails and leaves the old head authoritative', async () => {
     const control = makeControl(async () => ({ success: true }));
     const app = makeMockApp();
+    const events = [];
     setupThreadRoutes(app, { json: () => () => {} }, {
       control,
       ensureHeadRuntime: async () => ({ ok: false, code: 'runtime_ready_timeout', message: 'not ready' }),
-      publishThreadEvent: async () => { throw new Error('head event must not publish'); },
+      // 失败不发布换头事件（head-advanced），但发布失败事实帧（ADR-0078）。
+      publishThreadEvent: async (_threadId, payload) => { events.push(payload); },
     });
     const thread = await control.core.start({ sessionRef: { agentId: 'programming-helper', sessionId: 'ready-s1' } });
     const result = await callRoute(app, '/protoclaw/threads/:threadId/head', {
@@ -286,6 +288,43 @@ describe('POST /protoclaw/threads/:threadId/head atomic succession', () => {
     assert.equal(result.statusCode, 409);
     assert.equal(result.body.code, 'successor_runtime_not_ready');
     assert.equal((await control.core.getThread(thread.threadId)).headSessionId, 'ready-s1');
+    assert.deepEqual(events.map((event) => event.kind), ['thread.handoff-failed']);
+    assert.equal(events[0].reason, 'successor_runtime_not_ready');
+    assert.equal(events[0].stage, 'successor_runtime_not_ready');
+  });
+
+  it('handoff-failed endpoint publishes the failure fact frame only when the thread lands rotation_failed', async () => {
+    const control = makeControl(async () => ({ success: true }));
+    const app = makeMockApp();
+    const events = [];
+    setupThreadRoutes(app, { json: () => () => {} }, {
+      control,
+      publishThreadEvent: (_threadId, payload) => { events.push(payload); },
+    });
+    const thread = await control.core.start({ sessionRef: { agentId: 'coder', sessionId: 'hf-cli-s1' } });
+
+    // 无挡板（无在办接续）：K3 守卫拒绝，状态不变，不发布
+    const rejected = await callRoute(app, '/protoclaw/threads/:threadId/handoff-failed', {
+      params: { threadId: thread.threadId },
+      body: { reason: 'manual', stage: 'cli', error: 'no barrier' },
+    });
+    assert.equal(rejected.statusCode, 200);
+    assert.equal(events.length, 0, '没有落成失败态不发布');
+
+    // 在办接续被 CLI 标失败：状态落 rotation_failed，发布失败事实帧
+    await control.core.beginSessionHandoff({ threadId: thread.threadId, fromSessionId: 'hf-cli-s1', reason: 'trim' });
+    const failed = await callRoute(app, '/protoclaw/threads/:threadId/handoff-failed', {
+      params: { threadId: thread.threadId },
+      body: { reason: 'compact_failed', stage: 'compact_or_successor', error: 'model timeout' },
+    });
+    assert.equal(failed.statusCode, 200);
+    assert.equal(failed.body.thread.status, 'rotation_failed');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].kind, 'thread.handoff-failed');
+    assert.equal(events[0].threadId, thread.threadId);
+    assert.equal(events[0].reason, 'compact_failed');
+    assert.equal(events[0].stage, 'compact_or_successor');
+    assert.equal(events[0].error, 'model timeout');
   });
 
   it('rejects a closed thread before waking any successor runtime (stage 5 review P2-7)', async () => {

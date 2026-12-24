@@ -167,6 +167,7 @@ async function withPollHarness({ initialMessages = [], overview = {}, messagesRe
       // ── 未装载模块的宿主 seam（保持旧版注入面）──────────────────────
       attachMessagesTimestamps: (messages) => messages,
       reloadFeatureTemplateMap: async () => {},
+      hasPendingTemplateLoads: () => false,
       updateNotificationStatus: () => {},
       loadAgents: async () => {},
       refreshAgentCallStates: async () => {},
@@ -180,7 +181,6 @@ async function withPollHarness({ initialMessages = [], overview = {}, messagesRe
       markAutoTitleCandidate: () => {},
       tryAutoTitleGeneration: () => {},
       recheckAutoTitleCandidate: () => {},
-      shouldRenderWorkspaceSurface: () => false,
       appendNewMessages: (newMessages) => { renders.append.push(newMessages); },
       updateLastMessage: (message) => { renders.updateLast.push(message); },
       _syncPersistentActionButton: () => {},
@@ -195,7 +195,6 @@ async function withPollHarness({ initialMessages = [], overview = {}, messagesRe
       setTodoForceContinue: () => {},
       updatePlanBadge: () => {},
       renderFeaturePanel: () => {},
-      isChatSurfaceActive: () => true,
       updateRollbackActionVisibility: () => {},
       isRuntimeCalling: () => false,
       loadLogs: async () => {},
@@ -238,6 +237,9 @@ async function withPollHarness({ initialMessages = [], overview = {}, messagesRe
     c.window.__poll = c.window.poll;
 
     c.window.__caseSeed = { initialMessages };
+    // 列表刷新时刻的 owner 是 agent-store 模块：经集中注入入口写入，
+    // 不是 sandbox 里造一个同名普通全局。
+    await c.injectState('agent-store', 'lastAgentListRefreshAt', Date.now());
     c.read(`
       prebuiltSessionSwitchInFlight = false;
       _switchEpoch = 1;
@@ -261,7 +263,6 @@ async function withPollHarness({ initialMessages = [], overview = {}, messagesRe
       selectedFeatureName = null;
       activeFeaturePanel = null;
       logPanelScope = 'current';
-      lastAgentListRefreshAt = Date.now();
       allAgents = [];
       _partialCompactInFlight = false;
       _partialCompactRuntimeId = null;

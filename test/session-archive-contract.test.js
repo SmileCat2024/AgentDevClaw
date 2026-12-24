@@ -5,6 +5,7 @@ import { withP2EsmCase } from './helpers/p2-esm-case.js';
 import { createCompactResume } from '../public/src/modules/compact-resume.js';
 
 const sessionRoutes = fs.readFileSync(new URL('../server/routes/session.js', import.meta.url), 'utf8');
+const orchestratorSrc = fs.readFileSync(new URL('../server/thread-control/succession-orchestrator.js', import.meta.url), 'utf8');
 const appMain = fs.readFileSync(new URL('../public/src/app-main.js', import.meta.url), 'utf8');
 const workspaceActions = fs.readFileSync(new URL('../public/src/modules/workspace-actions.js', import.meta.url), 'utf8');
 const sessionDialogs = fs.readFileSync(new URL('../public/src/modules/session-dialogs.js', import.meta.url), 'utf8');
@@ -19,7 +20,7 @@ describe('archive-and-replace contract', () => {
     const start = sessionRoutes.indexOf("app.post('/protoclaw/sessions/branch'");
     const end = sessionRoutes.indexOf("app.get('/protoclaw/session_summary'", start);
     const route = sessionRoutes.slice(start, end);
-    assert.match(route, /const branchMessages = rawMessages\.slice\(0, cutMsgIndexEnd \+ 1\)/);
+    assert.match(route, /const branchMessages = Array\.isArray\(validatedBranch\?\.runtime\?\.context\?\.messages\)/);
     assert.match(route, /buildBranchSnapshot\(sourceSnapshot, cutMsgIndexEnd/);
   });
 
@@ -38,8 +39,10 @@ describe('archive-and-replace contract', () => {
     const start = sessionRoutes.indexOf("app.post('/protoclaw/context_handoffs/compact_and_resume'");
     const end = sessionRoutes.indexOf("app.post('/protoclaw/prebuilt_sessions/activate'", start);
     const route = sessionRoutes.slice(start, end);
-    assert.match(route, /res\.json\(\{[\s\S]*\.\.\.result,[\s\S]*archive:\s*\{/);
-    assert.match(route, /succeeded:\s*archiveOriginal\s*\?\s*didArchive\s*:\s*null/);
+    // 响应原样回传编排服务给出的归档结果（requested / succeeded / error）。
+    assert.match(route, /res\.json\(\{[\s\S]*\.\.\.result,[\s\S]*archive:\s*archiveOutcome/);
+    assert.match(orchestratorSrc, /succeeded:\s*archiveOriginal\s*\?\s*false\s*:\s*null/);
+    assert.match(orchestratorSrc, /archive\.succeeded\s*=\s*true/);
   });
 
   it('manual compact honors the thread succession lifecycle (R8 / K2 / K14)', () => {
@@ -52,22 +55,20 @@ describe('archive-and-replace contract', () => {
 
     // R8：线程域手动接力退役旧 head runtime（flush 语义），且只在挡板立起
     // 后执行——纯 session 的手动 compact 不得被动停 runtime
-    assert.match(route, /successionBegun\.applied[\s\S]*?stopManagedAgent\(preferredAgentId,\s*sessionId,\s*\{\s*operationTrace:\s*trace\s*\}\)/);
+    assert.match(route, /stopRuntime:\s*admittedByThisRequest/);
+    assert.match(route, /stopOptions:\s*\{\s*operationTrace:\s*trace\s*\}/);
+    assert.match(orchestratorSrc, /if\s*\(shouldStop\)\s*\{[\s\S]*?stopManagedAgent\(agentId,\s*sessionId,\s*options\.stopOptions/);
 
     // K2：detached job 失败必须落 rotation_failed（挡板不得滞留至 stale）
-    const detachedCatch = route.slice(route.indexOf('.catch(async (error) => {'));
-    assert.ok(detachedCatch.length > 1, 'detached job failure path must exist');
-    assert.match(detachedCatch, /failSessionSuccession/);
+    assert.match(route, /setTimeout\(\(\) => \{\s*getSuccessionOrchestrator\(\)\.executeSuccession\(/);
+    assert.match(orchestratorSrc, /catch \(error\) \{[\s\S]*?failSuccession\(\{/);
   });
 
   it('does not archive the original session when thread succession fails to land', () => {
-    const start = sessionRoutes.indexOf("app.post('/protoclaw/context_handoffs/compact_and_resume'");
-    const end = sessionRoutes.indexOf("app.post('/protoclaw/prebuilt_sessions/activate'", start);
-    const route = sessionRoutes.slice(start, end);
     // 推进失败（applied=false + handoff_failed）时线程仍指向原会话，
     // 归档会挖掉线程的 head——跳过归档并写明原因。
-    assert.match(route, /successionBlocked/);
-    assert.match(route, /thread succession failed[^']*archive skipped/);
+    assert.match(orchestratorSrc, /successorBlocked/);
+    assert.match(orchestratorSrc, /thread succession failed[^']*archive skipped/);
   });
 
   it('does not use the unverifiable live shortcut for archive-and-replace', () => {
@@ -112,7 +113,9 @@ describe('archive-and-replace contract', () => {
   it('continues active-session mutations into the exact replacement runtime', () => {
     assert.match(sessionMutation, /async function navigateToSessionMutationTarget/);
     assert.match(sessionMutation, /waitForTargetRuntimeSession\(agentId, targetSessionId, 50/);
-    assert.match(sessionMutation, /await requestSwitch\(targetRuntimeId, 'session-mutation-target'\)/);
+    assert.match(sessionMutation, /await requestSwitch\(targetRuntimeId, 'session-mutation-target', requestOptions\)/);
+    // 退场代次只用于「用户仍停在首页」的判定，不透传给运行时切换选项。
+    assert.match(sessionMutation, /const \{ exitedAtEpoch: _exitedAtEpoch, \.\.\.requestOptions \} = switchOptions;/);
     assert.match(workspaceActions, /void navigateToSessionMutationTarget\(activeAgent\.id/);
   });
 

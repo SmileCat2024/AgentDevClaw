@@ -5,7 +5,8 @@
  * 装载路线：`withP2EsmCase`（真实 import + 真实 classic 沙箱）。classic 相跑
  * kernel-state 与 persistent-input（P4 输入面批次起是 ESM：`_ensureInputMetaBar` /
  * `_cleanupInputMetaBar` 经 persistent-input-api 桥键提供），经典宿主函数
- * （会话键、chat surface 判定、agent 记录）按生产签名注入最小桩；ESM 相跑
+ * （会话键、agent 记录）按生产签名注入最小桩，chat surface 判定改由真实状态驱动
+ * （recap-hint 已具名 import workspace-surface-mode）；ESM 相跑
  * recap-hint 与其静态依赖（recap 状态 owner + 会话/身份/编排/语言域）。
  *
  * 钉住四件事：
@@ -149,7 +150,6 @@ function recapCaseOptions({ sessionKey = 'session-a', chatActive = true } = {}) 
         // （_ensureInputMetaBar / _cleanupInputMetaBar）随其模块相注册。
         // classic 宿主面（生产由 app-main / app-ui / app-core 提供）
         sandbox._getSessionInputCacheKey = () => host.sessionKey;
-        sandbox.isChatSurfaceActive = () => host.chatActive;
         sandbox.isRuntimeCalling = () => false;
         sandbox.getCurrentAgentRecord = () => ({ id: host.agentId });
         sandbox.getActiveWorkspaceSessionId = () => host.workspaceSessionId;
@@ -207,22 +207,20 @@ test('recap 状态 owner：桥面访问器与活绑定双向一致', async () =>
     const recap = await c.load(RECAP);
     const state = await c.load(RECAP_STATE);
 
-    // 注册在 ESM 相：本域在 classic 相没有触达点（首屏只走 hidden 分支）
-    // _currentRecapText 桥已注销（agent-data-loader 改 import 本模块 API）；
-    // _recapPendingTrigger 仍有 classic 消费方（runtime-status），保留访问器。
+    // 本域状态与行为都只以命名导出提供给消费方（runtime-status / agent-data-loader
+    // 都已改具名 import），window 上没有访问器。
     assert.equal(c.read('typeof _currentRecapText'), 'undefined');
-    assert.equal(c.read('Object.prototype.propertyIsEnumerable.call(window, "_recapPendingTrigger")'), false);
-    assert.equal(typeof c.window._recapPendingTrigger, 'boolean');
+    assert.equal(c.read('typeof window._recapPendingTrigger'), 'undefined',
+      '_recapPendingTrigger 是 recap-hint 域状态，不上桥');
 
-    // classic 写方（runtime-status 的补触发）→ owner
-    c.read('_recapPendingTrigger = true;');
+    // 写方（runtime-status 的补触发）→ owner 活绑定
+    state.setRecapPendingTrigger(true);
     assert.equal(state.recapPendingTrigger, true);
 
-    // owner → classic 裸读（runtime-status 在 call.finish 帧读 _recapPendingTrigger）
     state.setCurrentRecapText('from-owner');
     state.setRecapPendingTrigger(false);
     assert.equal(state.currentRecapText, 'from-owner');
-    assert.equal(c.read('_recapPendingTrigger'), false);
+    assert.equal(state.recapPendingTrigger, false);
 
     // 同一实现挂桥：compat 面与命名导出同址
     assert.equal(c.window._maybeFetchRecap, recap._maybeFetchRecap);
@@ -250,8 +248,8 @@ test('recap 语义 clear：清文本与挂起意图，只遗忘当前会话的�
 
     assert.equal(state.currentRecapText, '');
     assert.equal(state.recapPendingTrigger, false, '新消息提交同时清掉「忙完再触发」的挂起意图');
-    assert.equal(state.currentRecapText, '', 'clear 后文本归零（桥已注销，摘要文本只经模块 API 读取）');
-    assert.equal(c.read('_recapPendingTrigger'), false);
+    assert.equal(state.currentRecapText, '', 'clear 后文本归零（摘要文本只经模块 API 读取）');
+    assert.equal(state.recapPendingTrigger, false);
     assert.equal(state.recapShownForSession.has('session-a'), false);
     assert.equal(state.recapDismissedForSession.has('session-a'), false);
     assert.equal(state.recapShownForSession.has('session-b'), true, '其他会话的记账不受影响');
@@ -270,6 +268,10 @@ test('recap 渲染面：有摘要文本时挂到 meta bar，dismiss 后移除', 
     await c.load('public/src/modules/persistent-input.js');
     const recap = await c.load(RECAP);
     const state = await c.load(RECAP_STATE);
+    // 聊天表面判定读真实状态：解析不出单元记录 ⇒ 聊天表面激活。
+    const store = await c.load('public/src/modules/agent-store-state.js');
+    store.setAllAgents([]);
+    store.setFocusedAgentId('');
 
     // 无文本：不渲染
     recap._renderRecapHint();
@@ -300,7 +302,14 @@ test('recap 渲染面：有摘要文本时挂到 meta bar，dismiss 后移除', 
     state.recapDismissedForSession.delete('session-a');
     recap._renderRecapHint();
     assert.ok(inputContainer.querySelector('.recap-hint'));
-    c.read('isChatSurfaceActive = () => false');
+    // 会话切走 = 停在一个 chat 不可进入的 tabbed 单元上：表面判定读真实状态
+    // （ensureUnitMode 把 chat 校正到被动态），提示不残留。
+    store.setAllAgents([{
+      id: 'tabbed-host',
+      source: 'prebuilt',
+      ui: { entry: 'home', tabs: [{ id: 'home' }, { id: 'chat' }] },
+    }]);
+    store.setFocusedAgentId('tabbed-host');
     recap._renderRecapHint();
     assert.equal(inputContainer.querySelector('.recap-hint'), null);
   });

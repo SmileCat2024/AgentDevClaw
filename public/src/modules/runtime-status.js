@@ -59,9 +59,9 @@ import { recapPendingTrigger, setRecapPendingTrigger } from './p2-w2-3a-recap-st
 // ─── 运行时状态变量 ───
 
 // 三个跨文件状态键的 owner 在 p2-w2-2-runtime-status-owner（上面 import 的活绑定）。
-// 注册行留在原位：桥键值域与初值（true / null / null）与撤桥前一致；owner 先
-// claim、这里再 defineKey 时，KernelState 会把初值经 impl.set 送入域模块（同值，
-// 无双存储）。初值语义见 kernel-state.js 头注释。
+// 仍在桥上的两键注册行留在原位：初值（true / null）由本文件声明；owner 先 claim、
+// 这里再 defineKey 时，KernelState 会把初值经 impl.set 送入域模块（同值，无双
+// 存储）。初值语义见 kernel-state.js 头注释。
 window.KernelState.defineKey('runtime-status', 'currentRuntimeConnected', true);
 window.KernelState.defineKey('runtime-status', 'lastNotificationStatusPayload', null);
 const _runtimeStatusMemory = new Map();
@@ -94,7 +94,6 @@ export function acceptExecutionObservation(payload, runtimeId) {
 // 线程条目的页面内形状缓存（createdAt / 项目归属锚）。仅测试消费其重置语义，
 // 故作命名导出、不上桥（生产读写全部在本文件内）。
 export const _threadSidebarEntries = new Map();
-window.KernelState.defineKey('runtime-status', '_lastRenderedNotificationRuntime', null);
 let _notificationClockTimer = null;
 let _contextGuardToastKey = '';
 const _contextGuardPageLoadedAt = Date.now();
@@ -158,9 +157,11 @@ export function buildSyntheticRuntimeEntry(prebuiltAgent) {
     metaLabel: prebuiltAgent.active_workspace_session_title || '常驻运行时',
     status: prebuiltAgent.connected === false ? 'disconnected' : 'connected',
     source: 'managed-runtime',
+    creationOperationId: prebuiltAgent.creation_operation_id,
     contextMenuEnabled: true,
     openDirectory: String(prebuiltAgent.active_workspace_session_dir || '').trim(),
     projectId: String(prebuiltAgent.active_workspace_session_project_id || '').trim(),
+    workshopProjectId: String(prebuiltAgent.active_workspace_session_workshop_project_id || '').trim(),
     createdAt: prebuiltAgent.created_at || null,
   };
 }
@@ -187,6 +188,7 @@ function buildChildRuntimeEntry(runtimeAgent) {
     metaLabel: runtimeAgent.active_workspace_session_title || runtimeAgent.name || '显式运行时',
     status: runtimeAgent.connected === false ? 'disconnected' : 'connected',
     source: runtimeAgent.source || 'external',
+    creationOperationId: runtimeAgent.creation_operation_id,
     contextMenuEnabled: true,
     createdAt: runtimeAgent.created_at || null,
     replacementMutation: mutation,
@@ -195,14 +197,14 @@ function buildChildRuntimeEntry(runtimeAgent) {
     // 归属身份（ticket 044）：项目会话带非空 projectId，分组走项目身份
     // （resolveSidebarChildProjectGroup），openDirectory 不再参与其分组。
     projectId: String(runtimeAgent.project_id || runtimeAgent.projectId || '').trim(),
+    // 创意工坊项目归属（与 PH projectId 平行）：侧栏按工坊项目分组。
+    workshopProjectId: String(runtimeAgent.workshop_project_id || runtimeAgent.workshopProjectId || '').trim(),
     sourceSessionId: String(runtimeAgent.source_session_id || '').trim(),
   };
 }
 
 function getSidebarOperationPendingName(operation) {
-  // 线程宿主（coder）的 trim / summary 是线程内上下文接力，接续过程提示
-  // 由顶栏「上下文接力中…」统一承载（用户要求：接续 UI 只留这一个），
-  // 侧栏操作文案回归通用形态，不再特化。
+  // 侧栏待处理操作沿用通用文案；线程接续的状态灯由线程快照驱动。
   if (operation?.kind === 'branch') {
     return getCurrentLanguage() === 'zh' ? '正在创建分支…' : 'Creating branch…';
   }
@@ -218,6 +220,9 @@ function getSidebarOperationPendingName(operation) {
 function getSidebarOperationFailureName(operation) {
   // A degraded target operation is reached only after the session mutation has
   // committed. Its failure describes the runtime startup, never session creation.
+  if (operation?.errorCode === 'target_runtime_timeout') {
+    return getCurrentLanguage() === 'zh' ? '会话已创建，尚未确认启动' : 'Session created, startup not confirmed';
+  }
   if (operation?.kind === 'branch') {
     return getCurrentLanguage() === 'zh' ? '分支会话启动失败' : 'Branch session failed to start';
   }
@@ -228,6 +233,10 @@ function getSidebarOperationFailureName(operation) {
     return getCurrentLanguage() === 'zh' ? '摘要会话启动失败' : 'Summarized session failed to start';
   }
   return getCurrentLanguage() === 'zh' ? '新会话启动失败' : 'New session failed to start';
+}
+
+function isSidebarThreadHandoffInProgress(thread) {
+  return thread.status === 'rotating' && Number(thread.handoffStartedAt) > 0 && !thread.deleting;
 }
 
 export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
@@ -241,6 +250,13 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
   // path (sessions may store a lowercased path on Windows).
   const sessionDirMap = new Map();
   const hostAgentId = String(prebuiltAgent?.id || '').trim();
+  const operations = typeof window.listSidebarOperations === 'function'
+    ? window.listSidebarOperations((operation) => operation.agentId === hostAgentId
+      && !['settled', 'failed'].includes(operation.phase))
+    : [];
+  const archivingThreadIds = new Set(operations
+    .filter((operation) => operation.type === 'thread-archive')
+    .map((operation) => operation.threadId));
 
   // 待办标记：运行中会话条目按 sessionId 关联宿主会话索引的 todo 字段，
   // 侧栏据此渲染 pin。
@@ -285,7 +301,12 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     seenRuntimeIds.add(entry.runtimeId);
     const thread = threadBySessionId.get(String(entry.sessionId || '').trim());
     if (thread && (thread.archivedAt || thread.status === 'closed')) return;
-    // 乐观退场：归档已提交、stop_agent 进行中的源 runtime 不再作为侧栏叶子
+    // 线程归档按对话身份退场，接续换了 head 或落在交接占位时也不闪回。
+    const entryThreadId = entry.threadId || thread?.threadId;
+    if (entryThreadId ? archivingThreadIds.has(entryThreadId) : operations.some((operation) => (
+      operation.type === 'thread-archive' && operation.sourceRuntimeId === entry.runtimeId
+    ))) return;
+    // 乐观退场：关闭或归档期间，源 runtime 不再作为侧栏叶子
     // （operation 合成条目是操作反馈本身，不在此列）。
     if (typeof window.isRuntimeStopPending === 'function'
       && !String(entry.source || '').startsWith('operation-')
@@ -306,6 +327,10 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     const entryTodoColor = sessionTodoMap.get(String(entry.sessionId || '').trim());
     entry.todo = entryTodoColor !== undefined;
     entry.todoColor = entryTodoColor || '';
+    if (!entry.workshopProjectId) {
+      const sessionWorkshopProjectId = String(session?.workshopProjectId || '').trim();
+      if (sessionWorkshopProjectId) entry.workshopProjectId = sessionWorkshopProjectId;
+    }
     if (!entry.projectDir && !entry.projectKey) {
       // 分组身份统一经 resolveSidebarChildProjectGroup（project-data.js，
       // ticket 044）：项目会话（projectId）走独立项目身份组，目录会话按
@@ -329,7 +354,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
         && !['settled', 'failed'].includes(item.phase)
         && ((item.targetRuntimeId && item.targetRuntimeId === entry.runtimeId)
           || (item.targetSessionId && item.targetSessionId === entry.sessionId)
-          || (['replacement', 'delete', 'archive-close'].includes(item.type)
+          || (['replacement', 'delete'].includes(item.type)
             && ((item.sourceRuntimeId && item.sourceRuntimeId === entry.runtimeId)
               || (item.sourceSessionId && item.sourceSessionId === entry.sessionId))))
       ));
@@ -365,6 +390,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
   }
   // Live target sessions replace their operation placeholders in place.
   const childCoveredSessionIds = new Set();
+  const childCreationIds = new Set();
   const expectedSidebarEntryId = String(prebuiltAgent?.id || '').trim();
   const childAgents = agents.filter((agent) => {
     if (agent.source === 'prebuilt') return false;
@@ -384,14 +410,19 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     const runtimeId = String(agent.runtime_session_id || agent.runtimeSessionId || agent.id || '').trim();
     if (runtimeId) childRuntimeIds.add(runtimeId);
   });
-  const runtimeEntries = childAgents.map(buildChildRuntimeEntry);
-  const syntheticEntry = buildSyntheticRuntimeEntry(prebuiltAgent);
+  // Do not replace an operation with a clickable Viewer row before restore.
+  // Once readiness publishes the child and settles the operation, the same
+  // runtime is usable even if its previous list snapshot was still starting.
+  const awaitingRestore = agent => agent.creation_starting && operations.some(op =>
+    op.operationId === agent.creation_operation_id);
+  const runtimeEntries = childAgents.filter(agent => !awaitingRestore(agent)).map(buildChildRuntimeEntry);
+  const syntheticEntry = !awaitingRestore(prebuiltAgent) && buildSyntheticRuntimeEntry(prebuiltAgent);
   if (syntheticEntry && !childRuntimeIds.has(syntheticEntry.runtimeId)) runtimeEntries.push(syntheticEntry);
   runtimeEntries.forEach((childEntry) => {
     if (!childEntry) return;
     const runtimeId = String(childEntry.runtimeId || '').trim();
     const coveredSessionId = String(childEntry.sessionId || '').trim();
-    if (coveredSessionId) childCoveredSessionIds.add(coveredSessionId);
+    // Only a row actually accepted below can take over a creation.
     if (isThreadHostApp && childEntry && coveredSessionId) {
       let thread = threadBySessionId.get(coveredSessionId);
       if (!thread) {
@@ -404,9 +435,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
           && sourceSessionId
           && String(candidate.headSessionId || '') === sourceSessionId
           && !candidate.archivedAt
-          && candidate.status === 'rotating'
-          && !candidate.deleting
-          && Number(candidate.handoffStartedAt) > 0
+          && isSidebarThreadHandoffInProgress(candidate)
         )) || null;
       }
       if (thread && (thread.archivedAt || thread.status === 'closed')) return;
@@ -418,6 +447,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       }
       if (threadAlive) {
         childEntry.threadId = thread.threadId;
+        childEntry.handoffInProgress = isSidebarThreadHandoffInProgress(thread);
         // 条目名跟随 head 会话。ADR-0041：标题只认当前 head Session 的索引
         // 标题；线程记录自带的 title 是历史实现残留，不回退（否则换代后会
         // 停在创建时的标题，形成双真相）。
@@ -436,6 +466,10 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       }
     }
     addEntry(childEntry);
+    if (entries.at(-1) === childEntry) {
+      if (coveredSessionId) childCoveredSessionIds.add(coveredSessionId);
+      if (childEntry.creationOperationId) childCreationIds.add(childEntry.creationOperationId);
+    }
   });
   if (isThreadHostApp) {
     // 以线程为锚（而非页面内存缓存）：缓存只提供条目形状记忆（createdAt /
@@ -450,10 +484,12 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       if (renderedThreadIds.has(threadId)) continue;
       const cached = _threadSidebarEntries.get(threadId);
       if (cached && seenRuntimeIds.has(cached.runtimeId)) continue;
-      const handoffInProgress = thread.status === 'rotating' && Number(thread.handoffStartedAt) > 0 && !thread.deleting;
+      const handoffInProgress = isSidebarThreadHandoffInProgress(thread);
       const replacementPending = typeof window.findSidebarOperation === 'function'
         && Boolean(window.findSidebarOperation((operation) => operation?.agentId === hostAgentId
           && operation?.type === 'create'
+          // Independent creations have their own row, not a thread handoff.
+          && ['trim', 'summary'].includes(operation.kind)
           && operation?.phase !== 'settled'
           && ((cached?.entry && operation?.sourceSessionId === cached.entry.sessionId)
             || operation?.targetSessionId === thread.headSessionId)));
@@ -469,8 +505,10 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       addEntry(cached?.entry
         ? {
           ...cached.entry,
+          workshopProjectId: String(thread.headWorkshopProjectId || cached.entry.workshopProjectId || '').trim(),
           status: 'disconnected',
           transitionPending: true,
+          handoffInProgress,
         }
         : {
           id: `thread:${threadId}`,
@@ -483,60 +521,23 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
           source: 'thread-relay',
           contextMenuEnabled: false,
           projectId: String(thread.headProjectId || '').trim(),
+          workshopProjectId: String(thread.headWorkshopProjectId || '').trim(),
           openDirectory: String(thread.headProjectDir || '').trim(),
           threadId,
           transitionPending: true,
+          handoffInProgress,
         });
     }
   }
 
-  // operation 按 agentId 归属（APP 级）——无并列身份后无需二次分流。
-  const operations = typeof window.listSidebarOperations === 'function'
-    ? window.listSidebarOperations((operation) => operation.agentId === hostAgentId)
-    : [];
   for (const operation of operations) {
-    if (['settled', 'failed'].includes(operation.phase)) continue;
     const sourceEntry = entries.find((entry) => (
       (operation.sourceRuntimeId && entry.runtimeId === operation.sourceRuntimeId)
       || (operation.sourceSessionId && entry.sessionId === operation.sourceSessionId)
     ));
-    if (operation.type === 'delete') {
-      // 删除进行中：源条目一律不再投影。ctx-menu 的乐观移除已表达退场，
-      // 这里再标记/合成（sourceEntry.deleting / operation-tombstone）会在
-      // 下个轮询周期把已消失的条目以「正在删除」形态重新投回（幽灵重现）；
-      // 与服务端 list_sessions 的 in-flight 删除过滤同一语义。失败反馈由
-      // 操作失败路径承担（alert + 轮询回填恢复条目）。
-      if (sourceEntry) {
-        const index = entries.indexOf(sourceEntry);
-        if (index >= 0) entries.splice(index, 1);
-      }
-      continue;
-    }
-    if (operation.type === 'archive-close') {
-      if (sourceEntry) {
-        sourceEntry.sidebarOperation = operation;
-        sourceEntry.contextMenuEnabled = false;
-        if (!sourceEntry.projectDir && operation.projectDir) {
-          sourceEntry.projectDir = operation.projectDir;
-          sourceEntry.projectName = operation.projectName || window.getPathLeaf(operation.projectDir);
-        }
-      } else if (operation.sourceRuntimeId && !['degraded'].includes(operation.phase)) {
-        addEntry({
-          id: `operation:${operation.operationId}`,
-          ownerId: hostAgentId,
-          runtimeId: operation.sourceRuntimeId,
-          sessionId: operation.sourceSessionId,
-          name: operation.title || operation.sourceSessionId,
-          status: 'pending',
-          source: 'operation-tombstone',
-          contextMenuEnabled: false,
-          sidebarOperation: operation,
-          projectId: operation.projectId,
-          projectDir: operation.projectDir,
-          projectName: operation.projectName,
-          createdAt: new Date(operation.startedAt).toISOString(),
-        });
-      }
+    if (operation.type === 'delete' || operation.type === 'archive-close') {
+      // 删除或归档提交后即摘除源条目。轮询只更新事实，不为退场操作补占位。
+      if (sourceEntry) entries.splice(entries.indexOf(sourceEntry), 1);
       continue;
     }
 
@@ -554,14 +555,19 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
     // A thread succession replaces the current conversation head in place.
     // Do not project its trim/summary operation as a second pending session row;
     // the thread entry remains the sole sidebar identity throughout the handoff.
-    const isThreadSuccession = hostAgentId === 'programming-helper'
-      && operation.phase !== 'degraded'
+    // 规则对所有线程宿主一视同仁（不限定工作空间）——创意工坊等声明
+    // threadHost 且有 sessionOps 的 APP 手动接续同样只保留线程条目（ADR-0078）。
+    const isThreadSuccession = operation.phase !== 'degraded'
       && ['trim', 'summary'].includes(operation.kind)
       && [...hostThreadsById.values()].some((thread) => (
         thread.headSessionId === operation.sourceSessionId
       ));
     if (isThreadSuccession) continue;
 
+    // Before the HTTP receipt, only the operation id is known. After it,
+    // the session id also covers a later restart with a different runtime.
+    if (childCreationIds.has(operation.operationId)
+      || (operation.targetSessionId && childCoveredSessionIds.has(operation.targetSessionId))) continue;
     if (operation.phase === 'degraded' && (!sourceEntry || operation.type !== 'replacement')) {
       addEntry({
         id: `operation:${operation.operationId}`,
@@ -575,6 +581,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
         pendingOperation: true,
         sidebarOperation: operation,
         projectId: operation.projectId,
+        workshopProjectId: operation.workshopProjectId,
         projectDir: operation.projectDir,
         projectName: operation.projectName,
         createdAt: new Date(operation.startedAt).toISOString(),
@@ -584,11 +591,6 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
 
     const pendingPhase = ['requested', 'committing', 'generating', 'target-starting'].includes(operation.phase);
     if (!pendingPhase) continue;
-    // In-place handover: a live child runtime already presenting the target
-    // session replaces the placeholder. Without this check the echo frame
-    // renders both entries; with an early settle it renders neither.
-    const coveredTargetSessionId = String(operation.targetSessionId || '').trim();
-    if (coveredTargetSessionId && childCoveredSessionIds.has(coveredTargetSessionId)) continue;
     const isReplacement = operation.type === 'replacement';
     const pendingName = getSidebarOperationPendingName(operation);
     addEntry({
@@ -604,6 +606,7 @@ export function collectRuntimeEntriesForPrebuilt(prebuiltAgent, agents) {
       pendingOperation: true,
       sidebarOperation: operation,
       projectId: operation.projectId,
+      workshopProjectId: operation.workshopProjectId,
       projectDir: operation.projectDir,
       projectName: operation.projectName,
       createdAt: new Date(operation.startedAt).toISOString(),
@@ -1748,9 +1751,17 @@ function ensureChatRuntimeIndicator() {
 
   if (!shouldShow) {
     if (existing) {
-      window.runWithSuppressedChatViewportObservers(function() {
+      // 桥接期：runWithSuppressedChatViewportObservers 定义于 chat-viewport。本模块的
+      // 200ms 时钟在模块相即启动，装载面可能不含 chat-viewport（如只装本模块的测试
+      // 夹具），与同回调里另外两个桥函数一样做存在性守卫；缺席时退化为直接移除
+      // （抑制观察器只为避免一次多余的滚动跳动，不影响移除本身）。
+      if (typeof window.runWithSuppressedChatViewportObservers === 'function') {
+        window.runWithSuppressedChatViewportObservers(function() {
+          existing.remove();
+        });
+      } else {
         existing.remove();
-      });
+      }
     }
     return;
   }

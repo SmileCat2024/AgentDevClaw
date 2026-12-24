@@ -12,6 +12,7 @@ import { join, dirname, resolve } from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { resolveUserDataDir } from './shared/constants.js';
+import { normalizeHandoffPackage, readHandoffBookkeeping } from './shared/handoff-payload.js';
 
 // ── 常量 ────────────────────────────────────────────────────────────
 
@@ -142,34 +143,44 @@ export function findHandoffSummary(workspaceId, sessionId) {
 
   let best = null;
   let bestPath = '';
+  let bestCreatedAt = '';
   for (const filePath of files) {
-    const handoff = readJson(filePath);
-    if (!handoff || handoff.sourceSessionId !== sessionId) continue;
-    const createdAt = handoff.createdAt || '';
-    if (!best || createdAt > (best.createdAt || '')) {
+    const raw = readJson(filePath);
+    if (!raw) continue;
+    let handoff;
+    try {
+      handoff = normalizeHandoffPackage(raw);
+    } catch {
+      continue; // 不可解析 / 版本不匹配的包不属于可消费的接续包，跳过
+    }
+    if (handoff.identity?.sourceSessionId !== sessionId) continue;
+    const bookkeeping = readHandoffBookkeeping(handoff);
+    const createdAt = typeof bookkeeping.createdAt === 'string' ? bookkeeping.createdAt : '';
+    if (!best || createdAt > bestCreatedAt) {
       best = handoff;
       bestPath = filePath;
+      bestCreatedAt = createdAt;
     }
   }
 
   if (!best) return null;
 
+  const bookkeeping = readHandoffBookkeeping(best);
+  const content = best.content && typeof best.content === 'object' ? best.content : {};
   return {
     sessionId,
-    handoffId: best.handoffId || '',
+    handoffId: best.identity?.packageId || '',
     handoffPath: bestPath,
-    handoffCreatedAt: best.createdAt || '',
-    mode: best.mode || '',
-    summaryText: cleanText(best.sourceSummary),
-    importantFiles: Array.isArray(best.compactOutput?.importantFiles)
-      ? best.compactOutput.importantFiles : [],
-    importantSkills: Array.isArray(best.compactOutput?.importantSkills)
-      ? best.compactOutput.importantSkills : [],
-    seedMessages: Array.isArray(best.seedMessages) ? best.seedMessages : [],
-    stats: best.stats || {},
-    sessionTimestamp: best.sessionTimestamp || null,
-    sessionTitle: best.sessionTitle || null,
-    gitMeta: best.gitMeta || null,
+    handoffCreatedAt: bestCreatedAt,
+    mode: best.identity?.mode || '',
+    summaryText: cleanText(content.sourceSummary),
+    importantFiles: Array.isArray(content.importantFiles) ? content.importantFiles : [],
+    importantSkills: Array.isArray(content.importantSkills) ? content.importantSkills : [],
+    seedMessages: Array.isArray(content.seedMessages) ? content.seedMessages : [],
+    stats: bookkeeping.stats || {},
+    sessionTimestamp: bookkeeping.sessionTimestamp || null,
+    sessionTitle: bookkeeping.sessionTitle || null,
+    gitMeta: bookkeeping.gitMeta || null,
   };
 }
 

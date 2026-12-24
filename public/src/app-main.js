@@ -85,6 +85,7 @@ import { getCurrentLanguage, showAgentStartError } from './modules/i18n-environm
 import { invoke } from './modules/transport.js';
 import { closeConversationVisit, notifyConversationHandoffChanged, readConversationVisit } from './modules/conversation-visit.js';
 import { submitManualHandoff } from './modules/manual-thread-handoff.js';
+import { createManualSuccessionFeedback } from './modules/succession-feedback.js';
 import { recoverManualStopReceipts } from './modules/manual-stop.js';
 import { domRefs } from './modules/p2-bootstrap-dom.js';
 import { callActivity } from './modules/p2-bootstrap-call-activity.js';
@@ -106,12 +107,10 @@ import {
   pendingSwitchSerial,
   _switchEpoch,
   _navigationGuardEpoch,
-  _restoredScrollTop,
   setCurrentRuntimeAgentId,
   setPendingSwitchTarget,
   setPendingSwitchSerial,
   setSwitchEpoch,
-  setRestoredScrollTop,
 } from './modules/orchestration-state.js';
 import {
   activeFeaturePanel,
@@ -180,6 +179,13 @@ import {
   getTodoPlanSignature,
 } from './modules/todo-plan.js';
 import { closeAgentContextMenu, openCompactMenu } from './modules/context-menu.js';
+// 宿主记录读取与表面判定同源（workspace-surface-mode）：本文件只保留桥键，
+// 实现、默认参数与身份归一化口径都只有一份。
+import {
+  getCurrentHostAgentRecord,
+  isChatSurfaceActive,
+  shouldRenderWorkspaceSurface,
+} from './modules/workspace-surface-mode.js';
 
 /**
  * 仍 classic 的 app-core 词法状态（顶层 let/const 没有 window 可达形态）。
@@ -201,11 +207,6 @@ function getCurrentSessionHostAgentId() {
   return normalizeAgentIdentity(getCurrentHostAgentRecord()?.id || focusedAgentId);
 }
 
-function getCurrentHostAgentRecord() {
-  const hostId = normalizeAgentIdentity(focusedAgentId);
-  if (!hostId) return null;
-  return allAgents.find((agent) => normalizeAgentIdentity(agent?.id) === hostId) || null;
-}
 
 function getCurrentRuntimeRecord() {
   const runtimeId = normalizeAgentIdentity(currentRuntimeAgentId);
@@ -233,15 +234,23 @@ function _titleForBoundSession() {
   try {
     const runtimeId = normalizeAgentIdentity(currentRuntimeAgentId);
     const hostRecord = getCurrentHostAgentRecord();
-    // 绑定会话解析：viewer 绑定优先；接续退役窗口 runtime 态被清时回退
-    // activeConversation（视图身份仍指向线程会话，这是「等待重绑」不是离开）。
-    const fallbackSessionId = normalizeAgentIdentity(window.ClawThreads?.activeConversation?.sessionId);
-    const sessionId = (runtimeId && typeof getRuntimeWorkspaceSessionId === 'function'
-      ? String(getRuntimeWorkspaceSessionId(runtimeId) || '').trim() : '')
-      || (hostRecord && fallbackSessionId && normalizeAgentIdentity(window.ClawThreads?.activeConversation?.agentId) === normalizeAgentIdentity(hostRecord.id)
-        ? fallbackSessionId
-        : '');
-    if (!hostRecord || !sessionId) return '';
+    if (!hostRecord) return '';
+    // 绑定会话解析：viewer 绑定优先；runtime 态被 404 清空（接续退役窗口）时
+    // 由视图身份兜底——readCurrentSessionViewState().identity 是「页面正展示
+    // 哪个会话」的唯一真相，回工作空间首页时 bindWorkspace 把 sessionId 清空。
+    // 最后才回退 ClawThreads.activeConversation（视图身份尚未落到该会话时的
+    // 兼容面）；首页离开时该指向已由 session-view-changed 清除，不会残留。
+    const runtimeSessionId = runtimeId && typeof getRuntimeWorkspaceSessionId === 'function'
+      ? String(getRuntimeWorkspaceSessionId(runtimeId) || '').trim() : '';
+    const identity = typeof readCurrentSessionViewState === 'function'
+      ? readCurrentSessionViewState()?.identity : null;
+    const viewSessionId = normalizeAgentIdentity(identity?.agentId) === normalizeAgentIdentity(hostRecord.id)
+      ? normalizeAgentIdentity(identity?.sessionId) : '';
+    const selected = window.ClawThreads?.activeConversation;
+    const activeSessionId = normalizeAgentIdentity(selected?.agentId) === normalizeAgentIdentity(hostRecord.id)
+      ? normalizeAgentIdentity(selected?.sessionId) : '';
+    const sessionId = runtimeSessionId || viewSessionId || activeSessionId;
+    if (!sessionId) return '';
     const sessions = Array.isArray(hostRecord.workspace_sessions?.sessions)
       ? hostRecord.workspace_sessions.sessions : [];
     const record = sessions.find((s) => normalizeAgentIdentity(s?.id) === sessionId);
@@ -456,7 +465,7 @@ function toEpochMs(value) {
 function getInputSurfaceMode(requests = readCurrentSessionViewState().inputRequests) {
   // 输入面模式由 chat/runtime/choice 等显示状态决定；普通文本 lease
   // 不参与 composer 形态判定。
-  return window.resolveInputSurfaceMode(window.readInputSurfaceModeState(requests, window.isChatSurfaceActive()));
+  return window.resolveInputSurfaceMode(window.readInputSurfaceModeState(requests, isChatSurfaceActive()));
 }
 
 // ── Sidebar rendering & agent list → modules/sidebar-render.js ──
@@ -544,6 +553,8 @@ function createCompactResumeHost() {
     // window.fetch 时两条通道分叉。
     fetch: (...args) => window.fetch(...args),
     idempotencyKey: () => newIdempotencyKey(),
+    // 手动接续统一 toast 反馈（ADR-0078）：所有手动入口经 compact-resume 消费。
+    feedback: (operationId, kind) => createManualSuccessionFeedback(operationId, kind),
     submitThreadHandoff: body => {
       const visit = readConversationVisit();
       const threadId = visit?.kind === 'thread' && visit.agentId === body.agentId
@@ -718,9 +729,6 @@ function createRuntimeSwitchHost() {
       set readOnlyMode(value) { setReadOnlyMode(value); },
       get lastRenderedWorkspaceHtml() { return lastRenderedWorkspaceHtml; },
       set lastRenderedWorkspaceHtml(value) { setLastRenderedWorkspaceHtml(value); },
-      get followLatest() { return chatSurface.followLatestEnabled; },
-      get restoredScrollTop() { return _restoredScrollTop; },
-      set restoredScrollTop(value) { setRestoredScrollTop(value); },
     },
     switchAgent: (id, options) => window.switchAgent(id, options),
     setTimeout: (callback, delay) => setTimeout(callback, delay),
@@ -762,16 +770,20 @@ function createRuntimeSwitchHost() {
       setCurrentWorkspaceTab('chat');
       setLastRenderedChatSig('');
     },
-    resetScroll: () => {
-      window.setPendingChatScrollRestore(null);
+    resetScroll: ({ editableConversation } = {}) => {
       if (typeof window.setPendingChatViewportAnchor === 'function') window.setPendingChatViewportAnchor(null);
-      chatSurface.showChatProcess = false;
+      // 可编辑对话的过程显隐是它自己的选择（ADR-0064 §2），由 chatSurface 的投影
+      // 在正文渲染与锚点应用之前给出，这里不写；没有可编辑对话的运行时沿用原
+      // 语义——进入即隐藏，所以旧全局槽仍然重置。
+      if (!editableConversation) chatSurface.showChatProcess = false;
     },
+    // 阅读位置的两个导航动作：离开提交、到达恢复（ADR-0064）。
+    commitReadingPosition: () => window.commitChatReadingPosition(),
+    openReadingPosition: (sessionId) => window.openChatReadingPosition(sessionId),
     resetStatus: () => window.resetRuntimeStatusForSwitch(),
     activateCollapse: (key) => window.activateUserCollapseStateForContext(key),
     contextKey: (id) => getRuntimeContextKey(id),
     restoreCache: (id) => restoreRuntimeFromCache(id),
-    setPendingScroll: (top) => window.setPendingChatScrollRestore(top),
     render: () => window.renderCurrentMainView(),
     renderPanel: () => window.renderFeaturePanel(),
     patch: (patch) => applySessionViewPatch(patch),
@@ -909,7 +921,7 @@ function createCommittedViewRendererHost() {
     // ADR-0041: this legacy title trigger is intentionally a no-op.
     markTitle: (previous, next) => window.markAutoTitleCandidate(previous, next),
     firstChanged: (next, previous, from) => window.findFirstChangedMessageIndex(next, previous, from),
-    workspaceSurface: () => window.shouldRenderWorkspaceSurface(),
+    workspaceSurface: () => shouldRenderWorkspaceSurface(),
     render: (current) => window.renderCurrentMainView(current),
     append: (messages, offset) => window.appendNewMessages(messages, offset),
     updateLast: (message) => window.updateLastMessage(message),
@@ -927,7 +939,7 @@ function createCommittedViewRendererHost() {
         && requests && requests.length > 0) clearPartialCompactState();
     },
     updateRollback: () => window.updateRollbackActionVisibility(),
-    chatSurface: () => window.isChatSurfaceActive(),
+    chatSurface: () => isChatSurfaceActive(),
     syncInput: (id) => window._syncPersistentInputUi(id),
   };
 }
@@ -978,7 +990,7 @@ function createPollMaintenanceHost() {
     merge: (previous, fresh, id) => typeof window.mergeWorkspaceSessionSnapshots === 'function'
       ? window.mergeWorkspaceSessionSnapshots(previous, fresh, id) : fresh,
     renderWorkspace: (record) => {
-      if (typeof window.shouldRenderWorkspaceSurface === 'function' && window.shouldRenderWorkspaceSurface(record)) {
+      if (shouldRenderWorkspaceSurface(record)) {
         window.renderCurrentMainView();
       } else if (typeof window.updateChatContextBar === 'function') window.updateChatContextBar();
     },
@@ -1036,7 +1048,7 @@ function createPollCycleHost() {
       if (typeof window.maybeRefreshRemoteCatalog === 'function') window.maybeRefreshRemoteCatalog();
       if (typeof window.maybeRefreshRemoteHistory === 'function') window.maybeRefreshRemoteHistory();
     },
-    templates: () => window.FEATURE_TEMPLATE_MAP,
+    templatesPending: () => window.hasPendingTemplateLoads(),
     lastTemplateReload: () => pollHost.lastFeatureTemplateReloadAt,
     setTemplateReload: (value) => { pollHost.lastFeatureTemplateReloadAt = value; },
     reloadTemplates: () => window.reloadFeatureTemplateMap(),
@@ -1055,7 +1067,7 @@ function createPollCycleHost() {
 
 // ── Input helpers (rollback/process/submit) → modules/input-helpers.js (Phase B-5, 2026-07-04) ──
 
-// ── Partial Compact / Rollback Dialog → modules/rollback-dialog.js (Phase A-6, 2026-07-03) ──
+// ── Partial Compact / Rollback Dialog → modules/rollback-dialog-runtime.js（编排）/ p2-w2-3b-rollback-domain.js（状态与记账）──
 
 // ── Chat Message Rendering → modules/chat-renderer.js (Phase D, 2026-07-05) ──
 
@@ -1112,13 +1124,10 @@ document.addEventListener('visibilitychange', () => {
 
 function createApplicationStartupHost() {
   return {
-    loadTemplates: () => window.loadFeatureTemplateMap(),
     loadAgents: () => window.loadAgents(),
     consumeDesktopOpen: async () => { if (window.ClawDesktopOpen) await window.ClawDesktopOpen.consumeBootOpenRequest(); },
-    reloadTemplates: () => window.reloadFeatureTemplateMap(),
     loadMcp: (force) => window.loadMcpInfo(force),
     poll: () => window.poll(),
-    log: (...args) => console.log(...args),
   };
 }
 

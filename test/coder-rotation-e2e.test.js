@@ -40,12 +40,12 @@ const { createThreadRotationService } = await import('../server/thread-control/t
 const { createSessionHandoffHelpers } = await import('../server/routes/session-handoff-helpers.js');
 const { buildRotationStrategyResolver } = await import('../server/context-continuity/rotation-strategy-resolver.js');
 const { runAdaptiveRotationHandoff } = await import('../server/context-continuity/adaptive-rotation.js');
-const { getContinuityToolPolicy } = await import('../server/context-continuity/feature-continuity.js');
 const { getPrebuiltSessionFilePath } = await import('../server/shared/session-access.js');
 
 const AGENT_ID = 'coder';
-// 无 metadata.json 的假 agent 目录（绝对路径绕过 projectRoot 拼接）：
-// resolveAgentModelLLM 在此确定性返回 null → 升级档真实解析失败注入。
+// 无 metadata.json 的假 agent 目录（绝对路径绕过 projectRoot 拼接），且隔离数据
+// 根内没有 default.json：resolveAgentModelLLM 的三级回退（角色预设 → default
+// 预设 → Claw 默认模型）在此确定性全部落空 → 升级档真实解析失败注入。
 const FAKE_AGENT_DIR = path.join(tmpRoot, 'fake-agent-dir');
 
 // ── fixture：模拟 coder 真实工单上下文 ──────────────────────────────
@@ -110,8 +110,8 @@ function buildMixedMessages() {
 }
 
 function assertReplayedToolBatchResults(handoff, expectedIds) {
-  const calls = handoff.seedMessages.flatMap(message => message.toolCalls ?? []);
-  const results = handoff.seedMessages.filter(message => message.role === 'tool');
+  const calls = handoff.content.seedMessages.flatMap(message => message.toolCalls ?? []);
+  const results = handoff.content.seedMessages.filter(message => message.role === 'tool');
   assert.deepEqual(calls.map(call => call.id).sort(), [...expectedIds].sort());
   assert.deepEqual(results.map(message => message.toolCallId).sort(), [...expectedIds].sort());
 }
@@ -237,21 +237,17 @@ describe('scenario A: session strategy payload trim rotates a tool-heavy thread 
     assert.equal(spawnCalls.length - spawnBase, 1);
     const handoffPath = spawnCalls[spawnBase].opts.extraEnv.PROTOCLAW_HANDOFF_PATH;
     const handoff = JSON.parse(await readFile(handoffPath, 'utf8'));
-    assert.equal(handoff.mode, 'trim-transcript');
-    assert.equal(handoff.policy.keepRecentToolCalls, MIXED_RETAINED_TOOL_IDS.length);
-    // continuity 装饰真实进入落盘 policy（按名保护工具并集）
-    for (const name of getContinuityToolPolicy().preserveToolNames) {
-      assert.ok(handoff.policy.preserveToolNames.includes(name), `preserveToolNames should carry ${name}`);
-    }
+    assert.equal(handoff.identity.mode, 'trim-transcript');
+    assert.equal(handoff.bookkeeping.policy.keepRecentToolCalls, MIXED_RETAINED_TOOL_IDS.length);
     // 保护面按批计：最近五批全部保留，最后一批同批两个工具也一并保留；
     // 早期五批调查调用折叠成一条活动记录。
     assertReplayedToolBatchResults(handoff, ['fix-1-1', 'fix-1-2', 'fix-2-1', 'fix-3-1', 'fix-4-1', 'fix-5-1']);
-    assert.ok(handoff.seedMessages.some((m) => m.tag === 'folded-tool-activity'));
+    assert.ok(handoff.content.seedMessages.some((m) => m.tag === 'folded-tool-activity'));
     // trim notice 注入末尾（含旧会话 id）+ seedBoundary 账目
-    const last = handoff.seedMessages[handoff.seedMessages.length - 1];
+    const last = handoff.content.seedMessages[handoff.content.seedMessages.length - 1];
     assert.ok(last.content.includes(sessionId), 'trim notice should reference the source session id');
-    assert.equal(handoff.seedBoundary.seedMessageCount, handoff.seedMessages.length);
-    assert.deepEqual(handoff.seedBoundary.appendedInjection, [{ kind: 'trim-notice', messageIndex: handoff.seedMessages.length - 1 }]);
+    assert.equal(handoff.content.seedBoundary.seedMessageCount, handoff.content.seedMessages.length);
+    assert.deepEqual(handoff.content.seedBoundary.appendedInjection, [{ kind: 'trim-notice', messageIndex: handoff.content.seedMessages.length - 1 }]);
 
     // 线程状态机（真实落盘）：head 换代、旧 head 记 trim、挡板原子清除
     const record = await control.core.getThread(thread.threadId);
@@ -328,8 +324,8 @@ describe('scenario C: thread recovers on the next guard after rotation_failed', 
     // 接续 spawn 指向 trim 产物（用户覆盖压过作者默认的直接证据）
     assert.equal(spawnCalls.length - spawnBase, 1);
     const handoff = JSON.parse(await readFile(spawnCalls[spawnBase].opts.extraEnv.PROTOCLAW_HANDOFF_PATH, 'utf8'));
-    assert.equal(handoff.mode, 'trim-transcript');
-    assert.equal(handoff.policy.keepRecentToolCalls, MIXED_RETAINED_TOOL_IDS.length);
+    assert.equal(handoff.identity.mode, 'trim-transcript');
+    assert.equal(handoff.bookkeeping.policy.keepRecentToolCalls, MIXED_RETAINED_TOOL_IDS.length);
 
     // 线程回到 open、head 换代；R3 播种幂等（同 threadId+fromSessionId 不重复）
     const record = await findThreadByHead(result.headSessionId);
@@ -377,16 +373,16 @@ describe('scenario D: adaptive trim-summary tier with an injected stub LLM', () 
     assert.ok(llmCalls[0].msgs.some((m) => m.role === 'user'));
 
     const handoff = JSON.parse(await readFile(result.handoffPath, 'utf8'));
-    assert.equal(handoff.mode, 'trim-transcript-with-summary');
-    assert.ok(handoff.appendedSummary.summaryText.includes('接续摘要'));
+    assert.equal(handoff.identity.mode, 'trim-transcript-with-summary');
+    assert.ok(handoff.content.sourceSummary.includes('接续摘要'));
     // trimPolicy 保留保护面（框架 meta.trimPolicy 透传）：tool-heavy 最近五批
     // 的调用是 fix-1-1、fix-1-2、fix-2-1、fix-3-1、fix-4-1、fix-5-1
-    assert.equal(handoff.policy.keepRecentToolCalls, TOOL_HEAVY_RETAINED_TOOL_IDS.length);
+    assert.equal(handoff.bookkeeping.policy.keepRecentToolCalls, TOOL_HEAVY_RETAINED_TOOL_IDS.length);
     // 摘要种子追加末尾 + seedBoundary 注入账目
-    const last = handoff.seedMessages[handoff.seedMessages.length - 1];
+    const last = handoff.content.seedMessages[handoff.content.seedMessages.length - 1];
     assert.equal(last.role, 'system');
     assert.ok(last.content.includes('接续摘要'));
-    assert.deepEqual(handoff.seedBoundary.appendedInjection, [{ kind: 'summary', messageIndex: handoff.seedMessages.length - 1 }]);
+    assert.deepEqual(handoff.content.seedBoundary.appendedInjection, [{ kind: 'summary', messageIndex: handoff.content.seedMessages.length - 1 }]);
   });
 
   it('surfaces escalation LLM failure without silent downgrade (maxAttempts retries then throws)', async () => {

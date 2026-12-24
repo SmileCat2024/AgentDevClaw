@@ -7,7 +7,10 @@ import { APP_CORE_DOMAIN, prepareEsmModules, SESSION_VIEW_DOMAIN } from './p2-cl
 // P4 T2 起 session-view-state 是 ESM：classic 相只留 app-core 的状态键注册面，
 // 域模块在模块相求值后经桥键（applySessionViewPatch / readCurrentSessionViewState）
 // 读写同一份 owner 状态。
-test('cache restores synchronously with session identity, follow mode and bounded eviction', async () => {
+//
+// 阅读位置不属于视图缓存（ADR-0064）：条目只承载会话正文，跟随模式与锚点都由
+// chat-viewport 的到达动作设定。本用例钉住这条边界。
+test('cache restores the session body with identity and bounded eviction, without touching follow mode', async () => {
   const events = [];
   let sandbox = null;
   await withP2EsmCase({
@@ -20,7 +23,7 @@ test('cache restores synchronously with session identity, follow mode and bounde
     globals: {
       getCurrentAgentRecord: () => ({ id: 'host' }),
       notifyInputSurfaceChanged: () => events.push({
-        follow: sandbox.run('followLatestEnabled'), view: sandbox.readCurrentSessionViewState(),
+        follow: sandbox.createP2BootstrapChatSurfaceHost().followLatestEnabled, view: sandbox.readCurrentSessionViewState(),
       }),
     },
   }, async (c) => {
@@ -30,12 +33,12 @@ test('cache restores synchronously with session identity, follow mode and bounde
     ctx.run(`currentRuntimeAgentId = 'runtime'; focusedAgentId = 'host';
       applySessionViewPatch({ identity: { agentId: 'host', sessionId: 'a' } });
       applySessionViewPatch({ messages: [{ role: 'assistant', content: 'A' }],
-        inputRequests: [{ requestId: 'a' }] });
-      followLatestEnabled = false;`);
+        inputRequests: [{ requestId: 'a' }] });`);
+    ctx.createP2BootstrapChatSurfaceHost().followLatestEnabled = false;
     const messages = ctx.currentMessages;
     module.saveCurrentRuntimeToCache('runtime', 'host:host|session:a');
-    ctx.run(`applySessionViewPatch({ identity: { agentId: 'host', sessionId: 'b' } });
-      followLatestEnabled = true;`);
+    ctx.run(`applySessionViewPatch({ identity: { agentId: 'host', sessionId: 'b' } });`);
+    ctx.createP2BootstrapChatSurfaceHost().followLatestEnabled = true;
     events.length = 0;
     const restored = module.restoreRuntimeFromCache('runtime', 'host:host|session:a');
     assert.strictEqual(restored, true, 'restoration is not a Promise');
@@ -43,7 +46,9 @@ test('cache restores synchronously with session identity, follow mode and bounde
     assert.equal(ctx.run('readCurrentSessionViewState().identity.sessionId'), 'a');
     assert.equal(ctx.currentInputRequests[0].requestId, 'a');
     assert.equal(events.length, 1, 'the input observer never sees an intermediate empty view');
-    assert.equal(events[0].follow, false);
+    // The entry saved follow mode false, but restoring a body must not drive the
+    // viewport: follow mode stays as the arrival action left it.
+    assert.equal(events[0].follow, true, 'cache restore leaves follow mode alone');
     assert.equal(events[0].view.identity.sessionId, 'a');
     assert.strictEqual(events[0].view.messages, messages);
     assert.equal(events[0].view.inputRequests[0].requestId, 'a');

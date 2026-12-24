@@ -492,6 +492,11 @@ export function buildLightPrebuiltSessionRecord(agentId, record) {
     // 侧栏读模型的字段来源，字段形状需与旧版兼容；前端（044/045）以
     // projectId 非空判定项目会话，'' 与缺席同义。
     ...(cleanSessionText(record?.projectId) ? { projectId: cleanSessionText(record.projectId) } : {}),
+    // 工坊项目归属（ADR-0070 Q20）：与 PH projectId 同一约定——直属对话完全
+    // 不带 key，非空 = 归某个工坊项目。轻记录是创建响应与侧栏读模型的字段
+    // 来源，故必须与索引落盘形状一致。
+    ...(cleanSessionText(record?.workshopProjectId)
+      ? { workshopProjectId: cleanSessionText(record.workshopProjectId) } : {}),
     status: cleanSessionText(record?.status),
     archived: record?.archived === true,
     todo: record?.todo === true,
@@ -688,6 +693,7 @@ export function buildSessionDirectoryEntries(agentIndexEntries, options = {}) {
  *   active_workspace_display_name: string,
  *   open_directory: string,
  *   project_id: string,
+ *   workshop_project_id: string,
  * }}
  */
 export function sessionRecordToWorkspaceMeta(record) {
@@ -705,6 +711,8 @@ export function sessionRecordToWorkspaceMeta(record) {
     // 归属身份透传（ticket 044）：'' = 目录会话；非空 = 项目会话归属。
     // open_directory 只描述文件环境，消费方不得用它推断归属。
     project_id: cleanSessionText(record?.projectId),
+    // 创意工坊项目归属（ADR-0070 Q20）：与 PH project_id 平行，'' = 直属。
+    workshop_project_id: cleanSessionText(record?.workshopProjectId),
     // Branch records may retain their source's compacted metadata. They are
     // independent conversations, never a pre-commit successor of that ancestor.
     source_session_id: record?.metadata?.branchSourceSessionId
@@ -763,6 +771,7 @@ export function buildChildRuntimeAgent(viewerAgent, { agentId, sessionId = '', s
     // 归属身份补齐（ticket 044）：乐观 child 与轮询 child 同形，前端侧栏
     // 分组据此把项目会话与同路径目录会话分开；'' = 目录会话。
     project_id: cleanSessionText(meta.project_id),
+    workshop_project_id: cleanSessionText(meta.workshop_project_id),
     source_session_id: cleanSessionText(meta.source_session_id),
   };
 }

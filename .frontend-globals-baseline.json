@@ -20,12 +20,6 @@
       "ClawFW"
     ]
   },
-  "public/src/app-ui.js": {
-    "state": [
-      "_ctxTarget"
-    ],
-    "behavior": []
-  },
   "public/src/modules/action-dispatcher.js": {
     "state": [],
     "behavior": [
@@ -217,33 +211,6 @@
       "GitGraph"
     ]
   },
-  "public/src/modules/home-dashboard.js": {
-    "state": [
-      "HD_TTL",
-      "hdState"
-    ],
-    "behavior": [
-      "hdFindThreadLabel",
-      "hdFormatTokens",
-      "hdGetAgent",
-      "hdGetIMChannelLabel",
-      "hdGetIMLines",
-      "hdGetPHSessions",
-      "hdGetUsageGroups",
-      "hdGetUsageTotals",
-      "hdIsStale",
-      "hdLoadData",
-      "hdNavigate",
-      "hdOpenSession",
-      "hdOpenSettings",
-      "hdOpenUsageInfo",
-      "hdTimeAgo",
-      "renderHomeDashboard",
-      "renderIMCard",
-      "renderSessionsSection",
-      "renderUsageCard"
-    ]
-  },
   "public/src/modules/im-actions.js": {
     "state": [
       "_creatingReceptionistSession",
@@ -334,6 +301,12 @@
       "NavigationCore"
     ]
   },
+  "public/src/modules/panel-layout-store.js": {
+    "state": [],
+    "behavior": [
+      "ClawFW"
+    ]
+  },
   "public/src/modules/ph-thread-history.js": {
     "state": [],
     "behavior": [
@@ -344,19 +317,6 @@
     "state": [],
     "behavior": [
       "ClawFW"
-    ]
-  },
-  "public/src/modules/remote-claw-settings.js": {
-    "state": [],
-    "behavior": [
-      "closeRemoteClawSettings",
-      "connectRemoteClaw",
-      "createRemoteClawPairing",
-      "disconnectRemoteClaw",
-      "remoteClawResetPairing",
-      "remoteClawSetView",
-      "unregisterRemoteClaw",
-      "useRemoteClawMobileUrl"
     ]
   },
   "public/src/modules/right-panel-registry.js": {

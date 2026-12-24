@@ -12,6 +12,14 @@
   pointer-events: none;
 }
 
+/* 弹窗打开期间（toast-notify 的 ensureContainer 切换）：.feature-detail-overlay 遮罩
+   挂在 body、盖住 .main-content 的整个层叠上下文，提示条留在里面会被压暗且点不到。
+   此时提示条挂到 body 级的这个容器，浮在遮罩（1000）与弹窗内浮层菜单（1100）之上。 */
+.toast-container.is-modal-level {
+  position: fixed;
+  z-index: 9500;
+}
+
 /* ── Individual Toast Card ── */
 
 .toast-card {

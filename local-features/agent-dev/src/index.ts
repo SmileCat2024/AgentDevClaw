@@ -2,9 +2,8 @@ import os from 'os';
 import { promises as fs } from 'fs';
 import { fileURLToPath } from 'url';
 import { join, dirname, resolve } from 'path';
-import type { AgentFeature, FeatureInitContext, FeatureStateSnapshot, PackageInfo, Tool } from '@agentdevjs/core';
+import type { AgentFeature, FeatureInitContext, FeatureStateSnapshot, PackageInfo, Tool, HookDeclarations, ContextConstructContext } from '@agentdevjs/core';
 import { CoreLifecycle, createTool, Decision, getPackageInfoFromSource } from '@agentdevjs/core';
-import type { HookDeclarations } from '@agentdevjs/core';
 
 type AgentDevMode = 'plan' | 'code' | 'debug';
 
@@ -271,12 +270,13 @@ export class AgentDevFeature implements AgentFeature {
 
   static hooks: HookDeclarations = {
     injectWorkspaceState: { lifecycle: CoreLifecycle.CallStart, kind: 'observe' as const },
+    contributeWorkspaceBase: { lifecycle: CoreLifecycle.ContextConstruct, kind: 'observe' as const },
     guardEditToolInPlanMode: { lifecycle: CoreLifecycle.ToolUse, kind: 'guard' as const, role: 'advisor' as const },
   };
   readonly name = 'agent-dev';
   readonly dependencies: string[] = [];
   readonly source = fileURLToPath(import.meta.url).replace(/\\/g, '/');
-  readonly description = '在首次对话时读取 Agent Creator 工作空间状态，并把装配态 / 项目态草稿与当前工作模式注入上下文。';
+  readonly description = '在上下文构造的基座阶段读取 Agent Creator 工作空间状态并注入装配态 / 项目态草稿，每轮注入当前工作模式。';
 
   private readonly statePath: string;
   private readonly workspaceDir: string;
@@ -606,12 +606,12 @@ export class AgentDevFeature implements AgentFeature {
     if (modePrompt) {
       ctx.context.add({ role: 'system', content: modePrompt });
     }
+  }
 
-    if (ctx.isFirstCall) {
-      const markdown = await this.buildWorkspaceMarkdown(this.workspaceDir);
-      if (markdown) {
-        ctx.context.add({ role: 'system', content: markdown });
-      }
+  async contributeWorkspaceBase(ctx: ContextConstructContext): Promise<void> {
+    const markdown = await this.buildWorkspaceMarkdown(this.workspaceDir);
+    if (markdown) {
+      ctx.context.add({ role: 'system', content: markdown });
     }
   }
 
@@ -652,7 +652,10 @@ export class AgentDevFeature implements AgentFeature {
 
   getHookDescription(lifecycle: string, methodName: string): string | undefined {
     if (lifecycle === 'CallStart' && methodName === 'injectWorkspaceState') {
-      return '在每轮开始时注入当前工作模式提示；首次对话时额外读取 Agent Creator 工作空间状态，并把装配态 / 项目态草稿以 Markdown 注入系统上下文。';
+      return '在每轮开始时注入当前工作模式提示。';
+    }
+    if (lifecycle === 'ContextConstruct' && methodName === 'contributeWorkspaceBase') {
+      return '在上下文构造的基座阶段读取 Agent Creator 工作空间状态，并把装配态 / 项目态草稿以 Markdown 注入系统上下文。';
     }
     if (lifecycle === 'ToolUse' && methodName === 'guardEditToolInPlanMode') {
       return '在 plan 模式下拦截 edit 工具，避免方案未定时直接改文件。';

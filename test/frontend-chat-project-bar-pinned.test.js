@@ -26,6 +26,22 @@ import { withP2EsmCase } from './helpers/p2-esm-case.js';
 
 const CHAT_SCROLL = 'public/src/modules/chat-scroll.js';
 
+/** 条目转义用的最小元素：textContent → innerHTML（生产里就是浏览器解析）。 */
+function makeEscapeElement() {
+  let text = '';
+  return {
+    set textContent(value) {
+      text = String(value);
+      this.innerHTML = text
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    },
+    get textContent() { return text; },
+    innerHTML: '',
+  };
+}
+
+
 // 几何基准：容器顶 0、padding 16 → sticky 边缘 16，判定容差 1（吸顶判定
 // barTop <= containerTop + padTop + 1）。吸顶位 rect.top = 16；吸顶下方 30。
 const CONTAINER_TOP = 0;
@@ -77,7 +93,7 @@ function makeSurface(container) {
  * 初始挂载：surface（.workspace-surface 桩）内含一条 barTop 位置的条。
  * opts.paddingTop：容器 padding-top（判定边缘 = containerTop + padTop）。
  * opts.surfaceTransform：表面根元素的 computed transform（入场动画 fadeUp）。
- * opts.workspace：shouldRenderWorkspaceSurface 的返回值。
+ * opts.workspace：是否停在渲染工作空间页的单元上（经真实状态驱动，不是函数替身）。
  */
 async function withPinnedBar(opts = {}, fn) {
   let barTop = opts.barTop ?? EDGE_TOP;
@@ -121,8 +137,25 @@ async function withPinnedBar(opts = {}, fn) {
     disconnect() {}
   }
 
+  // #ctx-menu：chat-scroll 的 wheel 关闭走真实 ctx-menu-view（dom-refs 求值期
+  // 查询该元素）。给真实 classList / style / innerHTML 语义，关闭才可观察。
+  const ctxMenu = {
+    id: 'ctx-menu',
+    innerHTML: '',
+    style: {},
+    classList: {
+      _set: new Set(),
+      add(name) { this._set.add(name); },
+      remove(name) { this._set.delete(name); },
+      toggle(name) { this._set.has(name) ? this._set.delete(name) : this._set.add(name); },
+      contains(name) { return this._set.has(name); },
+    },
+    getBoundingClientRect() { return { width: 200, height: 120, right: 200, bottom: 120 }; },
+  };
   const document = {
+    createElement: () => makeEscapeElement(),
     getElementById(id) {
+      if (id === 'ctx-menu') return ctxMenu;
       if (id === 'chat-container') return container;
       if (id === 'follow-latest-btn') return { addEventListener() {} };
       return null;
@@ -153,8 +186,6 @@ async function withPinnedBar(opts = {}, fn) {
       hasRecentManualScrollIntent: () => false,
       setFollowLatest: () => {},
       registerManualScrollIntent: () => {},
-      closeCtxMenu: () => {},
-      shouldRenderWorkspaceSurface: () => opts.workspace ?? true,
     },
   }, async (c) => {
     const controls = {
@@ -179,6 +210,24 @@ async function withPinnedBar(opts = {}, fn) {
       unobservedTargets: () => resizeObservers.flatMap((ro) => ro.unobserved || []),
     };
     const module = await c.load(CHAT_SCROLL);
+    // syncProjectBarPinned 的表面判定已具名 import（workspace-surface-mode），
+    // 用真实状态摆形状：opts.workspace 为真时让当前单元停在被动工作空间页。
+    // 状态必须在整图装载之后写：装载期接入的状态域访问器会按沙箱现值回写 owner。
+    const store = await c.load('public/src/modules/agent-store-state.js');
+    const entry = await c.load('public/src/modules/render-entry-state.js');
+    if (opts.workspace ?? true) {
+      store.setAllAgents([{
+        id: 'tabbed-host', source: 'prebuilt',
+        ui: { entry: 'home', tabs: [{ id: 'home' }, { id: 'chat' }] },
+        workspace_sessions: { sessions: [] },
+      }]);
+      store.setFocusedAgentId('tabbed-host');
+      entry.setCurrentWorkspaceTab('home');
+    } else {
+      // 没有可解析的单元记录 ⇒ 聊天表面（工作空间页不渲染）。
+      store.setAllAgents([]);
+      store.setFocusedAgentId('');
+    }
     return fn({ c, module, container, ...controls });
   });
 }

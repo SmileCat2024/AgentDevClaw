@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildDataMounts } from '../server/runtime-executor/container-backend.js';
@@ -44,6 +44,16 @@ test('Coder container mounts only its required data and workspace, with settings
   assert.equal(binds.some((bind) => bind.includes('/threads')), false);
   assert.equal(binds.some((bind) => bind.includes('/workspaces/coder:')), false, 'the session mount must not expose sibling feature config or other workspace assets');
   assert.equal(binds.some((bind) => bind.includes('/workspaces/coder/feature-config:')), false, 'only the Coder agent config file is exposed');
+});
+
+test('a fresh data root gets its image store created and mounted', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'claw-container-mounts-fresh-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // 全新数据根下图片库还不存在。runtime 的 read_image 与工具产图会往里写，
+  // 必须先建目录再挂载，否则容器内写入的图片宿主路由取不到，界面一直 404。
+  const { binds } = buildDataMounts('coder', {}, root);
+  assert.equal(existsSync(path.join(root, 'images')), true);
+  assert.ok(binds.includes(`${root.replaceAll('\\', '/')}/images:/data/images`), binds.join('\n'));
 });
 
 test('handoff is mounted read-only and workspace path is the only project directory mount', (t) => {

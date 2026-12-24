@@ -25,7 +25,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { basename, dirname, join, resolve } from 'path';
 import { existsSync, readFileSync, mkdirSync } from 'fs';
 import { Agent, FileSessionStore, runWithLogScope } from '@agentdevjs/core';
-import { resolveAgentModelLLM, resolveModelPresetLLM, resolveGlobalDefaultLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
+import { resolveAgentModelLLM, resolveModelPresetLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
 import { mountResolvedFeatures } from '../server/feature-runtime/loader.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -83,7 +83,8 @@ function failReady(message, featureName, error) {
 /**
  * Model resolution chain:
  * 1. STUDIO_MODEL_PRESET env override (explicit preset name)
- * 2. agent-studio per-agent preset (metadata.json + user agent-config override)
+ * 2. agent-studio per-agent preset (metadata.json + user agent-config override);
+ *    when absent, resolveAgentModelLLM itself falls through to 3-4
  * 3. global default model: inline defaultModel in the Claw user data default.json, built
  *    via createLLM — the same path BasicAgent workspaces (programming-helper
  *    et al.) use when no preset is configured
@@ -98,13 +99,10 @@ function resolveRuntimeLLM() {
     console.warn(`[StudioRuntime] STUDIO_MODEL_PRESET "${envPreset}" could not be resolved; falling back`);
   }
 
-  const perAgent = resolveAgentModelLLM(
+  return resolveAgentModelLLM(
     join(PROTOCLAW_ROOT, 'prebuilt-agents', 'official', 'agent-studio'),
     'default',
   );
-  if (perAgent) return perAgent;
-
-  return resolveGlobalDefaultLLM();
 }
 
 /** Locate the feature class export: sole class export, or class default export. */

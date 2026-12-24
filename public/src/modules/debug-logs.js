@@ -411,20 +411,17 @@ window.ClawFW.actions.registerMany({
   'debugLogs.filter': (el) => window.updateLogFilter(el.dataset.filterKey, el.value),
 });
 
-// ── 兼容桥（仍有 classic 消费方的入口）──────────────────────────────
-// renderLogsPanel ← app-ui.js registerFeaturePanel('logs').render 闭包；
-// loadLogs ← app-ui.js 面板 onOpen、app-main.js 的 application-startup host 工厂
-//   (`loadLogs: () => loadLogs()`)、agent-data-loader 的 window.loadLogs。
+// ── 兼容桥（仍有经 window 取用的入口）──────────────────────────────
+// loadLogs ← app-main.js 的 application-startup host 工厂
+//   (`loadLogs: () => window.loadLogs()`)、agent-data-loader 的 window.loadLogs。
 // safePrettyJson ← debug-mcp.js（ESM，按 window.safePrettyJson 取本文件唯一实现；
 //   改为 import 属 debug-mcp 批次的收敛，本批不越界改它）。
-// 注册相位：模块顶层（deferred ESM 相）。三个消费点全部在函数体内、且都在
+// 注册相位：模块顶层（deferred ESM 相）。两个消费点全部在函数体内、且都在
 // boot 之后（rail 按钮由首屏渲染的 syncRailButtons 生成，与模块同相或更晚）。
-// 注销条件：app-ui / app-main 的日志面板入口转 ESM 并改 import；debug-mcp 的
-// safePrettyJson 取用改 import。
+// renderLogsPanel 的位置只经 app-ui 的具名 import 消费，不上桥。
 // getLevelWeight / formatLogTimestamp / getFilteredLogs 等零跨文件消费方，
 // 保持模块私有。
-const bridged = { renderLogsPanel, loadLogs, safePrettyJson };
-window.KernelState.defineKey('debug-logs', 'renderLogsPanel', renderLogsPanel);
+const bridged = { loadLogs, safePrettyJson };
 window.KernelState.defineKey('debug-logs', 'loadLogs', loadLogs);
 window.KernelState.defineKey('debug-logs', 'safePrettyJson', safePrettyJson);
 window.KernelState.claim('debug-logs', {

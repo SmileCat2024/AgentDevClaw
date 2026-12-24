@@ -946,6 +946,8 @@ export const BgPanel = {
   __testStreams: () => [...channels.values()].map(channel => channel.stream).filter(Boolean),
   __testTasks: () => tasks,
   getHtml,
+  // These streams belong to the badge service when the panel body is unmounted.
+  readChannelDiagnostics: () => ({ panelOpen, subscriptions: [...channels.values()].filter(channel => channel.stream && channel.stream.readyState !== 2).length }),
   onOpen: startChannel,
   onClose: onPanelClose,
   refresh: refreshList,

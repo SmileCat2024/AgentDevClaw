@@ -21,11 +21,8 @@
  *   - `updateRollbackActionVisibility` ← chat-renderer.js（render / appendNewMessages
  *     / updateLastMessage 落位后）、app-main.js（createMetadataCommitHost 的
  *     updateRollback 适配）、agent-data-loader.js（同一适配）
- *   - `canRollbackMessage`            ← chat-renderer.js（消息行编辑按钮判定）
- *   - `autoResize`                    ← input-composer.js / input-render.js /
- *     persistent-input.js / voice-input.js（textarea 自适应）、slash-menu.js
- *     （`window.autoResize`）、app-chat-input.js（`window.autoResize` 可选调用）
- *   注销条件：上述 classic 消费方迁 ESM 并改为 import。
+ *   `canRollbackMessage` 与 `autoResize` 都由消费方具名 import（chat-renderer /
+ *   input-composer / voice-input / slash-menu / app-chat-input 等），不上桥。
  *   未上桥的键：`submitInputAction` / `getPrimaryInputRequest` /
  *   `requestSupportsAction` / `getRollbackInputRequest` 的唯一跨文件消费方是
  *   rollback-dialog-runtime（本批已 ESM，直接 import）；`getAvailableCallIndices`
@@ -277,12 +274,12 @@ export async function submitInputAction(requestId, actionId, payload = {}, bound
 }
 
 // ── 桥（classic 消费方：函数键原样转发，可被晚绑定替换）────────────────────
+// updateRollbackActionVisibility ← app-main.js（window）；canRollbackMessage 与
+// autoResize 都由消费方具名 import，不上桥。
 
-const bridgeValues = { updateRollbackActionVisibility, canRollbackMessage, autoResize };
+const bridgeValues = { updateRollbackActionVisibility };
 
 window.KernelState.defineKey('input-actions', 'updateRollbackActionVisibility', updateRollbackActionVisibility);
-window.KernelState.defineKey('input-actions', 'canRollbackMessage', canRollbackMessage);
-window.KernelState.defineKey('input-actions', 'autoResize', autoResize);
 window.KernelState.claim('input-actions', {
   get(key) {
     return bridgeValues[key];

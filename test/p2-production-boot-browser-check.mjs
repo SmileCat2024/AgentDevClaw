@@ -49,6 +49,7 @@
  * 生产实现，只把网络对端换成本地 mock。
  *
  * 用法：node test/p2-production-boot-browser-check.mjs
+ * 追加 --appearance 单跑通用设置外观页与对话链接配色。
  * 可单跑 ADR-0064 的聊天连续性探针：追加 --chat-continuity（含页面刷新后恢复
  * 对话、随后 Runtime 消失的场景）。
  * 退出码 0 = 当前模式全部通过。
@@ -59,8 +60,10 @@ import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { checkChatHostContinuity, checkChatReloadContinuity, checkComposerClickWithSkill, checkThreadViewportHandoff, createChatContinuityResponses } from './chat-host-continuity-browser-case.mjs';
+import { createHomeDesktopResponses } from './claw-home-desktop-mocks.mjs';
 
 import { checkManualStopReload } from './manual-stop-reload-browser-case.mjs';
+import { countBridgeCalls } from '../scripts/frontend-bridge/debt.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -181,17 +184,21 @@ const VIEWER = {
   ],
 };
 
+/**
+ * 版本化消息同步的响应正文（ADR-0013 契约，AgentDev `6b46a98` 起）：
+ * `timestamps` 必须是与 `messages` 等长的数组，元素为 null 或有限数字——
+ * 对齐时间戳与消息是同一份响应的一部分。这里只存消息，时间戳由 mock 按
+ * 消息行数派生（见 message-sync 分支），不手写一份会与消息行数脱节的数组。
+ */
 const MESSAGES_BY_RUNTIME = {
   'rt-a': {
     messages: [
       { role: 'user', content: 'hello from mock' },
       { role: 'assistant', content: 'world from mock' },
     ],
-    timestamps: {},
   },
   'rt-b': {
     messages: [{ role: 'user', content: 'second session message' }],
-    timestamps: {},
   },
 };
 
@@ -203,39 +210,22 @@ const pageFailureSets = []; // 每轮页面的错误收集器（两轮合计断�
 /**
  * 延迟相必须出现的核心 rail 面板（chat surface 的产品默认面）：
  * plan（todo-plan）、git / session-controls（panel-plugins 懒面板声明）、
- * genui（generative-ui-panel）、hooks / inspector（debug-features-hooks）、
+ * hooks / inspector（debug-features-hooks）、
  * logs（debug-logs）。它们覆盖 classic 闭包持有与 ESM 批次两类入口；
  * 少一个即说明 rail 投影本身回归了，不能只看"剩下的按钮都能点"。
  */
 const CORE_RAIL_PANELS = [
-  'plan', 'git', 'session-controls', 'genui', 'hooks', 'inspector', 'logs',
+  'plan', 'git', 'session-controls', 'hooks', 'inspector', 'logs',
 ];
 
 /**
- * 桥债静态口径（与 test/kernel-bridge-debt-gate.test.js 同款模式）：
- * public/src 下 defineKey / claim 的文本调用点数，排除桥实现自身。
+ * 桥债静态口径：与 test/kernel-bridge-debt-gate.test.js 共用 scripts/frontend-bridge/debt.mjs，
+ * 即 public/src 下 defineKey / claim 的真实调用点数，排除桥实现自身。
  * 这是与 .kernel-bridge-baseline.json 同量纲的口径；运行时 stats() 是实际键数，
  * 两者不能相减。
  */
 function countStaticBridgeCalls() {
-  const scanRoot = path.join(PUBLIC, 'src');
-  const bridgeImpl = path.join(scanRoot, 'modules', 'kernel-state.js');
-  const counts = { registered: 0, claimed: 0 };
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.isFile() && entry.name.endsWith('.js')) {
-        if (path.resolve(full) === bridgeImpl) continue; // 桥实现定义协议，不持有业务键
-        const source = fs.readFileSync(full, 'utf8');
-        counts.registered += source.match(/KernelState\.defineKey\(/g)?.length ?? 0;
-        counts.claimed += source.match(/KernelState\.claim\(/g)?.length ?? 0;
-      }
-    }
-  };
-  walk(scanRoot);
-  return counts;
+  return countBridgeCalls(path.join(PUBLIC, 'src'));
 }
 
 function sendJson(res, body, status = 200) {
@@ -291,6 +281,23 @@ function resetGate(paths = ['/src/modules/kernel-entry.js', '/src/modules/boot.j
   gatedModulePaths = new Set(paths);
 }
 
+/**
+ * 首页 Dashboard 的三张卡片数据面，形状托管在共用夹具里（见该文件头注）。
+ * 会话切片用侧栏同一份 s1，让首页「最近活跃项目」与侧栏叶子不互相矛盾。
+ */
+const homeDesktop = createHomeDesktopResponses({
+  sessions: [{
+    id: 's1',
+    workspaceAgentId: 'main',
+    title: '会话 A',
+    createdAt: '2026-11-17T05:00:00.000Z',
+    updatedAt: '2026-11-17T05:00:00.000Z',
+    openDirectory: '',
+    messageCount: 2,
+  }],
+  activeSessionId: 's1',
+});
+
 function createMockServer(override) {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -308,6 +315,12 @@ function createMockServer(override) {
     // ── 认证与启动链 ──
     if (pathname === '/protoclaw/auth/status') {
       sendJson(res, { enabled: false, configured: false, authenticated: true });
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/protoclaw/startup-report') {
+      // Consume the keepalive upload before replying, as the production JSON route does.
+      for await (const _ of req) { /* timing payload is not part of this probe */ }
+      res.writeHead(204).end();
       return;
     }
     if (pathname === '/protoclaw/get_connected_agents') {
@@ -342,10 +355,16 @@ function createMockServer(override) {
       sendJson(res, { projects: [] });
       return;
     }
-    if (pathname === '/protoclaw/app_info') {
-      sendJson(res, { ok: true, version: '9.9.9-test', frameworkVersion: '9.9.9-test', links: [] });
+    if (pathname === '/protoclaw/creative_workshop/projects') {
+      sendJson(res, { ok: true, projects: [] });
       return;
     }
+    // ── 首页桌面小组件的数据面（public/src/widgets/*.js，启动链预载即触发）──
+    // 首页由启动链预载（sidebar-render 的 preloadHome）并在 rail「plan」面板
+    // 同页求值，所以两轮都会请求它们；缺 mock 时 404 会让首页卡片空着、往
+    // console 打 error，并被本脚本的零错误面与 unhandled 双面捕获。形状集中
+    // 维护在 test/claw-home-desktop-mocks.mjs（同类脚本共用，避免各自过期）。
+    if (homeDesktop({ pathname, method: req.method, url, sendJson: (body) => sendJson(res, body) })) return;
     if (pathname === '/api/mcp-info') {
       sendJson(res, { ok: true, servers: [] });
       return;
@@ -420,10 +439,14 @@ function createMockServer(override) {
         return;
       }
       if (endpoint === 'message-sync') {
+        // 版本形状对齐 Viewer 的 MessageSyncHistory：`<投影代际>.<序号>`。代际
+        // 按 runtime 分开（真实实现里一份投影一个代际），因此同一份正文在不同
+        // 会话之间不会误判成「同一版本」，`timestamps` 与 messages 等长且元素
+        // 为 null——两者都是客户端 decode 的硬校验（见 message-sync.js）。
         const { messages } = MESSAGES_BY_RUNTIME[runtimeId];
         const timestamps = messages.map(() => null);
-        const version = 'fixture.1';
-        return sendJson(res, new URL(req.url, 'http://local').searchParams.get('from') === version
+        const version = `fixture-${runtimeId}.1`;
+        return sendJson(res, url.searchParams.get('from') === version
           ? { messageSync: { kind: 'unchanged', version } }
           : { messageSync: { kind: 'snapshot', version }, messages, timestamps });
       }
@@ -458,6 +481,32 @@ function indexes(predicate) {
   return requests.map((entry, index) => (predicate(entry) ? index : -1)).filter((index) => index >= 0);
 }
 
+/**
+ * 某 runtime 的正文同步请求。按**路径**比对整串：版本化同步（ADR-0013）在
+ * 已持有基线时会追加 `?from=<version>` 游标，同一端点因此有两种 URL 形态，
+ * 只认游标缺席的那种会把真实的增量请求漏计。
+ */
+function messageSyncRequests(runtimeId) {
+  return indexes((entry) => entry.url.split('?')[0] === `/api/agents/${runtimeId}/message-sync`);
+}
+
+/**
+ * 等服务端观测到第 `min` 条匹配请求；超时即判红。
+ *
+ * 为什么不能点完立刻查：切回同一工作区时正文可能先由运行时视图缓存恢复，
+ * 网络请求稍后才落地；断言在两者之间执行就是竞态（实测同一代码两种结果）。
+ * 等待的是「新请求已到达 mock」这个服务端事实，判据强度不变——仍然是「本次
+ * 点击必须新增一次加载」，只是不再假设它早于缓存恢复。
+ */
+async function waitForMessageSyncRequests(runtimeId, min, label, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (messageSyncRequests(runtimeId).length >= min) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`${label}：${timeout}ms 内只观测到 ${messageSyncRequests(runtimeId).length} 次正文加载（期望至少 ${min} 次）`);
+}
+
 function collectBrowserFailures(page) {
   const failures = { pageErrors: [], consoleErrors: [], failedRequests: [] };
   page.on('pageerror', (error) => {
@@ -469,8 +518,18 @@ function collectBrowserFailures(page) {
   page.on('console', (message) => {
     if (message.type() === 'error') failures.consoleErrors.push(message.text());
   });
+  const acknowledgedStartupReports = new WeakSet();
+  page.on('response', (response) => {
+    if (response.status() === 204 && response.request().method() === 'POST'
+        && new URL(response.url()).pathname === '/protoclaw/startup-report') {
+      acknowledgedStartupReports.add(response.request());
+    }
+  });
   page.on('requestfailed', (request) => {
-    failures.failedRequests.push(`${request.url()} ${request.failure()?.errorText || ''}`.trim());
+    const error = request.failure()?.errorText || '';
+    // Chromium can emit ERR_ABORTED for the keepalive request after fetch has received 204.
+    if (error === 'net::ERR_ABORTED' && acknowledgedStartupReports.has(request)) return;
+    failures.failedRequests.push(`${request.url()} ${error}`.trim());
   });
   return failures;
 }
@@ -553,8 +612,8 @@ async function runMainChain(browser, port) {
       workspaceAgents: typeof window.ClawFW?.workspaceAgents,
       sidebarRows: document.querySelectorAll('.agent-item').length,
       emptyStateText: (document.querySelector('#chat-container .empty-state')?.textContent || '').trim(),
-      classicApplyTheme: typeof window.applyTheme,
-      classicApplyLanguage: typeof window.applyLanguage,
+      themeBridge: typeof window.applyTheme,
+      languageBridge: typeof window.applyLanguage,
       bodyTheme: document.body.dataset.theme,
     }));
     assert.equal(
@@ -574,6 +633,16 @@ async function runMainChain(browser, port) {
       preRelease.bodyTheme,
       'light',
       '模块未求值时主题应已由内联预读落成 localStorage 值（applyTheme 尚未执行）',
+    );
+    assert.equal(
+      preRelease.themeBridge,
+      'undefined',
+      '模块未求值时 applyTheme 不在窗口上：它是 i18n-environment-state 的命名导出',
+    );
+    assert.equal(
+      preRelease.languageBridge,
+      'undefined',
+      '模块未求值时 applyLanguage 不在窗口上：它是 i18n-environment-state 的命名导出',
     );
     // 首屏尚未渲染（boot 被扣住）时，主题 / 语言按钮没有监听：点击无效果，
     // 且不得抛错（P4 裁决的早期事件语义——不是半生效，也不是 ReferenceError）。
@@ -660,7 +729,7 @@ async function runMainChain(browser, port) {
     const authAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/auth/status'));
     const connectedAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/get_connected_agents'));
     const viewerAt = requestIndex((entry) => entry.url === '/api/agents');
-    const messagesAt = requestIndex((entry) => entry.url === '/api/agents/rt-a/message-sync');
+    const messagesAt = messageSyncRequests('rt-a')[0] ?? -1;
     const sseAt = requestIndex((entry) => entry.url.startsWith('/protoclaw/events'));
     assert.ok(authAt >= 0, '认证状态必须被读取（auth-client initialize）');
     assert.ok(connectedAt > authAt, '连接快照必须在认证放行之后（真实 boot 顺序）');
@@ -668,7 +737,7 @@ async function runMainChain(browser, port) {
     assert.ok(messagesAt > authAt, '正文加载必须在认证放行之后');
     assert.ok(sseAt > authAt, 'SSE 连接必须在认证放行之后（不在登录前建流）');
     assert.ok(
-      indexes((entry) => entry.url.startsWith('/api/agents/rt-a/message-sync')).length >= 1,
+      messageSyncRequests('rt-a').length >= 1,
       '工作区聚焦会话应加载正文',
     );
 
@@ -688,7 +757,7 @@ async function runMainChain(browser, port) {
     // 兜时序。计数比较保证"本次点击"确实触发了新的加载，而不是复用在先前的请求。
 
     // D1 会话切换：点同一 APP 下的另一个会话叶子 → 真实 switchAgent，正文换成该会话
-    const messagesBeforeSwitch = indexes((entry) => entry.url === '/api/agents/rt-b/message-sync').length;
+    const messagesBeforeSwitch = messageSyncRequests('rt-b').length;
     const switchedToSecondSession = page.waitForFunction(
       () => (document.getElementById('chat-container')?.innerText || '').includes('second session message'),
       null,
@@ -696,15 +765,16 @@ async function runMainChain(browser, port) {
     );
     await page.click('[data-agent-id="rt-b"]');
     await switchedToSecondSession;
+    await waitForMessageSyncRequests('rt-b', messagesBeforeSwitch + 1, '会话切换');
     assert.ok(
-      indexes((entry) => entry.url === '/api/agents/rt-b/message-sync').length > messagesBeforeSwitch,
+      messageSyncRequests('rt-b').length > messagesBeforeSwitch,
       '会话切换必须新增一次目标会话正文加载',
     );
 
     // D2 工作区条目点击：真实 handlePrebuiltAgentClick → switchAgent(active runtime)，
     // 回到该 APP 的 active 会话。等"选中态 + 正文"同时到位（选中态是切换的直接
     // 副作用，轮询不会改它），点击无效会超时而非静默通过。
-    const messagesBeforeWorkspaceClick = indexes((entry) => entry.url === '/api/agents/rt-a/message-sync').length;
+    const messagesBeforeWorkspaceClick = messageSyncRequests('rt-a').length;
     const returnedToWorkspaceSession = page.waitForFunction(
       () => document.querySelector('[data-agent-id="rt-a"]')?.classList.contains('active') === true
         && (document.getElementById('chat-container')?.innerText || '').includes('hello from mock'),
@@ -713,8 +783,9 @@ async function runMainChain(browser, port) {
     );
     await page.click('[data-agent-id="programming-helper"]');
     await returnedToWorkspaceSession;
+    await waitForMessageSyncRequests('rt-a', messagesBeforeWorkspaceClick + 1, '点击工作区条目');
     assert.ok(
-      indexes((entry) => entry.url === '/api/agents/rt-a/message-sync').length > messagesBeforeWorkspaceClick,
+      messageSyncRequests('rt-a').length > messagesBeforeWorkspaceClick,
       '点击工作区条目必须触发新的会话正文加载',
     );
 
@@ -744,12 +815,12 @@ async function runMainChain(browser, port) {
     const themeReleased = await page.evaluate(() => document.body.dataset.theme);
     await page.click('#theme-toggle');
     const themeFlipped = await page.evaluate(() => document.body.dataset.theme);
-    assert.notEqual(themeFlipped, themeReleased, '模块就绪后主题切换必须生效（applyTheme 桥键）');
+    assert.notEqual(themeFlipped, themeReleased, '模块就绪后主题切换必须生效（i18n-environment-state 的 applyTheme）');
     await page.click('#theme-toggle');
     const languageReleased = await page.evaluate(() => localStorage.getItem('agentdev-language'));
     await page.click('#language-toggle');
     const languageFlipped = await page.evaluate(() => localStorage.getItem('agentdev-language'));
-    assert.notEqual(languageFlipped, languageReleased, '模块就绪后语言切换必须落地（applyLanguage 桥键）');
+    assert.notEqual(languageFlipped, languageReleased, '模块就绪后语言切换必须落地（i18n-environment-state 的 applyLanguage）');
     await page.click('#language-toggle');
 
     assert.deepEqual(failures.pageErrors, [], `出现 pageerror：${failures.pageErrors.join(' | ')}`);
@@ -950,11 +1021,133 @@ async function runDeferredRailClickProbe(browser, port) {
   }
 }
 
+async function checkAppearance(page) {
+  await page.evaluate(() => window.ClawFW.actions.invoke('generalSettings.open', null, null, 'appearance'));
+  const panel = page.locator('#general-settings-content');
+  const normal = panel.locator('input[name="linkColor"]');
+  const hover = panel.locator('input[name="linkHoverColor"]');
+  const theme = panel.locator('.claw-select-trigger');
+  const controls = panel.locator('.claw-select-trigger, .general-font-px');
+  const px = panel.getByRole('spinbutton', { name: '聊天字号' });
+  assert.equal(await panel.getByRole('slider').count(), 0);
+  assert.equal(await px.inputValue(), '16');
+  assert.equal(await panel.locator('.general-font-px span').innerText(), 'px');
+  for (const width of [1280, 720, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    const boxes = await controls.evaluateAll(els => els.map(el => {
+      const { left, right, width } = el.getBoundingClientRect();
+      return { left, right, width, rowRight: el.closest('.general-setting-row').getBoundingClientRect().right };
+    }));
+    assert.equal(boxes.length, 2);
+    assert.ok(Math.abs(boxes[1].right - boxes[0].right) < 1, JSON.stringify(boxes));
+    const field = await px.boundingBox();
+    const unit = await panel.locator('.general-font-px span').boundingBox();
+    assert.ok(field.width <= 72 && field.x + field.width < unit.x);
+    assert.ok(boxes[0].width <= 180 && Math.abs(boxes[0].right - boxes[0].rowRight) < 1, JSON.stringify(boxes));
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), `overflow at ${width}px`);
+    assert.equal(await panel.locator('.general-setting-description code').evaluate(el => el.getClientRects().length), 1);
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const code = panel.locator('.general-setting-description code');
+  const codeColor = () => code.evaluate(el => getComputedStyle(el).color);
+  await panel.locator('input[name="inlineCodeColor"]').fill('#123456');
+  assert.equal(await codeColor(), 'rgb(18, 52, 86)');
+  await panel.locator('[data-key="inlineCodeColor"]').click();
+  assert.equal(await codeColor(), 'rgb(194, 220, 255)');
+  await panel.locator('label[for="general-font-px"]').click();
+  assert.ok(await px.evaluate(el => el === document.activeElement));
+  await px.press('ArrowDown');
+  assert.equal(await px.inputValue(), '15');
+  assert.equal(await px.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(el).borderTopColor;
+  }), 'rgb(88, 166, 255)');
+  await px.press('ArrowUp');
+  assert.equal(await px.inputValue(), '16');
+  assert.equal(await code.innerText(), '`npm test`');
+  for (const [text, expected] of [['8', '12'], ['99', '20'], ['', '20'], ['16.7', '17']]) {
+    await px.fill(text);
+    await px.press('Tab');
+    assert.equal(await px.inputValue(), expected);
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--chat-font-scale')), String(Number(expected) / 16));
+  }
+  await px.fill('15');
+  await px.press('Enter');
+  assert.equal(await px.inputValue(), '15');
+  assert.equal(await normal.inputValue(), '#8fbfff');
+  assert.equal(await hover.inputValue(), '#1a85ff');
+  await normal.fill('#abcdef');
+  await hover.fill('#fedcba');
+  await page.reload();
+  await page.evaluate(() => {
+    const row = document.createElement('div');
+    row.className = 'message-row assistant';
+    row.style.cssText = 'position:fixed;top:80px;left:80px;z-index:10000';
+    row.innerHTML = `<div class="message-content"><div class="markdown-body">${window.renderMarkdown('[Link](https://example.com)')}</div></div>`;
+    document.body.appendChild(row);
+  });
+  const link = page.getByRole('link', { name: 'Link', exact: true });
+  const colors = () => link.evaluate(el => [getComputedStyle(el).color, getComputedStyle(el, '::after').backgroundColor]);
+  await page.mouse.move(0, 0);
+  assert.deepEqual(await colors(), ['rgb(171, 205, 239)', 'rgb(171, 205, 239)']);
+  await link.hover();
+  assert.deepEqual(await colors(), ['rgb(254, 220, 186)', 'rgb(254, 220, 186)']);
+  await page.evaluate(() => window.ClawFW.actions.invoke('generalSettings.open', null, null, 'appearance'));
+  await panel.locator('[data-key="linkColor"]').click();
+  assert.equal(await normal.inputValue(), '#8fbfff');
+  assert.equal(await hover.inputValue(), '#fedcba');
+  await theme.click();
+  await page.locator('.claw-select-panel.visible .claw-select-item').last().click();
+  assert.equal(await normal.inputValue(), '#8fbfff');
+  assert.equal(await hover.inputValue(), '#fedcba');
+  await panel.locator('[data-key="linkHoverColor"]').click();
+  assert.equal(await hover.inputValue(), '#1a85ff');
+  assert.equal(await px.inputValue(), '15');
+  assert.equal(await codeColor(), 'rgb(194, 220, 255)');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('agentdev-appearance')).chatFontPx), 15);
+  assert.equal(await link.evaluate(el => {
+    const zoom = Number(getComputedStyle(el.closest('.message-content')).zoom);
+    return parseFloat(getComputedStyle(el).fontSize) * zoom;
+  }), 15);
+  await page.evaluate(() => window.ClawFW.actions.invoke('generalSettings.close'));
+  await page.mouse.move(0, 0);
+  assert.deepEqual(await colors(), ['rgb(143, 191, 255)', 'rgb(143, 191, 255)']);
+  await link.hover();
+  assert.deepEqual(await colors(), ['rgb(26, 133, 255)', 'rgb(26, 133, 255)']);
+
+  for (const [stored, expected] of [[{ chatFontScale: -1 }, '14'], [{ chatFontSize: 16 }, '18'], [{ chatFontPx: 99 }, '20']]) {
+    await page.evaluate(value => {
+      localStorage.setItem('agentdev-appearance', JSON.stringify(value));
+      window.ClawFW.actions.invoke('generalSettings.open', null, null, 'appearance');
+    }, stored);
+    assert.equal(await px.inputValue(), expected);
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--chat-font-scale')), String(Number(expected) / 16));
+  }
+  await page.route('**/protoclaw/workspace_settings', route => route.fulfill({ json: {} }));
+  await page.evaluate(async () => {
+    const store = await import('/src/modules/agent-store-state.js');
+    store.setAllAgents([{ id: 'coder', name: 'Coder', source: 'prebuilt', visibility: 'on-demand' }]);
+    window.ClawFW.actions.invoke('generalSettings.open', null, null, 'workspace');
+  });
+  const visibility = panel.locator('.claw-select-trigger');
+  await visibility.waitFor({ state: 'visible' });
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.ok(await visibility.evaluate(el => {
+      const label = el.querySelector('.claw-select-label');
+      const box = el.getBoundingClientRect();
+      return box.width <= 180 && label.scrollWidth <= label.clientWidth
+        && Math.abs(box.right - el.closest('.proxy-toggle-row').getBoundingClientRect().right) < 1;
+    }), `workspace visibility at ${width}px`);
+  }
+}
+
 async function run() {
   const chatOnly = process.argv.includes('--chat-continuity');
   const stopOnly = process.argv.includes('--manual-stop-reload');
   let chatResponses = chatOnly || stopOnly ? createChatContinuityResponses() : null;
-  if (chatOnly || stopOnly) resetGate([]);
+  const appearanceOnly = process.argv.includes('--appearance');
+  if (chatOnly || stopOnly || appearanceOnly) resetGate([]);
   const server = createMockServer(args => chatResponses?.respond(args));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
@@ -966,6 +1159,16 @@ async function run() {
     browser = await chromium.launch({
       executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     });
+    if (appearanceOnly) {
+      const { page, failures } = await openPage(browser, port);
+      await page.waitForLoadState('load');
+      await checkAppearance(page);
+      assert.deepEqual(failures.pageErrors, []);
+      assert.deepEqual(failures.consoleErrors, []);
+      assert.deepEqual(unhandled, []);
+      console.log('Appearance browser check: PASS');
+      return;
+    }
     if (stopOnly) {
       await checkManualStopReload(browser, `http://127.0.0.1:${port}`);
       assert.deepEqual(unhandled, [], `Unexpected browser requests: ${unhandled.join(' | ')}`);

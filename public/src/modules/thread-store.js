@@ -42,11 +42,11 @@
  *     结果。判定等价。**唯一需要装载序保证的点**见文件末尾「装载顺序约束」：
  *     `createThreadStoreHost()` 被 thread-store-domain 在装载期取用，本文件必须
  *     早于它求值。
- *   - S：原文件是 sloppy（无 `'use strict'`）。审计出的 sloppy 依赖只有 5 处对
+ *   - S：原文件是 sloppy（无 `'use strict'`）。审计出的 sloppy 依赖只有 4 处对
  *     「window 桥访问器」的隐式写/裸读（focusedAgentId / currentRuntimeAgentId /
- *     readOnlyMode / _lastRenderedChatSig / lastRenderedWorkspaceHtml，生产里由
- *     app-core 注册的访问器承接）——转换后改为具名 import 的 setter 与活绑定，
- *     语义不变；无 with、无顶层 this、无隐式全局创建。
+ *     readOnlyMode / _lastRenderedChatSig，生产里由 app-core 注册的访问器承接）
+ *     ——转换后改为具名 import 的 setter 与活绑定，语义不变；无 with、无顶层
+ *     this、无隐式全局创建。
  *
  * 交互域经 `createThreadStoreHost()` 取用状态与内部操作：唯一实时引用、
  * 无副本、无 ready 队列。本文件的引擎与各入口闭包不调用交互域任何函数。
@@ -54,7 +54,7 @@
  * 显式依赖形态：
  *   - 已迁 ESM → 具名 import：`currentRuntimeAgentId`（编排 owner）、`allAgents`
  *     （agent-store owner）、`setFocusedAgentId` / `setReadOnlyMode`、
- *     `setLastRenderedChatSig` / `setLastRenderedWorkspaceHtml`（渲染 entry owner）。
+ *     `setLastRenderedChatSig`（渲染 entry owner）。
  *     只 import 这三个无下游的 owner 模块：**不得**改 import
  *     `workspace-actions` / `runtime-switch-host` 等上游编排模块——它们的静态图
  *     含 thread-store-domain，而后者在装载期就调用 `window.createThreadStoreHost()`，
@@ -70,18 +70,25 @@
  *     `runWorkspaceAction`（workspace-actions）、`loadAgents`（agent-snapshot-loader）、
  *     `loadAgentData`（session-data-loader）、`updateQueueIndicator`（input-queue）、
  *     `refreshSidebarRuntimeAfterMutation`（external-runtime）、
- *     `setPendingChatScrollRestore` / `setPendingChatViewportAnchor`（chat-viewport）、
+ *     `setPendingChatViewportAnchor`（chat-viewport）、
  *     `currentLanguage`（i18n-environment）、`ClawFW` / `ClawToast` / `SessionReference`。
  */
 
 import { currentRuntimeAgentId, setCurrentRuntimeAgentId, _switchEpoch, setSwitchEpoch } from './orchestration-state.js';
 import { allAgents, setFocusedAgentId, setReadOnlyMode } from './agent-store-state.js';
-import { setLastRenderedChatSig, setLastRenderedWorkspaceHtml } from './render-entry-state.js';
+import { setLastRenderedChatSig } from './render-entry-state.js';
 import { getRuntimeContextKey, getRuntimeWorkspaceSessionId, setViewerSessionBinding } from './identity.js';
 import { readConversationVisit } from './conversation-visit.js';
 import { createThreadHeadPresentation } from './thread-head-presentation.js';
 import { hasRuntimeMessageBaseline } from './message-sync-host.js';
-import { manualHandoffPresentation, readManualHandoff, restoreManualHandoff } from './manual-thread-handoff.js';
+import {
+  consumeManualHandoffFailureNotice,
+  isManualHandoffRunning,
+  manualHandoffPresentation,
+  readManualHandoff,
+  restoreManualHandoff,
+} from './manual-thread-handoff.js';
+import { createManualSuccessionFeedback } from './succession-feedback.js';
 
 const presentation = createThreadHeadPresentation({
   visit: readConversationVisit,
@@ -196,18 +203,72 @@ function _isZh() {
   return window.currentLanguage === 'zh';
 }
 
+// 已见过的线程 id：线程列表是完整事实，见过的线程从列表消失即删除。新开的
+// 线程在首拉快照尚未包含它之前不在集合里，不会被误判为删除。
+const _seenThreadIds = new Set();
+
 function _rebuildIndexes() {
   const state = ClawThreads;
   state.byId = {};
   state.sessionIndex = {};
   for (const thread of state.threads) {
     if (!thread?.threadId) continue;
+    _seenThreadIds.add(thread.threadId);
     state.byId[thread.threadId] = thread;
     for (const sessionId of thread.sessionIds || []) {
       const key = `${thread.agentId}::${sessionId}`;
       // 一个会话原则上只属于一条线性线程；若出现脏数据保留首条
       if (!state.sessionIndex[key]) state.sessionIndex[key] = thread;
     }
+  }
+}
+
+// ── 接续失败提示（线程事实驱动，ADR-0078）───────────────────────────
+//
+// 自动接续的过程提示只留顶栏（ADR-0040 决策 6），失败必须有可见反馈：
+// 线程事实从非失败态变为 rotation_failed 时提示一次失败 toast。手动接续
+// 的失败已由操作反馈（succession-feedback）报出，这里不重复——账本仍在
+// 轮询时由它报，账本已报过时消费失败标记后跳过；等待表面（非 PH 线程宿主
+// 的 awaitSurface）的失败由 _reconcileConversationWithThreadHead 用同一个
+// toast id 提示，这里也跳过。
+function _notifyObservedSuccessionFailure(previousById, threads) {
+  const zh = _isZh();
+  for (const thread of threads || []) {
+    const threadId = String(thread?.threadId || '').trim();
+    if (!threadId) continue;
+    const previous = previousById?.[threadId];
+    if (!previous) continue;
+    const wasFailed = previous.status === 'rotation_failed';
+    const nowFailed = thread.status === 'rotation_failed';
+    if (!nowFailed) {
+      // 离开失败态（重试成功 / 新一轮接续）：清掉陈旧的手动失败标记，收起旧提示。
+      // 只在确实从失败态离开时清：在途刷新把快照写回「未失败」的竞态窗口里，
+      // 不能把「手动失败已提示」的标记提前消费掉，否则随后观察到的失败转换
+      // 会再弹一次自动失败 toast。
+      if (wasFailed) {
+        consumeManualHandoffFailureNotice(threadId);
+        window.ClawToast?.dismiss?.(`thread-handoff-failed-${threadId}`);
+      }
+      continue;
+    }
+    if (wasFailed) continue;
+    if (isManualHandoffRunning(threadId) || consumeManualHandoffFailureNotice(threadId)) continue;
+    const awaiting = ClawThreads.activeConversation?.awaitSurface === true
+      && ClawThreads.activeConversation.threadId === threadId;
+    if (awaiting) continue;
+    const event = thread.lastLifecycleEvent;
+    const detail = String(event?.error || event?.stage || '').trim();
+    const label = String(thread.headSessionTitle || thread.title || '').trim();
+    const hint = zh ? '继续发送消息会重启运行时并重新尝试接续。' : 'Send a message to restart the runtime and retry the handoff.';
+    const description = zh
+      ? `${label ? `「${label}」` : ''}${detail ? `${detail}；` : ''}${hint}`
+      : `${label ? `"${label}" ` : ''}${detail ? `${detail}. ` : ''}${hint}`;
+    window.ClawToast?.show?.({
+      id: `thread-handoff-failed-${threadId}`,
+      status: 'error',
+      title: zh ? '上下文接续失败' : 'Context handoff failed',
+      description,
+    });
   }
 }
 
@@ -253,25 +314,35 @@ export async function refreshThreads(force = false) {
       // 前往当前会话」常驻，用户必须手点才切到新 head）。对账仅消费本地缓存
       // （activeConversation + byId），无网络开销。
       if (data?.unchanged) {
+        _reconcileDisplayedConversationEnded();
         _reconcileConversationWithThreadHead();
         return;
       }
       if (Array.isArray(data?.threads)) {
+        const previousById = state.byId || {};
         state.threads = data.threads;
         if (typeof data.contentHash === 'string' && data.contentHash) {
           state.lastContentHash = data.contentHash;
         }
+        _notifyObservedSuccessionFailure(previousById, data.threads);
         _rebuildIndexes();
         _syncActiveThreadSubscription();
+        // 权威线程事实驱动的退场先于 head 对账：已结束的对话不再重绑到新 head。
+        _reconcileDisplayedConversationEnded();
         // 新线程事实落地后对账：视图冻结在旧 head 而线程 head 已推进（SSE
         // 事件丢失 / 与 404 清理竞态）时原地重绑。unchanged 短路不经过这里。
         _reconcileConversationWithThreadHead();
         // This is the thread fact commit boundary for polling and SSE alike.
         // Consumers render only after indexes and the conversation target agree.
+        // 不清工作空间渲染缓存（连同会话快照）：renderCurrentMainView 每次
+        // 按当前数据现算 HTML 再与缓存比对——线程事实没进首页投影时去重直接
+        // 拦截（0 写入），易变字段变了走就地更新，真结构变化才回退重建。清
+        // 缓存会让「首页一字未变」也被判成要重建，一次 thread 活动（新建 /
+        // 看板状态 / 运行时上下线……）就把整页 innerHTML 换掉，销毁正打开的
+        // 目录 / 项目下拉与悬停子菜单。
         const sig = JSON.stringify(data.threads);
         if (sig !== state.lastThreadsSig) {
           state.lastThreadsSig = sig;
-          setLastRenderedWorkspaceHtml('');
           // classic 渲染函数经 window 晚绑定（sidebar-render / app-ui）
           if (typeof window.renderAgentList === 'function') window.renderAgentList();
           if (typeof window.renderCurrentMainView === 'function') window.renderCurrentMainView();
@@ -366,15 +437,26 @@ export function _currentActiveSession() {
       return { agentId: host.id, sessionId };
     }
     // 接续退役窗口（且仅此窗口）：runtime 态被 /responses 404 清空，但视图
-    // 身份（activeConversation）仍指向线程会话——这不是用户离开，是「等待
-    // 重绑」，线程指向保留。有 runtime 态时绝不回退：绑定缺席 + 条目字段
-    // 缺失不是「等待重绑」，回退残留 activeConversation 会把输入串到与当前
-    // 视图无关的会话（历史事故：main 会话输入串到残留 coder 会话并经
-    // ensureHeadRuntime 唤醒其 head runtime）。
+    // 身份仍指向会话——这不是用户离开，是「等待重绑」，线程指向保留。视图
+    // 身份（SessionView identity）优先；identity 缺席（未初始化 / 夹具）时
+    // 回退 activeConversation 自身。有 runtime 态时绝不回退：绑定缺席 + 条目
+    // 字段缺失不是「等待重绑」，回退残留指向会把输入串到无关会话（历史事故：
+    // main 会话输入串到残留 coder 会话并经 ensureHeadRuntime 唤醒其 head
+    // runtime）。回工作空间首页时 identity 的 sessionId 清空，事件订阅先
+    // 清掉 activeConversation（见 session-view-changed 监听），因此这里不会
+    // 再读到旧会话——顶栏指示器与悬停元数据随首页收敛。
     if (!runtimeId) {
+      const identity = typeof window.readCurrentSessionViewState === 'function'
+        ? (window.readCurrentSessionViewState()?.identity || null)
+        : null;
+      const hostId = String(host.id || '').trim();
+      const identitySession = String(identity?.sessionId || '').trim();
+      if (identitySession && String(identity?.agentId || '').trim() === hostId) {
+        return { agentId: host.id, sessionId: identitySession };
+      }
       const selected = ClawThreads.activeConversation;
       if (selected?.threadId && selected?.sessionId
-        && String(selected.agentId || '').trim() === String(host.id || '').trim()) {
+        && String(selected.agentId || '').trim() === hostId) {
         return { agentId: host.id, sessionId: String(selected.sessionId || '').trim() };
       }
     }
@@ -390,7 +472,7 @@ export function _currentActiveSession() {
 // ── 会话列表徽标（渲染点由 session-list-render.js 调用）──────────
 
 // 会话列表位的线程徽标（第 N 棒 / 承接中 / 已接续 / 接力中）已按产品要求
-// 全部移除：接续过程提示仅保留顶栏交接窗口的「上下文接力中…」一个。
+// 全部移除：顶栏保留接续文字提示，侧栏运行条目仅用状态灯标记接续。
 // session-list-render 的调用点经 typeof 守卫，函数缺席时零渲染。
 
 /**
@@ -441,8 +523,16 @@ export function updateThreadHeaderIndicator() {
   const isHead = active?.sessionId === thread?.headSessionId && selected?.awaitingBaseline !== true;
 
   // 接续对用户不可感知：正常工作态（非交接窗口）不显示任何线程指示器；
-  // 顶栏只保留交接窗口内的「上下文接力中…」一个提示。
-  if (!manual && (isHead || thread?.archived || thread?.status === 'closed') && !_handoffActive(thread)) {
+  // 顶栏只保留交接窗口内的「上下文接力中…」一个提示。等待新正文基线期间
+  // 同样静默（旧正文照常可读），读取失败才保留提示。
+  const silentLoading = manual === 'loading'
+    || (!manual && selected && !isHead && !selected.failed);
+  // 失败态（rotation_failed）持续显示到下一次接续或恢复：自动接续失败
+  // 此前在顶栏与左栏都无痕（ADR-0078 修正）；手动阶段文案优先于本分支。
+  const failedHandoff = !manual && isHead === true && thread?.archived !== true
+    && thread?.status === 'rotation_failed';
+  if (silentLoading
+    || (!manual && !failedHandoff && (isHead || thread?.archived || thread?.status === 'closed') && !_handoffActive(thread))) {
     if (el) el.remove();
     return;
   }
@@ -461,20 +551,25 @@ export function updateThreadHeaderIndicator() {
       accepted: ['上下文接续中…', 'Relaying context…'],
       unconfirmed: ['接续结果尚未确认', 'Handoff outcome not confirmed'],
       paused: ['结果尚未确认 · 再次操作可查询', 'Outcome unconfirmed · try again to check'],
-      loading: ['正在加载新内容…', 'Loading new content…'],
-      failed: ['接续失败', 'Handoff failed'],
+      failed: ['上下文接续失败', 'Context handoff failed'],
       interrupted: ['接续因服务重启中断', 'Handoff interrupted by service restart'],
     };
     // A phase without a label must not break the header render.
     const label = labels[manual] || ['接续状态有更新', 'Handoff status changed'];
     el.textContent = label[isZh ? 0 : 1];
     el.title = el.textContent;
+  } else if (failedHandoff) {
+    el.className = 'thread-header-indicator failed';
+    el.onclick = null;
+    el.textContent = isZh ? '上下文接续失败' : 'Context handoff failed';
+    el.title = isZh
+      ? '上下文接续失败；继续发送消息会重启运行时并重新尝试接续'
+      : 'Context handoff failed; sending a message restarts the runtime and retries the handoff';
   } else if (selected && !isHead) {
+    // 加载窗口已在上方静默；走到这里只可能是新正文读取失败。
     el.className = 'thread-header-indicator relaying';
     el.onclick = null;
-    el.textContent = selected.failed
-      ? (isZh ? '新内容读取失败 · 保留上一代' : 'Could not load new content · showing previous session')
-      : (isZh ? '正在加载新内容…' : 'Loading new content…');
+    el.textContent = isZh ? '新内容读取失败 · 保留上一代' : 'Could not load new content · showing previous session';
     el.title = el.textContent;
   } else if (isHead) {
     el.className = 'thread-header-indicator relaying';
@@ -555,7 +650,14 @@ export function _syncActiveThreadSubscription() {
       : null;
     const hostOwnsThread = !!hostRecord
       && String(hostRecord.id || '') === String(selected.agentId || '');
+    const viewIdentity = typeof window.readCurrentSessionViewState === 'function'
+      ? (window.readCurrentSessionViewState()?.identity || null)
+      : null;
+    const viewSessionMatches = String(viewIdentity?.sessionId || '').trim() !== ''
+      && String(viewIdentity?.agentId || '').trim() === String(selected.agentId || '').trim()
+      && String(viewIdentity?.sessionId || '').trim() === String(selected.sessionId || '').trim();
     if (selectedThread?.agentId === selected.agentId && hostOwnsThread
+      && (viewSessionMatches || !viewIdentity)
       && (!selected.runtimeId || runtimeStateCleared)) {
       // A user navigation has selected this stable thread target but the
       // session runtime has not mounted yet. Do not replace it with whatever
@@ -607,11 +709,11 @@ export function _syncActiveThreadSubscription() {
     if (visit?.kind === 'thread' && visit.threadId === event?.threadId) {
       void refreshThreadPresentation({ force: true });
     }
-    if (['thread.created', 'thread.handoff-started', 'thread.head-advanced', 'thread.archived', 'thread.deleted'].includes(event?.type)
+    if (['thread.created', 'thread.handoff-started', 'thread.handoff-failed', 'thread.head-advanced', 'thread.archived', 'thread.deleted'].includes(event?.type)
       && typeof window.refreshSidebarRuntimeAfterMutation === 'function') {
       await window.refreshSidebarRuntimeAfterMutation().catch(error => console.warn('Sidebar refresh failed:', error));
     }
-    if (['thread.created', 'thread.handoff-started', 'thread.archived', 'thread.deleted'].includes(event?.type)) {
+    if (['thread.created', 'thread.handoff-started', 'thread.handoff-failed', 'thread.archived', 'thread.deleted'].includes(event?.type)) {
       // Events discover changes; the shared refresh commits authoritative facts
       // for background sidebar entries as well as the selected conversation.
       await refreshThreads(true).catch(() => {});
@@ -747,7 +849,6 @@ export async function _rebindConversationToThreadHead(threadId, fromSessionId, t
     setCurrentRuntimeAgentId(nextRuntimeId);
     setReadOnlyMode(false);
     setLastRenderedChatSig('');
-    window.setPendingChatScrollRestore(null);
     if (typeof window.setPendingChatViewportAnchor === 'function') window.setPendingChatViewportAnchor(null);
     window.resetRuntimeStatusForSwitch();
     window.renderAgentList();
@@ -818,6 +919,90 @@ export function _reconcileConversationWithThreadHead() {
     .catch((error) => console.warn('[threads] head reconciliation rebind failed:', error));
 }
 
+// ── 权威事实驱动的对话退场 ────────────────────────────────────────
+
+// 线程事实里的「已结束」原因：归档 / 关闭 / 删除；空串表示仍是可停留的对话。
+// 线程列表是完整事实：见过的线程从列表消失即删除；新开的线程在首拉快照尚未
+// 包含它之前不在 _seenThreadIds 里，不会被误判。
+function _endedThreadReason(thread, threadId) {
+  if (thread) {
+    if (thread.lifeState === 'archived' || thread.archived === true || thread.archivedAt) return 'archived';
+    if (thread.status === 'closed' || thread.lifeState === 'closed') return 'closed';
+    return '';
+  }
+  return ClawThreads.initialLoadDone && _seenThreadIds.has(String(threadId || '')) ? 'deleted' : '';
+}
+
+function _notifyConversationLeft(key, reason) {
+  const show = window.ClawToast?.show;
+  if (typeof show !== 'function') return;
+  const zh = window.currentLanguage === 'zh';
+  const copy = {
+    archived: [zh ? '对话已归档' : 'Conversation archived', zh ? '已返回工作空间首页。' : 'Returned to the workspace home.'],
+    closed: [zh ? '对话已关闭' : 'Conversation closed', zh ? '已返回工作空间首页。' : 'Returned to the workspace home.'],
+    deleted: [zh ? '对话已删除' : 'Conversation deleted', zh ? '已返回工作空间首页。' : 'Returned to the workspace home.'],
+    unarchived: [zh ? '已取消归档' : 'Unarchived', zh ? '可在列表中重新打开该对话。' : 'Open the conversation again from the list.'],
+  }[reason];
+  if (!copy) return;
+  show.call(window.ClawToast, {
+    id: `conversation-ended-${key}-${reason}`,
+    status: reason === 'unarchived' ? 'success' : 'warning',
+    title: copy[0],
+    description: copy[1],
+  });
+}
+
+function _exitEndedConversation(agentId, threadId, reason) {
+  if (!agentId || typeof window.selectWorkspaceSurface !== 'function') return false;
+  if (ClawThreads.activeConversation?.threadId === threadId) ClawThreads.activeConversation = null;
+  window.selectWorkspaceSurface(agentId);
+  _notifyConversationLeft(threadId, reason);
+  return true;
+}
+
+/**
+ * 权威线程事实驱动的对话区收敛（与左栏、首页列表同步）：当前主视图展示的
+ * 线程对话在服务端已归档 / 关闭 / 删除时回到工作空间首页。本地点击的退场由
+ * 操作意图在提交瞬间完成（conversation-exit）；这里补齐「事实由其他客户端、
+ * 通知入口或系统事务改变」的路径，否则左栏与首页已经收敛而对话区停在旧内容
+ * 上。只读冻结视图的归档前提失效（取消归档、内容关闭或删除）时同样离开。
+ *
+ * 挂在 refreshThreads 的事实落地处（SSE 事件触发的强制刷新与 20s 周期轮询
+ * 共用），不另设轮询器。判定只消费已确认的权威线程事实（byId / 见过的 id），
+ * 不把「还没加载到」当成删除。
+ */
+function _reconcileDisplayedConversationEnded() {
+  const visit = readConversationVisit();
+  if (visit?.kind === 'thread') {
+    const reason = _endedThreadReason(getThreadById(visit.threadId), visit.threadId);
+    if (reason) _exitEndedConversation(visit.agentId, visit.threadId, reason);
+    return;
+  }
+  if (!visit) {
+    // 旧线程浏览态（非 visit）：仅当视图确实停在该线程对话上才对账。
+    const selected = ClawThreads.activeConversation;
+    const displayed = selected?.threadId && selected.readOnly !== true
+      ? getActiveThreadInputTarget() : null;
+    if (displayed?.threadId) {
+      const reason = _endedThreadReason(getThreadById(displayed.threadId), displayed.threadId);
+      if (reason) _exitEndedConversation(displayed.agentId, displayed.threadId, reason);
+    }
+  }
+  // 只读冻结视图：归档对话按 archived=true 冻结在会话上。线程事实已不归档
+  // （取消归档）或已关闭 / 删除时只读前提失效，离开冻结视图回工作空间首页
+  // ——首页列表此时已按权威事实把该对话放回活跃分区。
+  const readOnly = typeof window.getReadOnlySessionTarget === 'function'
+    ? window.getReadOnlySessionTarget()
+    : (ClawThreads.activeConversation?.readOnly === true ? ClawThreads.activeConversation : null);
+  if (readOnly?.threadId && readOnly.archived === true) {
+    const thread = getThreadById(readOnly.threadId);
+    const ended = _endedThreadReason(thread, readOnly.threadId);
+    const reason = ended === 'closed' || ended === 'deleted' ? ended
+      : (thread && !ended ? 'unarchived' : '');
+    if (reason) _exitEndedConversation(readOnly.agentId, readOnly.threadId, reason);
+  }
+}
+
 // ── 启动（周期刷新；非线程宿主的服务端列表恒空，开销可忽略）──────
 //
 // 三条同步调度在模块求值相注册（时相审计见头注 R4）：仍在 DOMContentLoaded
@@ -843,13 +1028,25 @@ document.addEventListener('visibilitychange', () => {
 
 // Navigation and Session publication already emit this after the view commit.
 // Do not make the initial selected-thread read wait for a catalog poll.
-window.addEventListener('claw:session-view-changed', () => {
+window.addEventListener('claw:session-view-changed', (event) => {
+  // 回工作空间首页：视图身份的 sessionId 清空即离开对话，全局线程指向在同一
+  // 点收敛（只读浏览由 closeReadOnlySession 自己收）。不能等 refreshThreads
+  // 的周期对账，否则残留的线程指向会让顶栏指示器跟着留在首页。
+  const identity = event?.detail?.identity;
+  if (identity && !String(identity.sessionId || '').trim()
+    && ClawThreads.activeConversation?.readOnly !== true) {
+    ClawThreads.activeConversation = null;
+  }
+  // 视图身份变了，线程指向再对账一次（进对话重建指向 / 对齐 head）。
+  _syncActiveThreadSubscription();
   restoreManualHandoff(readConversationVisit(), {
     fetch: (...args) => fetch(...args),
     changed: () => {
       updateThreadHeaderIndicator();
       void refreshThreadPresentation({ force: true });
     },
+    // 刷新后恢复的接续也经统一反馈提示（ADR-0078），与页内提交同一套文案。
+    feedback: (operationId, kind) => createManualSuccessionFeedback(operationId, kind),
   });
   void refreshThreadPresentation();
 });
@@ -871,7 +1068,7 @@ window.addEventListener('claw:conversation-handoff-changed', () => {
 //   - refreshThreads         ← workspace-actions（activate / 归档 / 接力后强刷）/
 //                              persistent-input / trim-page / ctx-menu-items /
 //                              threads-domain / im-actions / ph-session-move / app-main
-//   - getThreadById          ← thread-store-domain / ctx-menu-items / home-dashboard（悬置域）/
+//   - getThreadById          ← thread-store-domain / ctx-menu-items /
 //                              plugins/coder
 //   - getThreadForSession    ← thread-store-domain / session-list-render / session-readonly-view /
 //                              ctx-menu-items / app-main

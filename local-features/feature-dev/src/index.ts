@@ -799,13 +799,14 @@ async function injectManifestIntoArchive(archivePath: string, manifest: FeatureM
 export class FeatureDevFeature implements AgentFeature {
 
   static hooks: HookDeclarations = {
+    injectWorkspaceBase: { lifecycle: CoreLifecycle.ContextConstruct, kind: 'observe' as const },
     injectWorkspaceState: { lifecycle: CoreLifecycle.CallStart, kind: 'observe' as const },
     guardEditToolInPlanMode: { lifecycle: CoreLifecycle.ToolUse, kind: 'guard' as const, role: 'advisor' as const },
   };
   readonly name = 'feature-dev';
   readonly dependencies: string[] = [];
   readonly source = fileURLToPath(import.meta.url).replace(/\\/g, '/');
-  readonly description = '在首次对话时读取 Feature 创建工作空间状态，并将目标、限制和目录信息注入上下文。';
+  readonly description = '构造 context 时注入 Feature 创建工作空间状态与项目文档集摘要（基座，每个 context 一次）；每轮注入当前模式提示与推进记录提醒。';
 
   private readonly statePath: string;
   private readonly workspaceDir: string;
@@ -1526,57 +1527,58 @@ export class FeatureDevFeature implements AgentFeature {
     return buildWorkspaceMarkdown(state, cwd);
   }
 
+  /**
+   * 基座内容（每个 context 一次）：工作空间说明与项目文档集摘要。属于基座而非
+   * 本轮内容，所以不判断是否首轮。
+   */
+  async injectWorkspaceBase(ctx: import('@agentdevjs/core').ContextConstructContext): Promise<void> {
+    const [markdown, materials, recentRecords, conversationRecord] = await Promise.all([
+      this.buildWorkspaceMarkdown(this.workspaceDir),
+      this.listProjectMaterials(),
+      this.listRecentConversationRecords(5),
+      this.readCurrentConversationRecord(),
+    ]);
+    if (markdown) {
+      ctx.context.add({ role: 'system', content: markdown });
+    }
+
+    const startupForm = (await this.readWorkspaceState())?.forms?.['startup-form'] || {};
+    const docsetSummaryMarkdown = [
+      '## 当前项目文档集摘要',
+      '',
+      `- 项目目录: ${this.workspaceDir}`,
+      `- 需求是否已填写: ${Object.keys(startupForm).length > 0 ? '是' : '否'}`,
+      `- 当前对话是否已有推进记录: ${conversationRecord ? '是' : '否'}`,
+      `- 项目最近推进记录数量: ${recentRecords.length}`,
+      '- 推进记录顺序: 按更新时间从新到旧逆序阅读',
+      `- 资料数量: ${materials.length}`,
+      materials.length > 0 ? `- 最近资料路径: ${materials.slice(0, 3).map((item) => item.sourcePath || item.path).filter(Boolean).join('；')}` : '',
+    ].filter(Boolean).join('\n');
+    ctx.context.add({ role: 'system', content: docsetSummaryMarkdown });
+
+    if (recentRecords.length > 0) {
+      const recentRecordsMarkdown = [
+        '## 最近的项目级推进记录时间线（最多 5 条，按更新时间从新到旧）',
+        '',
+        ...recentRecords.map((record, index) => buildConversationRecordMarkdown(record, `推进记录 ${index + 1} · ${record.updatedAt}`)),
+      ].join('\n\n');
+      ctx.context.add({ role: 'system', content: recentRecordsMarkdown });
+    }
+  }
+
+  /** 本轮内容：当前工作模式提示与推进记录提醒，按轮可重算。 */
   async injectWorkspaceState(ctx: import('@agentdevjs/core').CallStartContext): Promise<void> {
-    // 每轮对话都注入当前工作模式提示词
     const modePrompt = getModePrompt(this.mode);
     if (modePrompt) {
       ctx.context.add({ role: 'system', content: modePrompt });
     }
 
-    const [conversationRecord, recentRecords] = await Promise.all([
-      this.readCurrentConversationRecord(),
-      this.listRecentConversationRecords(5),
-    ]);
+    const conversationRecord = await this.readCurrentConversationRecord();
     if (!conversationRecord && this.mode !== 'plan') {
       ctx.context.add({
         role: 'system',
         content: buildMissingConversationRecordWarning(this.mode),
       });
-    }
-
-    // 首次对话时额外注入工作空间状态
-    if (ctx.isFirstCall) {
-      const [markdown, materials, recentRecords] = await Promise.all([
-        this.buildWorkspaceMarkdown(this.workspaceDir),
-        this.listProjectMaterials(),
-        this.listRecentConversationRecords(5),
-      ]);
-      if (markdown) {
-        ctx.context.add({ role: 'system', content: markdown });
-      }
-
-      const startupForm = (await this.readWorkspaceState())?.forms?.['startup-form'] || {};
-      const docsetSummaryMarkdown = [
-        '## 当前项目文档集摘要',
-        '',
-        `- 项目目录: ${this.workspaceDir}`,
-        `- 需求是否已填写: ${Object.keys(startupForm).length > 0 ? '是' : '否'}`,
-        `- 当前对话是否已有推进记录: ${conversationRecord ? '是' : '否'}`,
-        `- 项目最近推进记录数量: ${recentRecords.length}`,
-        '- 推进记录顺序: 按更新时间从新到旧逆序阅读',
-        `- 资料数量: ${materials.length}`,
-        materials.length > 0 ? `- 最近资料路径: ${materials.slice(0, 3).map((item) => item.sourcePath || item.path).filter(Boolean).join('；')}` : '',
-      ].filter(Boolean).join('\n');
-      ctx.context.add({ role: 'system', content: docsetSummaryMarkdown });
-
-      if (recentRecords.length > 0) {
-        const recentRecordsMarkdown = [
-          '## 最近的项目级推进记录时间线（最多 5 条，按更新时间从新到旧）',
-          '',
-          ...recentRecords.map((record, index) => buildConversationRecordMarkdown(record, `推进记录 ${index + 1} · ${record.updatedAt}`)),
-        ].join('\n\n');
-        ctx.context.add({ role: 'system', content: recentRecordsMarkdown });
-      }
     }
   }
 
@@ -1628,8 +1630,11 @@ export class FeatureDevFeature implements AgentFeature {
   }
 
   getHookDescription(lifecycle: string, methodName: string): string | undefined {
+    if (lifecycle === 'ContextConstruct' && methodName === 'injectWorkspaceBase') {
+      return '构造 context 时读取 feature-creator 工作空间状态与项目文档集摘要，并以 Markdown 注入系统上下文（基座，每个 context 一次）。';
+    }
     if (lifecycle === 'CallStart' && methodName === 'injectWorkspaceState') {
-      return '在每轮开始时注入当前工作模式提示；首次对话时额外读取 feature-creator 工作空间状态，并以 Markdown 注入系统上下文。';
+      return '在每轮开始时注入当前工作模式提示与推进记录提醒。';
     }
     if (lifecycle === 'ToolUse' && methodName === 'guardEditToolInPlanMode') {
       return '在 plan 模式下拦截 edit 工具，防止未确认方案前直接改文件。';

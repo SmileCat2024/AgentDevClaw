@@ -311,3 +311,69 @@ describe('authentication HTTP boundary', () => {
     assert.equal((await disable.json()).enabled, false);
   });
 });
+
+describe('reverse-proxy entries behind access protection', () => {
+  let dataDir;
+  let authServer;
+
+  after(async () => {
+    await stopChild(authServer?.child, 'auth fixture shutdown');
+    if (dataDir) await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it('separates the HTTPS and HTTP cookies when TLS is terminated by a reverse proxy', async () => {
+    dataDir = await mkdtemp(join(tmpdir(), 'claw-auth-proxy-'));
+    authServer = startAuthServer(dataDir);
+    const { port } = await authServer.ready;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // 代理终止 TLS 后以明文连本进程：浏览器侧是 HTTPS，转发头是唯一协议信息。
+    const setup = await request(baseUrl, '/protoclaw/auth/config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+      body: JSON.stringify({ enabled: true, password: 'test-password-123' }),
+    });
+    assert.equal(setup.status, 200);
+    const secureSetCookie = setup.headers.get('set-cookie') || '';
+    assert.match(secureSetCookie, /^__Host-claw_session=[a-f0-9]{64};/);
+    assert.match(secureSetCookie, /; Secure/);
+    const secureCookie = cookieFrom(setup);
+
+    // HTTPS 入口会话只在声明 HTTPS 的请求上有效；同一浏览器走 HTTP 入口读的是另一个
+    // 名字，不会出现「Secure 同名 Cookie 挡住 HTTP 登录」。
+    assert.equal((await request(baseUrl, '/api/protected', {
+      headers: { cookie: secureCookie, 'x-forwarded-proto': 'https' },
+    })).status, 200);
+    assert.equal((await request(baseUrl, '/api/protected', {
+      headers: { cookie: secureCookie, 'x-forwarded-proto': 'http' },
+    })).status, 401);
+
+    const plainLogin = await request(baseUrl, '/protoclaw/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'http' },
+      body: JSON.stringify({ password: 'test-password-123' }),
+    });
+    assert.equal(plainLogin.status, 200);
+    const plainSetCookie = plainLogin.headers.get('set-cookie') || '';
+    assert.match(plainSetCookie, /^claw_session=[a-f0-9]{64};/);
+    assert.doesNotMatch(plainSetCookie, /Secure/);
+    const plainCookie = cookieFrom(plainLogin);
+    assert.notEqual(plainCookie, secureCookie);
+
+    assert.equal((await request(baseUrl, '/api/protected', {
+      headers: { cookie: plainCookie, 'x-forwarded-proto': 'http' },
+    })).status, 200);
+    assert.equal((await request(baseUrl, '/api/protected', {
+      headers: { cookie: plainCookie, 'x-forwarded-proto': 'https' },
+    })).status, 401);
+
+    // 同一浏览器同时带两个 Cookie：各入口只认自己那份。
+    const both = `${plainCookie}; ${secureCookie}`;
+    assert.equal((await request(baseUrl, '/api/protected', {
+      headers: { cookie: both, 'x-forwarded-proto': 'https' },
+    })).status, 200);
+    assert.equal((await request(baseUrl, '/api/protected', {
+      headers: { cookie: both, 'x-forwarded-proto': 'http' },
+    })).status, 200);
+  });
+});

@@ -1,0 +1,8 @@
+{
+  "id": "thread-event-probe-fixture",
+  "name": "Thread event probe fixture",
+  "defaultAgentId": "main",
+  "agents": [
+    { "id": "main", "displayName": "Thread event probe" }
+  ]
+}

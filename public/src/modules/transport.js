@@ -25,6 +25,8 @@
  * `window.invoke` 改具名 import 后删除 `invoke` 桥键。
  */
 
+import { rememberViewerSnapshot } from './viewer-bootstrap.js';
+
 const VIEWER_BASE_URL = 'http://127.0.0.1:2026';
 
 const nativeFetch = window.fetch.bind(window);
@@ -53,6 +55,8 @@ function createViewerReadinessHost() {
     fetch: (...args) => nativeFetch(...args),
     url: () => USE_SAME_ORIGIN_VIEWER_PROXY ? '/api/agents' : (VIEWER_BASE_URL + '/api/agents'),
     wait: (delay) => new Promise(resolve => setTimeout(resolve, delay)),
+    // 就绪探测拿到的快照交给 loadAgents 首次读取（省一个串行往返）
+    remember: (payload) => rememberViewerSnapshot(payload),
   };
 }
 

@@ -1,5 +1,5 @@
 /**
- * 工具结果行的图片附件：渲染 / 懒加载属性 / 末行 patch 同步。
+ * 工具结果行的图片附件：渲染 / 懒加载属性 / 末行 patch 同步 / 加载失败占位。
  *
  * 装载路线（P4 T2 批次）：chat-renderer 已迁 ESM——前两条仍是源码契约断言
  * （直接读文件），第三条改真实 import 调 `syncMessageImages`（原先把该函数切片
@@ -87,5 +87,75 @@ test('last-message patch synchronizes tool result images into the existing row',
     assert.equal(inserted[0].position, 'afterend');
     assert.match(inserted[0].html, /message-images/);
     assert.match(inserted[0].html, /managed\.png/, 'thumbnail URL derives from the attachment path');
+  });
+});
+
+/** 从真实渲染出的标签构造伪元素：属性表取自模板输出，不手写。 */
+function elementFromTag(tag, parent) {
+  const attrs = {};
+  for (const [, key, value] of tag.matchAll(/([a-z-]+)="([^"]*)"/g)) attrs[key] = value;
+  return {
+    attrs, parentNode: parent, replacedWith: null,
+    getAttribute: (key) => (key in attrs ? attrs[key] : null),
+    hasAttribute: (key) => key in attrs,
+    dataset: Object.fromEntries(Object.entries(attrs)
+      .filter(([key]) => key.startsWith('data-'))
+      .map(([key, value]) => [key.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase()), value])),
+    matches(selector) { return selector === '.message-img-thumb' && this.attrs.class === 'message-img-thumb'; },
+    closest(selector) { for (let node = this; node; node = node.parentNode) if (node.matches(selector)) return node; return null; },
+    replaceWith(node) { this.replacedWith = node; },
+  };
+}
+
+test('clicking an image opens its zoom view and a load failure replaces it with a placeholder', async () => {
+  const appended = [];
+  const listeners = [];
+  const document = makeDocument();
+  document.createElement = (tag) => ({
+    tag, style: {}, dataset: {}, children: [], classList: { add() {} },
+    appendChild(node) { this.children.push(node); },
+    remove() { this.removed = true; },
+    addEventListener() {},
+  });
+  document.body.appendChild = (node) => appended.push(node);
+  document.addEventListener = (type, _handler, capture) => listeners.push({ type, capture });
+  await withP2EsmCase({
+    classic: (sandbox) => {
+      prepareClassicSandbox(sandbox);
+    },
+    globals: {
+      document,
+      marked: { Renderer: class { constructor() {} }, setOptions() {}, parse: (value) => String(value ?? '') },
+      createPollCoordinatorHost: () => ({
+        run: () => Promise.resolve(),
+        fastInterval: () => 2000,
+        setTimeout: (callback, delay) => setTimeout(callback, delay),
+        clearTimeout: (id) => clearTimeout(id),
+      }),
+    },
+  }, async (c) => {
+    const renderer = await c.load(CHAT_RENDERER);
+    // 地址落在图片库之外的附件（修复前 photo_preview 的临时目录路径）：界面取不到
+    const html = renderer.renderUserImages([{ path: '/tmp/cw-preview-x/preview.png', mediaType: 'image/png', source: 'PhotoCraft' }]);
+    const thumb = elementFromTag(html.match(/<div class="message-img-thumb"[^>]*>/)[0], null);
+    const img = elementFromTag(html.match(/<img [^>]*>/)[0], thumb);
+    const actions = c.window.ClawFW.actions;
+
+    // error 不冒泡：必须以 capture 委托，document 冒泡阶段收不到
+    assert.ok(listeners.some((entry) => entry.type === 'error' && entry.capture === true), JSON.stringify(listeners));
+
+    actions.dispatch({ type: 'click', target: img, preventDefault() {} });
+    assert.equal(appended.length, 1, '点击真实渲染的图片应创建放大层');
+    assert.equal(appended[0].id, 'image-zoom-overlay');
+    assert.equal(appended[0].children[0].src, img.getAttribute('data-zoom-src'), '放大层显示同一张图片');
+
+    appended[0].remove();
+    appended.length = 0;
+    assert.equal(actions.dispatch({ type: 'error', target: img, preventDefault() {} }), true);
+    const placeholder = thumb.replacedWith;
+    assert.equal(placeholder?.className, 'message-img-unavailable', '失败的缩略图被占位取代');
+    assert.ok(['图片不可用', 'Image unavailable'].includes(placeholder.textContent), placeholder.textContent);
+    assert.match(placeholder.title, /PhotoCraft/, '占位保留附件来源与地址，供排查');
+    assert.equal(appended.length, 0, '加载失败只换占位，不创建放大层');
   });
 });

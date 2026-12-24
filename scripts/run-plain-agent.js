@@ -36,7 +36,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, join, resolve } from 'path';
 import { mkdirSync, existsSync, readFileSync } from 'fs';
 import { FileSessionStore, HandoffSeedFeature } from '@agentdevjs/core';
-import { resolveAgentModelLLM, resolveGlobalDefaultLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
+import { resolveAgentModelLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
 import { tuneMirrorLLM } from '../server/shared/llm-tuning.js';
 import { normalizeAgentMetadata } from '../server/feature-runtime/schemas.js';
 import { scanFeatureCatalog } from '../server/feature-runtime/catalog.js';
@@ -44,12 +44,13 @@ import { resolveAgentRuntimePlan } from '../server/feature-runtime/resolver.js';
 import { provisionRuntimeEnvironment } from '../server/feature-runtime/provisioner.js';
 import { mountResolvedFeatures } from '../server/feature-runtime/loader.js';
 import { getRegisteredAgent } from '../server/feature-runtime/agent-registry.js';
-import { importFeatureContinuity } from '../server/context-continuity/feature-continuity.js';
+import { registerClawContinuityProtocols } from '../server/context-continuity/feature-continuity.js';
+import { buildHandoffSeedConfig } from '../server/shared/handoff-payload.js';
 import { SUMMARY_TUNE_MAX_TOKENS, SUMMARY_TUNED_IDLE_MS } from '../server/context-continuity/inprocess-summary.js';
 import { executePlainCallWithRotation, newPlainSessionId } from './plain-agent-rotation.js';
 import { mountPlainAgentBase } from './plain-agent-base.js';
 import { attachSessionEventOutput, emitFatalSessionError } from './headless-session-renderer.js';
-import { resolveUserDataDir, MODEL_CONFIG_PATH, MODEL_PRESETS_PATH, AGENT_USER_CONFIG_PATH } from '../server/shared/constants.js';
+import { resolveUserDataDir, AGENT_USER_CONFIG_PATH } from '../server/shared/constants.js';
 import { upsertSessionIndexAt } from '../server/shared/session-access.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -234,6 +235,8 @@ function outputResult(result, format) {
 }
 
 async function main() {
+  // Claw 的 todo 协议适配器登记到框架进程内注册表（导入侧）：未登记则状态导入走透传。
+  registerClawContinuityProtocols();
   const definition = await plainDefinitionPromise;
   if (!definition || !existsSync(definition.agentPath)) {
     throw new Error(`未找到独立 Agent：${agentId}。内建 Agent 位于 agents/<name>/；用户 Agent 请先执行 claw agents register <project-dir>。`);
@@ -273,12 +276,12 @@ async function main() {
   // 1. 解析模型（metadata.json 的 modelPresets，可被 用户数据目录 agent-configs/<id>.json 覆盖；
   //    与摘要轮共用同一解析链——见下方 resolveMainModel）
   const modelPresetRole = cleanValue(process.env.PROTOCLAW_MODEL_PRESET_ROLE) || 'default';
+  // 无 preset 兜底链（与 prebuilt agent 同源，在 resolver 内）：角色预设 → default
+  // 预设 → 用户数据目录 default.json 的 defaultModel（内联完整配置），无 preset 的
+  // plain agent 借此完成构造。
   const resolveMainModel = () => resolveAgentModelLLM(agentDir, modelPresetRole, {
     userConfigPath: AGENT_USER_CONFIG_PATH(definition.id),
-  })
-    // 无 preset 兜底链（与 prebuilt agent 同源）：用户数据目录 default.json 的
-    // defaultModel（内联完整配置），无 preset 的 plain agent 借此完成构造。
-    || resolveGlobalDefaultLLM(undefined, { configPath: MODEL_CONFIG_PATH, presetsPath: MODEL_PRESETS_PATH });
+  });
   const resolved = resolveMainModel();
   if (!resolved) {
     console.error(`[PlainAgent] 未解析到模型 preset，且无全局默认模型兜底。请配置 ${definition.metadataPath} 的 modelPresets.default，`);
@@ -288,9 +291,9 @@ async function main() {
   console.error(`[PlainAgent] model preset => ${resolved.modelName}`);
 
   // 摘要轮 LLM：与 server 摘要链同角色语义（resolveSummaryLLM 固定
-  // role='system'，缺省在 resolver 内回退 default preset），共享同一
-  // userConfigPath 与调优约定；无 preset 的 plain agent 落回主链兜底
-  // （全局默认模型），保证过界接力与主链路同生共死。工厂形态逐轮调用：
+  // role='system'，缺省在 resolver 内回退 default preset 与全局默认模型），共享同一
+  // userConfigPath 与调优约定。Claw 默认模型也缺席时落回主链兜底（主角色预设），
+  // 保证过界接力与主链路同生共死。工厂形态逐轮调用：
   // 每次接力新实例，OAuth 凭证不冻结在启动时刻。
   const summaryLLMFactory = () => {
     const resolved = resolveAgentModelLLM(agentDir, 'system', {
@@ -392,11 +395,11 @@ async function main() {
       console.error(`[PlainAgent] runtime plan=${runtimePlan.mode} features=${runtimePlan.features.length} env=${runtimeEnvironment.environmentDir}`);
     }
 
-    // 接力 successor：注入 handoff seed（首 CallStart 精确注入一次），
-    // continuity feature 状态随后经 importFeatureContinuity 恢复。
-    if (handoff && (handoff.seedMessages?.length || handoff.sourceSummary)) {
-      agent.use(new HandoffSeedFeature({ handoff }));
-      console.error(`[PlainAgent] ✓ 已挂载 handoff seed (source=${handoff.sourceSessionId})`);
+    // 接力 successor：handoff seed 由框架构造步骤安放，continuity feature 状态
+    // 在框架构造序列中先于基座导入。
+    if (handoff && (handoff.content?.seedMessages?.length || handoff.content?.sourceSummary)) {
+      agent.use(new HandoffSeedFeature(buildHandoffSeedConfig(handoff)));
+      console.error(`[PlainAgent] ✓ 已挂载 handoff seed (source=${handoff.identity?.sourceSessionId})`);
     }
 
     // 连接 ViewerWorker（被监视；失败降级为 headless 继续）
@@ -419,17 +422,21 @@ async function main() {
       } catch {
         console.error(`[PlainAgent] 会话 ${sessionId} 不存在，将新建`);
       }
-    } else if (handoff?.featureContinuity?.states?.length) {
-      // 与 prebuilt runtime 的 handoff 接线一致：continuity 状态在首个
-      // CallStart 前导入（protocol 匹配校验由 importFeatureContinuity 把关）。
+    } else if (handoff?.states?.length) {
+      // 与 prebuilt runtime 的 handoff 接线一致：状态导入与基座/种子在同一
+      // 构造事务内由框架排序（状态导入先于基座）；descriptor 校验与 protocol
+      // adapter 由框架按注册表执行（continuity 协议层已下沉框架）。
       try {
-        const imported = await importFeatureContinuity(agent, handoff.featureContinuity, {
-          sourceSessionId: handoff.sourceSessionId,
+        const sourceSessionId = handoff.identity?.sourceSessionId;
+        await agent.constructContext({
+          continuity: {
+            states: handoff.states,
+            ...(sourceSessionId ? { sourceSessionId } : {}),
+            ...(handoff.identity?.mode ? { mode: handoff.identity.mode } : {}),
+          },
         });
-        if (imported.length > 0) {
-          await agent.saveSession(roundSessionId, sessionStore);
-          console.error(`[PlainAgent] ✓ 已导入 continuity feature state: ${imported.join(', ')}`);
-        }
+        await agent.saveSession(roundSessionId, sessionStore);
+        console.error('[PlainAgent] ✓ 接续状态导入已执行并落盘');
       } catch (err) {
         console.warn(`[PlainAgent] continuity feature state 导入失败: ${err instanceof Error ? err.message : String(err)}`);
       }

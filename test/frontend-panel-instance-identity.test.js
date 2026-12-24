@@ -57,19 +57,19 @@ describe('panel-instance-identity', () => {
   // ── resolveBinding / isBindingDeclared ──────────────────────────
 
   it('resolveBinding：未声明按「对话级、跟随」返回缺省', () => {
-    assert.deepEqual(identity.resolveBinding(undefined), { level: 'conversation', pin: false });
-    assert.deepEqual(identity.resolveBinding({}), { level: 'conversation', pin: false });
-    assert.deepEqual(identity.resolveBinding({ binding: null }), { level: 'conversation', pin: false });
-    assert.deepEqual(identity.resolveBinding({ binding: 'workspace' }), { level: 'conversation', pin: false },
+    assert.deepEqual(identity.resolveBinding(undefined), { level: 'conversation' });
+    assert.deepEqual(identity.resolveBinding({}), { level: 'conversation' });
+    assert.deepEqual(identity.resolveBinding({ binding: null }), { level: 'conversation' });
+    assert.deepEqual(identity.resolveBinding({ binding: 'workspace' }), { level: 'conversation' },
       '非法声明兜底为缺省（注册表入口已拦截，此处再兜一层）');
   });
 
-  it('resolveBinding：三种显式声明各自返回归一化结果', () => {
-    assert.deepEqual(identity.resolveBinding({ binding: { level: 'workspace' } }), { level: 'workspace', pin: false });
-    assert.deepEqual(identity.resolveBinding({ binding: { level: 'conversation' } }), { level: 'conversation', pin: false });
-    assert.deepEqual(identity.resolveBinding({ binding: { level: 'conversation', pin: true } }), { level: 'conversation', pin: true });
-    // pin 只在对话级有意义（可固定是对话级的形态）：工作空间级写了也归一为 false
-    assert.deepEqual(identity.resolveBinding({ binding: { level: 'workspace', pin: true } }), { level: 'workspace', pin: false });
+  it('resolveBinding：显式声明各自返回归一化结果', () => {
+    assert.deepEqual(identity.resolveBinding({ binding: { level: 'workspace' } }), { level: 'workspace' });
+    assert.deepEqual(identity.resolveBinding({ binding: { level: 'conversation' } }), { level: 'conversation' });
+    // 已移除的 pin 字段即使出现在旧声明里也被忽略
+    assert.deepEqual(identity.resolveBinding({ binding: { level: 'conversation', pin: true } }), { level: 'conversation' });
+    assert.deepEqual(identity.resolveBinding({ binding: { level: 'workspace', pin: true } }), { level: 'workspace' });
   });
 
   it('isBindingDeclared：区分显式声明与未声明（登记步靠它分流）', () => {
@@ -77,10 +77,10 @@ describe('panel-instance-identity', () => {
     assert.equal(identity.isBindingDeclared({}), false);
     assert.equal(identity.isBindingDeclared({ binding: null }), false);
     assert.equal(identity.isBindingDeclared({ binding: { level: 'global' } }), false, 'global 预留档不算声明过');
-    assert.equal(identity.isBindingDeclared({ binding: { level: 'conversation', pin: 'yes' } }), false);
     assert.equal(identity.isBindingDeclared({ binding: { level: 'workspace' } }), true);
     assert.equal(identity.isBindingDeclared({ binding: { level: 'conversation' } }), true);
-    assert.equal(identity.isBindingDeclared({ binding: { level: 'conversation', pin: true } }), true);
+    assert.equal(identity.isBindingDeclared({ binding: { level: 'conversation', pin: 'yes' } }), true,
+      'pin 已移除，不再参与合法性判定');
   });
 
   // ── 当前归属范围 ────────────────────────────────────────────────

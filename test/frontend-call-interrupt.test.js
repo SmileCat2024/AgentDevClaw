@@ -5,16 +5,19 @@ import { APP_CORE_DOMAIN, prepareEsmModules } from './p2-classic-hosts.js';
 
 /**
  * call-interrupt 同步引擎：production owner 是 app-core 的 bootstrap IIFE（P4 T5 起
- * 在模块相求值），四个 `call-interrupt` 桥键与 `_interruptSuppression`（domain
- * app-core 的 const 容器槽）都指向同一份状态。
+ * 在模块相求值）。四个 `call-interrupt` 桥键都读写 app-core 的
+ * `_interruptSuppression` 容器；容器本身是 app-core 的模块导出，用例直接从那里取。
  */
 const caseOptions = () => ({
   classic: (sandbox) => prepareEsmModules(sandbox, APP_CORE_DOMAIN),
 });
 
+/** app-core 的中断抑制容器（与 bootstrap IIFE 里的 policy 同一份 Map）。 */
+const interruptSuppression = (c) => c.window.__esmDomain.appCore._interruptSuppression;
+
 test('interrupting never expires by time and only a known newer call releases it', async () => {
   await withP2EsmCase(caseOptions(), async (c) => {
-    const pending = c.read('_interruptSuppression');
+    const pending = interruptSuppression(c);
     pending.clear();
 
     c.window.markInterruptPending('one', 1000);
@@ -45,19 +48,17 @@ test('notification call identity accepts positive timestamps and prioritizes run
 
 test('ESM adapter and classic owner share the original const Map', async () => {
   await withP2EsmCase(caseOptions(), async (c) => {
-    const original = c.read('_interruptSuppression');
+    const original = interruptSuppression(c);
     original.set('early', { callStartedAt: 10 });
     const module = await c.load('public/src/modules/call-interrupt-host.js');
     assert.equal(typeof c.window.isInterruptSuppressed, 'function', 'classic bridge key is the production owner');
     assert.equal(module.isInterruptSuppressed('early', 10), true);
     assert.equal(c.window.isInterruptSuppressed('early', 10), true, 'classic reads the same owner');
-    c.read('_interruptSuppression.delete("early")');
+    original.delete('early');
     assert.equal(module.isInterruptSuppressed('early', 10), false);
     module.markInterruptPending('later', 20);
     assert.equal(original.get('later').callStartedAt, 20);
     assert.equal(c.window.isInterruptSuppressed('later', 20), true);
-    // const 容器槽：窗口面按引用交出同一容器（整替只影响窗口面，模块内部继续持有
-    // 原容器——与迁移前「classic 顶层 const + 同名 window 普通属性」的分叉一致）。
-    assert.strictEqual(c.read('_interruptSuppression'), original, '桥键交出的是 owner 的容器');
+    assert.strictEqual(interruptSuppression(c), original, 'app-core 的导出就是引擎持有的容器');
   });
 });

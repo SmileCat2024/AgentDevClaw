@@ -164,8 +164,6 @@ async function loadFollowPositionSandbox({ panelOpen = false, mainWidth = 1400, 
       escapeHtml: (value) => String(value == null ? '' : value),
       renderer: {},
       marked: { Renderer: class { constructor() {} }, setOptions() {}, parse: (value) => String(value ?? '') },
-      isChatSurfaceActive: () => true,
-      shouldRenderWorkspaceSurface: () => false,
     },
   }, async (c) => {
     const viewport = await c.load(CHAT_VIEWPORT);

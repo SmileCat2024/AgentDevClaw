@@ -256,7 +256,7 @@ describe('coder ACP adapter wire protocol', () => {
     await claw.close();
   });
 
-  it('initialize → session/new → session/prompt with updates and end_turn', { timeout: 15_000 }, async () => {
+  it('initialize → session/new → session/prompt with updates and end_turn', async () => {
     claw.startEventsScript();
     const adapter = new AdapterProcess(`http://127.0.0.1:${port}`);
     try {
@@ -337,7 +337,7 @@ describe('coder ACP adapter wire protocol', () => {
     assert.equal(adapter.exitCode, 0);
   });
 
-  it('session/cancel returns cancelled immediately, exactly one interrupt', { timeout: 15_000 }, async () => {
+  it('session/cancel returns cancelled immediately, exactly one interrupt', async () => {
     const adapter = new AdapterProcess(`http://127.0.0.1:${port}`);
     try {
       await adapter.request({
@@ -390,7 +390,7 @@ describe('coder ACP adapter wire protocol', () => {
     assert.equal(adapter.exitCode, 0);
   });
 
-  it('session/list returns thread-view sessions; session/resume rebinds to the thread head and prompts land on it', { timeout: 15_000 }, async () => {
+  it('session/list returns thread-view sessions; session/resume rebinds to the thread head and prompts land on it', async () => {
     const adapter = new AdapterProcess(`http://127.0.0.1:${port}`);
     try {
       await adapter.request({
@@ -464,7 +464,7 @@ describe('coder ACP adapter wire protocol', () => {
     assert.equal(adapter.exitCode, 0);
   });
 
-  it('session/load replays head history as ordered session/update notifications and lands prompts on the head', { timeout: 15_000 }, async () => {
+  it('session/load replays head history as ordered session/update notifications and lands prompts on the head', async () => {
     const adapter = new AdapterProcess(`http://127.0.0.1:${port}`);
     try {
       const init = await adapter.request({

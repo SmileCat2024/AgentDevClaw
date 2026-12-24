@@ -22,11 +22,12 @@ import { dirname, join, resolve } from 'path';
 import os from 'os';
 import { mkdirSync, existsSync, readFileSync } from 'fs';
 import { FileSessionStore, HandoffSeedFeature } from '@agentdevjs/core';
-import { resolveAgentModelLLM, resolveGlobalDefaultLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
+import { resolveAgentModelLLM, modelPresetResolver } from '../server/model-preset-resolver.js';
 import { attachSessionEventOutput, emitFatalSessionError } from './headless-session-renderer.js';
 import { WORKSPACE_SESSION_AGENT_IDS, resolveUserDataDir } from '../server/shared/constants.js';
 import { registerSessionBundleAgentsFromScan, resolveSessionStoreDir } from '../server/shared/session-storage.js';
-import { parseHandoffContent } from '../server/shared/handoff-payload.js';
+import { buildHandoffSeedConfig, parseHandoffContent } from '../server/shared/handoff-payload.js';
+import { registerClawContinuityProtocols } from '../server/context-continuity/feature-continuity.js';
 import { resolveWorkspaceAgent, resolveWorkspaceAgentClass, workspaceAgentDisplayName } from '../server/shared/workspace-agents.js';
 import { resolveSessionRuntimeDirectory } from '../server/shared/session-project.js';
 
@@ -53,7 +54,7 @@ function loadRuntimeHandoff() {
   if (payloadText) {
     return {
       source: HANDOFF_PAYLOAD_ENV,
-      handoff: parseHandoffContent(payloadText, HANDOFF_PAYLOAD_ENV, { rawTextFallback: true }),
+      handoff: parseHandoffContent(payloadText, HANDOFF_PAYLOAD_ENV),
     };
   }
 
@@ -185,6 +186,8 @@ function outputResult(result) {
 }
 
 async function main() {
+  // Claw 的 todo 协议适配器登记到框架进程内注册表（导入侧）：未登记则状态导入走透传。
+  registerClawContinuityProtocols();
   console.error(`[OneShot] Starting agent=${agentId} session=${sessionId || '(new)'} goal="${goal.slice(0, 80)}"`);
 
   // 会话事件流输出：jsonl 模式写 stdout，其余模式渲染 human 可读行到 stderr
@@ -216,7 +219,8 @@ async function main() {
   const AgentClass = resolveWorkspaceAgentClass(agentModule, declaration.id);
 
   const modelPresetRole = cleanValue(process.env.PROTOCLAW_MODEL_PRESET_ROLE) || 'sub';
-  const resolved = resolveAgentModelLLM(agentPath, modelPresetRole) || resolveGlobalDefaultLLM();
+  // 角色预设 → default 预设 → Claw 默认模型，回退在 resolveAgentModelLLM 内。
+  const resolved = resolveAgentModelLLM(agentPath, modelPresetRole);
   const agent = new AgentClass({
     name: workspaceAgentDisplayName(declaration),
     projectRoot: PROTOCLAW_ROOT,
@@ -238,10 +242,8 @@ async function main() {
   // 框架标准 handoff seed feature（原 Claw context-handoff-seed 已下沉，见 docs/tickets/008）
 
   // Only mount handoff seed if handoff data exists
-  if (runtimeHandoff?.handoff && (runtimeHandoff.handoff.sourceSummary || runtimeHandoff.handoff.seedMessages?.length)) {
-    agent.use(new HandoffSeedFeature({
-      handoff: runtimeHandoff.handoff,
-    }));
+  if (runtimeHandoff?.handoff && (runtimeHandoff.handoff.content?.sourceSummary || runtimeHandoff.handoff.content?.seedMessages?.length)) {
+    agent.use(new HandoffSeedFeature(buildHandoffSeedConfig(runtimeHandoff.handoff)));
     console.error(`[OneShot] 已挂载 handoff seed (${runtimeHandoff.source})`);
   }
 

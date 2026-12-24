@@ -152,14 +152,5 @@ window.ClawFW.actions.registerMany({
   'debugPreflight.reload': () => loadPreflight(true),
 });
 
-// ── 兼容桥（仍有 classic 消费方的入口）────────────────────────────
-// renderPreflightPanel ← app-ui.js registerFeaturePanel('preflight').render 闭包
-// （只在函数体内引用，且该面板无 icon/order、无程序化打开方，首屏不可达）。
-// loadPreflight 零跨文件消费方（渲染路径内部直接调用），不上桥——不为测试
-// 保留生产桥。注销条件：app-ui 面板注册迁移后改 import。
-const bridged = { renderPreflightPanel };
-window.KernelState.defineKey('debug-preflight', 'renderPreflightPanel', renderPreflightPanel);
-window.KernelState.claim('debug-preflight', {
-  get: (key) => bridged[key],
-  set: (key, value) => { bridged[key] = value; },
-});
+// 渲染入口只经 app-ui 的具名 import 消费（registerFeaturePanel('preflight').render
+// 闭包）；loadPreflight 零跨文件消费方（渲染路径内部直接调用）。两者都不上桥。

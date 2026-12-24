@@ -215,6 +215,9 @@ async function withLocate(probe) {
         renderAgentList = function () {};
         renderCurrentMainView = function () {};
         renderFeaturePanel = function () {};
+        // app-ui 切片内 createWorkspaceSurfaceHost 的 refreshPanels 直接读同模块
+        // 的 refreshVisibleWorkspacePanelData（同文件兄弟函数，不是桥键）；切片
+        // 只取宿主工厂，这里按最小语义补同名兄弟。
         refreshVisibleWorkspacePanelData = function () {};
         // app-ui 迁 ESM 后，宿主工厂的写点走 ESM 状态 owner 的 setter、读点走
         // 具名导入的活绑定与 p2-bootstrap 适配面：按这些入口的语义给最小桩
@@ -661,7 +664,6 @@ async function withRemoteActionsCase({ bumpEpochDuringWait = false } = {}, probe
         state: {
           pendingSwitchTarget: null, pendingSwitchSerial: 0, navigationEpoch: 0, switchEpoch: 0,
           focusedAgentId: null, runtimeId: null, readOnlyMode: false, lastRenderedWorkspaceHtml: '',
-          followLatest: false, restoredScrollTop: 0,
         },
         switchAgent: async (runtimeId) => { onSwitch(String(runtimeId)); },
         setTimeout: (callback, delay) => sandbox.window.setTimeout(callback, delay),
@@ -675,7 +677,9 @@ async function withRemoteActionsCase({ bumpEpochDuringWait = false } = {}, probe
         logicalId: (agent) => agent?.id || '', normalize: (value) => String(value || ''),
         clearFinished: noop, deriveSession: () => '', bindSession: noop, updateThreadIndicators: noop,
         browseOnly: falsy, resetSurface: noop, resetScroll: noop, resetStatus: noop,
-        activateCollapse: noop, contextKey: () => '', restoreCache: () => null, setPendingScroll: noop,
+        activateCollapse: noop, contextKey: () => '', restoreCache: () => null,
+        // 阅读位置的两个导航动作（ADR-0064）：owner 是 chat-viewport，本链不装载视口。
+        commitReadingPosition: noop, openReadingPosition: noop,
         render: noop, renderPanel: noop, patch: noop,
         emptyOverview: () => ({}), emptyTodo: () => ({}),
         setFollowLatest: noop, beginFollowWindows: noop, renderAgents: noop,

@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { VIEWER_ORIGIN } from './constants.js';
 import { viewerFetchUrl } from './viewer-fetch.js';
 import {
@@ -235,10 +237,56 @@ async function remoteFetch(target, findConnection, url, init) {
   return _remoteAuthSessions.fetchWithAuth(connection, url, init);
 }
 
+function sendTransportUnavailable(res, metadata, isRemote) {
+  res.status(503).json(buildLocalFailureResponse({
+    message: isRemote
+      ? 'Remote connection transport is unavailable'
+      : 'Local Viewer transport is unavailable',
+    code: 'transport_unavailable',
+    status: 503,
+    retryable: true,
+    transport: true,
+  }, metadata));
+}
+
+async function streamLocalMessageResponse(res, init, url, metadata) {
+  if (res.destroyed) return;
+  const abort = new AbortController();
+  const onClose = () => { if (!res.writableFinished) abort.abort(); };
+  res.once('close', onClose);
+  try {
+    let response;
+    try {
+      response = await viewerFetchUrl(url, { ...init, signal: abort.signal });
+    } catch {
+      if (!abort.signal.aborted) sendTransportUnavailable(res, metadata, false);
+      return;
+    }
+    if (abort.signal.aborted) return;
+    res.status(response.status);
+    const decoded = response.headers.has('content-encoding');
+    response.headers.forEach((value, key) => {
+      if (HOP_BY_HOP_REQUEST_HEADERS.has(key) && key !== 'content-length') return;
+      // fetch decodes upstream compression before exposing the response body.
+      if (decoded && (key === 'content-encoding' || key === 'content-length')) return;
+      res.setHeader(key, value);
+    });
+    if (!response.body) { res.end(); return; }
+    try {
+      await pipeline(Readable.fromWeb(response.body), res);
+    } catch (error) {
+      // Once forwarding starts, a broken stream must not be replaced by JSON.
+      if (!res.destroyed && !abort.signal.aborted) throw error;
+    }
+  } finally {
+    res.off('close', onClose);
+  }
+}
+
 export async function proxyToViewer(req, res, options = {}) {
   const metadata = readOperationMetadata(req);
   const resolveOptions = {
-    viewerOrigin: VIEWER_ORIGIN,
+    viewerOrigin: options.viewerOrigin || VIEWER_ORIGIN,
     findConnection: options.findConnection || _connectionLookup,
   };
 
@@ -353,22 +401,18 @@ export async function proxyToViewer(req, res, options = {}) {
       ? `${target.origin}${rewriteProxyUrl(originalUrl, target)}`
       : `${target?.viewerOrigin || VIEWER_ORIGIN}${originalUrl}`;
 
+  // A local message snapshot can be much larger than the usual control response.
+  // Forward it with backpressure instead of creating another full-size copy in Claw.
+  if (target?.scope === 'local' && method === 'GET' && /^\/api\/agents\/[^/]+\/message-sync$/.test(pathname)) {
+    init.headers.set('accept-encoding', 'identity');
+    return streamLocalMessageResponse(res, init, targetUrl, metadata);
+  }
+
   let response;
   try {
     response = await remoteFetch(target, resolveOptions.findConnection, targetUrl, init);
-  } catch (error) {
-    const isRemote = Boolean(target && target.scope === 'remote');
-    const failure = buildLocalFailureResponse({
-      ...error,
-      message: isRemote
-        ? 'Remote connection transport is unavailable'
-        : 'Local Viewer transport is unavailable',
-      code: 'transport_unavailable',
-      status: 503,
-      retryable: true,
-      transport: true,
-    }, metadata);
-    res.status(503).json(failure);
+  } catch {
+    sendTransportUnavailable(res, metadata, target?.scope === 'remote');
     return;
   }
 

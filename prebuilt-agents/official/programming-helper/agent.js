@@ -25,7 +25,7 @@ import { existsSync, readFileSync } from 'fs';
 import { ClawDispatchFeature } from '../../../local-features/dist/dispatch/src/index.js';
 import { ClawHelpFeature } from '../../../local-features/dist/claw-help/src/index.js';
 import { ContextGuardFeature } from '../../../local-features/dist/context-guard/src/index.js';
-import { GenerativeUISurfaceFeature } from '../../../local-features/dist/generative-ui/src/index.js';
+import { RichUIFeature } from '../../../local-features/dist/rich-ui/src/index.js';
 import { GitHubShellFeature } from '../../../local-features/dist/github/src/index.js';
 import { SessionReferenceFeature } from '../../../local-features/dist/session-reference/src/index.js';
 import { ConversationAnnotationsFeature } from '../../../local-features/dist/conversation-annotations/src/index.js';
@@ -34,6 +34,7 @@ import { ModelSelectionFeature } from '../../../local-features/dist/model-select
 import { AutoTitlePolicyFeature } from '../../../local-features/dist/auto-title-policy/src/index.js';
 import { CraftAwarenessFeature } from '../../../local-features/dist/craft-awareness/src/index.js';
 import { TopicManagementFeature } from '../../../local-features/dist/topic-management/src/index.js';
+import { FileReferenceFeature } from '../../../local-features/dist/file-reference/src/index.js';
 import { CapabilityShellFeature } from '../../../local-features/dist/capability-shell/src/index.js';
 import { PlaywrightShellFeature } from '../../../local-features/dist/capability-shell/src/index.js';
 import {
@@ -239,8 +240,9 @@ export const staticFeatureManifest = [
   },
   {
     // SkillFeature：invoke_skill 工具 + skills 上下文注入，默认扫描
-    // workspaceDir/.agentdev/skills。feature-setup.json 中的 skill 配置
-    // （scanAgentdevDir/scanClaudeDir/extraDirs 等）会覆盖默认值。
+    // workspaceDir/.agentdev/skills 与 .agents/skills，以及数据目录下的全局
+    // skills/。feature-setup.json 中的 skill 配置（scanGlobalDir/scanAgentdevDir/
+    // scanAgentsDir/scanClaudeDir/scanCodexDir/extraDirs 等）会覆盖默认值。
     name: 'skill',
     create: ({ merged }) => new SkillFeature(
       merged.skill && typeof merged.skill === 'object' ? merged.skill : undefined,
@@ -285,6 +287,10 @@ export const staticFeatureManifest = [
     // 文件）后注入读者视角写法标准，每会话一次。状态经框架会话快照持久化。
     name: 'craft-awareness',
     create: () => new CraftAwarenessFeature(),
+  },
+  {
+    name: 'file-reference',
+    create: () => new FileReferenceFeature(),
   },
   {
     // 主题簇管理（Topic 看板的工具面）：主题由会话引用关系客观形成，agent
@@ -398,8 +404,8 @@ export const staticFeatureManifest = [
     create: () => new UserInputFeature(),
   },
   {
-    name: 'generative-ui-surface',
-    create: () => new GenerativeUISurfaceFeature(),
+    name: 'rich-ui',
+    create: () => new RichUIFeature(),
   },
   {
     name: 'github',

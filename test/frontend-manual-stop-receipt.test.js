@@ -47,3 +47,28 @@ test('a stop that cannot be saved for recovery is not sent', async () => {
     assert.deepEqual(posts, []);
   });
 });
+
+test('a confirmed stop clears cancelled optimistic queue anchors and refreshes thread projections', async () => {
+  const forgotten = [];
+  const threadRefreshes = [];
+  let immediatePolls = 0;
+  await withP2EsmCase({ globals: { fetch: async (url, init) => {
+    const body = JSON.parse(init.body);
+    return { ok: true, status: 200, json: async () => ({ ok: true, receipt: {
+      operationId: body.operationId, target: { turnId: 'turn-1', epoch: 2 }, admission: 'accepted',
+      cancelledInputIds: ['queued-1', 'queued-2'],
+    } }) };
+  } } }, async c => {
+    c.window.ClawFW = {
+      SseClient: { forgetQueuedOptimistic: ids => { forgotten.push(ids); return true; } },
+      requestImmediatePoll: () => { immediatePolls += 1; },
+    };
+    c.window.refreshThreads = force => { threadRefreshes.push(force); };
+    const { stopObservedTurn } = await c.load(modulePath);
+    const receipt = await stopObservedTurn(runtimeId, target);
+    assert.deepEqual(receipt.cancelledInputIds, ['queued-1', 'queued-2']);
+    assert.deepEqual(forgotten, [['queued-1', 'queued-2']]);
+    assert.deepEqual(threadRefreshes, [true]);
+    assert.equal(immediatePolls, 1);
+  });
+});
