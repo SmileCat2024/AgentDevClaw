@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="864" height="336" viewBox="102 360 864 336" role="img" aria-labelledby="mark-title" color="#111114">
+  <title id="mark-title">AgentDevClaw</title>
+  <g fill="currentColor">
+    <path d="M112 680 L301 399 C324 365 371 368 386 409 L454 595 Q459 608 474 608 H540
+      C587 608 621 574 621 528 C621 482 587 448 540 448 H477 Q459 448 453 431 L433 376 H540
+      C628 376 695 441 695 528 C695 615 628 680 540 680 H449 Q411 680 398 644 L336 474
+      L210 661 Q197 680 174 680 Z"/>
+    <path d="M679 636 C705 603 717 562 716 527 L733 574 L859 395 Q872 376 895 376 H957
+      L768 657 C745 691 698 688 683 647 L679 636 Z"/>
+  </g>
+</svg>
