@@ -380,6 +380,8 @@ function makeCtx(card, rt = runtime.get(card.def.id)) {
     localize: localizeValue,
     /** 动作全名：模板里写 data-action="${ctx.action('open')}"。 */
     action: (name) => `${def.id}.${name}`,
+    /** 应用内根路径 → 浏览器最终地址（子路径部署前缀映射）。fetch / EventSource 由 bootstrap 补丁覆盖，<img src> 等标签属性没有补丁，须显式过这里。 */
+    assetUrl: (path) => (typeof window.__PROTOCLAW_APP_URL__ === 'function' ? window.__PROTOCLAW_APP_URL__(path) : path),
     /** 组件自管状态（如应用入口的图标顺序），存在桌面布局的 widgetState 节。 */
     get widgetState() { return layoutStore().get().widgetState[def.id] ?? null; },
     setWidgetState(value) {

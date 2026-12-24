@@ -20,7 +20,9 @@ const TONES = 6;
 
 // ── 最近的项目 ──────────────────────────────────────────────────────────
 
-const coverUrl = (id) => `/protoclaw/creative_workshop/cover_file?project=${encodeURIComponent(id)}`;
+const coverPath = (id) => `/protoclaw/creative_workshop/cover_file?project=${encodeURIComponent(id)}`;
+// <img src> 不经 bootstrap 的 fetch 补丁，子路径部署下地址须过宿主注入的前缀映射。
+const coverUrl = (id, ctx) => (typeof ctx?.assetUrl === 'function' ? ctx.assetUrl(coverPath(id)) : coverPath(id));
 
 async function loadProjects() {
   const res = await fetch(`/protoclaw/creative_workshop/recent_projects?limit=${PROJECT_LIMIT}`);
@@ -45,7 +47,7 @@ function projectTile(project, ctx, index) {
   const tone = hasCover ? '' : ` tone-${(index % TONES) + 1}`;
   const when = project.at ? ctx.timeAgo(project.at) : '';
   return `<button class="hd-project${hasCover ? ' is-cover' : tone}" type="button" data-action="${ctx.action('open')}" title="${escapeHtml(name)}">`
-    + (hasCover ? `<img class="hd-project-cover" src="${coverUrl(project.id)}" alt="" loading="lazy">` : '')
+    + (hasCover ? `<img class="hd-project-cover" src="${coverUrl(project.id, ctx)}" alt="" loading="lazy">` : '')
     + '<span class="hd-project-text">'
       + `<b>${escapeHtml(name)}</b>`
       + (when ? `<small>${escapeHtml(when)}</small>` : '')

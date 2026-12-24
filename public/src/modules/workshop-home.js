@@ -50,7 +50,11 @@ const project = id => creativeWorkshopProjects.projects?.find(item => item.id ==
 // A chat runs in its project's folder, else in the workshop's.
 const directory = (agent, id = page) => project(id)?.defaultDirectory || baseDir(agent);
 // The workshop's routes. A file is asked for by an entry's id in the records.
-const url = (route, query) => api + route + '?' + new URLSearchParams(query);
+// <img src> 不经 bootstrap 的 fetch 补丁，子路径部署下要过站点前缀映射。
+const url = (route, query) => {
+  const path = api + route + '?' + new URLSearchParams(query);
+  return window.__PROTOCLAW_APP_URL__?.(path) || path;
+};
 const stampOf = list => list.reduce((m, s) => String(s.updatedAt) > m ? String(s.updatedAt) : m, '');
 
 async function authorize(path) {

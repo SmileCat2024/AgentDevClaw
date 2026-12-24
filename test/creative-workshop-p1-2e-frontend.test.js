@@ -51,6 +51,7 @@ async function opened(state, check) {
   await withP2EsmCase({ globals: {
     fetch, getCurrentAgentRecord: () => state.active || agent, renderCurrentMainView() {},
     ClawFW: { actions: { registerMany: map => Object.assign(actions, map) } },
+    __PROTOCLAW_APP_URL__: url => state.basePath ? state.basePath + url : url,
     localStorage: { getItem: key => stored.push(key), setItem: key => stored.push(key) },
     alert: error => errors.push(error), prompt: () => state.answer ?? null,
     navigator: { clipboard: { writeText: async text => copied.push(text) } },
@@ -105,6 +106,12 @@ test('卡片有封面时，图片从工坊的封面路由按卡片取：是哪�
   assert.match(home, /<img class="cw-cover" src="\/protoclaw\/creative_workshop\/cover_file\?project=cwp_aaaaaaaaaaaa"/);
   assert.equal(count(home, '<img class="cw-cover"'), 2);
   assert.equal(count(home, 'class="cw-cover cw-blank"'), 0);
+}));
+
+test('子路径部署下封面图地址带部署前缀（<img src> 不经 fetch 补丁与 <base>）', () => opened({ ready: true, projects: [project], covers: { [project.id]: true }, basePath: '/advclaw',
+  escape: s => String(s).replaceAll('&', '&amp;').replaceAll('"', '&quot;') }, async ({ render }) => {
+  const home = render();
+  assert.match(home, /<img class="cw-cover" src="\/advclaw\/protoclaw\/creative_workshop\/cover_file\?project=cwp_aaaaaaaaaaaa"/);
 }));
 
 test('从项目页新建对话带上该项目和它的目录：只有这一个入口，没有「到别的目录新建」的说法；没有自己目录的项目沿用工坊目录', () => opened({ ready: true, path: '/once' }, async ({ render, run, sent, asked, state }) => {

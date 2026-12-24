@@ -361,6 +361,12 @@ describe('创意工坊 · 最近的项目与作品封面墙', () => {
     assert.doesNotMatch(html, /hd-foot|进入创意工坊/, '打开工坊走卡头悬停按钮');
   });
 
+  it('封面的 <img src> 经 ctx.assetUrl 过部署前缀（子路径部署下不落到站点根）', () => {
+    const ctx = makeCtx(widget, { assetUrl: (path) => `/advclaw${path}` });
+    const html = widget.render({ projects }, ctx);
+    assert.match(html, /<img class="hd-project-cover" src="\/advclaw\/protoclaw\/creative_workshop\/cover_file\?project=cwp_abc"/);
+  });
+
   it('尺寸档：2×1 两格一行；2×2 四格两行；4×2 八格四列；由「最近作品」改名而来，空态有说明', () => {
     assert.deepEqual([widget.sizes, widget.defaultSize, widget.replaces], [['2x1', '2x2', '4x2'], '2x1', ['creative-workshop.works']]);
     const count = (size) => (widget.render({ projects }, makeCtx(widget, { size })).match(/<button class="hd-project/g) || []).length;

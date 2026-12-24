@@ -233,6 +233,22 @@ describe('首页桌面壳 · 装载与数据链', () => {
     assert.match(String(state.error?.message || state.error), /dynamic import callback/, '映射后的 URL 传给 import（沙箱无动态 import 回调而失败）');
   });
 
+  it('组件 ctx.assetUrl 过部署前缀：子路径部署下 <img src> 这类不走 fetch 补丁的地址也能落到应用前缀内', async () => {
+    const memo = memoModule();
+    const desk = makeDesktop({
+      responses: clawResponses,
+      providers: [{ id: 'claw', url: '/src/widgets/claw.js' }, { id: 'memo', url: '/src/widgets/memo.js' }],
+      modules: { '/src/widgets/memo.js': memo },
+      allAgents: [workspace('home'), workspace('memo')],
+    });
+    desk.ctx.window.__PROTOCLAW_APP_URL__ = (url) => '/advclaw' + url;
+    desk.render();
+    await flush();
+    desk.render();
+    desk.click('memo.reminders.open', {}, 'r1');
+    assert.equal(memo.seen.actions[0].ctx.assetUrl('/protoclaw/x.png'), '/advclaw/protoclaw/x.png');
+  });
+
   it('首屏：先骨架，布局落定后按清单稳定序画卡（required 页头最前、应用入口收尾）；数据到达后重绘画出内容；全程只读布局不写', async () => {
     const memo = memoModule();
     const desk = makeDesktop({
