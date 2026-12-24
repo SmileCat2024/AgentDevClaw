@@ -23,6 +23,7 @@
 - IM 门户代理：[prebuilt-agents/official/qqbot/agent.js](prebuilt-agents/official/qqbot/agent.js)
 - 运行时信封：[server/runtime-call-envelope.js](server/runtime-call-envelope.js)
 - 桌面壳（Tauri，2a 渲染 + 2b sidecar 生命周期切片已验收）：[desktop/](desktop)，宿主契约见 [docs/protocols/service-lifecycle.md](docs/protocols/service-lifecycle.md)。端口等进程级配置支持 `.env` 文件（数据根 `~/.agentdev/AgentDevClaw/.env`，`CLAW_ENV_FILE` 可指定路径；真实环境变量优先，不覆盖），桌面壳与源码 `npm start` 的 supervisor 使用同一约定加载，语义见宿主契约文档。桌面安装包为自研 SFX 安装器（[desktop-installer/](desktop-installer)，Tauri NSIS 模板已退役）：构建入口 [scripts/build-desktop-installer.mjs](scripts/build-desktop-installer.mjs)（版本唯一来源为根 package.json），release 安装器 manifest 内嵌 requireAdministrator（[desktop-installer/build.rs](desktop-installer/build.rs)，debug 保持默认）。Windows 右键目录空白处「在编程小助手中打开/创建会话」：注册表项由 [desktop-installer/src/integrate.rs](desktop-installer/src/integrate.rs) 安装时写入 HKCU，参数链路 exe argv（`--claw-open`/`--claw-new-chat`）→ 冷启动窗口 URL query / 已运行实例 webview eval → 前端 [public/src/modules/desktop-open.js](public/src/modules/desktop-open.js) 统一消费，三处参数键名需同步修改。菜单图标直接引用 exe 内嵌 logo，无需分发独立 ico
+- 项目宣传页（GitHub Pages）：[site/](site) 纯静态单页，经 [.github/workflows/pages.yml](.github/workflows/pages.yml) 在 `main` 上改动 `site/**` 时发布到 `https://smilecat2024.github.io/AgentDevClaw/`（项目站点带 `/AgentDevClaw/` 前缀，页内资源路径必须相对）。下载按钮经 GitHub API 指向最新 Release 的安装包资产，失败回退 `releases/latest` 页；安装包只走 Releases、不进 Pages。`site/` 与 `.github/` 已列入 `scripts/pack-desktop.mjs` 的 staging 排除前缀，不进桌面安装包
 
 ## 项目定位
 

@@ -86,9 +86,10 @@ function runShell(command, cwd, label) {
 // Tauri 壳源码（bundler 在源码树读取 tauri.conf.json 与 staging，包内副本
 // 是纯死重）；docs/ 与 specs/ 是文档与测试规格（运行时不读取，不参与静态
 // 服务——指南走独立的 guide/）；desktop-installer/ 只服务于安装器构建（构
-// 建脚本读取仓库根，不读 staging 副本）。git ls-files 输出以 / 分隔，前缀带
-// 斜杠不会误伤 testxxx/ 类目录。
-const STAGING_EXCLUDE_PREFIXES = ['test/', 'desktop/', 'docs/', 'specs/', 'desktop-installer/'];
+// 建脚本读取仓库根，不读 staging 副本）；site/ 是 GitHub Pages 宣传页源码与
+// 图片，.github/ 只放它的部署工作流——两者都只服务于仓库站点，运行时不读。
+// git ls-files 输出以 / 分隔，前缀带斜杠不会误伤 testxxx/ 类目录。
+const STAGING_EXCLUDE_PREFIXES = ['test/', 'desktop/', 'docs/', 'specs/', 'desktop-installer/', 'site/', '.github/'];
 
 function exportWorkingTree(destDir) {
   const res = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
