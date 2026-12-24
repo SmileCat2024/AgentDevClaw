@@ -79,9 +79,12 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
     // 双路径形态：plain（C:\...）给注册表 / PowerShell / 快捷方式 —— 这些
     // 消费方期望普通路径；long（\\?\C:\...）给文件系统写入 —— node_modules
     // 深层嵌套超过 260 字符限制时，无前缀的 std::fs 调用会静默失败。
-    let plain_dir = install_dir
+    // canonicalize 在 Windows 返回 verbatim 路径（\\?\C:\...），必须先剥离
+    // 前缀，否则 ARP 的 InstallLocation / DisplayIcon 会写成带 \\?\ 的形式。
+    let resolved = install_dir
         .canonicalize()
         .map_err(|e| format!("解析安装目录失败：{e}"))?;
+    let plain_dir = integrate::shell_compatible_path(&resolved);
     let install_dir = long_path(&plain_dir);
 
     // 1. 进程守卫：检测 → 确认 → 结束（CIM 路径匹配需要普通路径）
@@ -138,6 +141,10 @@ pub fn run(sink: &Sink, opts: &InstallOptions, version: &str, kill_confirm: Rece
     if opts.context_menu {
         integrate::context_menu(&plain_dir, true)?;
     }
+
+    // 7. 通知 Shell 刷新图标缓存（桌面快捷方式 / 应用和功能图标在覆盖升级后
+    //    可能沿用旧 exe 的缓存图标；放在提交点之后，通知失败也不影响安装结果）。
+    integrate::notify_shell_icons_changed();
 
     emit_progress(sink, Progress::Done);
     Ok(())

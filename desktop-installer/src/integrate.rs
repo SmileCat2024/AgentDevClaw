@@ -181,7 +181,9 @@ pub fn shortcut_paths(desktop: bool) -> Vec<(PathBuf, &'static str)> {
 /// 将 Windows 文件系统 API 的扩展路径转换为 Shell/注册表可消费的普通 DOS 路径。
 /// `std::fs::canonicalize` 在 Windows 返回 `\\\\?\\C:\\...`；COM
 /// `IShellLinkW::SetPath` 对此返回 E_INVALIDARG (0x80070057)。
-fn shell_compatible_path(path: &Path) -> PathBuf {
+/// 安装流程的 `plain_dir` 也经它剥离前缀（ARP 的 InstallLocation / DisplayIcon
+/// 写 verbatim 路径时「应用和功能」解析不到图标）。
+pub(crate) fn shell_compatible_path(path: &Path) -> PathBuf {
     let value = path.to_string_lossy();
     if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
@@ -223,6 +225,11 @@ pub fn create_shortcut(lnk_path: &Path, target: &Path) -> Result<(), String> {
             shell_link
                 .SetWorkingDirectory(PCWSTR(working_wide.as_ptr()))
                 .map_err(|e| format!("SetWorkingDirectory 失败 {working_dir:?}：{e}"))?;
+            // 图标位置显式指向主 exe 索引 0（与不写时的默认解析相同）；
+            // 覆盖升级同路径替换 exe 后，显式位置配合 Shell 通知更易被重新读取。
+            shell_link
+                .SetIconLocation(PCWSTR(target_wide.as_ptr()), 0)
+                .map_err(|e| format!("SetIconLocation 失败 {target:?}：{e}"))?;
             let persist: IPersistFile = shell_link
                 .cast()
                 .map_err(|e| format!("cast IPersistFile 失败：{e}"))?;
@@ -237,6 +244,17 @@ pub fn create_shortcut(lnk_path: &Path, target: &Path) -> Result<(), String> {
             CoUninitialize();
         }
         result
+    }
+}
+
+/// 通知 Shell 刷新图标缓存（`SHCNE_ASSOCCHANGED`）：同路径覆盖升级后
+/// Explorer 可能继续显示 iconcache 里的旧图标，重建同名 .lnk 也不一定触发
+/// 重读；安装写快捷方式 / ARP 完成后调一次，行为对齐 Inno Setup 的
+/// ChangesAssociations=yes。失败无返回值——API 本身不返回错误。
+pub fn notify_shell_icons_changed() {
+    use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 }
 

@@ -30,6 +30,8 @@ pub fn run(sink: &install::Sink, install_dir: &Path, kill_confirm: Receiver<bool
         let _ = integrate::remove_shortcut(&lnk);
     }
     integrate::remove_arp()?;
+    // 快捷方式 / ARP 已摘除，通知 Shell 刷新（桌面图标不残留旧条目）。
+    integrate::notify_shell_icons_changed();
 
     // 3. 自拷 %TEMP% 并由副本删除安装目录
     let self_path = std::env::current_exe().map_err(|e| format!("定位自身失败：{e}"))?;
