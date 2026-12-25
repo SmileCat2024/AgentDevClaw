@@ -52,6 +52,7 @@
 - [手动停止：统一取消截点、消费确认与恢复](investigations/2026-12-02-stop-admission-contract.md) — 跨队列取消与快照恢复反例、TLA+ 模型及实施验收
 - [对话打开时的身份：竞态反例与回归验证](investigations/2026-12-11-conversation-entry-identity.md) — 线程列表后到时的草稿与引用归属、TLA+ 对照和浏览器复跑
 - [Coder ACP 排障](reference/coder-acp-troubleshooting.md)
+- [远程 Claw 模型加载失败：共享端自签 HTTPS 证书](investigations/2026-12-25-remote-claw-self-signed-https.md) — 使用端拉目录失败的判据、临时处置与换正式证书后的收尾
 
 ## 工单与发布历史
 

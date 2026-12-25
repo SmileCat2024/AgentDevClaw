@@ -75,3 +75,17 @@
 过期对象与中断上传在查询/上传时惰性回收。共享端对象位于数据根 `model-relay-media/<Key id>/`，不承担原件保管职责，也不作为公网图床。
 
 维护入口：`server/routes/model-relay.js`（管理、目录、调用、媒体路由）、`server/shared/model-relay-media.js`（协议常量与引用格式）、`server/model-relay-media-store.js`（分区存储与清理）、`server/model-relay-media-restore.js`（上游转发前还原）、`server/model-relay-media-adapter.js`（使用端远程模型适配器）。
+
+## 连接排障：自签证书的 HTTPS
+
+共享端以**自签证书**提供 HTTPS 时（包括 Claw 同端口 HTTPS 自动生成的自签证书，位于共享端数据根 `tls/`），使用端拉取目录会失败。使用端拉目录与调用模型都走 Node 默认 `fetch`，会严格校验证书，自签证书不在信任根里会直接抛 TLS 错误；使用端 `fetchCatalog` 把底层异常统一收敛成 `502 remote_unreachable`（"Could not load models from the remote Claw"），界面只显示这条 message，无法与 Key 错误、共享未开、网络不通区分。
+
+判别方法：在出问题的使用端机器上请求 `<工作台地址>/model-api/v1/models`（`Authorization: Bearer <共享 Key>`）。`curl -k` 返回 200、不带 `-k` 报证书错误（Node `fetch` 报 `DEPTH_ZERO_SELF_SIGNED_CERT` 一类），即命中本情形。
+
+按场景选一种：
+
+- **共享端同时开放 HTTP 时，使用端直接填 HTTP 地址**：`CLAW_HTTPS_ENABLED=1` 时同一端口同时接受 HTTP 与 HTTPS（[ADR-0068](../adr/0068-same-port-http-https-listener.md)），反向代理部署同样可以转发明文入口。地址填 `http://…` 即可连通；代价是流量明文，仅限可信网络临时使用。
+- **使用端临时放宽证书校验**：在使用端数据根 `.env` 写 `NODE_TLS_REJECT_UNAUTHORIZED=0` 后完全退出重启。这是 Node 内置环境变量，Claw 代码不读取；对该进程及其派生的 agent runtime 的**所有**出站 HTTPS 生效，不只远程 Claw，且失去对端身份校验。只适合临时过渡。
+- **共享端换受信任 CA 证书（长期做法）**：使用端无需改代码，删掉上面的临时变量后默认信任根即可连通。
+
+更换工作台地址（换 http/https scheme 或换域名）会让已添加的远程模型预设失效：预设绑定添加时的 `remoteOrigin`（`server/model-preset-resolver.js`），需在新地址的目录下重新添加。排查记录见 [远程 Claw 模型加载失败：共享端自签 HTTPS 证书](../investigations/2026-12-25-remote-claw-self-signed-https.md)。
