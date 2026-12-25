@@ -374,6 +374,8 @@ function pollOAuthLogin(sessionId) {
           renderPending(sess);
         } else if (sess.status === 'approved') {
           if (_oauthPollTimer) { clearInterval(_oauthPollTimer); _oauthPollTimer = null; }
+          // 新凭证落盘：账号列表与 / 该账号用量快照过期，回到列表页时静默重拉
+          invalidateCodexAccounts(sess.providerName || '');
           let el = display();
           if (el) el.innerHTML = '<span class="oauth-status-text" style="color:#81c784;">✓ ' + (isZh ? '登录成功！令牌已保存，即将返回账号列表…' : 'Login successful! Token saved. Returning to the account list…') + '</span>';
           // 短暂展示成功反馈后回到账号列表页；目录刷新放在返回之后 —— 它触发
@@ -442,7 +444,7 @@ function logoutOAuth() {
   let providerName = getEditingProviderName();
   if (!providerName) return;
   fetch('/protoclaw/oauth/codex/tokens/' + encodeURIComponent(providerName), { method: 'DELETE' })
-    .then(function() { refreshOAuthStatus(); });
+    .then(function() { invalidateCodexAccounts(providerName); refreshOAuthStatus(); });
 }
 
 function refreshOAuthStatus() {
@@ -489,43 +491,147 @@ function refreshOAuthStatus() {
 // 切换由服务端 activate 端点 + refresh-credentials 广播完成（无客户端
 // 热重载逻辑）。
 
+// 渲染状态：账号列表与各账号用量都保存在模块内快照里。设置弹窗的重绘（目录
+// 刷新前后各一次 renderSettingsOverlay、激活/改名后的刷新）会重建 DOM，但直接按
+// 快照渲染即可，不会把列表清空成「正在加载」再重拉；只有快照的数据签名变化才重写
+// 列表 HTML，用量到达/变化时只就地替换该账号的用量块与套餐文字。
+
+const CODEX_ACCOUNTS_STALE_MS = 5000;
+const CODEX_USAGE_TTL_MS = 60 * 1000;
+const CODEX_USAGE_RETRY_COOLDOWN_MS = 15 * 1000;
+
+const codexAccountsState = {
+  loaded: false,
+  loading: false,
+  error: '',
+  accounts: [],
+  activeProvider: '',
+  at: 0,
+};
+let codexAccountsInFlight = null;
+
+// providerName -> { status: 'loading' | 'ok' | 'error', data, at }
+const codexUsageState = new Map();
+const codexUsageInFlight = new Map();
+
+function ensureCodexAccountsLoaded() {
+  if (codexAccountsInFlight) return codexAccountsInFlight;
+  codexAccountsState.loading = true;
+  codexAccountsState.error = '';
+  let promise = fetch('/protoclaw/oauth/codex/accounts')
+    .then(async function(r) {
+      let data = await r.json().catch(function() { return {}; });
+      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      return data;
+    })
+    .then(function(data) {
+      let accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      codexAccountsState.loaded = true;
+      codexAccountsState.error = '';
+      codexAccountsState.accounts = accounts;
+      codexAccountsState.activeProvider = data.activeProvider || '';
+      codexAccountsState.at = Date.now();
+      // 账号被移除或失去 token 后，其用量缓存不再有意义
+      let valid = new Set(accounts.filter(function(a) { return a.hasToken; }).map(function(a) { return a.providerName; }));
+      codexUsageState.forEach(function(_value, key) {
+        if (!valid.has(key)) codexUsageState.delete(key);
+      });
+    })
+    .catch(function(error) {
+      codexAccountsState.error = error?.message || 'load failed';
+      codexAccountsState.at = Date.now();
+    })
+    .finally(function() {
+      codexAccountsState.loading = false;
+      codexAccountsInFlight = null;
+      renderCodexAccountsList();
+    });
+  codexAccountsInFlight = promise;
+  return promise;
+}
+
+/** 凭证发生变化（登录完成 / 单预设登出）时标记账号快照过期；重新渲染会静默重拉。 */
+function invalidateCodexAccounts(providerName) {
+  codexAccountsState.at = 0;
+  if (providerName) codexUsageState.delete(providerName);
+}
+
+/** 手动刷新：立即重拉账号列表，并强制刷新所有有 token 账号的用量。 */
+function refreshCodexAccounts() {
+  return ensureCodexAccountsLoaded().then(function() {
+    codexAccountsState.accounts.forEach(function(a) {
+      if (a.hasToken) ensureCodexUsage(a.providerName, { force: true });
+    });
+    return codexAccountsState;
+  });
+}
+
+function codexAccountsSignature(accounts, isZh) {
+  return JSON.stringify({
+    isZh: isZh,
+    accounts: accounts.map(function(a) {
+      return [
+        a.providerName,
+        a.displayName || '',
+        a.hasToken === true,
+        a.active === true,
+        a.status && a.status.loggedIn === true,
+        a.status && a.status.isExpiring === true,
+        a.status && a.status.expiresAt ? a.status.expiresAt : '',
+      ];
+    }),
+  });
+}
+
 function renderCodexAccountsList() {
   let container = document.getElementById('codex-accounts-list');
   if (!container) return;
   let isZh = getCurrentLanguage() === 'zh';
-  container.innerHTML = '<div class="oauth-status-text" style="color:var(--text-secondary);">' + (isZh ? '正在加载账号…' : 'Loading accounts…') + '</div>';
-  fetch('/protoclaw/oauth/codex/accounts')
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-      let el = document.getElementById('codex-accounts-list');
-      if (!el) return;
-      let accounts = Array.isArray(data.accounts) ? data.accounts : [];
-      if (!accounts.length) {
-        el.innerHTML = '<div class="oauth-status-text" style="color:var(--text-secondary);">' + (isZh ? '尚无账号，点击上方按钮添加' : 'No accounts yet; use the buttons above to add one') + '</div>';
-        return;
-      }
-      el.innerHTML = accounts.map(function(a) { return codexAccountRowHtml(a, isZh); }).join('');
-    })
-    .catch(function() {
-      let el = document.getElementById('codex-accounts-list');
-      if (el) el.innerHTML = '<div class="oauth-status-text" style="color:#e57373;">' + (isZh ? '账号列表加载失败' : 'Failed to load accounts') + '</div>';
-    });
+  if (!codexAccountsState.loaded) {
+    let loading = codexAccountsState.loading;
+    let retryDue = !loading && (!codexAccountsState.at || Date.now() - codexAccountsState.at >= CODEX_ACCOUNTS_STALE_MS);
+    container.innerHTML = loading || !codexAccountsState.error
+      ? '<div class="oauth-status-text" style="color:var(--text-secondary);">' + (isZh ? '正在加载账号…' : 'Loading accounts…') + '</div>'
+      : '<div class="oauth-status-text" style="color:var(--text-secondary);">' + (isZh ? '账号列表加载失败' : 'Failed to load accounts') + '</div>';
+    container.dataset.codexSig = '';
+    if (retryDue) ensureCodexAccountsLoaded();
+    return;
+  }
+  let accounts = codexAccountsState.accounts;
+  let sig = codexAccountsSignature(accounts, isZh);
+  if (container.dataset.codexSig !== sig) {
+    container.innerHTML = accounts.length
+      ? accounts.map(function(a) { return codexAccountRowHtml(a, isZh); }).join('')
+      : '<div class="oauth-status-text" style="color:var(--text-secondary);">' + (isZh ? '尚无账号，点击上方按钮添加' : 'No accounts yet; use the buttons above to add one') + '</div>';
+    container.dataset.codexSig = sig;
+  }
+  // 用量单独按账号查询、逐个填充：上游额度接口较慢或不可用时不影响账号行本身。
+  accounts.forEach(function(a) {
+    if (a.hasToken) ensureCodexUsage(a.providerName);
+  });
+  if (Date.now() - codexAccountsState.at > CODEX_ACCOUNTS_STALE_MS) {
+    ensureCodexAccountsLoaded();
+  }
+}
+
+function codexAccountStatusText(a, isZh) {
+  if (!a.hasToken) return isZh ? '未登录' : 'Not logged in';
+  if (a.status && a.status.loggedIn) {
+    return a.status.isExpiring ? (isZh ? '即将过期' : 'Expiring soon') : (isZh ? '已登录' : 'Logged in');
+  }
+  return isZh ? '已过期' : 'Expired';
 }
 
 function codexAccountRowHtml(a, isZh) {
-  let status;
-  if (!a.hasToken) {
-    status = { color: 'var(--text-secondary)', icon: '○', label: isZh ? '未登录' : 'Not logged in' };
-  } else if (a.status && a.status.loggedIn) {
-    status = a.status.isExpiring
-      ? { color: '#ffb74d', icon: '⚠', label: isZh ? '即将过期' : 'Expiring soon' }
-      : { color: '#81c784', icon: '✓', label: isZh ? '已登录' : 'Logged in' };
-  } else {
-    status = { color: '#e57373', icon: '✕', label: isZh ? '已过期' : 'Expired' };
-  }
-  let expiry = a.status && a.status.expiresAt ? new Date(a.status.expiresAt).toLocaleString() : '';
-  let providerAttr = escapeHtml(a.providerName);
+  let providerName = a.providerName;
+  let providerAttr = escapeHtml(providerName);
   let nameAttr = escapeHtml(a.displayName || '');
+  let statusLabel = codexAccountStatusText(a, isZh);
+  let expiry = a.status && a.status.expiresAt ? new Date(a.status.expiresAt).toLocaleString() : '';
+  let meta = statusLabel;
+  if (a.hasToken && expiry) {
+    meta += ' · ' + (a.status && a.status.loggedIn ? (isZh ? '有效期至 ' : 'Valid until ') : '') + expiry;
+  }
   // 整卡主操作：非当前账号可点——有凭证 = 设为当前，无凭证 = 进重新登录
   // 子页；当前账号无整卡动作（操作走行内按钮）。data-key-activate 让聚焦
   // 卡片的 Enter/Space 走同一动作；行内按钮的按键由分发器按 target 归属
@@ -539,16 +645,184 @@ function codexAccountRowHtml(a, isZh) {
     + '<button class="settings-btn settings-btn-secondary" type="button" data-provider="' + providerAttr + '" data-name="' + nameAttr + '" data-action="oauthFlow.reloginAccount">' + (isZh ? '重新登录' : 'Re-login') + '</button>'
     + '<button class="settings-btn settings-btn-secondary" type="button" data-provider="' + providerAttr + '" data-name="' + nameAttr + '" data-action="oauthFlow.renameAccount">' + (isZh ? '重命名' : 'Rename') + '</button>'
     + '<button class="settings-btn settings-btn-secondary settings-btn-quiet" type="button" data-provider="' + providerAttr + '" data-action="oauthFlow.logoutAccount">' + (isZh ? '登出' : 'Logout') + '</button>';
-  return '<div class="settings-preset-card oauth-account-row' + (a.active ? ' active' : '') + '"' + cardAttrs + '">'
+  let usageState = a.hasToken ? codexUsageState.get(providerName) : null;
+  let usageData = usageState && usageState.status === 'ok' ? usageState.data : null;
+  return '<div class="settings-preset-card oauth-account-row codex-account-card' + (a.active ? ' active' : '') + '"' + cardAttrs + '>'
     + '<div class="settings-preset-dot"></div>'
     + '<div class="settings-preset-info">'
-    + '<div class="settings-preset-name">' + escapeHtml(a.displayName || a.providerName)
-    + (a.active ? ' <span class="preset-tag">' + (isZh ? '当前' : 'Active') + '</span>' : '') + '</div>'
-    + '<div class="settings-preset-detail"><span style="color:' + status.color + ';">' + status.icon + ' ' + status.label + '</span>'
-    + (expiry ? ' · ' + (isZh ? '过期: ' : 'Expires: ') + escapeHtml(expiry) : '') + '</div>'
+    + '<div class="codex-account-head">'
+    + '<div class="codex-account-name">' + escapeHtml(a.displayName || providerName)
+    + (a.active ? '<span class="codex-current-tag">' + (isZh ? '当前' : 'Active') + '</span>' : '') + '</div>'
+    + (a.hasToken ? '<span class="codex-account-plan" data-usage-plan="' + providerAttr + '">' + escapeHtml(codexUsagePlanText(usageData, isZh)) + '</span>' : '')
+    + '</div>'
+    + '<div class="codex-account-meta">' + escapeHtml(meta) + '</div>'
+    + (a.hasToken ? '<div class="codex-usage" data-usage-provider="' + providerAttr + '">' + codexUsageSlotHtml(usageState, isZh, providerName) + '</div>' : '')
     + '</div>'
     + '<div class="settings-preset-actions">' + actions + '</div>'
     + '</div>';
+}
+
+// ── Codex account usage (rate limits) ─────────────────────────────
+//
+// 额度数据经 /protoclaw/oauth/codex/accounts/:providerName/usage 从 ChatGPT
+// 后端 /wham/usage 取得（字段与窗口口径见 server/codex-usage.js）。每个账号的
+// 状态存在 codexUsageState 里：到期静默刷新，DOM 只更新该账号的套餐文字与用量块，
+// 不重建整张列表。
+
+function codexPlanLabel(planType) {
+  return String(planType || '')
+    .split('_')
+    .filter(Boolean)
+    .map(function(part) { return part.charAt(0).toUpperCase() + part.slice(1); })
+    .join(' ');
+}
+
+function codexUsagePlanText(usage, isZh) {
+  if (!usage || typeof usage !== 'object') return '';
+  let parts = [];
+  if (usage.planType) parts.push(codexPlanLabel(usage.planType) + (isZh ? ' 方案' : ' plan'));
+  if (usage.resetCredits && usage.resetCredits.availableCount > 0) {
+    let count = usage.resetCredits.availableCount;
+    parts.push(isZh ? '重置券 ' + count + ' 张' : count + ' reset credit' + (count === 1 ? '' : 's'));
+  }
+  if (usage.credits && usage.credits.unlimited) {
+    parts.push(isZh ? '额度无限' : 'Unlimited credits');
+  } else if (usage.credits && usage.credits.hasCredits && usage.credits.balance) {
+    parts.push(isZh ? '余额 ' + usage.credits.balance : 'Balance ' + usage.credits.balance);
+  }
+  return parts.join(' · ');
+}
+
+// 窗口标签对齐 codex TUI 的 get_limits_duration：按近似时长归类（5h / daily /
+// weekly / monthly / annual），不认识的时长按整小时 / 分钟显示。
+function codexWindowLabel(seconds, isZh) {
+  let s = Number(seconds);
+  if (!Number.isFinite(s) || s <= 0) return isZh ? '窗口' : 'Window';
+  let hour = 3600, day = 86400;
+  let approx = function(target) { return Math.abs(s - target) <= Math.max(300, target * 0.05); };
+  if (approx(5 * hour)) return isZh ? '5 小时' : '5h';
+  if (approx(day)) return isZh ? '每日' : 'Daily';
+  if (approx(7 * day)) return isZh ? '每周' : 'Weekly';
+  if (approx(30 * day)) return isZh ? '每月' : 'Monthly';
+  if (approx(365 * day)) return isZh ? '每年' : 'Annual';
+  if (s % hour === 0) return Math.round(s / hour) + (isZh ? ' 小时' : 'h');
+  if (s % 60 === 0) return Math.round(s / 60) + (isZh ? ' 分钟' : 'm');
+  return isZh ? '窗口' : 'Window';
+}
+
+function formatCodexResetAt(resetAt, isZh) {
+  let n = Number(resetAt);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  let date = new Date(n * 1000);
+  let now = new Date();
+  let dayStart = function(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+  let dayDiff = Math.round((dayStart(date) - dayStart(now)) / 86400000);
+  let pad = function(v) { return String(v).padStart(2, '0'); };
+  let time = pad(date.getHours()) + ':' + pad(date.getMinutes());
+  let text = dayDiff === 0
+    ? (isZh ? '今天 ' : 'today ') + time
+    : dayDiff === 1
+      ? (isZh ? '明天 ' : 'tomorrow ') + time
+      : (date.getMonth() + 1) + '/' + date.getDate() + ' ' + time;
+  return isZh ? text + ' 重置' : 'resets ' + text;
+}
+
+function codexUsageRowHtml(win, isZh) {
+  let pct = Math.max(0, Math.min(100, Number(win.usedPercent) || 0));
+  return '<div class="codex-usage-row">'
+    + '<span class="codex-usage-label">' + escapeHtml(codexWindowLabel(win.windowSeconds, isZh)) + '</span>'
+    + '<span class="codex-usage-track"><i style="width:' + pct.toFixed(1) + '%;"></i></span>'
+    + '<span class="codex-usage-val">' + escapeHtml(String(Math.round(pct))) + '%</span>'
+    + '<span class="codex-usage-reset">' + escapeHtml(formatCodexResetAt(win.resetAt, isZh)) + '</span>'
+    + '</div>';
+}
+
+function codexUsageSlotHtml(entry, isZh, providerName) {
+  if (!entry || entry.status === 'loading') {
+    return '<div class="codex-usage-skeleton"><span></span><span></span></div>';
+  }
+  if (entry.status === 'error') {
+    return '<div class="codex-usage-error"><span>' + (isZh ? '暂时无法获取用量' : 'Usage unavailable') + '</span>'
+      + '<button class="codex-usage-link" type="button" data-provider="' + escapeHtml(providerName || '')
+      + '" data-action="oauthFlow.retryUsage">' + (isZh ? '重试' : 'Retry') + '</button></div>';
+  }
+  let usage = entry.data;
+  let rl = usage && usage.rateLimit && typeof usage.rateLimit === 'object' ? usage.rateLimit : null;
+  let windows = [];
+  if (rl) {
+    if (rl.primary) windows.push(rl.primary);
+    if (rl.secondary) windows.push(rl.secondary);
+  }
+  if (!windows.length) {
+    return '<div class="codex-usage-note">' + (isZh ? '暂无用量数据' : 'No usage data') + '</div>';
+  }
+  return '<div class="codex-usage-bars">' + windows.map(function(win) { return codexUsageRowHtml(win, isZh); }).join('') + '</div>';
+}
+
+function patchCodexUsageDom(providerName) {
+  let list = document.getElementById('codex-accounts-list');
+  if (!list || typeof list.querySelectorAll !== 'function') return;
+  let isZh = getCurrentLanguage() === 'zh';
+  let entry = codexUsageState.get(providerName);
+  let usageData = entry && entry.status === 'ok' ? entry.data : null;
+  let planNodes = list.querySelectorAll('[data-usage-plan]');
+  for (let i = 0; i < planNodes.length; i++) {
+    if (planNodes[i].getAttribute('data-usage-plan') === providerName) {
+      planNodes[i].textContent = codexUsagePlanText(usageData, isZh);
+    }
+  }
+  let slots = list.querySelectorAll('[data-usage-provider]');
+  for (let i = 0; i < slots.length; i++) {
+    if (slots[i].getAttribute('data-usage-provider') === providerName) {
+      slots[i].innerHTML = codexUsageSlotHtml(entry, isZh, providerName);
+    }
+  }
+}
+
+function ensureCodexUsage(providerName, options) {
+  let force = options && options.force === true;
+  let entry = codexUsageState.get(providerName);
+  let now = Date.now();
+  if (codexUsageInFlight.has(providerName)) return codexUsageInFlight.get(providerName);
+  if (!force) {
+    if (entry && entry.status === 'ok' && now - entry.at < CODEX_USAGE_TTL_MS) return null;
+    if (entry && entry.status === 'error' && now - entry.at < CODEX_USAGE_RETRY_COOLDOWN_MS) return null;
+  }
+  if (!entry || entry.status !== 'ok') {
+    // 首次加载显示骨架；已有数据时静默刷新，不覆盖当前可见内容
+    codexUsageState.set(providerName, { status: 'loading', data: null, at: 0 });
+    patchCodexUsageDom(providerName);
+  }
+  let promise = fetch('/protoclaw/oauth/codex/accounts/' + encodeURIComponent(providerName) + '/usage')
+    .then(async function(r) {
+      let data = await r.json().catch(function() { return {}; });
+      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      return data;
+    })
+    .then(function(data) {
+      if (!codexAccountsState.accounts.some(function(a) { return a.hasToken && a.providerName === providerName; })) return;
+      codexUsageState.set(providerName, { status: 'ok', data: data, at: Date.now() });
+    })
+    .catch(function() {
+      if (!codexAccountsState.accounts.some(function(a) { return a.hasToken && a.providerName === providerName; })) return;
+      let prev = codexUsageState.get(providerName);
+      if (prev && prev.status === 'ok' && prev.data) {
+        // 已有数据时刷新失败：保留旧数据，冷却后再试
+        codexUsageState.set(providerName, { status: 'ok', data: prev.data, at: Date.now() });
+      } else {
+        codexUsageState.set(providerName, { status: 'error', data: null, at: Date.now() });
+      }
+    })
+    .finally(function() {
+      codexUsageInFlight.delete(providerName);
+      patchCodexUsageDom(providerName);
+    });
+  codexUsageInFlight.set(providerName, promise);
+  return promise;
+}
+
+function retryCodexUsage(providerName) {
+  if (providerName) ensureCodexUsage(providerName, { force: true });
 }
 
 function activateCodexAccountBtn(btn) {
@@ -562,7 +836,13 @@ function activateCodexAccountBtn(btn) {
       return data;
     })
     .then(function() {
-      // 全局切换：目录按新账号重拉；运行中会话由服务端广播 refresh-credentials 自然重 resolve
+      // 本地快照先切到新当前账号（列表签名变化只触发一次重渲染，用量缓存保留）；
+      // 目录按既有路径重拉；运行中会话由服务端广播 refresh-credentials 自然重 resolve
+      codexAccountsState.accounts = codexAccountsState.accounts.map(function(a) {
+        return { ...a, active: a.providerName === providerName };
+      });
+      codexAccountsState.activeProvider = providerName;
+      codexAccountsState.at = Date.now();
       renderCodexAccountsList();
       oauthFlowHost().refreshModelCatalog('codex');
     })
@@ -589,6 +869,9 @@ function renameCodexAccountBtn(btn) {
         let data = await r.json().catch(function() { return {}; });
         throw new Error(data.error || ('HTTP ' + r.status));
       }
+      codexAccountsState.accounts = codexAccountsState.accounts.map(function(a) {
+        return a.providerName === providerName ? { ...a, displayName: trimmed } : a;
+      });
       renderCodexAccountsList();
     })
     .catch(function(err) {
@@ -602,8 +885,22 @@ function logoutCodexAccountBtn(btn) {
   if (!providerName) return;
   let isZh = getCurrentLanguage() === 'zh';
   fetch('/protoclaw/oauth/codex/accounts/' + encodeURIComponent(providerName), { method: 'DELETE' })
-    .then(function() {
-      // 登出后 active 自动回退到下一个有 token 的账号（服务端），目录随之重拉
+    .then(async function(r) {
+      let data = await r.json().catch(function() { return {}; });
+      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      return data;
+    })
+    .then(function(data) {
+      // 登出后 active 自动回退（服务端响应给出）：本地快照同步移除该账号并更新
+      // active 标记；其余账号与用量缓存保持，不重建整张列表
+      let activeProvider = typeof data.activeProvider === 'string' ? data.activeProvider : '';
+      codexAccountsState.accounts = codexAccountsState.accounts
+        .filter(function(a) { return a.providerName !== providerName; })
+        .map(function(a) { return { ...a, active: activeProvider !== '' && a.providerName === activeProvider }; });
+      codexAccountsState.activeProvider = activeProvider;
+      codexUsageState.delete(providerName);
+      codexUsageInFlight.delete(providerName);
+      codexAccountsState.at = Date.now();
       renderCodexAccountsList();
       oauthFlowHost().refreshModelCatalog('codex');
     })
@@ -619,6 +916,8 @@ export {
   resolveOpenCodeProtocolClient,
   refreshOAuthStatus,
   renderCodexAccountsList,
+  invalidateCodexAccounts,
+  refreshCodexAccounts,
 };
 
 // ── 事件接线（data-action="oauthFlow.*"）─────────────────────────
@@ -631,4 +930,5 @@ window.ClawFW.actions.registerMany({
   'oauthFlow.reloginAccount': (el) => oauthFlowHost().openCodexLoginPage(el.dataset.provider, el.dataset.name),
   'oauthFlow.renameAccount': (el) => renameCodexAccountBtn(el),
   'oauthFlow.logoutAccount': (el) => logoutCodexAccountBtn(el),
+  'oauthFlow.retryUsage': (el) => retryCodexUsage(el?.dataset?.provider || ''),
 });

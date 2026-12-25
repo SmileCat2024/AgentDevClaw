@@ -7692,6 +7692,36 @@ body .general-font-px .settings-input:focus { border-color: var(--code-accent); 
    的单行省略会把 69 字符的 Key 截掉 */
 .oauth-accounts-list.sharing-key-list .settings-preset-actions { opacity: 1; }
 .settings-preset-detail.sharing-key-value { font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace; white-space: normal; overflow: visible; text-overflow: clip; word-break: break-all; }
+/* Codex 账号行与用量（对齐首页桌面的简约语言：细轨道条 + 中性色 + 小字，
+   不做内嵌卡片、不上彩色警示）。用量行的列宽固定，保证各账号卡的条起点 / 终点、
+   百分比右缘与重置时间右缘在同一竖线上。 */
+.oauth-accounts-list { gap: 8px; }
+.oauth-accounts-list .codex-account-card { align-items: flex-start; padding: 14px 16px; }
+.codex-account-card .settings-preset-dot { margin-top: 7px; }
+.codex-account-card .settings-preset-actions { margin-top: 1px; }
+.codex-account-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.codex-account-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--text-primary); }
+.codex-current-tag { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; font-size: 10px; font-weight: 600; line-height: 1; color: #6391ff; background: rgba(99, 145, 255, 0.15); }
+body[data-theme="light"] .codex-current-tag { background: rgba(99, 145, 255, 0.12); color: #2856bc; }
+.codex-account-plan { flex: none; font-size: 11px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.codex-account-meta { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
+.codex-usage { margin-top: 12px; }
+.codex-usage-bars { display: flex; flex-direction: column; gap: 8px; }
+.codex-usage-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) 44px 112px; align-items: center; gap: 12px; font-size: 11px; color: var(--text-secondary); }
+.codex-usage-label { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.codex-usage-track { height: 4px; border-radius: 3px; background: color-mix(in srgb, var(--text-secondary) 16%, transparent); overflow: hidden; }
+.codex-usage-track i { display: block; height: 100%; border-radius: 3px; background: var(--text-secondary); }
+.codex-usage-val { font-size: 12px; color: var(--text-primary); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.codex-usage-reset { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-secondary); text-align: right; overflow: hidden; text-overflow: ellipsis; }
+.codex-usage-note { font-size: 12px; color: var(--text-secondary); }
+.codex-usage-error { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
+.codex-usage-link { border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; color: var(--accent-text); cursor: pointer; }
+.codex-usage-link:hover { text-decoration: underline; }
+.codex-usage-skeleton { display: flex; flex-direction: column; gap: 6px; }
+.codex-usage-skeleton span { display: block; height: 4px; border-radius: 3px; background: color-mix(in srgb, var(--text-secondary) 16%, transparent); animation: codex-usage-pulse 1.2s ease-in-out infinite; }
+.codex-usage-skeleton span:first-child { width: 40%; }
+@keyframes codex-usage-pulse { 50% { opacity: 0.45; } }
+.codex-accounts-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 24px; }
 /* 空态：对齐右侧面板 feature-panel-empty 的「标题 + 说明」形态 */
 .settings-catalog-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 40px 24px; text-align: center; color: var(--text-secondary); }
 .settings-catalog-empty strong { color: var(--text-primary); font-size: 13px; font-weight: 600; }

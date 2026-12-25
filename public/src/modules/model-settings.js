@@ -52,9 +52,11 @@ import {
   checkOAuthProxy,
   configureOAuthFlowHost,
   fetchOpenCodeModels,
+  invalidateCodexAccounts,
   onOpenCodeModelSelect,
   onOpenCodeTierChange,
   onProtocolChange,
+  refreshCodexAccounts,
   refreshOAuthStatus,
   renderCodexAccountsList,
   renderOAuthLoginArea,
@@ -376,7 +378,11 @@ function renderModelCatalogSettingsOverlay(host, data) {
         connectionArea = '<div class="settings-section settings-connection-card settings-codex-auth">'
           + '<div class="settings-connection-row">' + cardIntro
           + '<div class="oauth-action-row"><button class="settings-btn settings-btn-secondary" type="button" data-action="modelSettings.openCodexAddAccount">' + (isZh ? '添加账号' : 'Add account') + '</button></div></div></div>'
-          + '<div class="settings-section"><div class="settings-section-title">' + (isZh ? '账号' : 'Accounts') + '<span class="settings-section-hint">' + (isZh ? '切换全局生效' : 'switching applies globally') + '</span></div>'
+          + '<div class="settings-section"><div class="codex-accounts-titlebar">'
+          + '<div class="settings-section-title">' + (isZh ? '账号' : 'Accounts') + '<span class="settings-section-hint">' + (isZh ? '切换全局生效' : 'switching applies globally') + '</span></div>'
+          + '<button class="settings-icon-btn" type="button" title="' + (isZh ? '刷新账号与用量' : 'Refresh accounts and usage') + '" aria-label="' + (isZh ? '刷新账号与用量' : 'Refresh accounts and usage') + '" data-action="modelSettings.refreshCodexAccounts">'
+          + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg></button>'
+          + '</div>'
           + '<div id="codex-accounts-list" class="oauth-accounts-list"></div></div>';
       } else {
         connectionArea = '<div class="settings-section settings-connection-card settings-connection-entry" role="button" tabindex="0" data-action="modelSettings.openCodexConnections">'
@@ -984,6 +990,8 @@ async function saveModelConnection(opts) {
 function openCodexConnectionView() {
   codexConnectionView = true;
   codexLoginTarget = null;
+  // 进入账号页：先按已有快照渲染（不闪），再标记过期，由列表渲染静默重拉
+  invalidateCodexAccounts();
   // 账号列表回填由 renderSettingsOverlay 统一负责（见其尾部），无需再经
   // refreshOAuthStatus 转发一次（避免双 fetch）
   renderSettingsOverlay();
@@ -1992,6 +2000,7 @@ window.ClawFW.actions.registerMany({
   'modelSettings.addPreset': () => addSettingsPreset(),
   'modelSettings.addSpeechPreset': () => addSpeechPreset(),
   'modelSettings.closeCodexConnections': () => closeCodexConnectionView(),
+  'modelSettings.refreshCodexAccounts': () => refreshCodexAccounts(),
   'modelSettings.close': () => closeSettings(),
   'modelSettings.onProtocolChange': () => onProtocolChange(),
   'modelSettings.toggleApiKeyVisibility': () => toggleApiKeyVisibility(),

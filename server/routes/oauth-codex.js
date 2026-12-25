@@ -32,6 +32,7 @@ import {
   renameCodexAccount,
   removeCodexAccount,
 } from '../codex-accounts.js';
+import { getCodexAccountUsage } from '../codex-usage.js';
 
 export function setupOAuthCodexRoutes(app, express) {
 
@@ -231,6 +232,19 @@ export function setupOAuthCodexRoutes(app, express) {
         broadcastFeatureCommsRequest('model-selection', 'selection', 'refresh-credentials');
       }
       res.json({ ok: true, providerName, previous: result.previous || null });
+    } catch (error) { next(error); }
+  });
+
+  // 账号额度（用量限额）：来源是 Codex 的 ChatGPT 后端 /backend-api/wham/usage。
+  // 每个账号单独查询，前端账号列表异步填充——不把多账号的外部请求塞进列表响应。
+  app.get('/protoclaw/oauth/codex/accounts/:providerName/usage', async (req, res, next) => {
+    try {
+      const { providerName } = req.params;
+      const result = await getCodexAccountUsage(providerName);
+      if (result.error) {
+        return res.status(result.status || 500).json({ error: result.error });
+      }
+      res.json(result);
     } catch (error) { next(error); }
   });
 
