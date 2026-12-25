@@ -62,6 +62,7 @@ import { ClawToast } from './toast-notify.js';
 import { loadAgents } from './agent-snapshot-loader-host.js';
 import { loadAgentDetail } from './agent-loader-host.js';
 import { debugPanel } from './p2-bootstrap-debug-panel.js';
+import { pickLocalFile } from './file-picker.js';
 
 // ═══════════════════════════════════════════════════════════════
 // 模块级状态变量
@@ -352,8 +353,16 @@ export function openFeatureUploadDialog() {
   submitBtn.disabled = true;
   featureUploadFile = null;
 
-  // 点击上传区域选择文件
-  dropzone.onclick = () => input.click();
+  // 点击上传区域选择文件（桌面壳走原生对话框，浏览器回落页面 input）
+  dropzone.onclick = () => {
+    pickLocalFile({ accept: '.tgz' })
+      .then((file) => handleFeatureUploadFile(file))
+      .catch((error) => {
+        status.textContent = repoLocaleText('选择文件失败: ', 'Failed to select file: ') + (error?.message || error);
+        status.className = 'feature-upload-status error';
+        status.style.display = 'block';
+      });
+  };
   
   // 文件选择变化
   input.onchange = (e) => {

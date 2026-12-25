@@ -5,7 +5,12 @@ fn main() {
     // main-window；resolve_close_choice → close-confirm-window）。
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
-            tauri_build::AppManifest::new().commands(&["persistent_notification", "resolve_close_choice"]),
+            tauri_build::AppManifest::new().commands(&[
+                "persistent_notification",
+                "resolve_close_choice",
+                "pick_local_file",
+                "read_local_file",
+            ]),
         ),
     )
     .expect("failed to run tauri-build");

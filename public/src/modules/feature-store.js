@@ -44,6 +44,7 @@ import {
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { escapeHtml } from './markdown-utils.js';
 import { uploadTgzChunked } from './tgz-chunked-upload.js';
+import { pickLocalFile } from './file-picker.js';
 // 与 ph-settings 的静态环：本模块取它的装配清单刷新入口，ph-settings 取本模块
 // 的商店入口；两侧相互引用都只发生在函数体 / 动作回调内（顶层不读对方绑定）。
 import { _phRefreshMountsView } from './ph-settings.js';
@@ -752,33 +753,32 @@ function _fsRenderImportDialog() {
   ].join('');
 }
 
-function _fsOpenUpload() {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.tgz';
-  input.onchange = async () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    _fsState.uploading = { name: file.name, done: 0, total: Math.max(1, Math.ceil(file.size / (512 * 1024))) };
+async function _fsUploadPickedFile(file) {
+  if (!file) return;
+  _fsState.uploading = { name: file.name, done: 0, total: Math.max(1, Math.ceil(file.size / (512 * 1024))) };
+  _fsRender();
+  try {
+    _fsState.import = await uploadTgzChunked(file, {
+      agentId: _fsImportAgentId(),
+      onProgress: (fraction) => {
+        if (!_fsState.uploading) return;
+        _fsState.uploading.done = Math.round(fraction * _fsState.uploading.total);
+        const el = document.getElementById('fs-import-upload-progress');
+        if (el) el.textContent = _fsState.uploading.done + ' / ' + _fsState.uploading.total;
+      },
+    });
+  } catch (error) {
+    window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error));
+  } finally {
+    _fsState.uploading = null;
     _fsRender();
-    try {
-      _fsState.import = await uploadTgzChunked(file, {
-        agentId: _fsImportAgentId(),
-        onProgress: (fraction) => {
-          if (!_fsState.uploading) return;
-          _fsState.uploading.done = Math.round(fraction * _fsState.uploading.total);
-          const el = document.getElementById('fs-import-upload-progress');
-          if (el) el.textContent = _fsState.uploading.done + ' / ' + _fsState.uploading.total;
-        },
-      });
-    } catch (error) {
-      window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error));
-    } finally {
-      _fsState.uploading = null;
-      _fsRender();
-    }
-  };
-  input.click();
+  }
+}
+
+function _fsOpenUpload() {
+  pickLocalFile({ accept: '.tgz' })
+    .then(_fsUploadPickedFile)
+    .catch((error) => window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error)));
 }
 
 async function _fsCancelImport() {
@@ -1065,26 +1065,25 @@ const _pmSelectVersion = function(packageName, selectEl) {
 
 // ── tgz 上传导入（parse → 确认 → 入仓库；装配走货架卡片）────────────
 
-function _pmOpenUpload() {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.tgz';
-  input.onchange = async () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    // 大包自动分片（公网网关对单请求体积有限制，直传会被 413 拒绝）
-    _pmState.uploading = { name: file.name, done: 0, total: Math.max(1, Math.ceil(file.size / (512 * 1024))) };
+async function _pmUploadPickedFile(file) {
+  if (!file) return;
+  // 大包自动分片（公网网关对单请求体积有限制，直传会被 413 拒绝）
+  _pmState.uploading = { name: file.name, done: 0, total: Math.max(1, Math.ceil(file.size / (512 * 1024))) };
+  _pmRender();
+  try {
+    _pmState.import = await uploadTgzChunked(file, { onProgress: (fraction) => _pmUpdateUploadProgress(fraction) });
+  } catch (error) {
+    window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error));
+  } finally {
+    _pmState.uploading = null;
     _pmRender();
-    try {
-      _pmState.import = await uploadTgzChunked(file, { onProgress: (fraction) => _pmUpdateUploadProgress(fraction) });
-    } catch (error) {
-      window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error));
-    } finally {
-      _pmState.uploading = null;
-      _pmRender();
-    }
-  };
-  input.click();
+  }
+}
+
+function _pmOpenUpload() {
+  pickLocalFile({ accept: '.tgz' })
+    .then(_pmUploadPickedFile)
+    .catch((error) => window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error)));
 }
 
 /** 分片进度直写 DOM（几百片时不整体重渲染弹窗） */

@@ -28,6 +28,7 @@
 
 #[cfg(windows)]
 mod file_reference_drop;
+mod local_file_picker;
 mod startup_trace;
 
 use startup_trace::StartupTrace;
@@ -945,6 +946,10 @@ fn main() {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_notification::init())
+        // 原生文件对话框（页面选择本地文件时由壳进程弹，见 local_file_picker）：
+        // 不向页面开放 dialog 插件自己的命令，只由本壳的 pick_local_file 内部调用。
+        .plugin(tauri_plugin_dialog::init())
+        .manage(local_file_picker::PickedFiles::default())
         // 关窗确认弹窗页面：壳内嵌 HTML（零外部资源，不依赖 Claw 服务）。
         // custom protocol 的访问形态平台不同，见 close_dialog_url。
         .register_uri_scheme_protocol("close-dialog", |_ctx, _request| {
@@ -967,7 +972,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             persistent_notification,
-            resolve_close_choice
+            resolve_close_choice,
+            local_file_picker::pick_local_file,
+            local_file_picker::read_local_file
         ])
         // 服务源内的全部 WebView 权限（通知 / 麦克风 / 剪贴板等）自动授予，
         // 不向用户弹询问；前端 Notification.requestPermission 因此直接得 granted。

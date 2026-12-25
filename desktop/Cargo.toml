@@ -10,7 +10,12 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-notification = "2.3.2"
+# 页面选择本地文件时由壳进程弹原生文件对话框（local_file_picker.rs）；
+# WebView2 自带的 file chooser 在部分 Windows 机器上打不开。
+tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+# 自定义命令的返回结构序列化（local_file_picker 的 PickedFileInfo）
+serde = { version = "1", features = ["derive"] }
 # Windows 原生持久 toast（Scenario::Reminder）：Web Notification 的
 # requireInteraction 在 WebView2 不生效，持久通知经自定义 command 走系统 toast
 tauri-winrt-notification = "0.8"

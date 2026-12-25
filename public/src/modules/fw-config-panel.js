@@ -31,6 +31,7 @@
 import { getCurrentLanguage } from './i18n-environment-state.js';
 import { escapeHtml } from './markdown-utils.js';
 import { uploadTgzChunked } from './tgz-chunked-upload.js';
+import { pickLocalFile } from './file-picker.js';
 import { formatWorkspaceDate } from './time-format-host.js';
 import { setCurrentWorkspaceTab, setShouldAnimateWorkspaceSurface } from './render-entry-state.js';
 import {
@@ -673,31 +674,31 @@ function fwFilterFeatureList() {
 }
 
 async function fwOpenFeatureImport(formId) {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.tgz';
-  input.onchange = async () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    // 大包自动分片（公网网关对单请求体积有限制，直传会被 413 拒绝）；
-    // 上传遮罩挂 body 独立宿主（仿 assembly-drift-dialog-host），不动 fw 主渲染
-    fwShowFeatureUpload(file);
-    try {
-      const parsed = await uploadTgzChunked(file, {
-        onProgress: (fraction) => {
-          const el = document.getElementById('claw-fw-upload-progress');
-          if (el) el.textContent = Math.round(fraction * 100) + '%';
-        },
-      });
-      featureImport = { ...parsed, formId };
-      fwRerender();
-    } catch (error) {
-      window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error));
-    } finally {
-      fwHideFeatureUpload();
-    }
-  };
-  input.click();
+  let file;
+  try {
+    file = await pickLocalFile({ accept: '.tgz' });
+  } catch (error) {
+    window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error));
+    return;
+  }
+  if (!file) return;
+  // 大包自动分片（公网网关对单请求体积有限制，直传会被 413 拒绝）；
+  // 上传遮罩挂 body 独立宿主（仿 assembly-drift-dialog-host），不动 fw 主渲染
+  fwShowFeatureUpload(file);
+  try {
+    const parsed = await uploadTgzChunked(file, {
+      onProgress: (fraction) => {
+        const el = document.getElementById('claw-fw-upload-progress');
+        if (el) el.textContent = Math.round(fraction * 100) + '%';
+      },
+    });
+    featureImport = { ...parsed, formId };
+    fwRerender();
+  } catch (error) {
+    window.alert((getCurrentLanguage() === 'zh' ? '上传 tgz 失败：' : 'Failed to upload tgz: ') + (error?.message || error));
+  } finally {
+    fwHideFeatureUpload();
+  }
 }
 
 /** Feature 导入上传中遮罩（独立 body 宿主，进度直写避免整体重渲染） */
